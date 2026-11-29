@@ -101,13 +101,13 @@ describe("V4 independent primary navigation and context", () => {
     expect(container.querySelector("aside")).toHaveAttribute("hidden");
     const expand = screen.getByRole("button", { name: "Expand sidebar" });
     expect(expand).toHaveFocus();
-    expect(expand).toHaveTextContent("pi");
+    expect(expand.querySelector("img")).toHaveAttribute("src", "/favicon.png");
     expect(expand).toHaveAttribute("title", "Expand sidebar");
     expect(screen.getByRole("link", { name: "Projects" })).toHaveAttribute("href", "/");
     expect(container.querySelector("nav")?.firstElementChild).toBe(expand);
     fireEvent.click(expand);
     expect(container.querySelector("aside")).not.toHaveAttribute("hidden");
-    expect(container.querySelector("nav")?.firstElementChild).toHaveTextContent("pi");
+    expect(container.querySelector("nav")?.firstElementChild?.querySelector("img")).toHaveAttribute("src", "/favicon.png");
     expect(screen.getByRole("link", { name: "Projects" })).toHaveAttribute("href", "/");
     expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/runs");
     expect(screen.getByRole("button", { name: "New conversation" })).not.toHaveClass("text-accent", "bg-accent-soft", "border-accent-border");
@@ -180,7 +180,7 @@ describe("V4 independent primary navigation and context", () => {
     expect(link).toHaveAttribute("title", "proj");
     expect(link.textContent).toBe("pi-scienceproj");
     expect(header.querySelectorAll("a")).toHaveLength(1);
-    expect(container.querySelector("nav")?.firstElementChild).toHaveTextContent("pi");
+    expect(container.querySelector("nav")?.firstElementChild?.querySelector("img")).toHaveAttribute("src", "/favicon.png");
     expect(screen.getByRole("link", { name: "Projects" })).toHaveAttribute("href", "/");
   });
   it("has one toggle and no duplicate primary links or panel New action", async () => { const { container } = renderWorkspaceShell(); await screen.findByRole("searchbox"); for (const name of ["Memory", "Run history"]) expect(screen.getAllByRole("link", { name })).toHaveLength(1); expect(screen.getAllByRole("button", { name: "Settings" })).toHaveLength(1); expect(screen.getAllByRole("button", { name: "New conversation" })).toHaveLength(1); expect(screen.getAllByRole("button", { name: /^(Expand|Collapse) sidebar$/ })).toHaveLength(1); expect(container.querySelector("aside")?.querySelectorAll("nav, button[title='New conversation']")).toHaveLength(0); expect(screen.queryByRole("link", { name: "Research" })).toBeNull(); });
