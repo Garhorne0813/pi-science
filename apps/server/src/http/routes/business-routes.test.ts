@@ -2525,8 +2525,9 @@ describe("native control-plane business routes", () => {
       ]),
     );
     expect(
-      discovery.json().agents
-        .filter((agent: { source: string }) => agent.source === "builtin")
+      discovery
+        .json()
+        .agents.filter((agent: { source: string }) => agent.source === "builtin")
         .map((agent: { name: string }) => agent.name),
     ).toEqual(["explorer", "planner", "researcher", "worker"]);
 
