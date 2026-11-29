@@ -916,10 +916,10 @@ describe("agent-core product tools", () => {
     await session.close(BACKGROUND_CONTEXT);
   });
 
-  it("delegates over IPC to a hidden child and reuses its durable result after reopen", async () => {
+  it("delegates to the builtin explorer over IPC and reuses its result after reopen", async () => {
     const fixture = await modelFixture((body, index) =>
       index === 1
-        ? { name: "subagent", args: { agent: "planner", task: "Inspect evidence" } }
+        ? { name: "subagent", args: { agent: "explorer", task: "Inspect evidence" } }
         : body.messages.some((item) => item.role === "tool")
           ? "Parent synthesis"
           : "Child evidence",
@@ -944,7 +944,7 @@ describe("agent-core product tools", () => {
         mode: "single",
         results: [
           {
-            agent: "planner",
+            agent: "explorer",
             exitCode: 0,
             output: "Child evidence",
             childSessionId: expect.any(String),

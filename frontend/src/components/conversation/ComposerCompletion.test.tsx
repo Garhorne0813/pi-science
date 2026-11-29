@@ -43,7 +43,7 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
   if (url.startsWith("/api/settings/subagents/discovery")) {
     return json({ agents: [
       { name: "reviewer", description: "Review work", source: "builtin" },
-      { name: "scout", description: "Gather context", source: "builtin" },
+      { name: "explorer", description: "Gather context", source: "builtin" },
     ] });
   }
   if (url.startsWith("/api/files/breadcrumbs")) {
@@ -297,7 +297,7 @@ describe("composer completion keyboard paths", () => {
 
   it("resets the active row when filtering removes the previously selected agent", async () => {
     queryClient.setQueryData(subagentsDiscoveryQuery("project").queryKey, { agents: [
-      { name: "reviewer" }, { name: "researcher" }, { name: "scout" },
+      { name: "reviewer" }, { name: "researcher" }, { name: "explorer" },
     ] });
     renderComposer();
     await type("@");
@@ -327,13 +327,13 @@ describe("composer completion keyboard paths", () => {
     await press("ArrowDown");
     act(() => {
       queryClient.setQueryData(subagentsDiscoveryQuery("project").queryKey, {
-        agents: [{ name: "scout" }, { name: "reviewer" }],
+        agents: [{ name: "explorer" }, { name: "reviewer" }],
       });
     });
     await settle();
     expect(screen.getAllByRole("option")[0]).toHaveAttribute("aria-selected", "true");
     await press("Tab");
-    expect(input()).toHaveValue("@scout ");
+    expect(input()).toHaveValue("@explorer ");
   });
 
   it("turns an already-complete @name into a mention even when the text does not change", async () => {
@@ -446,7 +446,7 @@ describe("composer completion keyboard paths", () => {
 
     await press("ArrowDown");
     await press("Enter");
-    await waitFor(() => expect(input()).toHaveValue("@scout "));
+    await waitFor(() => expect(input()).toHaveValue("@explorer "));
     expect(onKeyDown).not.toHaveBeenCalled();
   });
 
@@ -503,7 +503,7 @@ describe("composer completion keyboard paths", () => {
     expect(screen.getAllByRole("option")[1]).toHaveAttribute("aria-selected", "true");
 
     await press("Tab");
-    await waitFor(() => expect(input()).toHaveValue("@scout "));
+    await waitFor(() => expect(input()).toHaveValue("@explorer "));
   });
 
   it("accepts the row under the pointer with Enter", async () => {
@@ -513,7 +513,7 @@ describe("composer completion keyboard paths", () => {
     await settle();
 
     await press("Enter");
-    await waitFor(() => expect(input()).toHaveValue("@scout "));
+    await waitFor(() => expect(input()).toHaveValue("@explorer "));
     expect(onKeyDown).not.toHaveBeenCalled();
   });
 

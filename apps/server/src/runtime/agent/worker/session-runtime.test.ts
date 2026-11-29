@@ -1065,7 +1065,7 @@ describe("agent-core worker mutations", () => {
         });
         const prompt = requests.at(-1)!;
         expect(prompt.startsWith(base)).toBe(true);
-        expect(prompt).toContain('"prompt_version":"2"');
+        expect(prompt).toContain('"prompt_version":"3"');
         expect(prompt).not.toContain("Explicit invocation only");
         expect(prompt).not.toContain("Private skill body.");
         if (names.length) {

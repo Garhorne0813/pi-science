@@ -6,21 +6,33 @@ import { pathIsInside } from "../../support/platform-utils.js";
 import type { ExecutionScope, RuntimeSkillPolicy } from "./agent-runtime-types.js";
 
 export const AGENT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}(?:\/[A-Za-z0-9][A-Za-z0-9_.-]{0,127})?$/;
-const builtins: Record<string, string> = {
-  "context-builder": "Build grounded context from workspace evidence for a later agent.",
-  oracle: "Provide an independent second opinion on the supplied evidence and difficult decisions.",
-  researcher: "Investigate a focused research question using the supplied evidence.",
-  scout: "Explore the workspace and gather relevant context.",
-  worker: "Implement the bounded delegated task using only allowed tools.",
-  planner: "Plan a conservative scientific investigation. Inspect evidence and return a concrete strategy.",
-  delegate: "Produce a self-contained scientific candidate following the supplied strategy and constraints.",
-  reviewer: "Review scientific evidence, identify errors and limitations, and propose corrections.",
+const builtins = {
+  explorer: {
+    description: "Locate relevant files, symbols, and evidence in the workspace.",
+    prompt: "Explore only the workspace areas relevant to your assignment. Inspect without editing. Return the relevant paths, line ranges or sections, what each establishes, and any gaps that affect the parent’s next decision.",
+  },
+  researcher: {
+    description: "Investigate a focused question and compare source evidence.",
+    prompt: "Investigate the assigned question using the supplied material and authorized retrieval tools. Return source-backed findings with references, distinguish observation from inference, and identify conflicting evidence and gaps. Report sources you could not verify.",
+  },
+  planner: {
+    description: "Design a plan for a multi-step task with dependencies or trade-offs.",
+    prompt: "Use the available evidence to design an actionable plan for the assigned goal. Return ordered steps, dependencies, validation criteria, and decisions that could change the approach. Leave implementation to the parent and make assumptions explicit.",
+  },
+  worker: {
+    description: "Implement a bounded change with clear acceptance criteria.",
+    prompt: "Implement the assigned change within its stated scope using authorized tools. Preserve unrelated work and run the relevant checks. Return the changes, checks actually run, and any blockers, including scope or ownership conflicts the parent needs to resolve.",
+  },
+  reviewer: {
+    description: "Independently review a change, result, or claim against its evidence.",
+    prompt: "Review the supplied work against the requested criteria and available evidence. Return findings in order of severity with locations or source references, their impact, and suggested fixes. State material gaps in coverage and leave changes to the parent.",
+  },
 };
 export interface AgentDefinition { name: string; description: string; source: "builtin" | "project" | "skill"; prompt: string; tools?: string[]; executionScope?: ExecutionScope; scopeMigrationRequired?: boolean; path?: string }
 
-/** One catalog for UI discovery and execution; skill namespaces never fall back to bare agents. */
+/** Discover selectable roles; skill namespaces never fall back to bare agents. */
 export async function discoverAgentDefinitions(cwd: string, policy: RuntimeSkillPolicy = { mode: "inherit" }): Promise<AgentDefinition[]> {
-  const agents = new Map<string, AgentDefinition>(Object.entries(builtins).map(([name, prompt]) => [name, { name, description: prompt, source: "builtin", prompt }]));
+  const agents = new Map<string, AgentDefinition>(Object.entries(builtins).map(([name, role]) => [name, { name, source: "builtin", ...role }]));
   const scan = async (directory: string, boundary: string, namespace?: string) => {
     let root: string;
     try { root = await realpath(boundary); if (!pathIsInside(root, await realpath(directory), true)) return; } catch { return; }

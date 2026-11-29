@@ -2515,7 +2515,7 @@ describe("native control-plane business routes", () => {
           description: "Checks literature sources",
           source: "project",
         }),
-        expect.objectContaining({ name: "scout", source: "builtin" }),
+        expect.objectContaining({ name: "explorer", source: "builtin" }),
       ]),
     );
     expect(discovery.json().agents).not.toEqual(
@@ -2524,6 +2524,11 @@ describe("native control-plane business routes", () => {
         expect.objectContaining({ name: "README" }),
       ]),
     );
+    expect(
+      discovery.json().agents
+        .filter((agent: { source: string }) => agent.source === "builtin")
+        .map((agent: { name: string }) => agent.name),
+    ).toEqual(["explorer", "planner", "researcher", "worker"]);
 
     const outside = await app.inject({ method: "GET", url: "/api/settings/subagents?cwd=/tmp" });
     expect(outside.statusCode).toBe(403);

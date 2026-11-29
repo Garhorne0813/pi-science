@@ -5,10 +5,15 @@ import { injectSubagentMentions, stripSubagentMentionBlock, type SubagentMention
 const mention = (name: string, start = 0): SubagentMention => ({ id: name, name, start, end: start + name.length + 1 });
 
 describe("subagent mentions", () => {
+  it("leaves role names in plain text alone when no recipient was selected", () => {
+    const message = "What does @reviewer do?";
+    expect(injectSubagentMentions(message, [])).toBe(message);
+  });
+
   it("adds a deduplicated delegation block and keeps it out of the visible message", () => {
     const message = injectSubagentMentions("@reviewer @reviewer inspect this", [mention("reviewer"), mention("reviewer", 10)]);
     expect(message.match(/- "reviewer"/g)).toHaveLength(1);
-    expect(message).toContain("Use the installed subagent tool");
+    expect(message).toContain("Use the subagent tool with these exact role names");
     expect(visibleUserMessage(message)).toBe("@reviewer @reviewer inspect this");
   });
 

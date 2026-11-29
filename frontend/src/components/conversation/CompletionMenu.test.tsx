@@ -206,7 +206,7 @@ describe("CompletionMenu", () => {
     const files = i18n.t("conversation.completion.groupFiles");
     render(menu({
       items: [
-        { id: "subagent:scout", kind: "subagent", label: "scout", group: "agents", insertText: "@scout " },
+        { id: "subagent:explorer", kind: "subagent", label: "explorer", group: "agents", insertText: "@explorer " },
         { ...items[1], group: "files" },
         { ...items[2], group: "files" },
       ],

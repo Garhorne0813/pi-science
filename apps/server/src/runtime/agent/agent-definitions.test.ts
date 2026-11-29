@@ -8,6 +8,24 @@ const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 async function workspace() { const cwd = await mkdtemp(join(tmpdir(), "agent-definitions-")); roots.push(cwd); return cwd; }
 async function put(cwd: string, path: string, content: string) { const file = join(cwd, path); await mkdir(join(file, ".."), { recursive: true }); await writeFile(file, content); }
+
+it("discovers five builtins and rejects removed builtin names", async () => {
+  const cwd = await workspace();
+  const policy = { mode: "none" } as const;
+  const selectable = await discoverAgentDefinitions(cwd, policy);
+  expect(selectable.map(({ name }) => name)).toEqual(["explorer", "planner", "researcher", "reviewer", "worker"]);
+  expect(selectable.every(({ source }) => source === "builtin")).toBe(true);
+
+  for (const name of ["context-builder", "oracle", "delegate", "scout"]) {
+    await expect(resolveAgentDefinition(cwd, name, policy)).rejects.toThrow(`Unknown or disabled agent: ${name}`);
+  }
+  await expect(resolveAgentDefinition(cwd, "missing/oracle", policy)).rejects.toThrow("disabled");
+
+  await put(cwd, ".pi/agents/oracle.md", "---\ntools: [read]\n---\nProject oracle");
+  expect(await discoverAgentDefinitions(cwd, policy)).toContainEqual(expect.objectContaining({ name: "oracle", source: "project" }));
+  expect(await resolveAgentDefinition(cwd, "oracle", policy)).toMatchObject({ source: "project", prompt: "Project oracle", tools: ["read"] });
+});
+
 it("resolves project aliases and skill namespaces without collisions, with project skill precedence", async () => {
   const cwd = await workspace();
   await put(cwd, ".pi/agents/reviewer.md", "---\nname: reviewer\ntools: [read, write]\n---\nProject review");
