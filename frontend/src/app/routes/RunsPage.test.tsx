@@ -5,14 +5,26 @@ import { MemoryRouter, Route, Routes, useLocation, useSearchParams, useNavigate 
 import i18n from "../../i18n";
 import { queryClient } from "../../lib/client/query-client";
 import type { ExecutionRecord } from "@pi-science/contracts";
+import { AstryxTestWrapper } from "../../test-utils/AstryxTestWrapper";
 import { RunsPage } from "./RunsPage";
-import { localDatetime } from "../../components/runs/RunsToolbar";
 
 async function pickMenu(label: string, option: string) {
-  const trigger = screen.getByRole("button", { name: new RegExp(`^${label}:`) });
+  let trigger = screen.queryByRole("button", { name: new RegExp(`^${label}:`) });
+  if (!trigger) {
+    const filtersBtn = screen.getByRole("button", { name: /^Filters/ });
+    fireEvent.pointerDown(filtersBtn);
+    fireEvent.click(filtersBtn);
+    trigger = await screen.findByRole("button", { name: new RegExp(`^${label}:`) });
+  }
   fireEvent.pointerDown(trigger);
   fireEvent.click(trigger);
   fireEvent.click(await screen.findByRole("menuitemradio", { name: option }));
+}
+
+function openTimeRangePopover() {
+  const button = screen.getByRole("button", { name: "Time range" });
+  fireEvent.pointerDown(button);
+  fireEvent.click(button);
 }
 
 const { toastMock, openInspectorMock, revealInFileTreeMock, setDraftMock } = vi.hoisted(() => ({
@@ -153,28 +165,32 @@ function SessionRunsHarness() {
 
 function renderPage(initial = "/workspace/project/runs") {
   return render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[initial]}>
-        <Routes>
-          <Route path="/workspace/:cwd/runs" element={<><RunsPage /><LocationProbe /></>} />
-          <Route path="/workspace/:cwd" element={<LocationProbe />} />
-          <Route path="/workspace/:cwd/files" element={<LocationProbe />} />
-          <Route path="/workspace/:cwd/session/:sessionId" element={<LocationProbe />} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>,
+    <AstryxTestWrapper>
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={[initial]}>
+          <Routes>
+            <Route path="/workspace/:cwd/runs" element={<><RunsPage /><LocationProbe /></>} />
+            <Route path="/workspace/:cwd" element={<LocationProbe />} />
+            <Route path="/workspace/:cwd/files" element={<LocationProbe />} />
+            <Route path="/workspace/:cwd/session/:sessionId" element={<LocationProbe />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </AstryxTestWrapper>,
   );
 }
 
 function renderSessionPage(initial = "/workspace/project/session/session-1?view=runs&execution=exec_tool") {
   return render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[initial]}>
-        <Routes>
-          <Route path="/workspace/:cwd/session/:sessionId" element={<SessionRunsHarness />} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>,
+    <AstryxTestWrapper>
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={[initial]}>
+          <Routes>
+            <Route path="/workspace/:cwd/session/:sessionId" element={<SessionRunsHarness />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </AstryxTestWrapper>,
   );
 }
 
@@ -417,10 +433,15 @@ describe("execution scope and timeline", () => {
   it("submits time bounds to the server and rejects a reversed range", async () => {
     renderPage();
     await screen.findByText("agent-event-observer");
-    fireEvent.change(screen.getByLabelText("Window start"), { target: { value: "2026-08-15T01:00" } });
+    openTimeRangePopover();
+    const startInput = await screen.findByLabelText("Window start");
+    fireEvent.change(startInput, { target: { value: "August 15, 2026" } });
+    fireEvent.blur(startInput);
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("from="), expect.anything()));
-    fireEvent.change(screen.getByLabelText("Window end"), { target: { value: "2026-08-14T01:00" } });
-    expect(screen.getByRole("alert")).toHaveTextContent("end time must be after");
+    const endInput = screen.getByLabelText("Window end");
+    fireEvent.change(endInput, { target: { value: "August 14, 2026" } });
+    fireEvent.blur(endInput);
+    expect(screen.getByText(/end time must be after/i)).toHaveAttribute("role", "alert");
   });
 });
 
@@ -560,7 +581,8 @@ describe("review regressions", () => {
     renderPage("/workspace/project/runs?session_id=session-1&scope=workspace&view=timeline&execution=exec_job&from=2026-08-15T00%3A00%3A00Z&to=2026-08-16T00%3A00%3A00Z&offset=100");
     await screen.findByText("node-job-coordinator");
     expect(screen.getByRole("button", { name: "Execution timeline" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByLabelText("Window start")).toHaveValue(localDatetime("2026-08-15T00:00:00Z"));
+    openTimeRangePopover();
+    expect(await screen.findByLabelText("Window start")).toHaveValue("August 15, 2026");
     fireEvent.click(screen.getByRole("button", { name: "List" }));
     expect(screen.getByLabelText("location")).toHaveTextContent("view=list");
     fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
@@ -569,6 +591,21 @@ describe("review regressions", () => {
     expect(screen.getByLabelText("location")).toHaveTextContent("execution=exec_job");
     fireEvent.click(screen.getByRole("button", { name: "Browser forward" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true"));
+  });
+
+  it("supports toggling optional ledger columns and expanding inline row summaries", async () => {
+    renderPage();
+    await screen.findByText("agent-event-observer");
+
+    const columnsBtn = screen.getByRole("button", { name: "Columns" });
+    fireEvent.pointerDown(columnsBtn);
+    fireEvent.click(columnsBtn);
+    const statusCheckbox = await screen.findByRole("checkbox", { name: "Status" });
+    fireEvent.click(statusCheckbox);
+    expect(screen.getAllByRole("columnheader", { name: "Status" }).length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand exec_tool" }));
+    expect(await screen.findByText(/Producer:/)).toBeInTheDocument();
   });
 
   it("prioritizes session timeline and hides redundant grouping", async () => {

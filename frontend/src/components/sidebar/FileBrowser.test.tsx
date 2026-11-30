@@ -956,3 +956,63 @@ describe("FileBrowser download menu", () => {
     expect(screen.queryByRole("menuitem", { name: "Download" })).toBeNull();
   });
 });
+
+describe("FileBrowser tree keyboard navigation", () => {
+  it("supports ArrowRight/ArrowLeft expand/collapse/parent, Home/End, typeahead, and inline input isolation", async () => {
+    files.directory.mockReset().mockImplementation(async (_cwd: string, subdir: string) => {
+      if (!subdir) {
+        return {
+          entries: [
+            { name: "alpha", path: "alpha", isDir: true, size: 0, modified: 1 },
+            { name: "mid.txt", path: "mid.txt", isDir: false, size: 1, modified: 1 },
+            { name: "zebra.csv", path: "zebra.csv", isDir: false, size: 1, modified: 1 },
+          ],
+          breadcrumbs: [],
+        };
+      }
+      if (subdir === "alpha") {
+        return {
+          entries: [{ name: "nested.py", path: "alpha/nested.py", isDir: false, size: 1, modified: 1 }],
+          breadcrumbs: [{ name: "alpha", path: "alpha" }],
+        };
+      }
+      return { entries: [], breadcrumbs: [] };
+    });
+
+    render(<FileBrowser cwd="proj" embedded mode="page" />);
+    const alpha = await screen.findByRole("button", { name: "alpha" });
+    const zebra = screen.getByRole("button", { name: "zebra.csv" });
+
+    alpha.focus();
+    fireEvent.keyDown(alpha, { key: "End" });
+    expect(zebra).toHaveFocus();
+
+    fireEvent.keyDown(zebra, { key: "Home" });
+    expect(alpha).toHaveFocus();
+
+    fireEvent.keyDown(alpha, { key: "z" });
+    expect(zebra).toHaveFocus();
+
+    fireEvent.keyDown(zebra, { key: "Home" });
+    expect(alpha).toHaveFocus();
+    fireEvent.keyDown(alpha, { key: "ArrowRight" });
+    const nested = await screen.findByRole("button", { name: "nested.py" }, { timeout: 500 });
+    expect(alpha).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.keyDown(alpha, { key: "ArrowRight" });
+    expect(nested).toHaveFocus();
+
+    fireEvent.keyDown(nested, { key: "ArrowLeft" });
+    expect(alpha).toHaveFocus();
+
+    fireEvent.keyDown(alpha, { key: "ArrowLeft" });
+    await vi.waitFor(() => expect(alpha).toHaveAttribute("aria-expanded", "false"), { timeout: 500 });
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: "zebra.csv" }), { clientX: 20, clientY: 20 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }, { timeout: 500 }));
+    const renameInput = await screen.findByRole("textbox", { name: "Rename" }, { timeout: 500 });
+    fireEvent.keyDown(renameInput, { key: "Home" });
+    fireEvent.keyDown(renameInput, { key: "a" });
+    expect(renameInput).toHaveFocus();
+  });
+});

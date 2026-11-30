@@ -1,4 +1,20 @@
+import { useMemo, useState } from "react";
+import { Search, X } from "lucide-react";
+import {
+  Table,
+  pixel,
+  proportional,
+  useTableColumnResize,
+  useTableColumnsVirtualization,
+  useTableRowsVirtualization,
+  useTableSortable,
+  useTableSortableState,
+  type TableColumn,
+  type TablePlugin,
+  type TableSortComparator,
+} from "@astryxdesign/core/Table";
 import { useTranslation } from "react-i18next";
+import { cn } from "../../lib/ui";
 
 // Shared tabular preview: first row of data is the header (csv and xlsx alike).
 export interface TableData {
@@ -7,38 +23,186 @@ export interface TableData {
   truncated: boolean;
 }
 
+type TableRowRecord = Record<string, string> & { __rowId: string };
+
+const NUMERIC_VALUE_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function compareNumericStrings(aRaw: string | undefined, bRaw: string | undefined): number {
+  const aTrimmed = aRaw?.trim() ?? "";
+  const bTrimmed = bRaw?.trim() ?? "";
+  const aValid = aTrimmed.length > 0 && Number.isFinite(Number(aTrimmed));
+  const bValid = bTrimmed.length > 0 && Number.isFinite(Number(bTrimmed));
+  if (!aValid && !bValid) return 0;
+  if (!aValid) return 1;
+  if (!bValid) return -1;
+  return Number(aTrimmed) - Number(bTrimmed);
+}
+
 export function TablePreview({ table }: { table: TableData }) {
   const { t } = useTranslation();
-  const numeric = table.columns.map((_, index) => {
-    const values = table.rows.map((row) => row[index]?.trim()).filter(Boolean);
-    return values.length > 0 && values.every((value) => /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value!));
+  const [filterQuery, setFilterQuery] = useState("");
+  const [columnWidths, setColumnWidths] = useState<Record<string, number>>({});
+
+  const numeric = useMemo(
+    () =>
+      table.columns.map((_, index) => {
+        const values = table.rows.map((row) => row[index]?.trim()).filter(Boolean);
+        return values.length > 0 && values.every((value) => NUMERIC_VALUE_RE.test(value!));
+      }),
+    [table.columns, table.rows],
+  );
+
+  const columnKeys = useMemo(() => table.columns.map((_, index) => `c${index}`), [table.columns]);
+
+  const rowRecords = useMemo<TableRowRecord[]>(
+    () =>
+      table.rows.map((row, rowIndex) => {
+        const record: TableRowRecord = { __rowId: `row-${rowIndex}` };
+        for (let colIndex = 0; colIndex < columnKeys.length; colIndex += 1) {
+          record[columnKeys[colIndex]!] = row[colIndex] ?? "";
+        }
+        return record;
+      }),
+    [columnKeys, table.rows],
+  );
+
+  const normalizedFilter = filterQuery.trim().toLowerCase();
+  const filteredRecords = useMemo(() => {
+    if (!normalizedFilter) return rowRecords;
+    return rowRecords.filter((record) =>
+      columnKeys.some((key) => record[key]?.toLowerCase().includes(normalizedFilter)),
+    );
+  }, [columnKeys, normalizedFilter, rowRecords]);
+
+  const comparators = useMemo(() => {
+    const map: Record<string, TableSortComparator<TableRowRecord>> = {};
+    for (let index = 0; index < columnKeys.length; index += 1) {
+      if (!numeric[index]) continue;
+      const key = columnKeys[index]!;
+      map[key] = (a, b) => compareNumericStrings(a[key], b[key]);
+    }
+    return map;
+  }, [columnKeys, numeric]);
+
+  const { sortedData, sortConfig } = useTableSortableState<TableRowRecord>({
+    data: filteredRecords,
+    comparators,
   });
+  const sortPlugin = useTableSortable<TableRowRecord>(sortConfig);
+
+  const columns = useMemo<TableColumn<TableRowRecord>[]>(
+    () =>
+      table.columns.map((header, index) => {
+        const key = columnKeys[index]!;
+        const resizedWidth = columnWidths[key];
+        return {
+          key,
+          header: header || String(index + 1),
+          align: numeric[index] ? "end" : "start",
+          sortable: true,
+          resizable: true,
+          width: resizedWidth != null ? pixel(resizedWidth) : proportional(1, { minWidth: 88 }),
+        };
+      }),
+    [columnKeys, columnWidths, numeric, table.columns],
+  );
+
+  const resizePlugin = useTableColumnResize<TableRowRecord>({
+    columnWidths,
+    onColumnResizeEnd: (updates) => setColumnWidths((prev) => ({ ...prev, ...updates })),
+    minWidth: 72,
+    columns: columns as TableColumn<Record<string, unknown>>[],
+  });
+
+  const alignClassPlugin = useMemo<TablePlugin<TableRowRecord>>(
+    () => ({
+      transformHeaderCell(props, col) {
+        const isNumeric = col.align === "end";
+        return {
+          ...props,
+          htmlProps: {
+            ...props.htmlProps,
+            className: cn(props.htmlProps.className, isNumeric ? "text-right" : "text-left"),
+          },
+        };
+      },
+      transformBodyCell(props, col) {
+        const isNumeric = col.align === "end";
+        return {
+          ...props,
+          htmlProps: {
+            ...props.htmlProps,
+            className: cn(
+              props.htmlProps.className,
+              isNumeric ? "text-right font-mono tabular-nums" : "text-left",
+            ),
+          },
+        };
+      },
+    }),
+    [],
+  );
+
+  const rowsVirtualization = useTableRowsVirtualization({ rowHeight: 34, initialViewportHeight: 480 });
+  const columnsVirtualization = useTableColumnsVirtualization({ initialViewportWidth: 800 });
+  const shouldVirtualize = sortedData.length > 60 || columns.length > 16;
+
   return (
-    <div className="min-w-full bg-surface">
-      <table className="w-max min-w-full border-collapse text-ui-caption tabular-nums">
-        <thead>
-          <tr className="sticky top-0 border-b border-border bg-surface-2 text-left text-muted">
-            {table.columns.map((c, i) => (
-              <th key={i} className={`whitespace-nowrap px-3 py-2 font-medium ${numeric[i] ? "text-right" : "text-left"}`}>
-                {c}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {table.rows.map((row, i) => (
-            <tr key={i} className="border-b border-border/60 last:border-0 hover:bg-surface-hover">
-              {row.map((cell, j) => (
-                <td key={j} className={`whitespace-nowrap px-3 py-1.5 text-text ${numeric[j] ? "text-right font-mono" : "text-left"}`}>
-                  {cell}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div className="flex min-h-full min-w-full flex-col bg-surface">
+      {table.rows.length > 0 && (
+        <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2/90 px-3 py-1.5 backdrop-blur-sm">
+          <label className="relative flex min-w-0 flex-[1_1_180px] max-w-xs items-center">
+            <Search size={13} aria-hidden="true" className="pointer-events-none absolute left-2.5 text-muted" />
+            <input
+              type="search"
+              value={filterQuery}
+              onChange={(event) => setFilterQuery(event.target.value)}
+              aria-label={t("table.filterPlaceholder")}
+              placeholder={t("table.filterPlaceholder")}
+              className="h-7 w-full rounded-small border border-border bg-surface pl-7 pr-7 text-ui-caption text-text outline-none transition-colors placeholder:text-muted/70 focus:border-accent"
+            />
+            {filterQuery && (
+              <button
+                type="button"
+                aria-label={t("table.clearFilter")}
+                onClick={() => setFilterQuery("")}
+                className="absolute right-1.5 flex h-5 w-5 items-center justify-center rounded text-muted hover:bg-surface-hover hover:text-text"
+              >
+                <X size={12} />
+              </button>
+            )}
+          </label>
+          {normalizedFilter && (
+            <span className="text-ui-meta tabular-nums text-muted" aria-live="polite">
+              {t("table.filteredRows", { matched: sortedData.length, total: rowRecords.length })}
+            </span>
+          )}
+        </div>
+      )}
+      {sortedData.length === 0 && normalizedFilter ? (
+        <div className="px-4 py-8 text-center text-ui-caption text-muted">{t("table.noMatchingRows")}</div>
+      ) : (
+        <div className={cn("min-w-full flex-1", shouldVirtualize && "h-[480px] overflow-auto")}>
+          <Table<TableRowRecord>
+            data={sortedData}
+            columns={columns}
+            idKey="__rowId"
+            className="w-max min-w-full"
+            density="compact"
+            dividers="rows"
+            textOverflow="truncate"
+            hasHover
+            plugins={{
+              sort: sortPlugin,
+              resize: resizePlugin,
+              align: alignClassPlugin,
+            }}
+            virtualization={shouldVirtualize ? [rowsVirtualization, columnsVirtualization] : undefined}
+          />
+        </div>
+      )}
       {table.truncated && (
-        <div role="status" className="sticky bottom-0 border-t border-border bg-surface-2 px-3 py-2 text-ui-caption text-muted">
+        <div role="status" className="sticky bottom-0 z-10 border-t border-border bg-surface-2 px-3 py-2 text-ui-caption text-muted">
           {t("table.showingFirstRows", { count: table.rows.length })}
         </div>
       )}
