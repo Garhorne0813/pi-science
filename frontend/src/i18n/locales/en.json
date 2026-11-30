@@ -2457,5 +2457,19 @@
   "files.emptyState": "No files to show",
   "files.createError": "Could not complete this change",
   "memory.emptyState": "{{section}}: nothing yet",
-  "provenance.reproduceHint": "Reproduce this recorded invocation"
+  "provenance.reproduceHint": "Reproduce this recorded invocation",
+  "commandPalette.title": "Command palette",
+  "commandPalette.open": "Open command palette",
+  "commandPalette.searchLabel": "Search commands, sessions, files, and settings",
+  "commandPalette.placeholder": "Type a command or search sessions, files, settings…",
+  "commandPalette.empty": "No matching commands",
+  "commandPalette.emptyBootstrap": "Type to filter available commands",
+  "commandPalette.browseFiles": "Browse workspace files",
+  "commandPalette.group.sessions": "Sessions",
+  "commandPalette.group.files": "Files",
+  "commandPalette.group.settings": "Settings",
+  "commandPalette.group.navigation": "Navigation",
+  "commandPalette.hintMove": "Navigate",
+  "commandPalette.hintSelect": "Run",
+  "commandPalette.hintClose": "Close"
 }

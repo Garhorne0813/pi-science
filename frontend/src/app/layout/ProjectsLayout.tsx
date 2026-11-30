@@ -6,12 +6,20 @@ import { PreviewPaneControls } from "../../components/inspector/PreviewPaneContr
 import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { useWorkspaceCwd, workspacePathLeaf } from "../../lib/workspace";
 import { cn } from "../../lib/ui";
-import { ChevronDown, ChevronsLeft, FolderOpen, PanelLeftOpen } from "lucide-react";
+import { ChevronDown, ChevronsLeft, FolderOpen, PanelLeftOpen, Search } from "lucide-react";
 import { IconButton } from "../../components/ui/Icon";
 import { NARROW_MEDIA_QUERY, isNarrowViewport } from "../../lib/ui/viewport";
+import {
+  formatCommandPaletteShortcutHint,
+  preloadCommandPalette,
+  useCommandPaletteShortcut,
+} from "../../components/command-palette/useCommandPaletteShortcut";
 
 const WorkspaceProjectSwitcher = lazy(() =>
   import("../../components/sidebar/WorkspaceProjectSwitcher").then((module) => ({ default: module.WorkspaceProjectSwitcher })),
+);
+const WorkspaceCommandPalette = lazy(() =>
+  import("../../components/command-palette/WorkspaceCommandPalette").then((module) => ({ default: module.WorkspaceCommandPalette })),
 );
 
 // Load workspace-only tabs and menus without adding them to the initial page graph.
@@ -80,6 +88,12 @@ export function ProjectsLayout() {
   const setInspectorMaximized = useUiStore((s) => s.setInspectorMaximized);
   const setSidebarWidth = useUiStore((s) => s.setSidebarWidth);
   const settingsOpen = useUiStore((s) => s.settingsOpen);
+  const {
+    open: commandPaletteOpen,
+    hasOpened: commandPaletteLoaded,
+    openPalette: openCommandPalette,
+    setPaletteOpen: setCommandPaletteOpen,
+  } = useCommandPaletteShortcut();
   const [LazyInspectorTabs, setLazyInspectorTabs] = useState(() => InitialInspectorTabs);
   const [inspectorLoadAttempt, setInspectorLoadAttempt] = useState(0);
   const [FileTreePane, setFileTreePane] = useState<FileTreePaneComponent | null>();
@@ -262,6 +276,18 @@ export function ProjectsLayout() {
                   <WorkspaceProjectSwitcher cwd={activeCwd} />
                 </Suspense>
               </div>
+              <button
+                type="button"
+                aria-label={t("commandPalette.open")}
+                title={`${t("commandPalette.open")} (${formatCommandPaletteShortcutHint()})`}
+                onClick={openCommandPalette}
+                onPointerEnter={preloadCommandPalette}
+                onFocus={preloadCommandPalette}
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-input border border-faint bg-surface-2 px-2 text-ui-micro font-medium text-muted transition-colors hover:bg-surface-hover hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <Search size={13} aria-hidden="true" />
+                <kbd className="font-sans text-[11px] leading-none">{formatCommandPaletteShortcutHint()}</kbd>
+              </button>
               <IconButton icon={ChevronsLeft} label={t("shell.collapseContextPanel")} title={t("shell.collapseContextPanel")} aria-controls="workspace-context-panel" aria-expanded={!contextPanelCollapsed} onClick={closeContextPanel} className="hover:bg-surface-hover" />
             </header>
             <Suspense fallback={<div role="status" className="min-h-0 flex-1 p-2 text-ui-label text-muted">{t("inspector.loading")}</div>}><SidebarMainArea key={activeCwd} cwd={activeCwd} /></Suspense>
@@ -377,6 +403,15 @@ export function ProjectsLayout() {
       {settingsOpen && (
         <Suspense fallback={null}>
           <SettingsDialog />
+        </Suspense>
+      )}
+      {commandPaletteLoaded && (
+        <Suspense fallback={null}>
+          <WorkspaceCommandPalette
+            isOpen={commandPaletteOpen}
+            onOpenChange={setCommandPaletteOpen}
+            cwd={activeCwd || null}
+          />
         </Suspense>
       )}
     </div>

@@ -2457,5 +2457,19 @@
   "files.emptyState": "没有可显示的文件",
   "files.createError": "无法完成这次修改",
   "memory.emptyState": "{{section}}：暂无内容",
-  "provenance.reproduceHint": "复现这次记录下来的调用"
+  "provenance.reproduceHint": "复现这次记录下来的调用",
+  "commandPalette.title": "命令面板",
+  "commandPalette.open": "打开命令面板",
+  "commandPalette.searchLabel": "搜索命令、会话、文件和设置",
+  "commandPalette.placeholder": "输入命令或搜索会话、文件、设置…",
+  "commandPalette.empty": "没有匹配的命令",
+  "commandPalette.emptyBootstrap": "输入关键词过滤可用命令",
+  "commandPalette.browseFiles": "浏览工作区文件",
+  "commandPalette.group.sessions": "会话",
+  "commandPalette.group.files": "文件",
+  "commandPalette.group.settings": "设置",
+  "commandPalette.group.navigation": "导航",
+  "commandPalette.hintMove": "移动",
+  "commandPalette.hintSelect": "执行",
+  "commandPalette.hintClose": "关闭"
 }
