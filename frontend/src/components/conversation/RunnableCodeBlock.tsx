@@ -48,7 +48,7 @@ export function RunnableCodeBlock({ code, language, preClassName, children, runn
           a quote must not be able to claim it came from the message. */}
       {result && (
         <div data-quote-exclude="" className="mb-3 rounded-input bg-surface-2 font-mono text-[12px]">
-          <div className="flex items-center justify-between gap-2 border-b border-faint px-3 py-1.5 font-sans text-[10px] uppercase tracking-wider text-muted">
+          <div className="flex items-center justify-between gap-2 border-b border-faint px-3 py-1.5 font-sans text-ui-caption font-medium text-muted">
             <span>{t("conversation.codeOutput")}</span>
             <span className="flex items-center gap-2">
               {executionId && onOpenRun && (

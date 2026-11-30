@@ -1872,6 +1872,7 @@
   "runs.fit": "Fit range",
   "runs.zoomIn": "Zoom in",
   "runs.zoomOut": "Zoom out",
+  "runs.targetOutsideFilters": "This execution is outside the current scope or filters. Its original details are shown.",
   "runs.targetOutsidePage": "This execution is outside the current page, scope, or filters. Its original details are shown.",
   "runs.locateTargetPage": "Go to execution page",
   "runs.relaxTargetFilters": "Show workspace and clear filters",

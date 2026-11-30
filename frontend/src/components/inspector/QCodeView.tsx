@@ -63,7 +63,7 @@ export function QCodeView({ filename, text }: { filename: string; text: string }
       <div className="flex min-h-0 flex-1">
         {/* Codebook */}
         <div className="w-1/3 max-w-52 min-w-24 shrink-0 overflow-y-auto border-r border-border p-2">
-          <div className="px-1 pb-1 text-[10px] font-medium uppercase tracking-wide text-muted">
+          <div className="px-1 pb-1.5 text-ui-caption font-medium text-muted">
             {t("qcode.codebookHeading")}
           </div>
           {doc.codes.map((c) => {

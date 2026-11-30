@@ -31,9 +31,11 @@ export function ThinkingActivity({ className }: { className?: string }) {
   const { t } = useTranslation();
   const config = useProgressAppearance();
   const title = t("conversation.activity.thinking");
-  return <div data-state="running" data-motion={config.motion} style={activityStyle(config)} className={cn(styles.root, "flex w-full items-center gap-2 py-1", className)}>
-    <span className={styles.glyph}><ProgressVisual slot="thinking" config={config} activityState="orient" text={title} /></span>
-    <ActivityLabel title={title} detail={null} />
+  return <div data-state="running" data-motion={config.motion} style={activityStyle(config)} className={cn(styles.root, "py-1", className)}>
+    <div className={cn(styles.liveStatusRow, "flex w-full items-center gap-2 py-2")}>
+      <span className={styles.glyph}><ProgressVisual slot="thinking" config={config} activityState="orient" text={title} /></span>
+      <ActivityLabel title={title} detail={null} shimmer />
+    </div>
   </div>;
 }
 
@@ -134,16 +136,10 @@ export function AgentActivity({ blocks, lifecycle = "active", cwd, part = "both"
       </div>
     );
     const status = (
-      <div data-state={state} data-motion={progressAppearance.motion} style={activityStyle(progressAppearance)} className={cn(styles.root, "min-w-0")}>
-        {/* Same compact marker slot as the tool lines above, so the phase
-            title aligns with the step labels: 14px slot at the 24px gutter,
-            no side margin, 8px gap. Measured, that puts the title at x46, the
-            same edge as every step label; the clock sits after the phase word.
-            The 8px padding plus the 24px label line is exactly the 40px
-            min-height, so the row does not grow. */}
-        <div className="flex min-h-primary w-full items-center gap-2 py-2 text-left">
+      <div data-state={state} data-motion={progressAppearance.motion} style={activityStyle(progressAppearance)} className={cn(styles.root, "min-w-0 py-1")}>
+        <div className={cn(styles.liveStatusRow, "flex min-h-primary w-full items-center gap-2.5 py-2 text-left")}>
           <span key={state} className="flex w-3.5 shrink-0 justify-center"><ActivityIcon state={state} slot={visualSlot} config={progressAppearance} compact label={title} activityState={activityStateFor(lifecycle, shown)} /></span>
-          <ActivityLabel title={title} detail={narrativeDetail} error={false} srOnlyTitle={narrativeDetail !== null} elapsed={<LiveElapsed live turnStartedAt={turnStartedAt} />} />
+          <ActivityLabel title={title} detail={narrativeDetail} error={false} srOnlyTitle={narrativeDetail !== null} shimmer={state === "running"} elapsed={<LiveElapsed live turnStartedAt={turnStartedAt} />} />
         </div>
       </div>
     );
@@ -208,8 +204,9 @@ export function AgentActivity({ blocks, lifecycle = "active", cwd, part = "both"
 
   return <div id={blocks.length === 1 && blocks[0].kind === "tool" ? `thread-block-${blocks[0].id}` : undefined} data-thread-block-ids={blocks.map((block) => block.id).join(" ")} data-state={state} data-motion={progressAppearance.motion} style={activityStyle(progressAppearance)} className={cn(styles.root, "min-w-0 scroll-mt-4")}>
     {traceBlocks.length > 0 ? (
-      <button type="button" aria-label={durationDescription ? `${summaryLabel}. ${durationDescription}` : undefined} aria-expanded={traceExpanded} aria-controls={traceId} onClick={() => setTraceExpanded((value) => !value)} className={cn(styles.summary, styles.summaryButton, "flex min-h-primary w-full items-center gap-2 rounded-input py-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:min-h-control")}>
-        <span aria-live="polite" aria-atomic="true" className="min-w-0 flex-1 truncate text-sm font-medium text-text">{visibleSummary}</span>
+      <button type="button" aria-label={durationDescription ? `${summaryLabel}. ${durationDescription}` : undefined} aria-expanded={traceExpanded} aria-controls={traceId} onClick={() => setTraceExpanded((value) => !value)} className={cn(styles.summary, styles.summaryButton, "flex min-h-primary w-full items-center gap-2.5 rounded-input py-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:min-h-control")}>
+        <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full", state === "error" ? "bg-error" : state === "stopped" ? "bg-muted/60" : "bg-ok")} />
+        <span aria-live="polite" aria-atomic="true" className="min-w-0 flex-1 truncate text-sm font-medium tabular-nums text-text">{visibleSummary}</span>
         <ChevronRight size={12} aria-hidden className={cn(styles.chevron, "shrink-0 text-muted", traceExpanded && "rotate-90")} />
       </button>
     ) : headline ? (
@@ -262,10 +259,10 @@ function ThinkingRow({ block }: { block: ThinkingBlock }) {
   // Mirror the running tool's live tail: while the model reasons, the freshest
   // fragment streams at the right edge of the row.
   const liveTail = running ? lastStreamLine(text) : null;
-  return <div id={`thread-block-${block.id}`} data-running={running} className={cn(styles.entry, styles.thinking, "min-w-0")}>
+  return <div id={`thread-block-${block.id}`} data-running={running} className={cn(styles.entry, styles.thinking, "relative min-w-0")}>
     <button type="button" aria-expanded={expanded} aria-controls={panelId} onClick={() => setExpanded((value) => !value)} className={cn(styles.toolButton, "flex min-h-primary max-w-full items-center gap-2 rounded-input py-2 text-left text-ui-label text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:min-h-control")}>
-      {running ? <span aria-hidden className="mx-1 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" /> : <span data-activity-kind="reasoning" className="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-muted"><Brain size={14} aria-hidden /></span>}
-      <span className="min-w-0 truncate">{t(running ? "conversation.activity.thinking" : "conversation.activity.reasoning")}</span>
+      {running ? <span aria-hidden className={cn(styles.liveBeacon, "bg-accent")} /> : <span data-activity-kind="reasoning" className="relative z-[1] flex h-3.5 w-3.5 shrink-0 items-center justify-center bg-bg text-muted"><Brain size={14} aria-hidden /></span>}
+      <span className={cn("min-w-0 truncate", running && styles.liveShimmerText)}>{t(running ? "conversation.activity.thinking" : "conversation.activity.reasoning")}</span>
       {liveTail && <span aria-hidden className="hidden min-w-0 flex-1 truncate text-right font-mono text-ui-micro text-muted sm:block">{liveTail}</span>}
       {duration && <span aria-hidden="true" className="shrink-0 font-mono text-ui-micro tabular-nums text-muted">{duration}</span>}
       {running && <LiveStepElapsed since={block.startedAt} />}
@@ -355,9 +352,9 @@ function useDisplayedActivity(blocks: ToolCallBlock[], lifecycle: TurnLifecycle)
   return live ? target?.mergeKey === displayed?.mergeKey ? target : displayed : null;
 }
 
-function ActivityLabel({ title, detail, error = false, elapsed, srOnlyTitle = false }: { title: string; detail: string | null; error?: boolean; elapsed?: ReactNode; srOnlyTitle?: boolean }) {
+function ActivityLabel({ title, detail, error = false, shimmer = false, elapsed, srOnlyTitle = false }: { title: string; detail: string | null; error?: boolean; shimmer?: boolean; elapsed?: ReactNode; srOnlyTitle?: boolean }) {
   return <span aria-live="polite" aria-atomic="true" className={styles.label}>
-    <span className={cn(styles.title, "text-text", error && "text-error-text", srOnlyTitle && "sr-only")}>{title}</span>
+    <span className={cn(styles.title, "text-text", shimmer && !error && styles.liveShimmerText, error && "text-error-text", srOnlyTitle && "sr-only")}>{title}</span>
     {detail && <span className={cn(styles.detail, "text-muted")}>{detail}</span>}
     {elapsed}
   </span>;
@@ -471,10 +468,10 @@ function TraceItem({ block, live, cwd }: { block: ToolCallBlock; live: boolean; 
   const streamingTail = running && block.partialOutput ? lastStreamLine(block.partialOutput) : null;
   const liveTail = streamingTail ?? compact.detail ?? null;
   const secondary = showsProgress ? null : liveTail;
-  return <div id={`thread-block-${block.id}`} className={cn(styles.entry, styles.tool, "scroll-mt-4")} data-running={running}>
+  return <div id={`thread-block-${block.id}`} className={cn(styles.entry, styles.tool, "relative scroll-mt-4")} data-running={running}>
     <button type="button" disabled={!hasDetails} aria-expanded={hasDetails ? expanded : undefined} onClick={() => hasDetails && setExpanded((value) => !value)} className={cn(styles.toolButton, "flex min-h-primary max-w-full items-center gap-2 rounded-input py-2 text-left text-ui-label text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default sm:min-h-control")}>
-      {running ? <span aria-hidden className="mx-1 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" /> : block.status === "error" ? <CircleX size={14} aria-hidden className="shrink-0 text-error-text" /> : <ActivityCategoryIcon block={block} className="text-muted" />}
-      <span className="min-w-0 flex-1"><span className="block max-w-[52ch] truncate" title={compact.title}>{compact.title}</span></span>
+      {running ? <span aria-hidden className={cn(styles.liveBeacon, "bg-accent")} /> : block.status === "error" ? <span className="relative z-[1] flex h-3.5 w-3.5 shrink-0 items-center justify-center bg-bg"><CircleX size={14} aria-hidden className="shrink-0 text-error-text" /></span> : <span className="relative z-[1] flex h-3.5 w-3.5 shrink-0 items-center justify-center bg-bg"><ActivityCategoryIcon block={block} className="text-muted" /></span>}
+      <span className="min-w-0 flex-1"><span className={cn("block max-w-[52ch] truncate", running && styles.liveShimmerText)} title={compact.title}>{compact.title}</span></span>
       {secondary && <span className={cn("min-w-0 truncate text-right text-muted", streamingTail ? "hidden flex-1 font-mono text-ui-micro sm:block" : "max-w-[40%] text-xs font-normal")}>{secondary}</span>}
       {recovered && <span className="shrink-0 rounded-full bg-warn-fill px-1.5 py-0.5 text-[10px] font-medium text-white">{t("conversation.activity.recoveredAfterRetry")}</span>}
       {compact.fileChange ? <span
@@ -680,10 +677,10 @@ function OutputDetail({
   const canShowFull = !transportTruncated && Boolean(fullValue && fullValue.length > DETAIL_PREVIEW_LIMIT);
   const rendered = showFull && canShowFull ? fullValue! : value.slice(0, DETAIL_PREVIEW_LIMIT);
   return <div>
-    <div className="mb-1 text-ui-micro font-medium uppercase tracking-wider text-muted">{label}</div>
+    <div className="mb-1 text-ui-caption font-medium text-muted">{label}</div>
     {diff
-      ? <DiffView diff={rendered} className="max-h-48 overflow-auto break-all rounded-input bg-surface px-2 py-1.5 leading-5" />
-      : <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-all rounded-input bg-surface px-2 py-1.5 font-mono text-xs leading-5 text-text">{rendered}</pre>}
+      ? <DiffView diff={rendered} className="max-h-48 overflow-auto break-all rounded-input bg-surface-2/65 px-3 py-2 leading-5" />
+      : <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-all rounded-input bg-surface-2/65 px-3 py-2 font-mono text-xs leading-5 text-text">{rendered}</pre>}
     {(truncated || transportTruncated) && <div className="mt-1 flex flex-wrap items-center gap-2 text-ui-micro text-muted">
       {transportTruncated && <span>{t("conversation.activity.transportTruncated", { bytes: formatOriginalBytes(originalBytes) })}</span>}
       {truncated && <span>{t("conversation.activity.previewTruncated", { count: DETAIL_PREVIEW_LIMIT })}</span>}
@@ -694,7 +691,7 @@ function OutputDetail({
     {partial && !transportTruncated && !truncated && <div className="mt-1 text-ui-micro text-muted">{t("conversation.activity.fullOutputUnavailable")}</div>}
   </div>;
 }
-function Detail({ label, value, pre = false }: { label: string; value: string; pre?: boolean }) { return <div><div className="mb-1 text-ui-micro font-medium uppercase tracking-wider text-muted">{label}</div>{pre ? <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-all rounded-input bg-surface px-2 py-1.5 font-mono text-xs leading-5 text-text">{value}</pre> : <div className="break-all font-mono text-xs text-text">{value}</div>}</div>; }
+function Detail({ label, value, pre = false }: { label: string; value: string; pre?: boolean }) { return <div><div className="mb-1 text-ui-caption font-medium text-muted">{label}</div>{pre ? <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-all rounded-input bg-surface-2/65 px-3 py-2 font-mono text-xs leading-5 text-text">{value}</pre> : <div className="break-all font-mono text-xs text-text">{value}</div>}</div>; }
 
 function formatOriginalBytes(value: number | undefined): string {
   if (value === undefined || !Number.isFinite(value) || value < 0) return "—";

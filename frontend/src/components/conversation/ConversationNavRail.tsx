@@ -186,8 +186,8 @@ export function ConversationNavRail({
               <span
                 data-nav-indicator
                 className={cn(
-                  "block rounded-full transition-[width,background-color] duration-150",
-                  hovered ? "h-[3px] bg-text opacity-100" : "h-0.5 bg-muted opacity-60 group-hover:opacity-100",
+                  "block rounded-full transition-[width,background-color,opacity] duration-fast ease-standard",
+                  hovered ? "h-[3px] bg-accent opacity-100" : active ? "h-[2.5px] bg-accent/80 opacity-95" : "h-0.5 bg-muted opacity-55 group-hover:opacity-100",
                 )}
                 style={{ width: hoverIndex < 0 ? IDLE_INDICATOR_WIDTH : indicatorWidth(distance) }}
               />

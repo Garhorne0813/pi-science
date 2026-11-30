@@ -270,7 +270,7 @@ export function MemoryPage() {
       <div className="space-y-3">
         <WorkspacePageHeader className="max-sm:flex-row max-sm:justify-between max-sm:gap-3 max-sm:pb-3" title={t("memory.title")} actions={<button className={control} aria-label={t("memory.openSettings")} onClick={() => openSettings(cwd, "memory")}><Settings2 size={16} className="sm:hidden" /><span className="hidden sm:inline">{t("memory.openSettings")}</span></button>} />
         <nav
-          className="grid grid-cols-3 gap-1 sm:flex sm:flex-wrap sm:gap-2"
+          className="grid grid-cols-3 gap-1 border-b border-faint sm:flex sm:flex-wrap sm:gap-2"
           aria-label={t("memory.sections")}
         >
           {["records", "reviews", "runs"].map((v) => (
@@ -278,7 +278,7 @@ export function MemoryPage() {
               key={v}
               ref={v === "reviews" ? reviewTabRef : undefined}
               aria-pressed={tab === v}
-              className={cn(control, "min-h-11 rounded-none border-0 border-b-2 bg-transparent px-3 text-sm", tab === v ? "border-accent text-accent" : "border-transparent")}
+              className={cn("inline-flex min-h-11 items-center justify-center gap-1.5 border-b-2 bg-transparent px-3.5 text-ui-body font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent", tab === v ? "border-accent text-accent" : "border-transparent text-muted hover:text-text")}
               onClick={() => setTab(v)}
             >
               {t(`memory.${v}`)}
@@ -433,11 +433,11 @@ export function MemoryPage() {
                   className="flex items-start justify-between gap-5 rounded-card border border-faint bg-surface p-4"
                 >
                   <div className="min-w-0 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="break-words text-ui-label font-semibold">
+                    <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+                      <h2 className="break-words text-ui-body font-semibold text-text">
                         {r.title}
                       </h2>
-                      <span className="rounded bg-accent-soft px-2 py-0.5 text-ui-caption text-accent">
+                      <span className="text-ui-caption font-medium text-accent">
                         {t(
                           r.status === "needs_review"
                             ? "memory.changeRecheck"
@@ -445,10 +445,10 @@ export function MemoryPage() {
                         )}
                       </span>
                     </div>
-                    <p className="line-clamp-2 text-ui-caption leading-5 text-muted">
+                    <p className="line-clamp-2 text-ui-label leading-relaxed text-muted">
                       {r.body}
                     </p>
-                    <p className="text-ui-caption text-muted">
+                    <p className="text-ui-caption tabular-nums text-muted">
                       {t("memory.version", { version: r.revision })} ·{" "}
                       {t(`memory.kindLabel.${r.kind}`)}
                     </p>
@@ -470,11 +470,11 @@ export function MemoryPage() {
                   className="flex items-start justify-between gap-5 rounded-card border border-faint bg-surface p-4"
                 >
                   <div className="min-w-0 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="break-words text-ui-label font-semibold">
+                    <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+                      <h2 className="break-words text-ui-body font-semibold text-text">
                         {p.candidate.title}
                       </h2>
-                      <span className="rounded bg-accent-soft px-2 py-0.5 text-ui-caption text-accent">
+                      <span className="text-ui-caption font-medium text-accent">
                         {t(
                           p.candidate.status === "archived"
                             ? "memory.changeArchive"
@@ -482,7 +482,7 @@ export function MemoryPage() {
                         )}
                       </span>
                       {staleProposal(p) && (
-                        <span className="text-ui-caption text-error-text">
+                        <span className="text-ui-caption font-medium text-error-text">
                           {t("memory.stale")}
                         </span>
                       )}
@@ -786,11 +786,11 @@ function MemoryOrganization({
       memoryRequest<{ autoRecall: boolean }>(cwd, "/project-settings"),
   });
   return (
-    <section className="space-y-3 border border-border p-4 rounded-card">
+    <section className="space-y-3 rounded-card bg-surface p-5">
       {categories.isError && <ErrorState retry={() => void categories.refetch()} retryLabel={t("common.retry")}>{t("common.loadFailed", { section: t("memory.filter.categoryId") })}</ErrorState>}
       {project.isError && <ErrorState retry={() => void project.refetch()} retryLabel={t("common.retry")}>{t("common.loadFailed", { section: t("memory.projectRecall") })}</ErrorState>}
-      <h2>{t("memory.organization")}</h2>
-      <label className="flex gap-2">
+      <h2 className="text-ui-body font-semibold text-text">{t("memory.organization")}</h2>
+      <label className="flex cursor-pointer select-none items-center gap-2.5 text-ui-label text-text">
         <input
           type="checkbox"
           checked={project.data?.autoRecall ?? false}
@@ -804,7 +804,7 @@ function MemoryOrganization({
         {t("memory.projectRecall")}
       </label>
       {categories.data?.categories.map((c) => (
-        <label className="flex gap-2" key={c.id}>
+        <label className="flex cursor-pointer select-none items-center gap-2.5 text-ui-label text-text" key={c.id}>
           <input
             type="checkbox"
             checked={!!c.autoRecall}
@@ -817,8 +817,8 @@ function MemoryOrganization({
               })
             }
           />
-          {c.name}
-          <span className="text-xs text-muted">{c.id}</span>
+          <span>{c.name}</span>
+          <span className="font-mono text-ui-caption text-muted">{c.id}</span>
         </label>
       ))}
       <form

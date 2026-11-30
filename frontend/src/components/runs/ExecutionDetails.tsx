@@ -46,7 +46,7 @@ export function ExecutionDetails({ run, tab, onTabChange, onBack, onCopy, onOpen
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2"><ExecutionStatusIcon status={run.status} size={16} /><h2 title={executionPreview(executionLabel(run))} className="line-clamp-2 break-all text-base font-semibold leading-6 text-text">{executionShortLabel(run)}</h2></div>
-            <div className="mt-1.5 flex flex-wrap gap-2 text-xs text-muted">
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-ui-caption text-muted">
               <span className="rounded bg-surface-2 px-1.5 py-0.5 font-semibold uppercase tracking-wide text-text">{t(`runs.surface.${run.surface}`, { defaultValue: run.surface })}</span>
               {run.request.source === "chat" && <span className="rounded bg-accent/10 px-1.5 py-0.5 text-accent">{t("runs.source.chat")}</span>}
               <span className="sr-only">{t(`runs.status.${run.status}`)}</span>
@@ -137,7 +137,7 @@ function TimingDetails({ run }: { run: ExecutionRecord }) {
   return <dl className="runs-detail-fields grid gap-x-3 gap-y-3 text-xs"><DetailTerm>{t("runs.field.created")}</DetailTerm><DetailValue mono>{formatTimestamp(run.created_at)}</DetailValue><DetailTerm>{t("runs.field.started")}</DetailTerm><DetailValue mono>{formatTimestamp(run.started_at)}</DetailValue><DetailTerm>{t("runs.field.ended")}</DetailTerm><DetailValue mono>{formatTimestamp(run.ended_at)}</DetailValue><DetailTerm>{t("runs.duration")}</DetailTerm><DetailValue mono>{executionDuration(run, "")}</DetailValue></dl>;
 }
 
-function DetailSection({ title, icon, children }: { title: string; icon?: ReactNode; children: ReactNode }) { return <section><h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.08em] text-muted">{icon}{title}</h3>{children}</section>; }
+function DetailSection({ title, icon, children }: { title: string; icon?: ReactNode; children: ReactNode }) { return <section><h3 className="mb-2 flex items-center gap-1.5 text-ui-caption font-semibold text-muted">{icon}{title}</h3>{children}</section>; }
 function DetailAction({ icon, label, onClick, primary = false }: { icon: ReactNode; label: string; onClick: () => void; primary?: boolean }) { return <button type="button" onClick={onClick} className={cn("flex min-h-7 items-center gap-1.5 rounded-input border px-2.5 text-xs transition-colors", primary ? "border-accent-border bg-accent-fill text-accent-fg hover:opacity-90" : "border-border bg-surface text-muted hover:border-border-strong hover:text-text")}>{icon}{label}</button>; }
 function DetailTerm({ children }: { children: ReactNode }) { return <dt className="text-muted">{children}</dt>; }
 function DetailValue({ children, mono = false }: { children: ReactNode; mono?: boolean }) { return <dd className={cn("min-w-0 break-all text-text", mono && "font-mono text-[13px]")}>{children}</dd>; }

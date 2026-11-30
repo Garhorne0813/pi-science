@@ -55,18 +55,20 @@ export function DefaultModelSelection({ scope = null, onCommitted, onOpenModels 
   };
   useSettingsAutosave(dirty && base && !saving && !error ? JSON.stringify(draft) : null, save);
   const loadError = defaults.error ?? catalog.error;
-  return <section aria-labelledby="agent-model-title" className="rounded-card border border-border bg-bg p-4">
-    <SettingsSaveMode automatic />
-    <div className="mt-3 flex flex-wrap items-start justify-between gap-3">
+  return <section aria-labelledby="agent-model-title" className="settings-studio-card rounded-card p-5">
+    <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0 flex-1">
-        <h3 id="agent-model-title" className="text-ui-body font-medium text-text">{t("settings.agent.activeModelTitle")}</h3>
+        <div className="flex flex-wrap items-baseline gap-2.5">
+          <h3 id="agent-model-title" className="text-ui-body font-semibold tracking-[-0.015em] text-text">{t("settings.agent.activeModelTitle")}</h3>
+          <SettingsSaveMode automatic />
+        </div>
         <p className="mt-1 text-ui-caption leading-relaxed text-muted">{t("settings.redesign.modelSelectionHelp")}</p>
       </div>
-      {onOpenModels && <button type="button" onClick={onOpenModels} className="flex min-h-9 items-center gap-2 rounded-input px-2 text-ui-caption text-link hover:bg-surface-hover">{t("settings.redesign.manageModels")}<ArrowRight size={14} /></button>}
+      {onOpenModels && <button type="button" onClick={onOpenModels} className="flex min-h-9 items-center gap-1.5 rounded-input px-2.5 text-ui-caption font-medium text-link transition-colors hover:bg-accent-soft/60">{t("settings.redesign.manageModels")}<ArrowRight size={14} /></button>}
     </div>
     <div className="mt-4 divide-y divide-faint border-y border-faint">
-      {loadError && <p role="alert" className="text-ui-caption text-error-text">{loadError.message}<button type="button" onClick={() => void (defaults.error ? defaults.refetch() : catalog.refetch())} className="ml-2 min-h-9 px-2 text-link">{t("settings.redesign.retryLoad")}</button></p>}
-      {catalog.data && base?.model && !configured && <p role="alert" className="text-ui-caption text-error-text">{t("settings.redesign.modelUnavailable")}</p>}
+      {loadError && <p role="alert" className="py-2 text-ui-caption text-error-text">{loadError.message}<button type="button" onClick={() => void (defaults.error ? defaults.refetch() : catalog.refetch())} className="ml-2 min-h-9 px-2 text-link">{t("settings.redesign.retryLoad")}</button></p>}
+      {catalog.data && base?.model && !configured && <p role="alert" className="py-2 text-ui-caption text-error-text">{t("settings.redesign.modelUnavailable")}</p>}
       <SettingsRow label={t("settings.model.defaultLabel")}>
         <SettingsSelectMenu className="w-64 max-w-full" ariaLabel={t("settings.model.defaultLabel")} variant="field" value={selected?.model ?? ""} options={index.options} disabled={!base || saving || index.options.length === 0} placeholder={selected?.model || t("settings.model.select")} searchable maxVisibleOptions={50} moreResultsLabel={t("settings.selection.refineSearch")} searchPlaceholder={t("settings.model.searchPlaceholder")} emptyMessage={t("settings.model.searchEmpty")} onSelect={(id) => {
           const next = index.byId.get(id);
@@ -81,7 +83,7 @@ export function DefaultModelSelection({ scope = null, onCommitted, onOpenModels 
     {saved && !syncWarning && <p role="status" className="mt-3 text-ui-caption text-muted">{t("settings.selection.saved")}</p>}
     {syncWarning && <p role="status" className="mt-3 text-ui-caption text-muted">{t("settings.selection.syncWarning", { error: syncWarning })}<button type="button" onClick={() => void refresh()} className="ml-2 min-h-9 px-2 text-link">{t("settings.redesign.retryLoad")}</button></p>}
     <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-      <button type="button" disabled={!base || saving || !selected?.model} onClick={() => edit({ model: null, thinking: "off" })} className="min-h-9 rounded-input px-3 text-ui-caption text-muted hover:bg-surface-hover disabled:opacity-40">{t("settings.selection.clearDefault")}</button>
+      <button type="button" disabled={!base || saving || !selected?.model} onClick={() => edit({ model: null, thinking: "off" })} className="min-h-9 rounded-input px-3 text-ui-caption text-muted transition-colors hover:bg-surface-hover hover:text-text disabled:opacity-40">{t("settings.selection.clearDefault")}</button>
     </div>
     <SettingsSaveBar dirty={dirty} busy={saving} saved={saved} failed={Boolean(error)} onDiscard={() => { setDraft(null); setError(null); }} onRetry={() => void save()} />
   </section>;

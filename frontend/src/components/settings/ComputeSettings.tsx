@@ -91,7 +91,7 @@ function ProbeDetails({ result }: { result: ProbeResult }) {
       <dl className="grid grid-cols-2 gap-x-5 gap-y-2 sm:grid-cols-3">
         {details.map(([label, value]) => (
           <div key={String(label)} className="min-w-0">
-            <dt className="text-[10px] uppercase tracking-wide text-muted">{label}</dt>
+            <dt className="text-ui-caption font-medium text-muted">{label}</dt>
             <dd className="mt-0.5 truncate font-mono text-[11px] text-text" title={String(value)}>{value}</dd>
           </div>
         ))}
@@ -204,7 +204,6 @@ export function ComputeSettings({ workspaceCwd }: ComputeSettingsProps) {
 
   return (
     <section className="space-y-5">
-      <p className="text-ui-caption leading-relaxed text-muted">{t("settings.computePage.description")}</p>
       <div className="overflow-hidden rounded-card border border-faint bg-surface-2/40 pb-3">
         <div className="flex items-center border-b border-faint px-4 py-3">
           <h3 className="text-[13px] font-semibold text-text">{t("settings.computePage.connection")}</h3>
@@ -313,10 +312,10 @@ export function ComputeSettings({ workspaceCwd }: ComputeSettingsProps) {
           <article key={machine.label} className="px-4 py-3">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-medium text-text">{machine.label}</span>
-                  <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[10px] text-muted">{passwordAuth ? t("settings.computePage.password") : t("settings.computePage.sshKey")}</span>
-                  {machine.scheduler && <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[10px] uppercase text-accent">{machine.scheduler}</span>}
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <span className="text-ui-body font-medium text-text">{machine.label}</span>
+                  <span className="text-ui-caption text-muted">{passwordAuth ? t("settings.computePage.password") : t("settings.computePage.sshKey")}</span>
+                  {machine.scheduler && <span className="text-ui-caption font-medium text-accent">{machine.scheduler}</span>}
                 </div>
                 <p className="mt-1 truncate font-mono text-[11px] text-muted">{machine.user ? `${machine.user}@` : ""}{machine.host}:{machine.port}</p>
               </div>

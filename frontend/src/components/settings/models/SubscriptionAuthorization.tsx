@@ -56,7 +56,7 @@ export function SubscriptionAuthorization({ provider, revision, onSaved, onFailu
       <p className="mt-1 text-muted">{t(subscription ? `settings.oauth.grant.${provider.authentication.oauth?.status ?? "invalid"}` : "settings.oauth.notConnected")}</p>
     </div>
     {!active && <div className="space-y-3">
-      {replacing && <label className="flex items-start gap-2"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} />{t("settings.oauth.replaceHelp")}</label>}
+      {replacing && <label className="flex cursor-pointer select-none items-start gap-2.5"><input type="checkbox" className="mt-0.5" checked={replace} onChange={(e) => setReplace(e.target.checked)} /><span>{t("settings.oauth.replaceHelp")}</span></label>}
       <button type="button" className={primary} disabled={busy || current.isPending || replacing && !replace} onClick={() => void run(async () => { const next = await send<ModelOAuthSessionView>(`/api/model-config/oauth/${encodeURIComponent(provider.id)}/start`, "POST", { revision, replace_existing: replace }); watched.current = next.id; update(next); })}>{t(subscription ? "settings.oauth.reauthorize" : "settings.oauth.start")}</button>
       {subscription && <div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={busy} onClick={() => void run(async () => { await send(`/api/model-config/oauth/${encodeURIComponent(provider.id)}/refresh`, "POST", { revision }); await onSaved(); })}>{t("settings.oauth.refresh")}</button><button type="button" className={button} disabled={busy} onClick={() => setConfirmDisconnect(true)}>{t("settings.oauth.disconnect")}</button></div>}
     </div>}

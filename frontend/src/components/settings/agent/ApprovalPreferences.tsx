@@ -41,7 +41,7 @@ export function ApprovalPreferences() {
   return <section aria-label={title} className="space-y-3">
     <h3 className="text-ui-body font-medium text-text">{title}</h3>
     <p className="text-ui-caption text-muted">{zh ? "仅影响之后创建的对话。已有会话和当前草稿的明确选择保持各自的模式。完全访问需在每个会话单独确认。" : "Applies to future conversations. Existing sessions and explicit draft choices keep their own policy. Full access requires confirmation for each conversation."}</p>
-    {loading ? <p role="status">{zh ? "加载中…" : "Loading…"}</p> : <SettingsSelectMenu ariaLabel={title} value={mode} disabled={saving} options={[
+    {loading ? <p role="status">{zh ? "加载中…" : "Loading…"}</p> : <SettingsSelectMenu ariaLabel={title} value={mode} variant="compact" disabled={saving} options={[
       { value: "ask", label: zh ? "请求批准" : "Ask for approval" }, { value: "auto", label: zh ? "帮我批准" : "Approve safe actions" },
     ]} onSelect={(next) => void save(next)} />}
     <p role="status" className="text-ui-caption text-muted">{t(saving ? "common.saving" : "settings.consistency.autoSave")}</p>

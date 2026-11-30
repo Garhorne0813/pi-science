@@ -28,10 +28,10 @@ function invalidateSkills(cwd?: string | null) {
   invalidateSettings();
 }
 
-const sourceBadge: Record<string, string> = {
-  project: "bg-accent/10 text-accent",
-  user: "bg-surface-2 text-muted",
-  builtin: "bg-surface-2 text-muted",
+const sourceTone: Record<string, string> = {
+  project: "text-accent",
+  user: "text-muted",
+  builtin: "text-muted",
 };
 
 function SkillTable({
@@ -60,14 +60,14 @@ function SkillTable({
 
   return (
     <section aria-labelledby={id} className="space-y-2">
-      <div className="flex items-center justify-between gap-3 px-1">
-        <h2 id={id} className="text-ui-label font-semibold text-text">{title}</h2>
-        <span className="rounded-full bg-surface-2 px-2 py-0.5 text-[11px] text-muted">{skills.length}</span>
+      <div className="flex items-baseline justify-between gap-3 px-1">
+        <h2 id={id} className="text-ui-body font-semibold text-text">{title}</h2>
+        <span className="text-ui-caption tabular-nums text-muted">{skills.length}</span>
       </div>
-      <div className="ui-card-flat overflow-hidden rounded-card">
+      <div className="settings-studio-card overflow-hidden rounded-card">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[620px] text-left">
-            <thead className="border-b border-border bg-surface-2/50">
+            <thead className="border-b border-faint bg-surface">
               <tr>
                 <th scope="col" className="px-4 py-2.5 text-ui-caption font-medium text-muted">{t("skills.tableName")}</th>
                   <th scope="col" className="px-4 py-2.5 text-ui-caption font-medium text-muted">{t("skills.tableDescription")}</th>
@@ -91,9 +91,9 @@ function SkillTable({
                         <div className="flex min-w-44 items-start gap-2">
                           <Package size={16} className="mt-0.5 shrink-0 text-muted" />
                           <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-text">
+                            <div className="flex flex-wrap items-baseline gap-2 text-ui-body font-medium text-text">
                               <span className="truncate">{skill.name}</span>
-                              {skill.source && <span className={`rounded px-1.5 py-0.5 text-[10px] uppercase tracking-wide ${sourceBadge[skill.source]}`}>{skill.source}</span>}
+                              {skill.source && <span className={`text-ui-caption font-normal ${sourceTone[skill.source]}`}>{skill.source}</span>}
                             </div>
                             {!!skill.requirements?.length && <p className="mt-1 text-[10px] text-muted">{t("skills.requirements")}: {skill.requirements.map((item) => `${item.name}${item.version ? ` ${item.version}` : ""}`).join(", ")}</p>}
                           </div>
@@ -128,7 +128,7 @@ function SkillTable({
                       <td className="px-4 py-3 text-center">
                         <div className="flex items-center justify-center gap-2">
                           {saving === skill.name && <Loader2 size={12} className="shrink-0 animate-spin text-muted" />}
-                          <input type="checkbox" aria-label={t("skills.enable", { name: skill.name })} checked={skill.enabled !== false} disabled={saving !== null} onChange={(event) => onToggle(skill, event.target.checked)} className="h-4 w-4 accent-[var(--accent)]" />
+                          <input type="checkbox" aria-label={t("skills.enable", { name: skill.name })} checked={skill.enabled !== false} disabled={saving !== null} onChange={(event) => onToggle(skill, event.target.checked)} />
                         </div>
                       </td>
                     </tr>

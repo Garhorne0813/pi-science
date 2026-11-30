@@ -45,7 +45,7 @@ it("clear cancels a pending edit instead of restoring it later", () => {
   const onClear = vi.fn();
   render(<RunsToolbar {...props} onChange={onChange} onClear={onClear} />);
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "pending" } });
-  fireEvent.click(screen.getByRole("button"));
+  fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
   act(() => vi.advanceTimersByTime(300));
   expect(screen.getByRole("textbox")).toHaveValue("");
   expect(onClear).toHaveBeenCalledOnce();

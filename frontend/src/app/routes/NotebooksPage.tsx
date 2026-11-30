@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { BookOpen, Play, Square, RefreshCw, ExternalLink, CheckCircle2 } from "lucide-react";
+import { BookOpen, Play, Square, RefreshCw, ExternalLink, CheckCircle2, Zap } from "lucide-react";
 import { cn } from "../../lib/ui";
 import { useUiStore } from "../../lib/ui";
 import { fileInspectorForPath } from "../../lib/artifacts";
@@ -199,8 +199,8 @@ export function NotebooksPage() {
                 </button>
               ) : (
                 <button onClick={setupJupyterEnv} disabled={settingUp}
-                  className="rounded-input bg-accent-fill px-3 py-1.5 text-xs font-medium text-accent-fg disabled:opacity-40 flex items-center gap-1">
-                  {settingUp ? <RefreshCw size={12} className="animate-spin" /> : "⚡"} {t("notebooks.setupJupyter")}
+                  className="flex items-center gap-1.5 rounded-input bg-accent-fill px-3 py-1.5 text-ui-caption font-medium text-accent-fg shadow-sm transition-opacity hover:opacity-90 disabled:opacity-40">
+                  {settingUp ? <RefreshCw size={12} className="animate-spin" /> : <Zap size={12} />} {t("notebooks.setupJupyter")}
                 </button>
               )}
             </div>
@@ -223,18 +223,18 @@ export function NotebooksPage() {
             <p className="text-sm text-muted">{t("notebooks.empty")}</p>
           </div>
         ) : (
-          <div className="ui-card-flat overflow-hidden rounded-card">
+          <div className="ui-card overflow-hidden rounded-card">
             {notebooks.map((nb) => (
               <button
                 key={nb.path}
                 type="button"
                 onClick={() => openInspector(fileInspectorForPath(nb.path, nb.name, undefined, workspaceCwd))}
-                className="flex min-h-11 w-full items-center gap-3 border-b border-faint px-4 py-2.5 text-left text-sm hover:bg-surface-2 last:border-b-0"
+                className="flex min-h-11 w-full items-center gap-3 border-b border-faint px-4 py-2.5 text-left text-ui-body transition-colors last:border-b-0 hover:bg-surface-hover"
               >
-                <BookOpen size={16} className="text-accent/60 shrink-0" />
-                <span className="truncate text-text flex-1">{nb.path}</span>
-                <span className="text-xs text-muted shrink-0">{timeAgo(nb.modified)}</span>
-                <span className="text-xs text-muted shrink-0 w-16 text-right">{(nb.size / 1024).toFixed(1)} KB</span>
+                <BookOpen size={16} className="shrink-0 text-accent" />
+                <span className="flex-1 truncate font-medium text-text">{nb.path}</span>
+                <span className="shrink-0 text-ui-caption tabular-nums text-muted">{timeAgo(nb.modified)}</span>
+                <span className="w-16 shrink-0 text-right text-ui-caption tabular-nums text-muted">{(nb.size / 1024).toFixed(1)} KB</span>
               </button>
             ))}
           </div>

@@ -34,7 +34,7 @@ function formatTokensPerSecond(value: number | null): string | null {
   return value >= 10 ? String(Math.round(value)) : value.toFixed(1);
 }
 
-const STATS_LINE_CLASS = "mx-auto max-w-[var(--conversation-composer-width)] overflow-hidden whitespace-nowrap px-4 pb-1 pt-1.5 text-center text-ellipsis text-[12px] leading-[20px] text-muted";
+const STATS_LINE_CLASS = "mx-auto max-w-[var(--conversation-composer-width)] overflow-hidden whitespace-nowrap px-4 pb-1 pt-1.5 text-center text-ellipsis text-[12px] leading-[20px] tabular-nums text-muted";
 
 export function ConversationStatsLine({ stats }: { stats: SessionStats | null }) {
   const { t } = useTranslation();

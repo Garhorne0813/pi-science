@@ -334,7 +334,7 @@ function NotebookCellView({
   if (cell.cell_type !== "code") {
     return (
       <section className="border-b border-faint p-4 last:border-b-0">
-        <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted">{t("notebook.rawCell", { index: index + 1 })}</div>
+        <div className="mb-2 text-ui-caption font-medium text-muted">{t("notebook.rawCell", { index: index + 1 })}</div>
         <pre className="whitespace-pre-wrap font-mono text-xs leading-5 text-text">{cell.code}</pre>
       </section>
     );
@@ -346,7 +346,7 @@ function NotebookCellView({
         <span className="font-mono text-[11px] tabular-nums text-muted">
           In [{cell.execution_count ?? " "}]
         </span>
-        <span className="rounded-md bg-surface-2 px-1.5 py-0.5 text-[10px] uppercase text-muted">code</span>
+        <span className="text-ui-caption text-muted">· code</span>
         <div className="flex-1" />
         {!editing && (
           <button type="button" onClick={() => setEditing(true)} className="flex min-h-8 items-center gap-1.5 rounded-input px-2.5 text-xs text-muted hover:bg-surface-2 hover:text-text">

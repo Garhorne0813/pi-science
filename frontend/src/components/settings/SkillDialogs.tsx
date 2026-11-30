@@ -169,7 +169,7 @@ export function SkillUploadDialog({ open, cwd, onClose }: { open: boolean; cwd: 
         {candidates.length > 0 && (
           <div role="group" aria-label={t("skills.uploadSelect")} className="space-y-2">
             {candidates.map((candidate) => (
-              <label key={candidate.root_path} className="flex items-center gap-2 rounded-input border border-border px-3 py-2">
+              <label key={candidate.root_path} className="flex cursor-pointer select-none items-center gap-2.5 rounded-input bg-surface px-3 py-2.5 transition-colors hover:bg-surface-hover">
                 <input type="radio" name="skill-upload-root" checked={selected === candidate.root_path} onChange={() => setSelected(candidate.root_path)} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium text-text">{candidate.name}</span>
@@ -259,7 +259,7 @@ export function SkillGithubDialog({ open, cwd, onClose }: { open: boolean; cwd: 
         {candidates.length > 0 && (
           <div role="group" aria-label={t("skills.uploadSelect")} className="space-y-2">
             {candidates.map((candidate) => (
-              <label key={candidate.root_path} className="flex items-center gap-2 rounded-input border border-border px-3 py-2">
+              <label key={candidate.root_path} className="flex cursor-pointer select-none items-center gap-2.5 rounded-input bg-surface px-3 py-2.5 transition-colors hover:bg-surface-hover">
                 <input type="checkbox" checked={selected.includes(candidate.root_path)} onChange={(event) => {
                   setSelected((current) => event.target.checked ? [...current, candidate.root_path] : current.filter((path) => path !== candidate.root_path));
                 }} />

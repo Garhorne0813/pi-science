@@ -57,28 +57,30 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
         {toasts.map((item) => {
           const Icon = item.tone === "success" ? CheckCircle2 : item.tone === "error" ? XCircle : Info;
           return (
-            <div key={item.id} className={cn("ui-popover pointer-events-auto flex items-start gap-2 rounded-input px-3 py-2.5 text-sm", item.tone === "error" ? "border-error/30 text-error-text" : item.tone === "success" ? "border-ok/30 text-ok-text" : "text-text")}>
+            <div key={item.id} className={cn("ui-popover pointer-events-auto flex items-start gap-2.5 rounded-card px-3.5 py-3 text-ui-label", item.tone === "error" ? "border-error/30 text-error-text" : item.tone === "success" ? "border-ok/30 text-ok-text" : "text-text")}>
               <Icon size={16} className="mt-0.5 shrink-0" />
               <span className="min-w-0 flex-1 leading-5">{item.message}</span>
-              <button type="button" aria-label={t("common.close")} onClick={() => setToasts((current) => current.filter((toastItem) => toastItem.id !== item.id))} className="text-muted hover:text-text"><X size={14} /></button>
+              <button type="button" aria-label={t("common.close")} onClick={() => setToasts((current) => current.filter((toastItem) => toastItem.id !== item.id))} className="flex h-6 w-6 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-hover hover:text-text"><X size={14} /></button>
             </div>
           );
         })}
       </div>
       {confirmation && (
         <Dialog.Root open onOpenChange={(open) => { if (!open) finishConfirmation(false); }}><Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-[140] bg-black/45" />
-          <Dialog.Content role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-description" onEscapeKeyDown={(event) => event.stopPropagation()} className="ui-dialog fixed left-1/2 top-1/2 z-[141] w-[calc(100%_-_32px)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-card p-5">
-            <div className="flex items-start gap-3">
-              <AlertTriangle size={20} className={cn("mt-0.5 shrink-0", confirmation.destructive ? "text-error-text" : "text-warn-text")} />
-              <div>
-                <Dialog.Title id="confirm-title" className="font-medium text-text">{confirmation.title}</Dialog.Title>
-                <Dialog.Description id="confirm-description" className="mt-1.5 text-sm leading-6 text-muted">{confirmation.message}</Dialog.Description>
+          <Dialog.Overlay className="fixed inset-0 z-[140] bg-black/35 backdrop-blur-[2px]" />
+          <Dialog.Content role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-description" onEscapeKeyDown={(event) => event.stopPropagation()} className="ui-dialog fixed left-1/2 top-1/2 z-[141] w-[calc(100%_-_32px)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-large p-6">
+            <div className="flex items-start gap-3.5">
+              <span className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-full", confirmation.destructive ? "bg-error/10 text-error-text" : "bg-warn/10 text-warn-text")}>
+                <AlertTriangle size={18} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <Dialog.Title id="confirm-title" className="text-ui-body font-semibold tracking-tight text-text">{confirmation.title}</Dialog.Title>
+                <Dialog.Description id="confirm-description" className="mt-1.5 text-ui-label leading-relaxed text-muted">{confirmation.message}</Dialog.Description>
               </div>
             </div>
-            <div className="mt-5 flex justify-end gap-2">
-              <button type="button" autoFocus onClick={() => finishConfirmation(false)} className="h-9 rounded-input border border-border px-3 text-sm text-muted hover:text-text">{t("common.cancel")}</button>
-              <button type="button" onClick={() => finishConfirmation(true)} className={cn("h-9 rounded-input px-3 text-sm font-medium", confirmation.destructive ? "bg-error-fill text-accent-fg" : "bg-accent-fill text-accent-fg")}>{confirmation.confirmLabel || t("common.ok")}</button>
+            <div className="mt-6 flex justify-end gap-2">
+              <button type="button" autoFocus onClick={() => finishConfirmation(false)} className="h-control rounded-input border border-border bg-surface-raised px-3.5 text-ui-label text-text transition-colors hover:bg-surface-hover">{t("common.cancel")}</button>
+              <button type="button" onClick={() => finishConfirmation(true)} className={cn("h-control rounded-input px-3.5 text-ui-label font-medium text-accent-fg transition-opacity hover:opacity-90", confirmation.destructive ? "bg-error-fill" : "bg-accent-fill")}>{confirmation.confirmLabel || t("common.ok")}</button>
             </div>
           </Dialog.Content>
         </Dialog.Portal></Dialog.Root>

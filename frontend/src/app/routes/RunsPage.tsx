@@ -19,6 +19,7 @@ import { ExecutionDetails } from "../../components/runs/ExecutionDetails";
 import { ExecutionTimeline } from "../../components/runs/ExecutionTimeline";
 import { ExecutionLedger } from "../../components/runs/ExecutionLedger";
 import { RunsToolbar, RUN_KINDS, RUN_STATUSES } from "../../components/runs/RunsToolbar";
+import { SettingsSelectMenu } from "../../components/settings/SettingsSelectMenu";
 import type { DetailTab } from "../../components/runs/run-types";
 import { fileName, isActiveExecution, workspaceRelativePath } from "../../components/runs/run-formatters";
 
@@ -212,25 +213,34 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
   const outsidePage = Boolean(selected && !pageSelection && !pageSelected && !invalidRange && runsResult.data);
 
   return <WorkspacePage className="runs-page">
-    <button type="button" className="text-sm text-accent" onClick={()=>setShowArchives(v=>!v)}>{t("memory.archives")}</button>
-    {showArchives&&<ProjectArchives cwd={workspaceCwd} onError={message=>{if(message)toast(message,"error");}}/>}
     <WorkspacePageHeader title={t("runs.title")} description={<span title={activeSessionId}>{scopeLabel}{contextTitle && ` · ${contextTitle}`}</span>} actions={<>
-      {hasSessionKernel && <button type="button" onClick={() => openInspector({ variant: "notebook-panel" })} className="flex min-h-9 items-center gap-2 rounded-input border border-border bg-surface px-3 text-sm text-text"><Braces size={15} />{t("notebook.openSessionKernel")}</button>}
+      <button type="button" aria-pressed={showArchives} onClick={()=>setShowArchives(v=>!v)} className={cn("inline-flex h-control items-center rounded-input border px-3 text-ui-label font-medium transition-colors", showArchives ? "border-accent-border bg-accent-soft text-accent" : "border-border bg-surface-raised text-text hover:border-strong hover:bg-surface-hover")}>{t("memory.archives")}</button>
+      {hasSessionKernel && <button type="button" onClick={() => openInspector({ variant: "notebook-panel" })} className="flex h-control items-center gap-2 rounded-input border border-border bg-surface-raised px-3 text-ui-label text-text transition-colors hover:border-strong hover:bg-surface-hover"><Braces size={15} />{t("notebook.openSessionKernel")}</button>}
       <WorkspacePageRefreshButton label={t("common.refresh")} loading={loading} onClick={() => { void runsResult.refetch(); if (selectedId && !pageSelected) void targetResult.refetch(); }} />
     </>} />
+    {showArchives&&<div className="mt-4"><ProjectArchives cwd={workspaceCwd} onError={message=>{if(message)toast(message,"error");}}/></div>}
 
     <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-      <div role="group" aria-label={t("runs.scopeStatistics")} className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted">
+      <div role="group" aria-label={t("runs.scopeStatistics")} className="flex flex-wrap items-center gap-x-5 gap-y-2 text-ui-label text-muted">
         <span className="text-xl font-semibold tabular-nums text-text">{total ?? "—"}</span>
         {counts && <><span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-ok" />{t("runs.succeededCount", { count: counts.succeeded || 0 })}</span><span className={cn("flex items-center gap-1.5", failures && "text-error-text")}><AlertTriangle size={14} />{t("runs.problemCount", { count: failures })}</span></>}
         {duration !== undefined && <span>{t("runs.completedDuration", { seconds: (duration / 1_000).toLocaleString(undefined, { maximumFractionDigits: 1 }) })}</span>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <select aria-label={t("runs.scope")} value={activeSessionId ? "session" : "workspace"} onChange={(e) => changeScope(e.target.value)} className="min-h-9 rounded-input border border-border bg-surface px-3 text-sm text-text">
-          {contextSessionId && <option value="session">{t("runs.currentSession")}</option>}<option value="workspace">{t("runs.workspaceScope")}</option>
-        </select>
+        <SettingsSelectMenu
+          variant="compact"
+          align="end"
+          ariaLabel={t("runs.scope")}
+          value={activeSessionId ? "session" : "workspace"}
+          options={[
+            ...(contextSessionId ? [{ value: "session", label: t("runs.currentSession") }] : []),
+            { value: "workspace", label: t("runs.workspaceScope") },
+          ]}
+          onSelect={changeScope}
+          className="h-control bg-surface-2/85 hover:bg-surface-hover"
+        />
         <div aria-label={t("runs.view")} role="group" className="flex rounded-input border border-border bg-surface p-0.5">
-          {(["list", "timeline"] as const).map((mode) => <button key={mode} type="button" aria-pressed={view === mode} onClick={() => updateRoute({ [sessionId ? "runs_view" : "view"]: mode })} className={cn("flex min-h-8 items-center gap-1.5 rounded px-3 text-sm", view === mode ? "bg-surface-selected font-medium text-text" : "text-muted hover:text-text")}>{mode === "list" ? <AlignLeft size={15} /> : <Activity size={15} />}{t(`runs.${mode}`)}</button>)}
+          {(["list", "timeline"] as const).map((mode) => <button key={mode} type="button" aria-pressed={view === mode} onClick={() => updateRoute({ [sessionId ? "runs_view" : "view"]: mode })} className={cn("flex min-h-8 items-center gap-1.5 rounded-small px-3 text-ui-label transition-colors", view === mode ? "bg-surface-raised font-medium text-accent shadow-sm" : "text-muted hover:text-text")}>{mode === "list" ? <AlignLeft size={14} /> : <Activity size={14} />}{t(`runs.${mode}`)}</button>)}
         </div>
       </div>
     </div>
@@ -238,7 +248,7 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
     {invalidRange && <p role="alert" className="mt-2 text-sm text-error-text">{t("runs.invalidRange")}</p>}
     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
       <span>{t("runs.matchingPage", { filtered: filteredTotal, visible: runs.length })}</span>
-      {!activeSessionId && <label title={t("runs.groupSessionHint")} className="flex items-center gap-2"><input type="checkbox" aria-describedby="runs-group-session-hint" checked={groupBySession} onChange={(e) => updateRoute({ group: e.target.checked ? null : "none" })} />{t("runs.groupSession")}</label>}
+      {!activeSessionId && <label title={t("runs.groupSessionHint")} className="inline-flex cursor-pointer select-none items-center gap-2 text-ui-caption text-muted transition-colors hover:text-text"><input type="checkbox" aria-describedby="runs-group-session-hint" checked={groupBySession} onChange={(e) => updateRoute({ group: e.target.checked ? null : "none" })} />{t("runs.groupSession")}</label>}
       <span className="flex items-center gap-1.5"><span className={cn("h-1.5 w-1.5 rounded-full", liveConnected ? "bg-ok" : "bg-muted")} />{t("runs.live")}</span>
     </div>
     {!activeSessionId && <span id="runs-group-session-hint" className="sr-only">{t("runs.groupSessionHint")}</span>}

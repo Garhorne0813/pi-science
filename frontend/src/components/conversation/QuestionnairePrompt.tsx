@@ -139,13 +139,28 @@ function QuestionnaireForm({ questionnaire, interaction, onRespond, onProgress, 
     return <button key={`${index}-${optionIndex}`} ref={(node) => { optionRefs.current[optionIndex] = node; }} type="button" role={question.multiSelect ? "checkbox" : "radio"} tabIndex={question.multiSelect || optionIndex === radioEntryIndex ? 0 : -1} aria-checked={selected} onClick={() => choose(optionIndex)} onKeyDown={(event) => {
       if (["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) { event.preventDefault(); focusOption(optionIndex, event.key); }
     }} className={cn("flex min-h-9 min-w-0 items-start gap-3 px-3 py-2 text-left text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent", question.multiSelect ? "flex-1 rounded-input" : "w-full rounded-l-input", !question.multiSelect && (selected ? "bg-surface-selected" : "hover:bg-surface-2"))}>
-      <span className="w-4 shrink-0 text-muted" aria-hidden="true">{selected ? <Check size={14} className="mt-0.5 text-accent" /> : `${optionIndex + 1}.`}</span><span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{option.label}</span>
+      {question.multiSelect ? (
+        <span
+          aria-hidden="true"
+          className={cn(
+            "mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border-[1.5px] transition-[background-color,border-color] duration-fast ease-standard",
+            selected
+              ? "border-accent-fill bg-accent-fill text-accent-fg"
+              : "border-strong bg-surface-raised dark:bg-surface-inset",
+          )}
+        >
+          {selected && <Check size={11} strokeWidth={3} />}
+        </span>
+      ) : (
+        <span className="w-4 shrink-0 text-muted" aria-hidden="true">{selected ? <Check size={14} className="mt-0.5 text-accent" /> : `${optionIndex + 1}.`}</span>
+      )}
+      <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{option.label}</span>
     </button>;
   };
   const optionGridRow = `1 / span ${Math.max(1, question.options.length)}`;
 
   return (
-    <section data-request-id={interaction.requestId} aria-labelledby={`${id}-heading`} className="flex max-h-[min(360px,60dvh)] min-h-0 flex-col overflow-hidden rounded-composer border border-border bg-surface sm:max-h-[min(320px,50dvh)]" onKeyDown={(event) => {
+    <section data-request-id={interaction.requestId} aria-labelledby={`${id}-heading`} className="ui-card flex max-h-[min(360px,60dvh)] min-h-0 flex-col overflow-hidden rounded-composer bg-surface-raised shadow-card sm:max-h-[min(320px,50dvh)]" onKeyDown={(event) => {
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) { event.preventDefault(); submit(); }
     }}>
       <header className="flex shrink-0 items-start gap-3 px-4 pb-2 pt-3">

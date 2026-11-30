@@ -18,19 +18,19 @@ type SettingsSelectVariant = "row" | "field" | "compact";
  *  `--radix-dropdown-menu-content-available-height`), so long lists scroll
  *  inside the menu instead of overflowing the screen. */
 const MENU_CONTENT_CLASS =
-  "ui-popover z-[130] min-w-[13rem] max-w-[min(20rem,calc(100vw-16px))] max-h-[min(22rem,var(--radix-dropdown-menu-content-available-height))] rounded-card p-1.5 text-ui-label text-text outline-none " +
+  "ui-popover z-[130] min-w-[11rem] max-w-[min(20rem,calc(100vw-16px))] max-h-[min(22rem,var(--radix-dropdown-menu-content-available-height))] rounded-card p-1.5 text-ui-label text-text outline-none " +
   "data-[state=open]:animate-[settings-menu-in_160ms_var(--ease-standard)] data-[state=closed]:animate-[settings-menu-out_100ms_var(--ease-standard)]";
 const MENU_ITEM_CLASS =
-  "flex min-h-9 cursor-default select-none items-center gap-2 rounded-input px-2.5 py-2 text-ui-label text-text outline-none transition-colors data-[highlighted]:bg-surface-hover data-[disabled]:opacity-40";
+  "flex min-h-9 cursor-default select-none items-center gap-2 rounded-small px-2.5 py-1.5 text-ui-label text-text outline-none transition-colors data-[highlighted]:bg-surface-hover data-[disabled]:opacity-40";
 
 const TRIGGER_BASE =
-  "group flex min-w-0 items-center gap-1.5 rounded-input text-text outline-none transition-colors disabled:cursor-not-allowed disabled:text-muted disabled:opacity-70";
+  "group inline-flex min-w-0 items-center gap-2 rounded-input text-text outline-none transition-[color,background-color,border-color,box-shadow] duration-fast ease-standard disabled:cursor-not-allowed disabled:text-muted disabled:opacity-70";
 const TRIGGER_ROW =
-  "h-10 max-w-[62%] shrink-0 px-2.5 text-sm hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent/25 data-[state=open]:bg-surface-2";
+  "h-10 max-w-[62%] shrink-0 px-2.5 text-sm hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent/25 data-[state=open]:bg-surface-hover";
 const TRIGGER_FIELD =
-  "h-10 w-full border border-border bg-surface-2 px-3 text-left text-ui-label hover:border-accent focus-visible:border-accent focus-visible:ring-1 focus-visible:ring-accent/25 data-[state=open]:border-accent";
+  "h-10 w-full border border-transparent bg-surface-2 px-3 text-left text-ui-label hover:bg-surface-hover focus-visible:border-accent/45 focus-visible:bg-surface-raised focus-visible:ring-2 focus-visible:ring-accent/20 data-[state=open]:border-accent/45 data-[state=open]:bg-surface-raised data-[state=open]:shadow-sm";
 const TRIGGER_COMPACT =
-  "h-10 w-auto min-w-[7rem] border border-border bg-surface-2 px-2 text-ui-label hover:border-accent focus-visible:border-accent focus-visible:ring-1 focus-visible:ring-accent/25 data-[state=open]:border-accent";
+  "h-10 w-auto min-w-[6.5rem] bg-surface-2/85 px-3 text-left text-ui-label hover:bg-surface-hover focus-visible:bg-surface-raised focus-visible:ring-2 focus-visible:ring-accent/25 data-[state=open]:bg-surface-raised data-[state=open]:shadow-sm";
 const TRIGGER_CLASSES: Record<SettingsSelectVariant, string> = {
   row: TRIGGER_ROW,
   field: TRIGGER_FIELD,
@@ -137,7 +137,8 @@ export function SettingsSelectMenu({
           className={cn(
             MENU_CONTENT_CLASS,
             searchable ? "overflow-hidden" : "overflow-y-auto overscroll-contain",
-            variant !== "row" && "min-w-0 w-[var(--radix-dropdown-menu-trigger-width)]",
+            variant === "field" && "min-w-0 w-[var(--radix-dropdown-menu-trigger-width)]",
+            variant === "compact" && "min-w-[max(11rem,var(--radix-dropdown-menu-trigger-width))]",
             contentClassName,
           )}
         >

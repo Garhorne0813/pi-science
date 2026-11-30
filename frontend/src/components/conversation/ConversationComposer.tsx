@@ -132,7 +132,7 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
               type="button"
               aria-label={t("conversation.scrollToLatest")}
               onClick={onScrollToBottom}
-              className="ui-popover absolute -top-10 left-1/2 z-10 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-2 hover:text-text"
+              className="ui-popover absolute -top-11 left-1/2 z-10 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full text-muted transition-[background-color,color,transform,box-shadow] duration-fast ease-standard hover:-translate-y-0.5 hover:bg-surface-hover hover:text-text"
             >
               <ArrowDown size={15} />
             </button>
@@ -167,8 +167,8 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
         )}
         <div
           className={cn(
-            "ui-card relative mx-auto max-w-[var(--conversation-composer-width)] rounded-composer shadow-composer transition-colors",
-            composer.dragOver && "border-accent bg-accent/5",
+            "ui-composer relative mx-auto max-w-[var(--conversation-composer-width)] rounded-composer",
+            composer.dragOver && "border-accent bg-accent-soft/40",
           )}
           onDragOver={composer.handleDragOver}
           onDragLeave={() => composer.setDragOver(false)}
@@ -286,7 +286,7 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
               {working ? (
                 canSend ? (
                   <div className="flex shrink-0 items-center gap-2">
-                    <button type="button" aria-label={t("conversation.stopGeneration")} title={t("conversation.stopGeneration")} onClick={() => void onAbort().catch(() => undefined)} className="flex h-6 w-6 items-center justify-center rounded-full text-muted hover:text-error-text">
+                    <button type="button" aria-label={t("conversation.stopGeneration")} title={t("conversation.stopGeneration")} onClick={() => void onAbort().catch(() => undefined)} className="flex h-6 w-6 items-center justify-center rounded-full text-muted transition-colors hover:bg-error/10 hover:text-error-text">
                       <Square size={14} fill="currentColor" />
                     </button>
                     <button
@@ -296,15 +296,15 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
                       onClick={() => { void composer.handleSend().catch(() => undefined); }}
                       disabled={model.configuringModel || interactionPending || reviewingProject || !model.selectedModel}
                       className={cn(
-                        "flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full",
-                        (model.selectedModel && !model.configuringModel && !interactionPending && !reviewingProject) ? "bg-accent-fill text-accent-fg" : "bg-surface-2 text-muted cursor-default",
+                        "flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform,opacity] duration-fast ease-standard",
+                        (model.selectedModel && !model.configuringModel && !interactionPending && !reviewingProject) ? "bg-accent-fill text-accent-fg shadow-sm hover:opacity-90 active:scale-95" : "cursor-default bg-surface-2 text-muted",
                       )}
                     >
                       <ArrowUp size={16} />
                     </button>
                   </div>
                 ) : (
-                  <button type="button" aria-label={t("conversation.stopGeneration")} title={t("conversation.stopGeneration")} onClick={() => void onAbort().catch(() => undefined)} className="flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full bg-accent-fill text-accent-fg transition-colors hover:bg-error-fill">
+                  <button type="button" aria-label={t("conversation.stopGeneration")} title={t("conversation.stopGeneration")} onClick={() => void onAbort().catch(() => undefined)} className="flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full bg-accent-fill text-accent-fg shadow-sm transition-[background-color,transform] duration-fast ease-standard hover:bg-error-fill active:scale-95">
                     <Square size={14} fill="currentColor" />
                   </button>
                 )
@@ -315,8 +315,8 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
                   onClick={() => { void composer.handleSend().catch(() => undefined); }}
                   disabled={working || model.configuringModel || interactionPending || !model.selectedModel || reviewingProject || (!activeSessionId && status === "connecting") || !canSend}
                   className={cn(
-                    "flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full",
-                    (model.selectedModel && !model.configuringModel && !interactionPending && !reviewingProject && (activeSessionId || status !== "connecting") && canSend) ? "bg-accent-fill text-accent-fg" : "bg-surface-2 text-muted cursor-default",
+                    "flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform,opacity] duration-fast ease-standard",
+                    (model.selectedModel && !model.configuringModel && !interactionPending && !reviewingProject && (activeSessionId || status !== "connecting") && canSend) ? "bg-accent-fill text-accent-fg shadow-sm hover:opacity-90 active:scale-95" : "cursor-default bg-surface-2 text-muted",
                   )}
                 >
                   <ArrowUp size={16} />

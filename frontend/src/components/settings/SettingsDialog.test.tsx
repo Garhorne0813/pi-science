@@ -77,11 +77,11 @@ describe("SettingsDialog", () => {
     expect(await screen.findByText("Current project")).toBeInTheDocument();
   });
 
-  it("opens with the DeepSeek-sized desktop panel above a lighter overlay", async () => {
+  it("opens with the studio-sized desktop panel above a frosted overlay", async () => {
     renderDialog();
     openSettings(null);
     const dialog = await screen.findByRole("dialog");
-    expect(dialog).toHaveClass("md:h-[min(86vh,860px)]", "md:w-[min(920px,calc(100vw-32px))]", "md:rounded-large", "md:border");
+    expect(dialog).toHaveClass("md:h-[min(88vh,880px)]", "md:w-[min(1040px,calc(100vw-40px))]", "md:rounded-large", "md:border");
     const overlay = dialog.parentElement;
     if (!overlay) throw new Error("overlay not found");
     expect(overlay).toHaveClass("z-[95]", "bg-black/40");

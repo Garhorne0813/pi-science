@@ -154,16 +154,24 @@ export function SettingsContent({ scope, onClose, initialTab="general" }: { scop
 
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1">
-      <aside className={cn("min-w-0 flex-1 flex-col bg-sidebar px-3 pt-panel pb-panel md:flex md:w-[188px] md:flex-none md:border-r md:border-faint md:pt-[22px] md:pb-0", mobileMenuOpen ? "flex" : "hidden")}>
-        <div className="flex items-center justify-between px-3 pb-3 md:block md:pb-2">
-          <h2 className="text-base font-medium text-text">{t("nav.settings")}</h2>
-          <IconButton icon={X} label={t("common.close")} size="standard" className="h-8 w-8 md:hidden" data-settings-mobile-only="true" onClick={onClose} />
+    <div className="relative flex min-h-0 min-w-0 flex-1">
+      {/* Studio navigation column: full-width menu on mobile, elevated grouped
+          control-center sidebar on desktop. */}
+      <aside className={cn("min-w-0 flex-1 flex-col bg-sidebar px-3 py-4 md:flex md:w-[248px] md:flex-none md:border-r md:border-faint md:px-3.5 md:py-5", mobileMenuOpen ? "flex" : "hidden")}>
+        <div className="flex items-center justify-between px-2.5 pb-4">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <img src="/favicon.png" alt="" className="h-7 w-7 shrink-0 rounded-small" />
+            <div className="min-w-0">
+              <h2 className="text-[15px] font-semibold leading-5 tracking-[-0.02em] text-text">{t("nav.settings")}</h2>
+              <p className="truncate text-[11px] leading-4 text-muted">pi-science</p>
+            </div>
+          </div>
+          <IconButton icon={X} label={t("common.close")} size="standard" className="h-8 w-8 rounded-full hover:bg-surface-hover md:hidden" data-settings-mobile-only="true" onClick={onClose} />
         </div>
-        <nav role="tablist" aria-orientation="vertical" aria-label={t("nav.settings")} onKeyDown={handleNavKeyDown} className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto">
+        <nav role="tablist" aria-orientation="vertical" aria-label={t("nav.settings")} onKeyDown={handleNavKeyDown} className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto pr-0.5">
           {TABS.map((item) => (
             <div key={item.id} className="shrink-0">
-            {GROUP_STARTS[item.id] && <p role="presentation" className={cn("px-3 pb-2 text-ui-meta font-medium uppercase tracking-wide text-muted", item.id !== "general" && "mt-4")}>{t(GROUP_STARTS[item.id]!)}</p>}
+            {GROUP_STARTS[item.id] && <p role="presentation" className={cn("px-2.5 pb-1.5 text-[11.5px] font-medium text-muted", item.id !== "general" && "mt-4 border-t border-faint pt-3")}>{t(GROUP_STARTS[item.id]!)}</p>}
             <button
               type="button"
               role="tab"
@@ -175,12 +183,14 @@ export function SettingsContent({ scope, onClose, initialTab="general" }: { scop
               onClick={() => changeTab(item.id)}
               title={t(item.labelKey)}
               className={cn(
-                "relative flex h-11 w-full shrink-0 items-center gap-3 rounded-card px-3 text-sm font-normal outline-none transition-colors md:h-10 md:gap-2 md:leading-[22px]",
-                tab === item.id ? "bg-surface-selected text-text" : "text-muted hover:bg-surface-hover hover:text-text",
+                "relative flex h-11 w-full shrink-0 items-center gap-3 rounded-card px-3 text-ui-label outline-none transition-[color,background-color,box-shadow] duration-fast ease-standard md:h-9 md:gap-2.5 md:rounded-input md:px-2.5",
+                tab === item.id
+                  ? "bg-surface-raised font-medium text-text shadow-sm md:before:absolute md:before:left-0 md:before:h-4 md:before:w-[3px] md:before:rounded-r-full md:before:bg-accent md:before:content-['']"
+                  : "font-normal text-muted hover:bg-surface-hover hover:text-text",
               )}
             >
-              <Icon icon={item.icon} size={18} className="h-[18px] w-[18px] shrink-0 md:h-4 md:w-4" />
-              <span className="min-w-0 flex-1 truncate text-left">{t(item.labelKey)}</span>
+              <Icon icon={item.icon} size={17} className={cn("h-[17px] w-[17px] shrink-0 md:h-4 md:w-4", tab === item.id && "text-accent")} />
+              <span className="min-w-0 flex-1 truncate text-left leading-4">{t(item.labelKey)}</span>
               <ChevronRight size={16} className="text-muted md:hidden" />
             </button>
             </div>
@@ -188,28 +198,26 @@ export function SettingsContent({ scope, onClose, initialTab="general" }: { scop
         </nav>
       </aside>
 
-      {/* Active tab. The header stays pinned at the top of the scroll area so
-          the close control is always reachable on mobile; it lives in the
-          content header (not the sidebar) like the DeepSeek settings panel. */}
-      <div ref={scrollRef} id="settings-tabpanel" role="tabpanel" aria-labelledby={`settings-tab-${tab}`} className={cn("settings-page min-w-0 flex-1 overflow-y-auto", mobileMenuOpen && "hidden md:block")}>
-        <div className="mx-auto flex min-h-full w-full max-w-[820px] flex-col md:px-6">
-          <header className="sticky top-0 z-10 flex shrink-0 items-center justify-between gap-card border-b border-faint bg-surface-raised px-card py-panel md:px-0 md:py-4">
+      {/* Active tab on a soft studio canvas so inner cards pop cleanly. */}
+      <div ref={scrollRef} id="settings-tabpanel" role="tabpanel" aria-labelledby={`settings-tab-${tab}`} className={cn("settings-page settings-scroll settings-studio-canvas min-w-0 flex-1 overflow-y-auto", mobileMenuOpen && "hidden md:block")}>
+        <div className="relative mx-auto flex min-h-full w-full max-w-[760px] flex-col md:px-8">
+          <header className="sticky top-0 z-10 flex shrink-0 items-start justify-between gap-card border-b border-faint bg-surface/90 px-card py-4 backdrop-blur-md md:px-0 md:py-5">
             <div className="flex min-w-0 items-center gap-2">
-              <IconButton icon={ChevronLeft} label={t("settings.backToSettings")} size="standard" className="h-8 w-8 md:hidden" data-settings-mobile-only="true" onClick={() => setMobileMenuOpen(true)} />
+              <IconButton icon={ChevronLeft} label={t("settings.backToSettings")} size="standard" className="h-8 w-8 rounded-full hover:bg-surface-hover md:hidden" data-settings-mobile-only="true" onClick={() => setMobileMenuOpen(true)} />
               <div className="min-w-0">
-                <h1 id="settings-panel-title" className={cn("truncate text-ui-title font-medium tracking-tight text-text", activeTab.labelKey === activeTab.titleKey && "md:sr-only")}>{t(activeTab.titleKey)}</h1>
-                <p className="mt-1 flex items-center gap-1.5 text-ui-meta text-muted"><Icon icon={scopeIcon} size={13} />{scopeLabel}</p>
+                <h1 id="settings-panel-title" className={cn("truncate text-[22px] font-semibold leading-7 tracking-[-0.03em] text-text", activeTab.labelKey === activeTab.titleKey && "md:sr-only")}>{t(activeTab.titleKey)}</h1>
+                <p className="mt-1 flex items-center gap-1.5 text-ui-caption text-muted"><Icon icon={scopeIcon} size={13} className="shrink-0 text-accent" />{scopeLabel}</p>
               </div>
             </div>
             <IconButton
               icon={X}
               label={t("common.close")}
               size="standard"
-              className="h-7 w-7 rounded-full hover:bg-surface-hover"
+              className="h-8 w-8 rounded-full hover:bg-surface-hover"
               onClick={onClose}
             />
           </header>
-          <div className="min-h-0 flex-1 px-card py-card md:px-0 md:py-6">
+          <div className="min-h-0 flex-1 px-card py-5 md:px-0 md:py-6">
             <Suspense fallback={<div role="status" className="py-4 text-sm text-muted">{t("common.loading")}</div>}>
                 {tab === "web-search" && <WebSearchTab />}
                 {tab === "network" && <NetworkTab />}

@@ -189,10 +189,10 @@ export function NotebookPanel({ onClose, cwd, notebookId: requestedNotebookId, s
                 <div className="mb-2 flex items-center justify-between gap-3 text-[11px] text-muted">
                   <div className="flex items-center gap-2">
                     <span className="font-mono tabular-nums">[{historicalCells.length - index}]</span>
-                    <span className="rounded-md bg-surface-2 px-1.5 py-0.5 uppercase">{String(run.surface)}</span>
-                    <span className={cn("rounded-md px-1.5 py-0.5", run.request.source === "session_notebook" ? "bg-accent/10 text-accent" : "bg-surface-2 text-muted")}>{run.request.source === "session_notebook" ? t("notebook.you") : t("notebook.agent")}</span>
-                    {failed && <span className="rounded-md bg-error/10 px-1.5 py-0.5 text-error">{t("notebook.errorStatus")}</span>}
-                    {interrupted && <span className="rounded-md bg-surface-2 px-1.5 py-0.5 text-muted">{t("notebook.interruptedStatus")}</span>}
+                    <span className="font-medium text-text">{String(run.surface)}</span>
+                    <span className={cn("font-medium", run.request.source === "session_notebook" ? "text-accent" : "text-muted")}>· {run.request.source === "session_notebook" ? t("notebook.you") : t("notebook.agent")}</span>
+                    {failed && <span className="font-medium text-error-text">· {t("notebook.errorStatus")}</span>}
+                    {interrupted && <span className="text-muted">· {t("notebook.interruptedStatus")}</span>}
                   </div>
                   <span className={cn("flex items-center gap-1.5", run.status === "running" && "text-ok")}>
                     {run.status === "running" && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-ok" />}{run.status}
@@ -220,8 +220,8 @@ export function NotebookPanel({ onClose, cwd, notebookId: requestedNotebookId, s
               <div className="mb-2 flex items-center justify-between gap-3 text-[11px] text-muted">
                 <div className="flex items-center gap-2">
                   <span className="font-mono tabular-nums">[new {index + 1}]</span>
-                  <span className="rounded-md bg-surface-2 px-1.5 py-0.5 uppercase">{cell.language}</span>
-                  <span className="rounded-md bg-accent/10 px-1.5 py-0.5 text-accent">{t("notebook.you")}</span>
+                  <span className="font-medium text-text">{cell.language}</span>
+                  <span className="font-medium text-accent">· {t("notebook.you")}</span>
                 </div>
                 <div className="flex items-center gap-1">
                   {!cell.editing && <button onClick={() => setCells((current) => current.map((item) => item.id === cell.id ? { ...item, editing: true } : item))} className="flex h-7 items-center gap-1 rounded-md px-2 hover:bg-surface-2 hover:text-text"><Pencil size={11} /> {t("notebook.edit")}</button>}

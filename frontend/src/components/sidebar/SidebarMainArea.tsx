@@ -26,31 +26,49 @@ export function SidebarMainArea({ cwd, renderSessions }: { cwd: string; renderSe
   useEffect(() => {
     if (useWorkspaceSidebar.getState().cwd !== cwd) useWorkspaceSidebar.getState().showConversations(cwd);
   }, [cwd]);
-
   const routeLink = (to: string, current: boolean, icon: typeof Activity, label: string, count = 0) => {
     const Glyph = icon;
     const accessibleLabel = count ? `${label} (${t("sidebar.pendingKnowledge", { count })})` : label;
-    return <Link to={to} aria-label={accessibleLabel} aria-current={current ? "page" : undefined} onClick={closeSidebarOnNarrow} className={`${linkClass} ${current ? "bg-surface-selected font-medium text-accent" : ""}`}><Glyph size={15} /><span className="min-w-0 flex-1 truncate">{label}</span>{count > 0 && <span aria-hidden="true" className="flex min-w-5 items-center justify-center rounded-full bg-accent-fill px-1.5 text-ui-micro text-accent-fg">{count}</span>}</Link>;
+    return (
+      <Link
+        to={to}
+        aria-label={accessibleLabel}
+        aria-current={current ? "page" : undefined}
+        onClick={closeSidebarOnNarrow}
+        className={`${linkClass} relative ${current ? "bg-surface-raised font-medium text-text shadow-sm before:absolute before:left-0 before:h-4 before:w-[3px] before:rounded-r-full before:bg-accent before:content-[''] [&_svg]:text-accent" : ""}`}
+      >
+        <Glyph size={15} />
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+        {count > 0 && <span aria-hidden="true" className="flex min-w-5 items-center justify-center rounded-full bg-accent-fill px-1.5 text-ui-micro font-medium tabular-nums text-accent-fg">{count}</span>}
+      </Link>
+    );
   };
 
   return <section className="flex min-h-0 flex-1 flex-col">
-    <button type="button" onClick={() => newConversation()} className="mb-2 flex h-primary shrink-0 items-center justify-center gap-2 rounded-input bg-accent-fill px-3 text-ui-label font-semibold text-accent-fg"><Plus size={16} />{t("conversation.newSession")}</button>
-    <nav aria-label={t("shell.primaryNav")} className="mb-2 flex shrink-0 flex-col gap-0.5 border-b border-faint pb-2">
+    <button
+      type="button"
+      onClick={() => newConversation()}
+      className="mb-2.5 flex h-primary shrink-0 items-center justify-center gap-2 rounded-input bg-accent-fill px-3 text-ui-label font-semibold text-accent-fg shadow-sm transition-opacity hover:opacity-92"
+    >
+      <Plus size={15} />
+      {t("conversation.newSession")}
+    </button>
+    <nav aria-label={t("shell.primaryNav")} className="mb-2.5 flex shrink-0 flex-col gap-0.5 border-b border-faint pb-2.5">
       <button
         type="button"
         aria-pressed={fileTreeOpen}
         onClick={() => { setFileTreeOpen(true); closeSidebarOnNarrow(); }}
-        className={`${linkClass} w-full text-left ${fileTreeOpen ? "bg-surface-selected font-medium text-accent" : ""}`}
+        className={`${linkClass} relative w-full text-left ${fileTreeOpen ? "bg-surface-raised font-medium text-text shadow-sm before:absolute before:left-0 before:h-4 before:w-[3px] before:rounded-r-full before:bg-accent before:content-[''] [&_svg]:text-accent" : ""}`}
       >
         <FileText size={15} /><span className="min-w-0 flex-1 truncate">{t("nav.files")}</span>
       </button>
       {routeLink(`${root}/memory`, location.pathname === `${root}/memory`, Inbox, t("nav.knowledge"), pendingMemoryCount)}
       {routeLink(`${root}/runs`, location.pathname === `${root}/runs`, Activity, t("sidebar.runs"))}
     </nav>
-    <div className="mb-2 px-1"><span className="text-ui-caption font-semibold text-text">{t("sidebar.conversations")}</span></div>
-    <label className="mb-2 flex h-control shrink-0 items-center gap-2 rounded-input border border-transparent bg-surface-2 px-2 text-muted transition-colors focus-within:border-accent/40 focus-within:bg-surface-raised">
-      <Search size={15} aria-hidden="true" />
-      <input type="search" aria-label={t("sidebar.search")} aria-describedby={searchId} placeholder={t("sidebar.searchPlaceholder")} value={query} onChange={event => setQuery(cwd, event.target.value)} className="min-w-0 flex-1 bg-transparent text-ui-label text-text outline-none placeholder:text-muted" />
+    <div className="mb-1.5 px-1.5"><span className="text-[11px] font-semibold tracking-[0.02em] text-muted">{t("sidebar.conversations")}</span></div>
+    <label className="mb-2.5 flex h-9 shrink-0 items-center gap-2 rounded-input bg-surface-2 px-2.5 text-muted transition-[background-color,box-shadow] duration-fast ease-standard focus-within:bg-surface-raised focus-within:shadow-sm">
+      <Search size={14} aria-hidden="true" />
+      <input type="search" aria-label={t("sidebar.search")} aria-describedby={searchId} placeholder={t("sidebar.searchPlaceholder")} value={query} onChange={event => setQuery(cwd, event.target.value)} className="min-w-0 flex-1 bg-transparent text-ui-label text-text outline-none placeholder:text-muted/80" />
     </label>
     <span id={searchId} className="sr-only">{t("sidebar.searchScope")}</span>
     <div className="min-h-0 flex-1 overflow-hidden">{renderSessions ? renderSessions(query) : <WorkspaceSessionList cwd={cwd} query={query} />}</div>

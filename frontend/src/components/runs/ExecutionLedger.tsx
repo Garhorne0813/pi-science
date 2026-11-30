@@ -20,7 +20,7 @@ export function ExecutionLedger({ runs, selectedId, onSelect, groupBySession, se
   })) : [{ id: "", runs }];
   return (
     <section aria-label={t("runs.ledger")} className="runs-ledger-pane min-w-0">
-      <div className="runs-ledger-columns grid items-center gap-2 border-b border-border bg-surface-2/60 px-3 py-2 text-xs font-semibold uppercase tracking-[0.08em] text-muted">
+      <div className="runs-ledger-columns grid items-center gap-2 border-b border-border bg-surface px-3 py-2.5 text-ui-caption font-medium text-muted">
         <span>#</span><span>{t("runs.execution")}</span><span>{t("runs.duration")}</span>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -44,7 +44,7 @@ function ExecutionRow({ run, index, selected, onClick, showSession, sessionTitle
       <span className="pt-0.5 text-xs tabular-nums text-muted">{index}</span>
       <span className="min-w-0">
         <span className="flex items-center gap-2"><ExecutionStatusIcon status={run.status} /><span title={source} className="min-w-0 flex-1 truncate text-[13px] font-medium text-text">{label}</span>{label !== source && <span className="sr-only">{source}</span>}</span>
-        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 pl-5 text-xs text-muted">
+        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 pl-5 text-ui-caption tabular-nums text-muted">
           {run.request.source === "chat" && <span className="text-accent">{t("runs.source.chat")}</span>}<span>{t(`runs.kind.${run.kind}`)}</span><span>{formatTimestamp(run.started_at ?? run.created_at)}</span>{isProblemExecution(run) ? <span>{t(`runs.status.${run.status}`)}</span> : <span className="sr-only">{t(`runs.status.${run.status}`)}</span>}
           {outputs > 0 && <span>{t("runs.outputCount", { count: outputs })}</span>}
         </span>

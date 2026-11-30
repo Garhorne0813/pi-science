@@ -261,13 +261,14 @@ export function LiveSessionPage() {
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
-      <header className="flex h-11 shrink-0 items-center border-b border-faint px-6 pr-24">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className={cn("h-2 w-2 rounded-full shrink-0",
-            status === "ready" ? "bg-ok" : status === "connecting" ? "bg-warn animate-pulse" : status === "error" ? "bg-error" : "bg-muted"
+      <header className="relative flex h-11 shrink-0 items-center border-b border-faint bg-bg/95 px-6 pr-24 backdrop-blur-sm">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className={cn("h-2 w-2 shrink-0 rounded-full transition-colors duration-normal",
+            working ? "bg-accent" : status === "ready" ? "bg-ok" : status === "connecting" ? "bg-warn" : status === "error" ? "bg-error" : "bg-muted"
           )} title={status} />
-          <h1 className="min-w-0 truncate text-[13px] font-medium text-text">{title}</h1>
+          <h1 className="min-w-0 truncate text-ui-label font-semibold tracking-[-0.01em] text-text">{title}</h1>
         </div>
+        {working && <div aria-hidden="true" className="stream-header-bar" />}
       </header>
 
       {showRuns ? (
@@ -278,7 +279,7 @@ export function LiveSessionPage() {
       <>
       {/* In an empty conversation the regions above and below the composer
           grow equally. The greeting sits at the bottom of the upper region. */}
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div className={cn("relative flex min-h-0 flex-1 flex-col", showWelcome && "welcome-aura")}>
         {/* Thread */}
         <div className={cn("flex-1 overflow-hidden [overflow-anchor:none]", showWelcome ? "flex min-h-min flex-col justify-end" : "min-h-0")}>
           <div className={cn(
@@ -339,7 +340,7 @@ export function LiveSessionPage() {
                                 composer.setInput(suggestion);
                                 composer.inputRef.current?.focus();
                               }}
-                              className="min-h-9 rounded-full border border-border bg-surface px-3 py-1 text-left text-xs text-muted transition-colors hover:text-text disabled:opacity-50"
+                              className="min-h-9 rounded-card border border-border bg-surface-raised px-3.5 py-1.5 text-left text-ui-caption text-muted shadow-sm transition-[color,border-color,background-color] duration-fast ease-standard hover:border-accent-border hover:bg-surface hover:text-text disabled:opacity-50"
                             >
                               {suggestion}
                             </button>
