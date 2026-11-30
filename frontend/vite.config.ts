@@ -1,9 +1,15 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+import { astryxStylex } from "@astryxdesign/build/vite";
 import path from "path";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    ...astryxStylex({ rootDir: __dirname }).filter((plugin) => plugin.name !== "astryx-css-layer-order"),
+    tailwindcss(),
+    react(),
+  ],
   optimizeDeps: {
     // Mol* has circular ESM dependencies between its plugin context and the
     // built-in state behaviors. Vite's dependency pre-bundle can emit
@@ -51,17 +57,15 @@ export default defineConfig({
           if (id.includes("node_modules/exceljs")) return "vendor-exceljs";
           if (id.includes("node_modules/react-virtuoso")) return "vendor-virtuoso";
           if (
-            id.includes("node_modules/react") ||
-            id.includes("node_modules/react-dom") ||
-            id.includes("node_modules/react-router")
+            /[\\/]node_modules[\\/](?:react|react-dom|react-router|react-router-dom|scheduler)[\\/]/.test(id)
           ) return "vendor-react";
-          // Let the bundler follow Radix's import graph. Grouping every primitive
-          // together makes sidebar Tabs/Menu eagerly preload settings dialogs.
+          // Let the bundler follow Radix's and Astryx's import graphs so heavy
+          // overlays, tables, and date pickers stay in lazy route/panel chunks.
           if (id.includes("node_modules/@radix-ui")) return undefined;
+          if (id.includes("node_modules/@astryxdesign")) return undefined;
+          if (id.includes("node_modules/@stylexjs")) return "vendor-stylex";
           if (
-            id.includes("node_modules/react-markdown") ||
-            id.includes("node_modules/remark-gfm") ||
-            id.includes("node_modules/highlight.js")
+            /[\\/]node_modules[\\/](?:react-markdown|remark-|rehype-|highlight\.js|katex|unified|micromark|mdast-|hast-|unist-|vfile|property-information|decode-named-character-reference|character-entities)/.test(id)
           ) return "vendor-markdown";
           // Generative Loaders is only reached through ProgressVisual's lazy
           // renderer. Keep its animation runtime in the same async graph instead

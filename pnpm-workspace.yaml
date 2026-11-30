@@ -4,6 +4,8 @@ packages:
   - frontend
 
 allowBuilds:
+  '@astryxdesign/cli': false
+  '@astryxdesign/core': false
   '@google/genai': false
   '@scarf/scarf': false
   esbuild: true

@@ -26,8 +26,8 @@ if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
   });
 }
 
-// Radix primitives (e.g. Popover) measure their content with ResizeObserver;
-// jsdom does not implement it.
+// Radix/Astryx primitives measure layout with ResizeObserver & IntersectionObserver;
+// jsdom does not implement them.
 if (typeof window !== "undefined" && typeof window.ResizeObserver !== "function") {
   class ResizeObserverStub {
     observe() {}
@@ -38,6 +38,47 @@ if (typeof window !== "undefined" && typeof window.ResizeObserver !== "function"
     configurable: true,
     writable: true,
     value: ResizeObserverStub,
+  });
+}
+
+if (typeof window !== "undefined" && typeof window.IntersectionObserver !== "function") {
+  class IntersectionObserverStub {
+    readonly root = null;
+    readonly rootMargin = "0px";
+    readonly thresholds = [0];
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords() { return []; }
+  }
+  Object.defineProperty(window, "IntersectionObserver", {
+    configurable: true,
+    writable: true,
+    value: IntersectionObserverStub,
+  });
+}
+
+if (typeof Element !== "undefined" && typeof Element.prototype.scrollIntoView !== "function") {
+  Element.prototype.scrollIntoView = () => {};
+}
+
+if (typeof window !== "undefined" && typeof window.PointerEvent !== "function") {
+  Object.defineProperty(window, "PointerEvent", {
+    configurable: true,
+    writable: true,
+    value: window.MouseEvent,
+  });
+}
+
+if (typeof globalThis.CSS === "undefined") {
+  Object.defineProperty(globalThis, "CSS", {
+    configurable: true,
+    value: { supports: () => true },
+  });
+} else if (typeof globalThis.CSS.supports !== "function") {
+  Object.defineProperty(globalThis.CSS, "supports", {
+    configurable: true,
+    value: () => true,
   });
 }
 
