@@ -55,7 +55,7 @@ export function FilesPage() {
       />
       <div className="mt-4 flex min-h-0 flex-1 flex-col overflow-hidden">
         <FileBrowser cwd={workspaceCwd} embedded mode="page" fileType={fileType} conversationKey={conversationKey} />
-        {references.length > 0 && <div role="status" className="mt-3 flex shrink-0 flex-wrap items-center gap-3 rounded-card border border-accent/25 bg-accent/5 px-3 py-2.5 shadow-sm">
+        {references.length > 0 && <div role="status" className="mt-3 flex shrink-0 flex-wrap items-center gap-3 rounded-card bg-accent-soft/50 px-3.5 py-2.5 shadow-sm">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent/10 text-accent"><Link2 size={15} /></span>
           <div className="min-w-0 flex-1">
             <div className="text-xs font-medium text-text">{t("files.pendingReferences", { count: references.length })}</div>

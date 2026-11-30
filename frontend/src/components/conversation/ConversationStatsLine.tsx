@@ -34,7 +34,7 @@ function formatTokensPerSecond(value: number | null): string | null {
   return value >= 10 ? String(Math.round(value)) : value.toFixed(1);
 }
 
-const STATS_LINE_CLASS = "mx-auto max-w-[var(--conversation-composer-width)] overflow-hidden whitespace-nowrap px-4 pb-1 pt-1.5 text-center text-ellipsis text-[12px] leading-[20px] text-muted";
+const STATS_LINE_CLASS = "mx-auto max-w-[var(--conversation-composer-width)] overflow-hidden whitespace-nowrap px-4 pb-1 pt-1.5 text-center text-ellipsis text-[12px] leading-[20px] tabular-nums text-muted";
 
 export function ConversationStatsLine({ stats }: { stats: SessionStats | null }) {
   const { t } = useTranslation();
@@ -73,7 +73,7 @@ export function ConversationStatsLine({ stats }: { stats: SessionStats | null })
   // 4. Billing: cache hit · input · output (one group, DeepSeek order).
   const billingParts: string[] = [];
   if (cacheHit > 0) billingParts.push(`${t("conversation.stats.cacheHit")} ${Math.round(cacheHit * 100)}%`);
-  billingParts.push(`${t("conversation.stats.input")} ${formatTokens(stats.tokens.input)} ${t("conversation.stats.tokUnit")}`);
+  billingParts.push(`${t("conversation.stats.input")} ${formatTokens(stats.tokens.input)}`);
   billingParts.push(`${t("conversation.stats.output")} ${formatTokens(stats.tokens.output)} ${t("conversation.stats.tokUnit")}`);
   groups.push({ key: "billing", text: billingParts.join(" · ") });
 

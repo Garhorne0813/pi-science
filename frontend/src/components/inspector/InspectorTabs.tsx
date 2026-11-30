@@ -194,11 +194,11 @@ export function InspectorTabs({
                 key={tab.id}
                 title={title}
                 className={cn(
-                  "group relative flex h-full min-w-28 max-w-48 shrink-0 cursor-default items-center gap-1.5 px-2 outline-none",
-                  active ? "text-text" : "text-muted hover:bg-surface-2/60 hover:text-text",
+                  "group relative flex h-full min-w-28 max-w-48 shrink-0 cursor-default items-center gap-1.5 px-2.5 outline-none transition-colors",
+                  active ? "bg-surface-raised text-text" : "text-muted hover:bg-surface-hover/70 hover:text-text",
                 )}
               >
-                {active && <span className="absolute inset-x-0 bottom-0 h-0.5 bg-accent" />}
+                {active && <span className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-accent" />}
                 <button
                   type="button"
                   role="tab"

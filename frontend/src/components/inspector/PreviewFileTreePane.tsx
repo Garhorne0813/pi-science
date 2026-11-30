@@ -36,15 +36,15 @@ export function PreviewFileTreePane({
           ? cn(
               "absolute inset-y-0 z-20 w-[min(82vw,var(--file-tree-width))] shadow-xl lg:relative lg:z-auto lg:w-[var(--file-tree-width)] lg:shrink-0 lg:shadow-none",
               side === "left"
-                ? "left-0 border-r border-border lg:order-none"
-                : "right-0 border-l border-border lg:order-2",
+                ? "left-0 border-r border-faint lg:order-none"
+                : "right-0 border-l border-faint lg:order-2",
             )
           : "min-w-0 flex-1",
       )}
       style={{ "--file-tree-width": `${clampTreeWidth(width)}px` } as CSSProperties}
     >
       {!split && (
-        <div className="relative flex h-11 shrink-0 items-center border-b border-border bg-surface px-3">
+        <div className="relative flex h-11 shrink-0 items-center border-b border-faint bg-surface px-3">
           <span className="text-ui-label font-medium text-text">{t("files.tree")}</span>
           <PreviewPaneControls embedded showFileTreeToggle />
         </div>

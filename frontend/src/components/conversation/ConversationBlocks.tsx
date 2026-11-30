@@ -71,7 +71,7 @@ function UserMessage({ block, scope }: { block: UserMessageBlock; scope: Message
   const selection = useMessageSelection({ blockId: block.id, role: "user", ...scope }, visibleText);
   const quoted = quotedMessagesFromMessage(block.text);
   return (
-    <div id={messageAnchorId({ blockId: block.id, role: "user" })} className="group/message ml-auto flex max-w-[min(var(--user-message-width),82%)] scroll-mt-4 flex-col items-end gap-1">
+    <div id={messageAnchorId({ blockId: block.id, role: "user" })} className="msg-enter group/message ml-auto flex max-w-[min(var(--user-message-width),82%)] scroll-mt-4 flex-col items-end gap-1">
       {/* The quote is part of the sent message, so it stays readable here: what
           the model received is what the transcript shows. */}
       {quoted.map((item, index) => <div key={index} className="max-w-full rounded-input border-l-2 border-accent/40 bg-surface-2/60 px-2 py-1 text-left">
@@ -82,10 +82,10 @@ function UserMessage({ block, scope }: { block: UserMessageBlock; scope: Message
         </div>
         <div className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-muted">{item.text}</div>
       </div>)}
-      {block.images && block.images.length > 0 && <div className="flex max-w-full flex-wrap justify-end gap-2" aria-label={t("conversation.attachedImages")}>
+      {block.images && block.images.length > 0 && <div className="flex max-w-full flex-wrap justify-end gap-2" aria-label={t("conversation.attachment")}>
         {block.images.map((image, index) => <img key={`${image.mimeType}-${index}`} src={`data:${image.mimeType};base64,${image.data}`} alt={`Attachment ${index + 1}`} className="max-h-64 max-w-full rounded-input border border-border object-contain" />)}
       </div>}
-      {visibleText && <div ref={selection.ref} className="ui-user-message rounded-bubble px-4 py-2.5 text-sm leading-relaxed text-text whitespace-pre-wrap">{visibleText}</div>}
+      {visibleText && <div ref={selection.ref} className="ui-user-message rounded-bubble rounded-br-small px-4 py-2.5 text-ui-body leading-relaxed text-text whitespace-pre-wrap">{visibleText}</div>}
       {selection.selection && <MessageSelectionQuoteMenu selection={selection.selection} onQuote={selection.quote} />}
       {references.length > 0 && <div className="flex flex-wrap justify-end gap-1.5" aria-label={t("conversation.referencedContext")}>
         {references.map((reference) => reference.imageRegion ? <button key={reference.path} type="button"
@@ -98,7 +98,6 @@ function UserMessage({ block, scope }: { block: UserMessageBlock; scope: Message
           <span className="truncate">{reference.path}</span>
         </span>)}
       </div>}
-      {block.deliveryStatus && block.deliveryStatus !== "pending" && <div role="status" className={cn("text-[10px]", block.deliveryStatus === "rejected" ? "text-error-text" : "text-muted")}>{t(`conversation.promptDelivery.${block.deliveryStatus}`)}</div>}
       {block.deliveryStatus === "rejected" && block.client_message_id && <button type="button" onClick={() => { void sendPrompt(block.text, block.client_message_id).catch(() => undefined); }} className="text-[10px] text-accent hover:underline">{t("conversation.promptDelivery.retrySameRequest")}</button>}
       <MessageActions text={copyText} timestamp={block.timestamp} align="right" quote={visibleText ? { blockId: block.id, role: "user", ...scope, messageText: visibleText } : undefined} />
     </div>
@@ -141,7 +140,7 @@ function AgentMessage({ block, actionText, codeRunner, pinnedReferences, scope }
   const quote = text ? { blockId: block.id, role: "agent" as const, ...scope, messageText: text } : undefined;
   return <div className="group/message" id={messageAnchorId({ blockId: block.id, role: "agent" })}>
     <CitationNumberingProvider numbering={numbering}>
-      <div ref={selection.ref}><MarkdownViewer variant="chat" codeRunner={codeRunner} mode={block.partial ? "streaming" : "final"} pinnedReferences={pinnedReferences}>{text}</MarkdownViewer></div>
+      <div ref={selection.ref} data-streaming={block.partial ? "true" : undefined} className={cn(block.partial && "md-streaming-active")}><MarkdownViewer variant="chat" codeRunner={codeRunner} mode={block.partial ? "streaming" : "final"} pinnedReferences={pinnedReferences}>{text}</MarkdownViewer></div>
     </CitationNumberingProvider>
     {selection.selection && <MessageSelectionQuoteMenu selection={selection.selection} onQuote={selection.quote} />}
     {numbering.sources.length > 0 && <CitationReferences numbering={numbering} text={text} streaming={block.partial} />}

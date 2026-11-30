@@ -67,7 +67,7 @@ export function SettingsDialog() {
 
   return (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/40 p-0 backdrop-blur-[2px] sm:p-2 md:p-4"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/40 p-0 backdrop-blur-[4px] sm:p-2 md:p-5"
       role="presentation"
       onMouseDown={(event) => { if (event.target === event.currentTarget) closeSettings(); }}
       onKeyDown={(event) => { if (event.key === "Escape") closeSettings(); }}
@@ -81,21 +81,21 @@ export function SettingsDialog() {
         onKeyDown={handlePanelKeyDown}
         className={cn(
           "ui-dialog flex h-full w-full overflow-hidden outline-none",
-          "rounded-none border-0 shadow-none md:h-[min(86vh,860px)] md:w-[min(920px,calc(100vw-32px))] md:rounded-large md:border md:shadow-pop",
+          "rounded-none border-0 shadow-none md:h-[min(88vh,880px)] md:w-[min(1040px,calc(100vw-40px))] md:rounded-large md:border md:shadow-pop md:ring-1 md:ring-inset md:ring-white/30 dark:md:ring-white/5",
         )}
       >
         <Suspense fallback={(
           <div className="flex min-h-0 min-w-0 flex-1">
-            <div className="flex w-14 shrink-0 flex-col border-r border-faint bg-sidebar px-2.5 pt-panel pb-panel md:w-[188px] md:px-3 md:pt-[22px] md:pb-0" />
-            <div className="settings-page min-w-0 flex-1 overflow-y-auto">
-              <div className="mx-auto flex min-h-full w-full max-w-[820px] flex-col md:px-6">
-                <header className="sticky top-0 z-10 flex shrink-0 items-center justify-between gap-card border-b border-faint bg-surface-raised px-card py-panel md:px-0 md:py-4">
-                  <h1 className="text-ui-title font-medium tracking-tight text-text">{t("nav.settings")}</h1>
+            <div className="flex w-14 shrink-0 flex-col border-r border-faint bg-sidebar px-2.5 pt-panel pb-panel md:w-[248px] md:px-3.5 md:pt-5 md:pb-3" />
+            <div className="settings-page settings-scroll settings-studio-canvas min-w-0 flex-1 overflow-y-auto">
+              <div className="mx-auto flex min-h-full w-full max-w-[760px] flex-col md:px-8">
+                <header className="sticky top-0 z-10 flex shrink-0 items-center justify-between gap-card border-b border-faint bg-surface/90 px-card py-panel backdrop-blur-md md:px-0 md:py-5">
+                  <h1 className="text-ui-title font-semibold tracking-[-0.025em] text-text">{t("nav.settings")}</h1>
                   <IconButton
                     icon={X}
                     label={t("common.close")}
                     size="standard"
-                    className="h-7 w-7 rounded-full hover:bg-surface-hover"
+                    className="h-8 w-8 rounded-full border border-border/60 bg-surface-raised hover:bg-surface-hover"
                     onClick={closeSettings}
                   />
                 </header>

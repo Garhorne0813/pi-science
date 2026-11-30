@@ -45,26 +45,29 @@ export function MemoryRecordCard({
   return (
     <article
       data-memory-id={r.id}
-      className="relative min-w-0 rounded-card border border-faint bg-surface"
+      className="relative min-w-0 rounded-card border border-border bg-surface-raised transition-colors hover:border-strong"
     >
       <details className="group">
         <summary
-          className={`cursor-pointer list-none rounded-card px-3 py-3 outline-none transition-colors hover:bg-surface-2/60 focus-visible:ring-2 focus-visible:ring-accent/25 [&::-webkit-details-marker]:hidden ${review ? "" : "pr-12"}`}
+          className={`cursor-pointer list-none rounded-card px-4 py-3.5 outline-none transition-colors hover:bg-surface-hover/70 focus-visible:ring-2 focus-visible:ring-accent/25 [&::-webkit-details-marker]:hidden ${review ? "" : "pr-12"}`}
           aria-label={t("memory.viewRecord", { title: r.title })}
         >
-          <div className="flex min-w-0 items-start gap-2">
+          <div className="flex min-w-0 items-start gap-2.5">
             <ChevronRight
               size={14}
-              className="mt-0.5 shrink-0 text-muted transition-transform group-open:rotate-90"
+              className="mt-1 shrink-0 text-muted transition-transform group-open:rotate-90"
               aria-hidden="true"
             />
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <h2 className="min-w-0 break-words text-ui-label font-semibold line-clamp-1 group-open:line-clamp-none">
+              <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+                <h2 className="min-w-0 break-words text-ui-body font-semibold text-text line-clamp-1 group-open:line-clamp-none">
                   {r.title}
                 </h2>
                 <span
-                  className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] leading-4 ${pending ? "bg-accent-soft text-accent" : "bg-surface-2 text-muted"}`}
+                  className={cn(
+                    "shrink-0 text-ui-caption font-medium",
+                    pending ? "text-accent" : "text-muted",
+                  )}
                 >
                   {t(`memory.statusLabel.${status}`)}
                 </span>

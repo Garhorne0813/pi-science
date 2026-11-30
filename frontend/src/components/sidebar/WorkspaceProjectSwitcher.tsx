@@ -28,9 +28,9 @@ export function WorkspaceProjectSwitcher({ cwd }: { cwd: string }) {
 
   return <DropdownMenu.Root>
     <DropdownMenu.Trigger asChild>
-      <button type="button" className="flex min-w-0 flex-1 items-center gap-2 rounded-input px-2 py-1.5 text-left text-text hover:bg-surface-hover" aria-label={t("projects.switchProject")}>
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent"><FolderOpen size={16} /></span>
-        <span className="min-w-0 flex-1 truncate text-ui-body font-semibold">{workspacePathLeaf(cwd)}</span>
+      <button type="button" className="flex min-w-0 flex-1 items-center gap-2 rounded-input px-2 py-1.5 text-left text-text transition-colors hover:bg-surface-hover" aria-label={t("projects.switchProject")}>
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-input bg-accent-soft text-accent"><FolderOpen size={15} /></span>
+        <span className="min-w-0 flex-1 truncate text-ui-body font-semibold tracking-[-0.015em]">{workspacePathLeaf(cwd)}</span>
         <ChevronDown size={15} className="shrink-0 text-muted" />
       </button>
     </DropdownMenu.Trigger>
@@ -40,7 +40,7 @@ export function WorkspaceProjectSwitcher({ cwd }: { cwd: string }) {
           <Check size={14} className={workspace.path === cwd ? "text-accent" : "invisible"} />
           <span className="min-w-0 flex-1 truncate">{workspace.name || workspacePathLeaf(workspace.path)}</span>
         </DropdownMenu.Item>)}
-        {recent.length > 0 && <DropdownMenu.Separator className="my-1 h-px bg-border" />}
+        {recent.length > 0 && <DropdownMenu.Separator className="my-1 h-px bg-faint" />}
         <DropdownMenu.Item onSelect={() => open("/")} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 font-medium outline-none data-[highlighted]:bg-surface-hover">
           <LayoutGrid size={14} />{t("projects.manageAll")}
         </DropdownMenu.Item>

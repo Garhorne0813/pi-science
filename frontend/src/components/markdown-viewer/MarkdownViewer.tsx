@@ -69,11 +69,11 @@ const STYLES: Record<Variant, Record<string, string>> = {
     h4: "mb-1.5 mt-3 text-base font-semibold first:mt-0",
     h5: "mb-1 mt-3 text-sm font-semibold first:mt-0",
     h6: "mb-1 mt-3 text-xs font-semibold uppercase tracking-wide first:mt-0",
-    blockquote: "my-2 border-l-2 border-border pl-3 text-muted",
-    hr: "my-4 border-border",
-    table: "border-collapse text-sm",
-    th: "border border-border bg-surface-2 px-3 py-1.5 text-left font-semibold",
-    td: "border border-border px-3 py-1.5",
+    blockquote: "my-2.5 border-l-2 border-accent/45 pl-3.5 text-muted",
+    hr: "my-4 border-faint",
+    table: "w-full border-collapse text-sm tabular-nums",
+    th: "border-y border-border px-3 py-2 text-left text-ui-caption font-semibold text-text",
+    td: "border-b border-faint px-3 py-2",
   },
   inspector: {
     root: "preview-markdown text-text leading-[1.7] antialiased",
@@ -623,7 +623,7 @@ export function MarkdownViewer({
             </RunnableCodeBlock>
           );
         }
-        return <CodeBlockFrame language={language} code={code} preClassName={s.pre}>{children}</CodeBlockFrame>;
+        return <CodeBlockFrame language={language} code={code} preClassName={s.pre} streaming={isUnclosedFence}>{children}</CodeBlockFrame>;
       }
       if (variant === "inspector") return <CodeViewer code={code} language={language ?? undefined} fontSize={13 * textScale} className="my-3" />;
       if (variant === "chat") return <pre className={cn(s.pre, "my-2 rounded-input border border-border bg-surface-2")}>{children}</pre>;
@@ -641,7 +641,9 @@ export function MarkdownViewer({
     blockquote: ({ children }) => <blockquote className={s.blockquote}>{children}</blockquote>,
     hr: () => <hr className={s.hr} />,
     table: ({ children }) => (
-      <div className="my-4 overflow-x-auto"><table className={s.table}>{children}</table></div>
+      <div className={cn("my-4 overflow-x-auto", variant === "chat" && "[&_tbody_tr]:transition-colors [&_tbody_tr:hover]:bg-surface/70 [&_tbody_tr:last-child_td]:border-b-border")}>
+        <table className={s.table}>{children}</table>
+      </div>
     ),
     th: ({ children, style }) => <th className={s.th} style={style}>{children}</th>,
     td: ({ children, style }) => <td className={s.td} style={style}>{children}</td>,

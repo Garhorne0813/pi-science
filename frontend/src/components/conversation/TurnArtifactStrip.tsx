@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { File, FileText, FileSpreadsheet, FileImage, FileCode2, NotebookPen, ChevronDown, ChevronUp, ArrowUpRight, LocateFixed } from "lucide-react";
 import { previewUrl, probeLargeFile, readArtifact } from "../../lib/files";
@@ -21,7 +21,7 @@ const PREVIEW_HEIGHT = "h-[55px]";
  *  opacities because theme tokens are CSS variables (opacity modifiers are
  *  no-ops); the focus ring is the Claude Science blue with the inset ring kept. */
 const CARD =
-  "group relative flex w-[128px] shrink-0 flex-col overflow-hidden rounded-[12px] bg-surface text-left ring-1 ring-inset ring-black/10 focus-visible:ring-2 focus-visible:ring-[#2a78d6] dark:ring-white/10";
+  "group relative flex w-[128px] shrink-0 flex-col overflow-hidden rounded-card bg-surface-raised text-left ring-1 ring-inset ring-black/[0.06] shadow-sm transition-[box-shadow,transform] duration-fast ease-standard hover:-translate-y-px hover:shadow-card-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:ring-white/[0.08]";
 const FILENAME_BAR = "flex h-[25px] min-w-0 items-center gap-0.5 pl-2 pr-7";
 
 function artifactContentKey(item: TurnArtifactItem): string | number | undefined {
@@ -369,14 +369,14 @@ export function TurnArtifactStrip({ artifacts, cwd, heading = "generated" }: { a
   const stableArtifacts = useMemo(() => latestArtifactVersions(artifacts), [artifacts]);
   const visible = useMemo(() => (expanded ? stableArtifacts : stableArtifacts.slice(0, MAX_VISIBLE)), [stableArtifacts, expanded]);
   const extra = stableArtifacts.length - visible.length;
+  const headingId = useId();
 
   if (!stableArtifacts.length) return null;
 
-  const ariaLabel = heading === "referenced" ? t("conversation.referencedFiles") : t("conversation.generatedFiles");
   const headingLabel = heading === "referenced" ? t("conversation.referencedFilesLabel", { count: stableArtifacts.length }) : t("conversation.generatedFilesLabel", { count: stableArtifacts.length });
   return (
-    <section aria-label={ariaLabel} className="mt-3.5">
-      <div className="mb-1.5 text-[10.5px] font-medium tracking-[0.02em] text-muted">
+    <section aria-labelledby={headingId} className="mt-3.5">
+      <div id={headingId} className="mb-1.5 text-[10.5px] font-medium tracking-[0.02em] text-muted">
         {headingLabel}
       </div>
       <div className="flex flex-wrap gap-2">

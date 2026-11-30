@@ -110,14 +110,14 @@ describe("MCPTab", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(toggle);
 
-    const permission = await screen.findByLabelText("Permission for search_pubmed");
+    const permission = await screen.findByLabelText(/^Permission for search_pubmed:/);
     const summaryRow = toggle.closest("tr");
     const detailRow = permission.closest("tr");
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(summaryRow?.nextElementSibling).toBe(detailRow);
 
     fireEvent.click(screen.getByRole("button", { name: "Hide details for Paper Search" }));
-    expect(screen.queryByLabelText("Permission for search_pubmed")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/^Permission for search_pubmed:/)).not.toBeInTheDocument();
   });
 
   it("toggles a server with the enabled checkbox", async () => {
@@ -164,11 +164,17 @@ describe("MCPTab", () => {
     expect(screen.getByRole("button", { name: "Create and enable" })).toBeDisabled();
   });
 
+  async function pickMenu(label: string, option: string) {
+    const trigger = screen.getByRole("button", { name: new RegExp(`^${label}:`) });
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: option }));
+  }
   it("clears transport-specific values when transport changes", async () => {
     renderTab("/tmp/ws");
     fireEvent.click(await screen.findByRole("button", { name: "Add connector" }));
     fireEvent.change(screen.getByLabelText("Endpoint URL"), { target: { value: "https://example.com/mcp" } });
-    fireEvent.change(screen.getByLabelText("Transport"), { target: { value: "stdio" } });
+    await pickMenu("Transport", "Local process");
     expect(screen.getByLabelText("Command")).toHaveValue("");
   });
 
@@ -188,7 +194,7 @@ describe("MCPTab", () => {
     fireEvent.change(screen.getByRole("searchbox", { name: "Search connectors" }), { target: { value: "missing" } });
     expect(screen.getByText("No connectors match the current search and filter.")).toBeInTheDocument();
     fireEvent.change(screen.getByRole("searchbox", { name: "Search connectors" }), { target: { value: "" } });
-    fireEvent.change(screen.getByLabelText("Filter connectors"), { target: { value: "remote" } });
+    await pickMenu("Filter connectors", "Remote");
     expect(screen.getByText("No connectors match the current search and filter.")).toBeInTheDocument();
   });
 
@@ -227,7 +233,7 @@ describe("MCPTab", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Add connector" }));
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Local" } });
     fireEvent.change(screen.getByLabelText("ID"), { target: { value: "local" } });
-    fireEvent.change(screen.getByLabelText("Transport"), { target: { value: "stdio" } });
+    await pickMenu("Transport", "Local process");
     fireEvent.change(screen.getByLabelText("Command"), { target: { value: "node" } });
     fireEvent.change(screen.getByLabelText("Arguments"), { target: { value: '--config "/Users/me/My Project/config.json" --label escaped\\ value ""' } });
     fireEvent.click(screen.getByRole("button", { name: "Create and enable" }));

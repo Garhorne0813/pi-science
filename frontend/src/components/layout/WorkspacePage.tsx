@@ -44,11 +44,11 @@ export function WorkspacePageHeader({
   className?: string;
 }) {
   return (
-    <header className={cn("flex flex-col gap-4 border-b border-border pb-5 md:flex-row md:items-start md:justify-between", className)}>
+    <header className={cn("flex flex-col gap-4 border-b border-faint pb-5 md:flex-row md:items-start md:justify-between", className)}>
       <div className="min-w-0">
         <BackToConversationLink />
-        <h1 className="text-2xl font-medium tracking-tight text-text sm:text-[28px]">{title}</h1>
-        {description && <div className="mt-1 max-w-[680px] text-sm leading-6 text-muted md:overflow-hidden md:text-ellipsis md:whitespace-nowrap">{description}</div>}
+        <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.03em] text-text sm:text-[28px]">{title}</h1>
+        {description && <div className="mt-1.5 max-w-[65ch] text-ui-body leading-relaxed text-muted md:overflow-hidden md:text-ellipsis md:whitespace-nowrap">{description}</div>}
       </div>
       {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
     </header>
@@ -70,7 +70,7 @@ export function WorkspacePageRefreshButton({
       onClick={onClick}
       aria-label={label}
       title={label}
-      className="flex min-h-9 min-w-9 shrink-0 items-center justify-center rounded-input text-muted transition-colors hover:bg-surface-2 hover:text-text"
+      className="flex min-h-9 min-w-9 shrink-0 items-center justify-center rounded-input border border-transparent text-muted transition-colors hover:border-border hover:bg-surface-hover hover:text-text"
     >
       <RefreshCw size={15} className={loading ? "animate-spin" : undefined} />
     </button>

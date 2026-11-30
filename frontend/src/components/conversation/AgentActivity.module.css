@@ -25,11 +25,47 @@
 /* The folded summary is the reopen affordance for the whole trace, so it tints
    across its full row on hover/focus instead of carrying a permanent fill. */
 .summaryButton {
-  transition: background-color var(--motion-fast) var(--ease-standard);
+  padding-inline: 0.5rem;
+  margin-inline: -0.5rem;
+  transition: background-color var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
 }
 
 .summaryButton:hover {
   background-color: var(--surface-hover);
+}
+
+/* Borderless live status row: lets typography and the quiet progress glyph breathe directly on the canvas. */
+.liveStatusRow {
+  padding-inline: 0;
+}
+
+/* Calm steady cobalt dot with gentle opacity breathing (no expanding radar ring). */
+.liveBeacon {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline: 4px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--activity-color);
+  animation: dotBreathe 2.2s ease-in-out infinite;
+}
+
+/* Luminous restrained shimmer across actively running step / phase labels. */
+.liveShimmerText {
+  background: linear-gradient(
+    90deg,
+    var(--text) 0%,
+    var(--text) 35%,
+    var(--activity-color) 50%,
+    var(--text) 65%,
+    var(--text) 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: textShimmer 2.4s linear infinite;
 }
 
 .glyph {
@@ -93,6 +129,7 @@
 }
 
 .trace {
+  position: relative;
   display: flex;
   min-width: 0;
   flex-direction: column;
@@ -100,9 +137,31 @@
   padding: 0.25rem 0;
 }
 
-/* The live feed keeps a small gap while the folded history stays compact. */
+/* Delicate vertical timeline spine connecting only consecutive tool/reasoning steps
+   (never cutting behind intermediate prose narration, tables, or code blocks). */
+:is(.tool, .thinking):has(+ :is(.tool, .thinking))::before {
+  content: "";
+  position: absolute;
+  left: 6.5px;
+  top: 1.5rem;
+  bottom: -0.6rem;
+  width: 1px;
+  background: color-mix(in srgb, var(--border-strong) 75%, transparent);
+  pointer-events: none;
+}
+
+/* The live feed reads as one continuous stream: tighter than the folded
+   records behind the settled summary row. */
 .traceLive {
   gap: 0.125rem;
+}
+
+.traceLive :is(.tool, .thinking):has(+ :is(.tool, .thinking)[data-running="true"])::before {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--border-strong) 75%, transparent),
+    color-mix(in srgb, var(--activity-color) 58%, transparent)
+  );
 }
 
 /* The disclosure opens with the same quiet 3px lift its entries use; closing
@@ -185,10 +244,21 @@
 }
 
 .progressFill {
+  position: relative;
+  overflow: hidden;
   height: 100%;
   border-radius: inherit;
   background: var(--activity-color);
   transition: width var(--motion-normal) var(--ease-standard);
+}
+
+.progressFill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 45%) 50%, transparent);
+  transform: translateX(-100%);
+  animation: progressSheen 1.6s ease-in-out infinite;
 }
 
 /* A settled row freezes the layer it already earned: the measurement ink is
@@ -201,6 +271,11 @@
 .progressFillSettled {
   background: var(--muted);
   transition: none;
+}
+
+.progressFillSettled::after {
+  animation: none;
+  display: none;
 }
 
 .tool[data-running="true"] .toolButton,
@@ -248,13 +323,32 @@ button:hover > .chevron, button:focus-visible > .chevron {
 }
 
 @keyframes reveal { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+@keyframes dotBreathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@keyframes textShimmer {
+  0% { background-position: 120% 0; }
+  100% { background-position: -120% 0; }
+}
+@keyframes progressSheen {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(180%); }
+}
 .root[data-motion="off"] *, .root[data-motion="off"] *::before, .root[data-motion="off"] *::after {
   animation: none !important;
   transition: none !important;
+}
+.root[data-motion="off"] .liveShimmerText {
+  background: none;
+  color: var(--text);
 }
 
 /* The OS preference only governs users who chose to follow it ("system").
    "full" is an explicit override and keeps playing; "off" is handled by the
    data-motion rule above. The subscribed JS policy (useReducedMotion) makes
    the same decision for the progress glyphs. */
-@media (prefers-reduced-motion: reduce) { .root[data-motion="system"] *, .root[data-motion="system"] *::before, .root[data-motion="system"] *::after { animation: none !important; transition: none !important; } }
+@media (prefers-reduced-motion: reduce) {
+  .root[data-motion="system"] *, .root[data-motion="system"] *::before, .root[data-motion="system"] *::after { animation: none !important; transition: none !important; }
+  .root[data-motion="system"] .liveShimmerText { background: none; color: var(--text); }
+}

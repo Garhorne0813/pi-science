@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Folder, FolderOpen, File, FileSpreadsheet, FileText, Image, BookOpen, ChevronRight, ChevronDown, RefreshCw, FolderPlus, FilePlus, Loader2, Search, X, ListFilter, Link2, type LucideIcon } from "lucide-react";
+import { AtSign, Folder, FolderOpen, ChevronRight, ChevronDown, RefreshCw, FolderPlus, FilePlus, Loader2, Search, X, ListFilter, Link2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { cn, copyTextToClipboard, useUiStore } from "../../lib/ui";
 import { pinnedFileInspector } from "../../lib/artifacts";
 import { absoluteWorkspacePath } from "../../lib/files/workspace-path";
-import { SIDEBAR_FILE_LIMIT, sortFileEntries, subscribeWorkspaceFileEvents, workspaceFiles, type WorkspaceGitLineStats } from "../../lib/workspace";
+import { SIDEBAR_FILE_LIMIT, downloadWorkspaceFile, sortFileEntries, subscribeWorkspaceFileEvents, workspaceFiles, type WorkspaceGitLineStats } from "../../lib/workspace";
 import { baseName, createDraft, editErrorFor, parentDir, planCommit, projectEditRows, renameDraft, type EditRow, type FileKind, type InlineEditDraft } from "../../lib/workspace/inline-file-edit";
 import { useFeedback } from "../feedback/feedback-context";
+import { iconForFile } from "../files/file-icon";
 import { InlineNameInput } from "../files/InlineNameInput";
 import { refreshInspectorAfterRename } from "../files/refresh-inspector-after-rename";
 import { FileContextMenu, type ContextPoint, type FileListEntry } from "./FileContextMenu";
@@ -18,16 +19,6 @@ import { writeWorkspaceReferenceDrag } from "../../lib/files";
 
 interface DirState { entries: FileListEntry[]; loading: boolean; error: string | null }
 interface TreeEntry extends FileListEntry { depth: number; displayName?: string; compactRootPath?: string }
-
-// A compact icon vocabulary for common research output formats.
-function iconForFile(name: string): LucideIcon {
-  const ext = name.slice(name.lastIndexOf(".")).toLowerCase();
-  if ([".csv", ".tsv", ".xlsx"].includes(ext)) return FileSpreadsheet;
-  if ([".md", ".txt", ".pdf"].includes(ext)) return FileText;
-  if (ext === ".ipynb") return BookOpen;
-  if ([".png", ".jpg", ".jpeg", ".webp", ".svg"].includes(ext)) return Image;
-  return File;
-}
 
 function gitStatusPriority(status: string): number {
   if (status.includes("U")) return 5;
@@ -88,7 +79,6 @@ function gitStatusLabelKey(status: string): string {
   if (status.includes("A")) return "files.gitAdded";
   return "files.gitChanged";
 }
-
 const FILE_BROWSER_MIN_HEIGHT = 112;
 const FILE_BROWSER_MAX_HEIGHT = 560;
 const SIDEBAR_FIXED_CONTENT_HEIGHT = 240;
@@ -169,6 +159,7 @@ export function FileBrowser({
   const [resizing, setResizing] = useState(false);
 
   const [dropTarget, setDropTarget] = useState<{ path: string; valid: boolean } | null>(null);
+  const [hoveredPath, setHoveredPath] = useState<string | null>(null);
   const [uploadStatus, setUploadStatus] = useState("");
   const [uploading, setUploading] = useState(false);
   const uploadRef = useRef<AbortController | null>(null);
@@ -820,6 +811,15 @@ export function FileBrowser({
     }
   };
 
+  const downloadEntry = async (entry: FileListEntry) => {
+    setContextMenu(null);
+    try {
+      await downloadWorkspaceFile(cwd, entry.path, entry.name);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : t("files.downloadError"), "error");
+    }
+  };
+
   const deleteEntry = async (entry: FileListEntry) => {
     setContextMenu(null);
     // Folder deletion removes the whole subtree; the confirmation names that.
@@ -853,69 +853,108 @@ export function FileBrowser({
     const gitLineStats = fullTreeMode ? gitStatsIndex.get(e.compactRootPath ?? e.path) ?? null : null;
     const gitStatusLabel = gitStatus ? t(gitStatusLabelKey(gitStatus)) : null;
     const isReferenced = referencedPaths.has(e.path);
+    const isOpen = e.isDir && openFolders.has(e.path);
+    const isActiveFile = !e.isDir && activePreviewPath === e.path;
+    const fileGlyph = e.isDir ? null : iconForFile(e.name);
     return (
-      <div key={e.path} role="treeitem" aria-level={e.depth + 1}>
-        <button
-          ref={(node) => { if (node) rowRefs.current.set(e.path, node); else rowRefs.current.delete(e.path); }}
-          onClick={() => handleClick(e)}
-          onFocus={() => setFocusedPath(e.path)}
-          onKeyDown={(event) => handleTreeKeyDown(event, e)}
-          onContextMenu={(event) => handleContextMenu(event, e)}
-          draggable
-          onDragStart={(event) => writeWorkspaceReferenceDrag(event.dataTransfer, { cwd, ...(conversationKey !== undefined ? { conversationKey } : {}), path: e.path, name: e.name, isDir: e.isDir })}
-          data-referenced={isReferenced || undefined}
-          data-file-drop-path={e.path}
-          data-file-drop-directory={e.isDir}
-          data-drop-state={dropTarget?.path === e.path && dropTarget.valid ? "valid" : dropTarget?.path === e.path && !dropTarget.valid ? "invalid" : undefined}
-          className={cn("flex h-tool w-full items-center gap-2 truncate rounded-input px-2 text-left text-ui-caption text-text/80 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
-            activePreviewPath === e.path && !e.isDir && "bg-accent/10 text-accent",
-            isReferenced && "bg-accent/10 text-accent ring-1 ring-inset ring-accent/25",
-            locatedPath === e.path && "bg-accent/15 text-accent ring-2 ring-inset ring-accent/40",
-            dropTarget?.path === e.path && dropTarget.valid && "bg-accent/10 ring-2 ring-inset ring-accent/60",
-            dropTarget?.path === e.path && !dropTarget.valid && "cursor-not-allowed bg-error/10 ring-2 ring-inset ring-error/60")}
-          title={e.path}
-          style={{ paddingLeft: `${8 + e.depth * 12}px` }}
-          aria-current={activePreviewPath === e.path && !e.isDir ? "true" : undefined}
-          aria-expanded={e.isDir ? openFolders.has(e.path) : undefined}
-          tabIndex={(focusedPath ?? displayedEntries[0]?.path) === e.path ? 0 : -1}
-        >
-          {e.isDir
-            ? <Icon icon={openFolders.has(e.path) ? ChevronDown : ChevronRight} size="xs" className="shrink-0 text-muted" />
-            : <span aria-hidden="true" className="w-3 shrink-0" />}
-          <Icon icon={e.isDir ? (openFolders.has(e.path) ? FolderOpen : Folder) : iconForFile(e.name)} size="sm" className="shrink-0 text-muted" />
-          <span className="min-w-0 flex-1 truncate">{e.displayName ?? e.name}</span>
-          {isReferenced && <span aria-hidden="true" className="inline-flex shrink-0 items-center gap-1 text-[10px] font-medium text-accent"><Link2 size={11} />{fullTreeMode && t("files.referenced")}</span>}
-          {normalizedSearch && <span className="max-w-[55%] shrink truncate text-ui-meta text-muted">{parentDir(e.path) || t("files.workspace")}</span>}
-          {gitLineStats && (gitLineStats.additions > 0 || gitLineStats.deletions > 0) ? (
-            <span
-              aria-label={t("files.gitLineChanges", { additions: gitLineStats.additions, deletions: gitLineStats.deletions })}
-              title={t("files.gitLineChanges", { additions: gitLineStats.additions, deletions: gitLineStats.deletions })}
-              className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-[11px] font-semibold leading-none tabular-nums"
+      <div
+        key={e.path}
+        role="treeitem"
+        aria-level={e.depth + 1}
+        onMouseEnter={() => setHoveredPath(e.path)}
+        onMouseLeave={() => setHoveredPath((current) => (current === e.path ? null : current))}
+        className={cn("group/row relative", e.depth > 0 && "tree-row-enter")}
+      >
+        {e.depth > 0 && Array.from({ length: e.depth }, (_, level) => (
+          <span
+            key={level}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 border-l border-border/45 transition-colors duration-fast group-hover/tree:border-border/85"
+            style={{ left: `${13 + level * 14}px` }}
+          />
+        ))}
+        <div className="relative flex items-center">
+          <button
+            ref={(node) => { if (node) rowRefs.current.set(e.path, node); else rowRefs.current.delete(e.path); }}
+            onClick={() => handleClick(e)}
+            onFocus={() => setFocusedPath(e.path)}
+            onKeyDown={(event) => handleTreeKeyDown(event, e)}
+            onContextMenu={(event) => handleContextMenu(event, e)}
+            draggable
+            onDragStart={(event) => writeWorkspaceReferenceDrag(event.dataTransfer, { cwd, ...(conversationKey !== undefined ? { conversationKey } : {}), path: e.path, name: e.name, isDir: e.isDir })}
+            data-referenced={isReferenced || undefined}
+            data-file-drop-path={e.path}
+            data-file-drop-directory={e.isDir}
+            data-drop-state={dropTarget?.path === e.path && dropTarget.valid ? "valid" : dropTarget?.path === e.path && !dropTarget.valid ? "invalid" : undefined}
+            className={cn(
+              "relative flex h-8 w-full min-w-0 items-center gap-2 truncate rounded-small px-2 text-left text-ui-caption transition-[color,background-color,box-shadow] duration-fast ease-standard focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+              isActiveFile
+                ? "bg-surface-raised font-medium text-text shadow-sm before:absolute before:left-0 before:h-4 before:w-[2.5px] before:rounded-r-full before:bg-accent before:content-['']"
+                : "text-text/85 hover:bg-surface-hover/85 hover:text-text",
+              isReferenced && "bg-accent/10 text-accent ring-1 ring-inset ring-accent/25",
+              locatedPath === e.path && "bg-accent/15 text-accent ring-2 ring-inset ring-accent/40",
+              dropTarget?.path === e.path && dropTarget.valid && "bg-accent-soft/55 ring-2 ring-inset ring-accent/60",
+              dropTarget?.path === e.path && !dropTarget.valid && "cursor-not-allowed bg-error/10 ring-2 ring-inset ring-error/60",
+            )}
+            title={e.path}
+            style={{ paddingLeft: `${8 + e.depth * 14}px` }}
+            aria-current={isActiveFile ? "true" : undefined}
+            aria-expanded={e.isDir ? isOpen : undefined}
+            tabIndex={(focusedPath ?? displayedEntries[0]?.path) === e.path ? 0 : -1}
+          >
+            {e.isDir
+              ? <Icon icon={ChevronRight} size="xs" className={cn("shrink-0 text-muted transition-transform duration-fast ease-standard", isOpen && "rotate-90 text-text")} />
+              : <span aria-hidden="true" className="w-3 shrink-0" />}
+            <Icon
+              icon={e.isDir ? (isOpen ? FolderOpen : Folder) : fileGlyph!.icon}
+              size="sm"
+              className={cn("shrink-0 transition-colors duration-fast", e.isDir ? (isOpen ? "text-accent" : "text-accent/70") : fileGlyph!.tone)}
+            />
+            <span className="min-w-0 flex-1 truncate">{e.displayName ?? e.name}</span>
+            {isReferenced && <span aria-hidden="true" className="inline-flex shrink-0 items-center gap-1 text-[10px] font-medium text-accent"><Link2 size={11} />{fullTreeMode && t("files.referenced")}</span>}
+            {normalizedSearch && <span className="max-w-[55%] shrink truncate text-ui-meta text-muted">{parentDir(e.path) || t("files.workspace")}</span>}
+            {gitLineStats && (gitLineStats.additions > 0 || gitLineStats.deletions > 0) ? (
+              <span
+                aria-label={t("files.gitLineChanges", { additions: gitLineStats.additions, deletions: gitLineStats.deletions })}
+                title={t("files.gitLineChanges", { additions: gitLineStats.additions, deletions: gitLineStats.deletions })}
+                className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-[11px] font-semibold leading-none tabular-nums"
+              >
+                {gitLineStats.additions > 0 && <span className="text-ok-text">+{gitLineStats.additions}</span>}
+                {gitLineStats.deletions > 0 && <span className="text-error-text">-{gitLineStats.deletions}</span>}
+              </span>
+            ) : gitStatus ? (
+              <span
+                aria-label={t("files.gitStatus", { status: gitStatusLabel })}
+                title={t("files.gitStatus", { status: gitStatusLabel })}
+                className={cn(
+                  "ml-auto inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-[5px] px-1 text-[10px] font-bold leading-none tracking-[-0.01em] ring-1 ring-inset",
+                  gitStatus.includes("U") || gitStatus.includes("D")
+                    ? "bg-error/10 text-error-text ring-error/20"
+                    : gitStatus.includes("M") || gitStatus.includes("R")
+                      ? "bg-warn/10 text-warn-text ring-warn/20"
+                      : gitStatus === "??"
+                        ? "bg-accent/10 text-accent ring-accent/20"
+                        : "bg-ok/10 text-ok-text ring-ok/20",
+                )}
+              >
+                {gitStatusMarker(gitStatus)}
+              </span>
+            ) : null}
+            {isLoading && <Icon icon={Loader2} size="xs" className="ml-auto shrink-0 animate-spin text-muted" />}
+          </button>
+          {!isLoading && hoveredPath === e.path && (
+            <button
+              type="button"
+              aria-label={e.isDir ? t("files.referenceFolder") : t("files.referenceFile")}
+              title={e.isDir ? t("files.referenceFolder") : t("files.referenceFile")}
+              onClick={(ev) => { ev.stopPropagation(); toggleReferenceEntry(e); }}
+              className="absolute right-1 flex h-6 w-6 items-center justify-center rounded-small bg-surface-raised/95 text-muted shadow-sm transition-[color,background-color] duration-fast ease-standard hover:bg-surface-hover hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             >
-              {gitLineStats.additions > 0 && <span className="text-ok-text">+{gitLineStats.additions}</span>}
-              {gitLineStats.deletions > 0 && <span className="text-error-text">-{gitLineStats.deletions}</span>}
-            </span>
-          ) : gitStatus ? (
-            <span
-              aria-label={t("files.gitStatus", { status: gitStatusLabel })}
-              title={t("files.gitStatus", { status: gitStatusLabel })}
-              className={cn(
-                "ml-auto inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-[5px] px-1 text-[10px] font-bold leading-none tracking-[-0.01em] ring-1 ring-inset",
-                gitStatus.includes("U") || gitStatus.includes("D")
-                  ? "bg-error/10 text-error-text ring-error/20"
-                  : gitStatus.includes("M") || gitStatus.includes("R")
-                    ? "bg-warn/10 text-warn-text ring-warn/20"
-                    : gitStatus === "??"
-                      ? "bg-accent/10 text-accent ring-accent/20"
-                      : "bg-ok/10 text-ok-text ring-ok/20",
-              )}
-            >
-              {gitStatusMarker(gitStatus)}
-            </span>
-          ) : null}
-          {isLoading && <Icon icon={Loader2} size="xs" className="ml-auto shrink-0 animate-spin text-muted" />}
-        </button>
-        {error && <p className="px-2 text-ui-micro italic text-error-text" style={{ paddingLeft: `${20 + e.depth * 12}px` }}>{error}</p>}
+              <AtSign size={12} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+        {error && <p className="px-2 text-ui-micro italic text-error-text" style={{ paddingLeft: `${22 + e.depth * 14}px` }}>{error}</p>}
       </div>
     );
   };
@@ -959,7 +998,7 @@ export function FileBrowser({
       ))}
       <div className="flex min-h-0 flex-1 flex-col pt-2">
         {fullTreeMode && (
-          <label className="mx-2 mb-2 flex h-9 shrink-0 items-center gap-2 rounded-input border border-border bg-bg px-2.5 text-muted focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/15">
+          <label className="mx-2 mb-2 flex h-9 shrink-0 items-center gap-2 rounded-input bg-surface-2 px-2.5 text-muted transition-[background-color,box-shadow] duration-fast ease-standard focus-within:bg-surface-raised focus-within:shadow-sm">
             <Icon icon={Search} size="sm" className="shrink-0" />
             <input
               type="search"
@@ -983,10 +1022,10 @@ export function FileBrowser({
           </label>
         )}
         <div className="flex items-center">
-          {embedded ? <span className="flex-1 px-2 text-ui-meta font-medium uppercase tracking-wide text-muted">{t("nav.files")}</span> : <button
+          {embedded ? <span className="flex-1 px-2 text-ui-caption font-medium text-muted">{t("nav.files")}</span> : <button
             type="button"
             onClick={() => { setExpanded(!expanded); if (!expanded) void loadFiles(); }}
-            className="flex h-tool min-w-0 flex-1 items-center gap-1.5 px-2 text-ui-caption font-medium uppercase tracking-wider text-muted hover:text-text"
+            className="flex h-tool min-w-0 flex-1 items-center gap-1.5 px-2 text-ui-caption font-medium text-muted hover:text-text"
           >
             <Icon icon={expanded ? ChevronDown : ChevronRight} size="xs" />
             <span className="truncate">{t("nav.files")}</span>
@@ -996,7 +1035,7 @@ export function FileBrowser({
             aria-label={t("files.newFile")}
             title={t("files.newFile")}
             onClick={() => startCreate("file", null)}
-            className="flex h-tool w-tool shrink-0 items-center justify-center rounded-input text-muted transition-colors hover:bg-surface-hover hover:text-text"
+            className="flex h-tool w-tool shrink-0 items-center justify-center rounded-small text-muted transition-[color,background-color,box-shadow] duration-fast ease-standard hover:bg-surface-raised hover:text-text hover:shadow-sm"
           >
             <Icon icon={FilePlus} size="xs" />
           </button>
@@ -1005,7 +1044,7 @@ export function FileBrowser({
             aria-label={t("files.newFolder")}
             title={t("files.newFolder")}
             onClick={() => startCreate("dir", null)}
-            className="flex h-tool w-tool shrink-0 items-center justify-center rounded-input text-muted transition-colors hover:bg-surface-hover hover:text-text"
+            className="flex h-tool w-tool shrink-0 items-center justify-center rounded-small text-muted transition-[color,background-color,box-shadow] duration-fast ease-standard hover:bg-surface-raised hover:text-text hover:shadow-sm"
           >
             <Icon icon={FolderPlus} size="xs" />
           </button>
@@ -1026,7 +1065,7 @@ export function FileBrowser({
             aria-label={t("files.refresh", { defaultValue: "Refresh files" })}
             title={t("files.refresh", { defaultValue: "Refresh files" })}
             onClick={refreshFiles}
-            className="flex h-tool w-tool shrink-0 items-center justify-center rounded-input text-muted transition-colors hover:bg-surface-hover hover:text-text"
+            className="flex h-tool w-tool shrink-0 items-center justify-center rounded-small text-muted transition-[color,background-color,box-shadow] duration-fast ease-standard hover:bg-surface-raised hover:text-text hover:shadow-sm"
           >
             <Icon icon={RefreshCw} size="xs" className={loading ? "animate-spin" : ""} />
           </button>
@@ -1052,11 +1091,11 @@ export function FileBrowser({
               }
               setDropTarget(null);
             }}
-            className={cn("mt-1 flex min-h-0 flex-1 flex-col gap-0.5 rounded-input", !fullTreeMode && "overflow-y-auto", dropTarget?.path === "" && dropTarget.valid && "bg-accent/10 ring-2 ring-inset ring-accent/60")}
+            className={cn("group/tree mt-1 flex min-h-0 flex-1 flex-col gap-0.5 rounded-input", !fullTreeMode && "overflow-y-auto pr-0.5", dropTarget?.path === "" && dropTarget.valid && "bg-accent-soft/45 ring-2 ring-inset ring-accent/60")}
           >
             {!draft && displayedEntries.length === 0 ? (
-              <p className="px-2 py-4 text-center text-ui-meta italic text-muted/60">
-                {loading || searchLoading ? t("common.loading") : normalizedSearch ? t("files.noSearchResults") : t("files.empty")}
+              <p className="px-2 py-5 text-center text-ui-meta text-muted/75">
+                {loading || searchLoading ? t("common.loading") : t("files.emptyState")}
               </p>
             ) : fullTreeMode ? (
               <div className="min-h-0 flex-1">
@@ -1069,7 +1108,12 @@ export function FileBrowser({
               </div>
             ) : rows.map(renderTreeRow)}
             <div className={cn(
-              "mt-auto flex min-h-10 shrink-0 items-center justify-center px-2 py-2 text-center text-ui-meta text-muted/60",
+              "mt-auto flex min-h-10 shrink-0 items-center justify-center rounded-input px-2.5 py-2 text-center text-ui-meta transition-[background-color,color] duration-fast ease-standard",
+              dropTarget?.path === "" && dropTarget.valid
+                ? "bg-accent-soft/55 text-accent"
+                : dropTarget?.valid === false
+                  ? "bg-error/10 text-error-text"
+                  : "text-muted/65",
               dropTarget?.valid !== false && "file-browser-drop-hint",
             )}>
               {t(dropTarget?.valid === false ? "files.dropInvalid" : "files.dropRoot")}
@@ -1080,7 +1124,7 @@ export function FileBrowser({
       </div>
 
       {/* Context menu */}
-      {contextMenu && <FileContextMenu entry={contextMenu.entry} referenced={referencedPaths.has(contextMenu.entry.path)} point={contextMenu.point} onClose={() => setContextMenu(null)} onToggleReference={() => toggleReferenceEntry(contextMenu.entry)} onCopy={(text) => void copyToClipboard(text)} onCopyAbsolutePath={() => void copyToClipboard(absoluteWorkspacePath(cwd, contextMenu.entry.path))} onReveal={() => void revealEntry(contextMenu.entry)} onCreateFile={() => startCreate("file", contextMenu.entry)} onCreateFolder={() => startCreate("dir", contextMenu.entry)} onRename={() => startRename(contextMenu.entry)} onDelete={() => void deleteEntry(contextMenu.entry)} />}
+      {contextMenu && <FileContextMenu entry={contextMenu.entry} referenced={referencedPaths.has(contextMenu.entry.path)} point={contextMenu.point} onClose={() => setContextMenu(null)} onToggleReference={() => toggleReferenceEntry(contextMenu.entry)} onCopy={(text) => void copyToClipboard(text)} onCopyAbsolutePath={() => void copyToClipboard(absoluteWorkspacePath(cwd, contextMenu.entry.path))} onDownload={() => void downloadEntry(contextMenu.entry)} onReveal={() => void revealEntry(contextMenu.entry)} onCreateFile={() => startCreate("file", contextMenu.entry)} onCreateFolder={() => startCreate("dir", contextMenu.entry)} onRename={() => startRename(contextMenu.entry)} onDelete={() => void deleteEntry(contextMenu.entry)} />}
     </div>
   );
 }

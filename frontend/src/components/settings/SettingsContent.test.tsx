@@ -94,27 +94,27 @@ describe("SettingsContent", () => {
     expect(panel.querySelector(":scope > div > div")).not.toHaveClass("md:px-6");
   });
 
-  it("marks the active tab with the selected surface and the rest with hover surfaces", async () => {
+  it("marks the active tab with the elevated raised surface and the rest with hover surfaces", async () => {
     renderContent(null);
     const nav = await screen.findByRole("tablist", { name: "Settings" });
     expect(nav).toHaveClass("gap-1");
     const general = screen.getByRole("tab", { name: "General & appearance" });
     const models = screen.getByRole("tab", { name: "Model connections" });
-    expect(general).toHaveClass("bg-surface-selected");
-    expect(models).not.toHaveClass("bg-surface-selected");
+    expect(general).toHaveClass("bg-surface-raised");
+    expect(models).not.toHaveClass("bg-surface-raised");
     expect(models).toHaveClass("hover:bg-surface-hover");
   });
 
-  it("renders the DeepSeek-style sidebar chrome with distinct outline icons", async () => {
+  it("renders the studio control-center sidebar chrome with distinct outline icons", async () => {
     renderContent(null);
     const nav = await screen.findByRole("tablist", { name: "Settings" });
     const aside = nav.closest("aside");
     if (!aside) throw new Error("settings aside not found");
-    expect(aside).toHaveClass("flex-1", "px-3", "md:w-[188px]", "md:pt-[22px]", "md:pb-0");
-    expect(screen.getByRole("heading", { name: "Settings" })).toHaveClass("text-base", "font-medium");
+    expect(aside).toHaveClass("flex-1", "px-3", "md:w-[248px]", "md:px-3.5", "md:py-5");
+    expect(screen.getByRole("heading", { name: "Settings" })).toHaveClass("font-semibold", "text-text");
     const general = screen.getByRole("tab", { name: "General & appearance" });
-    expect(general).toHaveClass("h-11", "w-full", "rounded-card", "px-3", "md:h-10", "md:gap-2");
-    expect(general).toHaveClass("bg-surface-selected", "text-text");
+    expect(general).toHaveClass("h-11", "w-full", "rounded-card", "px-3", "md:h-9", "md:rounded-input", "md:gap-2.5");
+    expect(general).toHaveClass("bg-surface-raised", "text-text");
     expect(screen.getByRole("tab", { name: "Agent Capabilities" })).toHaveClass("hover:bg-surface-hover");
     expect(screen.getByRole("tab", { name: "Project environment" })).toBeInTheDocument();
     // Every nav item uses a different outline icon (distinct svg content).
@@ -131,9 +131,8 @@ describe("SettingsContent", () => {
     expect(header).toHaveClass("sticky", "top-0");
     const aside = screen.getByRole("tablist", { name: "Settings" }).closest("aside");
     expect(aside?.contains(close)).toBe(false);
-    // 28px circular close button with a hover overlay, matching the DeepSeek
-    // panel chrome (content header, not the sidebar).
-    expect(close).toHaveClass("h-7", "w-7", "rounded-full", "hover:bg-surface-hover");
+    // 32px circular close button in the sticky studio header.
+    expect(close).toHaveClass("h-8", "w-8", "rounded-full", "hover:bg-surface-hover");
   });
 
   it("persists the selected conversation order and file-tree position", async () => {
@@ -261,7 +260,6 @@ describe("SettingsContent", () => {
   it("opens Agent with context management controls", async () => {
     renderContent(null);
     fireEvent.click(await screen.findByRole("tab", { name: "Agent behavior" }));
-    expect(await screen.findByText("Control how Pi manages long-running work.")).toBeInTheDocument();
     expect(await screen.findByText("Context Management")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Default model for new conversations" })).toBeInTheDocument();
     expect(screen.getByText(/Defaults apply to new conversations/)).toBeInTheDocument();

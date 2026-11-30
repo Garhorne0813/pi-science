@@ -189,19 +189,22 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
   const groups = useMemo(() => groupSessions(sessions, query, new Date(localDay), t("conversation.newSession")), [sessions, query, localDay, t]);
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto" aria-label={t("sidebar.sessionList")}>
-        {groups.length === 0 && <p className="px-2 py-2 text-ui-meta text-muted">{t(query.trim() ? "sidebar.noMatches" : "conversation.noSessions")}</p>}
-        {groups.map(group => <section key={group.key} className="mb-2">
-          <h2 className="px-2 pb-1 pt-2 text-ui-meta font-medium tracking-wide text-muted">{t(`sidebar.${group.key}`)}</h2>
+      <div className="min-h-0 flex-1 overflow-y-auto pr-0.5" aria-label={t("sidebar.sessionList")}>
+        {groups.length === 0 && (
+          <p className="px-2.5 py-6 text-center text-ui-caption text-muted">{t(query.trim() ? "sidebar.noMatches" : "conversation.noSessions")}</p>
+        )}
+        {groups.map(group => <section key={group.key} className="mb-3.5">
+          <h2 className="px-2.5 pb-1.5 pt-1 text-[11.5px] font-medium text-muted">{t(`sidebar.${group.key}`)}</h2>
+          <div className="space-y-0.5">
           {group.sessions.map(session => {
             const isCurrent = currentSessionId === session.id;
             const isConnected = activeSessionId === session.id;
             const label = session.name === "New Session" ? t("conversation.newSession") : session.name || session.id.slice(0, 8);
-            return <div key={session.id} className={cn("group relative flex min-w-0 items-center rounded-input hover:bg-surface-hover focus-within:bg-surface-hover", isCurrent && "bg-surface-selected")}>
+            return <div key={session.id} className={cn("group relative flex min-w-0 items-center rounded-input transition-[background-color,box-shadow,color] duration-fast ease-standard focus-within:bg-surface-hover", isCurrent ? "bg-surface-raised text-text shadow-sm" : "hover:bg-surface-hover/85")}>
               <button type="button" title={label} aria-current={isCurrent ? "page" : undefined}
                 onClick={() => { navigate(`${workspaceRoot}/session/${session.id}`); closeSidebarOnNarrow(); }}
-                className={cn("flex h-nav min-w-0 flex-1 items-center gap-2 px-2 text-left text-ui-label", isCurrent && "font-medium")}>
-                <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full", isConnected ? "bg-accent" : "bg-transparent")} />
+                className={cn("flex h-9 min-w-0 flex-1 items-center gap-2.5 px-2.5 text-left text-ui-label", isCurrent ? "font-medium text-text" : "text-text/80")}>
+                <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full transition-colors", isConnected ? "bg-accent" : "bg-transparent")} />
                 <span className={cn("min-w-0 flex-1 truncate transition-colors duration-300", settledTitle.has(session.id) && "text-accent")}>{label}</span>
               </button>
               {/* Outside the row button so the live region is a normal element and
@@ -225,6 +228,7 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
               </DropdownMenu.Root>
             </div>;
           })}
+          </div>
         </section>)}
         {sessionsHasMore && <button type="button" disabled={sessionsLoading} onClick={() => void loadMoreSessions().catch(error => toast(error instanceof Error ? error.message : t("sidebar.loadError"), "error"))} className="mx-2 mb-2 rounded-input px-2 py-2 text-ui-meta text-muted hover:bg-surface-hover disabled:opacity-60">{t(sessionsLoading ? "conversation.loadingSessions" : "conversation.loadMoreSessions")}</button>}
         {query.trim() && sessionsHasMore && <p className="px-2 pb-2 text-ui-micro text-muted">{t("sidebar.searchScope")}</p>}
