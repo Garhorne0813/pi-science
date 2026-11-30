@@ -59,8 +59,13 @@ export function subagentHarnessTool(
   return {
     name: "subagent",
     label: "Subagent",
-    description:
-      "A role without tools inherits the Parent's eligible active tools; optional task tools only narrows them ([] means none). Scope/grant restrictions and per-call approvals still apply. Delegate a task to a named workspace agent (single), a sequential chain, or a bounded parallel group. The parent synthesizes the results. For confined execution, provide sandbox={cwd,read_paths,write_paths}; the server validates these selections against your existing permissions and binds an immutable grant. Child/model paths never authorize access directly. candidate_id is optional correlation metadata; candidate-only requests retain the legacy research adapter. wait_seconds bounds only waiting (0 dispatches in the background). Host execution limits still apply; use subagent_control to inspect, collect, resume or stop your tasks.",
+    description: [
+      "Delegate when the user requests it or a bounded subtask benefits materially from parallel work or independent judgment. Handle simple lookups, edits, and routine checks directly unless the user requests delegation.",
+      "Specify an exact role name and give each child its goal, inputs, expected output, and limits. Use agent and task for one child, tasks for independent work with disjoint write targets, or chain for dependent steps. The parent verifies and synthesizes results.",
+      "A role without a tool list inherits the parent's eligible tools. The optional task tools list can only narrow access ([] means none). Scope, grants, and per-call approvals still apply.",
+      "For confined execution provide sandbox={cwd,read_paths,write_paths}. The server validates selections and binds a grant. candidate_id is optional correlation metadata; candidate-only requests retain the legacy research adapter.",
+      "wait_seconds limits how long the parent waits (0 dispatches in the background). Host execution limits still apply. Use subagent_control to inspect, collect, resume, or stop tasks.",
+    ].join(" "),
     parameters: Type.Object({
       wait_seconds: Type.Optional(Type.Number({ minimum: 0, maximum: 600 })),
       tools: Type.Optional(Type.Array(Type.String(), { maxItems: 500 })),

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 export type PromptConfiguration =
   | { mode: "interactive"; role?: string }
   | { mode: "isolated"; system: string };
-export const PROMPT_VERSION = "2";
+export const PROMPT_VERSION = "3";
 const CORE_PATH = fileURLToPath(new URL("../../../../../../harness/SYSTEM.md", import.meta.url));
 const MAIN_PATH = fileURLToPath(
   new URL("../../../../../../harness/roles/main.md", import.meta.url),

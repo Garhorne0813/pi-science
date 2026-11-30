@@ -354,15 +354,6 @@ export class McpRepository {
     ]);
   }
 
-  /** Kept as the compatibility name for callers that do not provide a workspace. */
-  async setToolGrant(
-    connectorId: string,
-    toolName: string,
-    decision: McpToolDecision,
-  ): Promise<void> {
-    return this.setGlobalToolGrant(connectorId, toolName, decision);
-  }
-
   async clearGlobalToolGrant(connectorId: string, toolName: string): Promise<void> {
     await this.store.run(
       "DELETE FROM mcp_global_tool_grants WHERE connector_id = ? AND tool_name = ?",
@@ -432,17 +423,20 @@ export class McpRepository {
   }
 
   async allowPendingToolGlobal(
+    projectId: string,
     connectorId: string,
     toolName: string,
     revision: number,
     settingsRevision: number,
-    previous: McpToolDecision | null,
+    previousGlobal: McpToolDecision | null,
+    previousProject: McpToolDecision | null,
   ): Promise<boolean> {
     const result = await this.store.run(
       `INSERT INTO mcp_global_tool_grants (connector_id, tool_name, decision, updated_at)
        SELECT ?, ?, 'allow', ? WHERE EXISTS (
          SELECT 1 FROM mcp_connectors WHERE connector_id = ? AND revision = ? AND settings_revision = ? AND enabled = 1
        ) AND (SELECT decision FROM mcp_global_tool_grants WHERE connector_id = ? AND tool_name = ?) IS ?
+       AND (SELECT decision FROM mcp_project_tool_grants WHERE project_id = ? AND connector_id = ? AND tool_name = ?) IS ?
        ON CONFLICT(connector_id, tool_name) DO UPDATE SET decision = excluded.decision, updated_at = excluded.updated_at`,
       [
         connectorId,
@@ -453,7 +447,11 @@ export class McpRepository {
         settingsRevision,
         connectorId,
         toolName,
-        previous,
+        previousGlobal,
+        projectId,
+        connectorId,
+        toolName,
+        previousProject,
       ],
     );
     return Number(result.changes) > 0;
@@ -465,11 +463,6 @@ export class McpRepository {
       [connectorId],
     );
     return new Map(rows.map((row) => [row.tool_name, row.decision]));
-  }
-
-  /** Compatibility alias for the global-default view. */
-  async toolGrants(connectorId: string): Promise<Map<string, McpToolDecision>> {
-    return this.globalToolGrants(connectorId);
   }
 
   async projectToolGrants(

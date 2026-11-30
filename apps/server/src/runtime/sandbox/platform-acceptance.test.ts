@@ -5,7 +5,6 @@ import { McpRuntimeProjection } from "../../mcp/runtime-projection.js";
 import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { McpRepository } from "../../storage/sqlite/repositories/mcp-repository.js";
 import { WorkspaceRepository } from "../../storage/sqlite/repositories/workspace-repository.js";
-import { SettingsStore } from "../../storage/settings-store.js";
 import { once } from "node:events";
 import { execFileSync, spawn, type SpawnOptions } from "node:child_process";
 import {
@@ -737,7 +736,6 @@ describe.skipIf(
     const service = new McpConnectorService(
       repository,
       new WorkspaceRepository(store),
-      new SettingsStore(),
       undefined,
       new McpRuntimeProjection(repository),
     );

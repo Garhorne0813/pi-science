@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Code2, Eye, ExternalLink, FileSearch, GitCompare, History, Loader2, Pencil, X } from "lucide-react";
+import { Check, Code2, Eye, ExternalLink, FileSearch, GitCompare, History, Loader2, LocateFixed, Pencil, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { FilePreviewInspector as FilePreviewInspectorT, FileRoot } from "../../types/thread";
 import { previewKindForName, type PreviewKind } from "@/lib/artifacts";
@@ -19,7 +19,7 @@ import { MarkdownViewer } from "@/components/markdown-viewer/MarkdownViewer";
 import { CitationNumberingProvider } from "@/components/markdown-viewer/CitationNumbering";
 import { numberCitations } from "@/lib/citations/numbering";
 import { IconButton } from "@/components/ui/Icon";
-import { ImagePreview } from "./ImagePreview";
+import { WorkspaceImagePreview } from "./WorkspaceImagePreview";
 import { PreviewZoomControls, clampPreviewScale } from "./PreviewZoomControls";
 import { ProvenancePanel } from "./ProvenancePanel";
 import { ArtifactDiffPanel } from "./ArtifactDiffPanel";
@@ -38,10 +38,10 @@ import { BandView } from "./BandView";
 import { QCodeView } from "./QCodeView";
 import { AnomalyMapView } from "./AnomalyMapView";
 import { PhaseView } from "./PhaseView";
-import { useScrollMemory } from "@/lib/ui";
-import { cn } from "@/lib/ui";
+import { cn, useScrollMemory } from "@/lib/ui";
 import { previewPolicy } from "@/lib/artifacts/preview-policy";
 import { isSelectAllShortcut, selectAllWithin } from "@/lib/ui/select-all-within";
+import { revealWorkspaceFile } from "@/lib/files";
 
 /** Keep the Markdown DOM bounded. Full text is fetched only when requested. */
 const MARKDOWN_PREVIEW_BYTES = 2 * 1024 * 1024;
@@ -375,6 +375,15 @@ export function FilePreviewInspector({
             onClick={() => void openArtifactExternally(data.path, data.root, cwd)}
           />
         )}
+        {data.root === "workspace" && (
+          <IconButton
+            icon={LocateFixed}
+            label={t("files.revealInTree")}
+            size="compact"
+            className="text-text"
+            onClick={() => revealWorkspaceFile(cwd, data.path)}
+          />
+        )}
         {controls}
         {showClose && (
           <IconButton
@@ -424,6 +433,7 @@ export function FilePreviewInspector({
         {!showHistory && !showDiff && !editing && !loading && !error && (
           <Suspense fallback={<Note text={t("filePreview.loadingScientificViewer")} />}>
             <Body
+              source={data}
               textScale={textScale}
               kind={kind}
               url={url}
@@ -434,11 +444,7 @@ export function FilePreviewInspector({
               fullTextError={fullTextError}
               onLoadFullText={() => void loadFullText()}
               showCode={tab === "code"}
-              filename={data.filename}
-              path={data.path}
-              language={data.language}
               cwd={cwd}
-              root={data.root}
             />
           </Suspense>
         )}
@@ -457,6 +463,7 @@ function MarkdownDocument({ text, textScale, cwd, root, path }: { text: string; 
 }
 
 function Body({
+  source,
   textScale,
   kind,
   url,
@@ -467,12 +474,9 @@ function Body({
   fullTextError,
   onLoadFullText,
   showCode,
-  filename,
-  path,
-  language,
   cwd,
-  root,
 }: {
+  source: FilePreviewInspectorT;
   textScale: number;
   kind: PreviewKind;
   url: string | null;
@@ -483,13 +487,9 @@ function Body({
   fullTextError: string | null;
   onLoadFullText: () => void;
   showCode: boolean;
-  filename: string;
-  path: string;
-  language?: string;
-  /** Workspace root for resolving relative markdown references. */
-  cwd?: string;
-  root?: FileRoot;
+  cwd: string;
 }) {
+  const { filename, path, language, root } = source;
   const { t } = useTranslation();
   if (kind === "docx" || kind === "xlsx" || kind === "pptx") {
     // Office views scroll internally (the outer pane never does), so they
@@ -676,7 +676,7 @@ function Body({
   }
   if (kind === "image") {
     return url ? (
-      <ImagePreview key={url} url={url} filename={filename} />
+      <WorkspaceImagePreview key={url} url={url} source={source} cwd={cwd} />
     ) : (
       <Note text={t("filePreview.loading")} />
     );

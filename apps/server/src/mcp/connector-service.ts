@@ -8,7 +8,6 @@ import {
   type McpRuntimePolicyRequest,
 } from "./runtime-policy.js";
 import { runtimeApprovalQueue } from "../runtime/agent/approval-queue.js";
-import { updateWebSettings, webSettingsSchema } from "../web/settings.js";
 import { redactMcpError } from "./diagnostics.js";
 export { redactMcpError } from "./diagnostics.js";
 import { bindingError } from "./bindings.js";
@@ -32,7 +31,6 @@ import {
   type McpToolSummary,
 } from "@pi-science/contracts";
 import { CredentialStore } from "../model-resources/credential-store.js";
-import { resolveMcpConfig } from "../catalog/mcp-config.js";
 import type { NodeSessionService } from "../runtime/node/node-session-service.js";
 import { validateConnectorOutboundUrl } from "../security/outbound-security.js";
 import { probeMcpHealth } from "../security/mcp-health.js";
@@ -45,7 +43,6 @@ import type {
   StoredMcpSettings,
 } from "../storage/sqlite/repositories/mcp-repository.js";
 import type { WorkspaceRepository } from "../storage/sqlite/repositories/workspace-repository.js";
-import type { SettingsStore } from "../storage/settings-store.js";
 import type { McpRuntimeProjection } from "./runtime-projection.js";
 import { connectAndListMcpTools } from "./connector-probe.js";
 import { builtinMcpConnectors } from "./builtin-connectors.js";
@@ -66,45 +63,14 @@ export class McpConnectorService {
   constructor(
     readonly repository: McpRepository,
     private readonly workspaces: WorkspaceRepository,
-    private readonly settings: SettingsStore,
     private readonly sessions?: NodeSessionService,
     private readonly projection?: McpRuntimeProjection,
     private readonly credentials: CredentialStore = new CredentialStore(),
   ) {}
 
   async ensureBuiltins(): Promise<void> {
-    // Retire the built-in connector; web access is now a native harness capability.
-    const oldWeb = await this.repository.get("mcp_builtin_web_access");
-    if (oldWeb) {
-      const grants = await this.repository.globalToolGrants(oldWeb.connector_id);
-      await this.settings.update(async (config) => {
-        if (config.web_access !== undefined) return;
-        const enabled = (tool: string) =>
-          oldWeb.enabled &&
-          !oldWeb.exclude_tools.includes(tool) &&
-          (!oldWeb.include_tools.length || oldWeb.include_tools.includes(tool)) &&
-          grants.get(tool) !== "deny";
-        await updateWebSettings(config, {
-          search_enabled: enabled("web_search"),
-          fetch_enabled: enabled("fetch_content"),
-        });
-        const migrated = webSettingsSchema.parse(config.web_access);
-        const binding = oldWeb.runtime_config.environment.BRAVE_API_KEY;
-        if (binding?.kind === "credential") {
-          migrated.credential_refs.brave ??= binding.credential_ref;
-        } else if (binding?.kind === "environment") {
-          const entry = await this.credentials.put({
-            kind: "api_key",
-            backend: "environment",
-            environment_variable: binding.name,
-            label: "Web search: brave",
-          });
-          migrated.credential_refs.brave ??= entry.id;
-        }
-        config.web_access = migrated;
-      });
-      await this.repository.delete(oldWeb.connector_id);
-    }
+    // Drop the retired connector from existing databases before rebuilding workspace projections.
+    await this.repository.delete("mcp_builtin_web_access");
     for (const builtin of builtinMcpConnectors()) {
       const connector = await this.repository.upsertBuiltin(
         builtin.connector_id,
@@ -136,34 +102,16 @@ export class McpConnectorService {
     await this.materializeKnownWorkspaces();
   }
 
-  async list(cwd?: string | null): Promise<{
+  async list(): Promise<{
     connectors: McpConnector[];
     migration_conflicts: StoredMcpMigrationConflict[];
-    legacy_config_path: string | null;
-    legacy_count: number;
   }> {
     const connectors = await this.repository.list();
     const result = await Promise.all(connectors.map((item) => this.publicConnector(item)));
     const migrationConflicts = await this.repository.migrationConflicts();
-    const legacy = await this.legacyDefinitions(cwd);
-    const canonicalNames = new Set(connectors.map((item) => item.name.toLowerCase()));
-    const legacyCount = Object.entries(legacy.definitions).filter(([name, raw]) => {
-      if (canonicalNames.has(name.toLowerCase())) return false;
-      const definition = object(raw);
-      const sensitive = Boolean(
-        definition.env ||
-          definition.headers ||
-          definition.bearerToken ||
-          definition.oauth ||
-          definition.auth,
-      );
-      return !sensitive && Boolean(definition.url || definition.socket || definition.command);
-    }).length;
     return {
       connectors: result,
       migration_conflicts: migrationConflicts,
-      legacy_config_path: legacy.source,
-      legacy_count: legacyCount,
     };
   }
 
@@ -576,11 +524,13 @@ export class McpConnectorService {
         persisted =
           scope === "global"
             ? await this.repository.allowPendingToolGlobal(
+                project.project_id,
                 connectorId,
                 toolName,
                 connector.revision,
                 connector.settings_revision,
                 global.get(toolName) ?? null,
+                previous,
               )
             : await this.repository.allowPendingTool(
                 project.project_id,
@@ -716,102 +666,6 @@ export class McpConnectorService {
     } finally {
       if (probeWorkspace) await rm(probeWorkspace, { recursive: true, force: true });
     }
-  }
-
-  async importPreview(
-    cwd: string,
-  ): Promise<{ source: string | null; entries: Array<Record<string, unknown>> }> {
-    await this.project(cwd);
-    const { definitions, source } = await this.legacyDefinitions(cwd);
-    const existing = new Set((await this.repository.list()).map((item) => item.name));
-    return {
-      source,
-      entries: Object.entries(definitions)
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([name, raw]) => {
-          const definition = object(raw);
-          const sensitive = Boolean(
-            definition.env ||
-              definition.headers ||
-              definition.bearerToken ||
-              definition.oauth ||
-              definition.auth,
-          );
-          return {
-            name,
-            transport: definition.url
-              ? "streamable_http"
-              : definition.socket
-                ? "socket"
-                : definition.command
-                  ? "stdio"
-                  : "unknown",
-            conflict: existing.has(name),
-            contains_sensitive_fields: sensitive,
-            importable:
-              !sensitive && Boolean(definition.url || definition.socket || definition.command),
-          };
-        }),
-    };
-  }
-
-  async importCommit(
-    names: string[],
-    cwd: string,
-  ): Promise<{ imported: McpConnector[]; failed: Array<{ name: string; error: string }> }> {
-    const { definitions } = await this.legacyDefinitions(cwd);
-    const imported: McpConnector[] = [];
-    const failed: Array<{ name: string; error: string }> = [];
-    for (const name of [...new Set(names)]) {
-      try {
-        const definition = object(definitions[name]);
-        if (!definition || (!definition.command && !definition.url && !definition.socket))
-          throw new Error("definition not found or unsupported");
-        if (
-          definition.env ||
-          definition.headers ||
-          definition.bearerToken ||
-          definition.oauth ||
-          definition.auth
-        )
-          throw new Error("sensitive fields require manual credential migration");
-        const transport = definition.command
-          ? "stdio"
-          : definition.socket
-            ? "socket"
-            : "streamable_http";
-        imported.push(
-          await this.create(
-            {
-              name,
-              display_name: String(definition.name ?? name),
-              description: String(definition.description ?? ""),
-              transport,
-              endpoint_url: transport === "streamable_http" ? String(definition.url) : null,
-              command: transport === "stdio" ? String(definition.command) : null,
-              args: Array.isArray(definition.args) ? definition.args.map(String) : [],
-              socket_path: transport === "socket" ? String(definition.socket) : null,
-              runtime_config: {
-                lifecycle: "lazy",
-                expose_resources: true,
-                include_tools: [],
-                exclude_tools: [],
-                environment: {},
-                headers: {},
-                auth: "auto",
-                allow_private: false,
-              },
-              credential_ref: null,
-              enabled: true,
-            },
-            "imported",
-          ),
-        );
-      } catch (error) {
-        failed.push({ name, error: error instanceof Error ? error.message : String(error) });
-      }
-    }
-    return { imported, failed };
   }
 
   private async validate(input: McpConnectorCreate, connectorId?: string): Promise<void> {
@@ -1010,23 +864,9 @@ export class McpConnectorService {
     return connector;
   }
 
-  private async legacyDefinitions(cwd?: string | null) {
-    const config = await this.settings.read();
-    return resolveMcpConfig({
-      ...(cwd ? { workspaceRoot: cwd } : {}),
-      explicitPath: typeof config.mcp_config_path === "string" ? config.mcp_config_path : undefined,
-    });
-  }
-
   private async reload(): Promise<Array<{ cwd: string; oldId: string; newId: string }>> {
     return this.sessions ? this.sessions.reloadConfiguration() : [];
   }
-}
-
-function object(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
 }
 
 function clearCredentialBindings(
@@ -1053,9 +893,6 @@ function suggestedCredential(connector: StoredMcpConnector): {
 } {
   const builtinTargets: Record<string, string> = {
     mcp_builtin_paper_search: "NCBI_API_KEY",
-    // Credential delivery only; choosing a key must not silently change the
-    // Provider. Web Access selects it via its isolated config or call arguments.
-    mcp_builtin_web_access: "BRAVE_API_KEY",
     mcp_builtin_literature_graph: "OPENALEX_API_KEY",
     mcp_builtin_omics_archives: "NCBI_API_KEY",
     mcp_builtin_nucleotide_archives: "NCBI_API_KEY",

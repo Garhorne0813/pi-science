@@ -5,13 +5,15 @@ coding-agent CLI's discovery of SYSTEM.md or APPEND_SYSTEM.md.
 
 ## Ownership and composition
 
-- `harness/SYSTEM.md` contains shared application rules. Version 2 defaults to
+- `harness/SYSTEM.md` contains shared application rules. The default is
   directly completing the request, with validation scoped to the deliverable.
   Scientific file formats and multiple tool calls do not trigger research.
 - `harness/roles/main.md` assigns coordination and final delivery to the main
-  conversation. Delegates use the common core plus their assigned role body,
-  not the main role. Delegation is optional; supply relevant project guidance,
-  inputs, expected output and limits with each task.
+  conversation. Delegates use the common core plus their assigned role body.
+  Honor explicit requests to delegate, including roles selected through `@`
+  completion. Automatic delegation needs a bounded task that benefits from
+  parallel work or independent judgment. Give each child relevant project
+  guidance, inputs, expected output and limits.
 - `prompts/runtime-context.ts` projects the committed lane model, reasoning level,
   active tool count and execution scope for every generation. Tool schemas already
   enumerate the available operations; do not duplicate large MCP lists. These are current
@@ -26,7 +28,7 @@ coding-agent CLI's discovery of SYSTEM.md or APPEND_SYSTEM.md.
 
 The Worker protocol distinguishes `prompt: { mode: "interactive", role? }` from
 `prompt: { mode: "isolated", system }`. A role cannot replace the common core.
-Application prompt text is loaded once when the Worker opens. Core version 2
+Application prompt text is loaded once when the Worker opens. Prompt version 3
 appears in interactive runtime facts. Deploy/restart Workers to apply changes
 to application rules; do not replace them midway through an active Worker.
 Recovery after deployment uses the deployed version. Exact historical prompt

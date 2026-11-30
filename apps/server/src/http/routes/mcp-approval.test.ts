@@ -33,7 +33,6 @@ import { McpRepository } from "../../storage/sqlite/repositories/mcp-repository.
 import { WorkspaceRepository } from "../../storage/sqlite/repositories/workspace-repository.js";
 import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { metadataRoot } from "../../storage/persistence.js";
-import { SettingsStore } from "../../storage/settings-store.js";
 import { registerNodeSessionRoutes } from "./node-session-routes.js";
 
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -64,14 +63,7 @@ async function fixture(withServer = false) {
   const workspaces = new WorkspaceRepository(store);
   const projection = new McpRuntimeProjection(repository);
   const credentials = new CredentialStore();
-  const mcp = new McpConnectorService(
-    repository,
-    workspaces,
-    new SettingsStore(),
-    undefined,
-    projection,
-    credentials,
-  );
+  const mcp = new McpConnectorService(repository, workspaces, undefined, projection, credentials);
   await mcp.materializeWorkspace(cwd);
   const serverScript = join(cwd, "echo.mjs");
   if (withServer)
@@ -418,6 +410,18 @@ it("saves a global MCP allow from a live approval", async () => {
   expect((await f.grants()).has("echo")).toBe(false);
 });
 
+it("does not save a global MCP allow if the requesting project denies during confirmation", async () => {
+  const f = await fixture();
+  f.notify.mockImplementationOnce(async () => {
+    await f.mcp.setToolGrant(f.connector.connector_id, "echo", "deny", f.cwd);
+    return { success: true };
+  });
+  const result = await f.approve("request", { value: "global" });
+  expect(result.json()).toMatchObject({ ok: true, persistentGrant: false });
+  expect((await f.grants()).get("echo")).toBe("deny");
+  expect((await f.repository.globalToolGrants(f.connector.connector_id)).has("echo")).toBe(false);
+});
+
 it("rejects an approval captured before a connector endpoint/command revision changed", async () => {
   const f = await fixture();
   await f.mcp.update(f.connector.connector_id, {
@@ -509,7 +513,6 @@ it.each(["project", "global"])(
     const otherService = new McpConnectorService(
       f.repository,
       f.workspaces,
-      new SettingsStore(),
       undefined,
       otherProjection,
     );

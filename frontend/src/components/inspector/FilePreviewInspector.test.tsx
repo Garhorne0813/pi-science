@@ -4,11 +4,13 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { FilePreviewInspector } from "./FilePreviewInspector";
 import { FeedbackContext } from "../feedback/feedback-context";
 import type { FilePreviewInspector as FilePreviewInspectorT } from "../../types/thread";
 import i18n from "../../i18n";
+import { useUiStore } from "../../lib/ui/store";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -69,6 +71,8 @@ beforeEach(async () => {
   fetchMock.mockClear();
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  useUiStore.setState({ fileTreeReveal: null });
+  window.history.replaceState({}, "", "/");
   await i18n.changeLanguage("en");
 });
 
@@ -78,6 +82,13 @@ afterEach(() => {
 });
 
 describe("FilePreviewInspector edit capability", () => {
+  it("reveals the previewed workspace file in the file tree", () => {
+    renderInspector("reports/final.md", "final.md", "text", "done");
+    fireEvent.click(screen.getByRole("button", { name: "Reveal in file tree" }));
+    expect(useUiStore.getState().fileTreeReveal).toMatchObject({ cwd: "proj", path: "reports/final.md" });
+    expect(window.location.pathname).toBe("/workspace/proj/files");
+  });
+
   it("reads a published snapshot and prevents editing or opening the live file", async () => {
     const sha256 = "a".repeat(64);
     render(
@@ -97,7 +108,7 @@ describe("FilePreviewInspector edit capability", () => {
     const sha256 = "b".repeat(64);
     render(
       <FeedbackContext.Provider value={{ toast: vi.fn(), confirm: async () => true }}>
-        <FilePreviewInspector data={{ variant: "file", path: "plot.png", filename: "plot.png", root: "workspace", sha256 }} onClose={() => {}} cwd="proj" />
+        <MemoryRouter><FilePreviewInspector data={{ variant: "file", path: "plot.png", filename: "plot.png", root: "workspace", sha256 }} onClose={() => {}} cwd="proj" /></MemoryRouter>
       </FeedbackContext.Provider>,
     );
     const image = await screen.findByAltText("plot.png");

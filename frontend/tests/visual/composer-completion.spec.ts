@@ -40,7 +40,7 @@ const COMMANDS = {
 const AGENTS = {
   agents: [
     { name: "reviewer", description: "Review work", source: "builtin" },
-    { name: "scout", description: "Gather context", source: "builtin" },
+    { name: "explorer", description: "Gather context", source: "builtin" },
   ],
 };
 
@@ -205,7 +205,7 @@ test("AC-22 a key pressed on a settings control is not consumed by completion", 
   await expect(page.getByRole("listbox")).toHaveCount(0);
   await expect(composer).toHaveValue("/sum");
 
-  const general = dialog.getByRole("tab", { name: "General" });
+  const general = dialog.getByRole("tab", { name: "General & appearance" });
   await general.click();
   await expect(general).toHaveAttribute("aria-selected", "true");
 
