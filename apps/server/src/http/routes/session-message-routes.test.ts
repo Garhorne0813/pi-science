@@ -205,12 +205,13 @@ describe("follow-up queue routes", () => {
       method: "GET",
       url: `/api/sessions/${sessionId}/queue?cwd=${encodeURIComponent(cwd)}`,
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(response.json()).toMatchObject({ ok: true, queue: { paused: false } });
-    expect(command).toHaveBeenCalledWith(sessionId, cwd, "prompt", {
-      message: "after the stop",
-      client_message_id: first,
-    });
+    await vi.waitFor(() =>
+      expect(command).toHaveBeenCalledWith(sessionId, cwd, "prompt", {
+        message: "after the stop",
+        client_message_id: first,
+      }),
+    );
   });
 
   it("hands the queue head to the agent after the abort route stops a turn", async () => {
