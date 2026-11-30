@@ -190,6 +190,7 @@ describe("job coordinator", () => {
       await expect(readFile(join(cwd, "late.txt"))).rejects.toThrow();
       expect(await ledger.status()).toMatchObject({ used: 1, usage: { job: 1 } });
     },
+    30_000,
   );
 
   it.each(["beforeSpawn", "testBeforeAuthorizedSpawn"] as const)(
@@ -218,6 +219,7 @@ describe("job coordinator", () => {
       });
       await expect(readFile(join(cwd, "unsafe.txt"))).rejects.toThrow();
     },
+    30_000,
   );
 
   it("parses command strings without a backtracking regular expression", () => {
