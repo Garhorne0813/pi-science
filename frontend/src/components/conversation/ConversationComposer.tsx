@@ -26,6 +26,9 @@ import { cn, useUiStore } from "../../lib/ui";
 const NO_QUEUED_MESSAGES: QueuedMessage[] = [];
 
 const ComposerTodo = lazy(() => import("../todo/ComposerTodo").then((module) => ({ default: module.ComposerTodo })));
+const LazyComposerDictationControl = lazy(() =>
+  import("./ComposerDictationControl").then((module) => ({ default: module.ComposerDictationControl })),
+);
 
 type ComposerState = ReturnType<typeof useComposer>;
 type ModelState = ReturnType<typeof useModelConfig>;
@@ -62,7 +65,8 @@ export interface ConversationComposerProps {
 /** The composer seat is kept separate from the route so streamed transcript
  * updates do not make the page's orchestration code own every control detail. */
 export function ConversationComposer({ workspaceCwd, status, activeSessionId, sessionStats, contextTokens, contextWindow, contextPercent, compactionEnabled, compactionThresholdPercent, working, promptDeliveryNotice, interactionPending, reviewingProject, reviewNotice, autoReviewOn, modelControlsDisabled, showWelcome, showScrollDown, composer, model, research, onScrollToBottom, onReview, onAbort, onRemoveWorkspaceReference }: ConversationComposerProps) {
-  const { t } = useTranslation();
+  const { i18n, t } = useTranslation();
+  const supportsSpeechRecognition = typeof window !== "undefined" && ("SpeechRecognition" in window || "webkitSpeechRecognition" in window);
   const navigate = useNavigate();
   const { toast } = useFeedback();
   const openSettings = useUiStore((s) => s.openSettings);
@@ -278,6 +282,15 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
                   onModelChange={model.handleModelChange}
                   onThinkingChange={model.handleThinkingChange}
                 />
+              )}
+              {supportsSpeechRecognition && !working && !interactionPending && (
+                <Suspense fallback={null}>
+                  <LazyComposerDictationControl
+                    disabled={model.configuringModel || reviewingProject}
+                    lang={i18n.language}
+                    onTranscript={(text) => setInput(input ? `${input} ${text}` : text)}
+                  />
+                </Suspense>
               )}
               {/* One accent slot per state: while a turn is running, a draft
                   turns the slot into queue-send and an empty input keeps it as

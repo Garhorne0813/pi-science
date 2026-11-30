@@ -10,6 +10,10 @@ import { FIXTURES, VISUAL_CWD, VISUAL_SESSION } from "./fixtures/data.mjs";
  *  the detached content. Moving the pointer the way a user does and pressing at
  *  the destination exercises the same code path without the artificial jump. */
 async function selectInSubmenu(page: Page, item: Locator, trigger: Locator) {
+  if (!(await trigger.isVisible())) {
+    await item.click();
+    return;
+  }
   const triggerBox = (await trigger.boundingBox())!;
   await page.mouse.move(triggerBox.x + triggerBox.width / 2, triggerBox.y + triggerBox.height / 2, { steps: 5 });
   const itemBox = (await item.boundingBox())!;

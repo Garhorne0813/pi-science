@@ -1,5 +1,5 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Popover } from "@astryxdesign/core/Popover";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Popover, usePopover } from "@astryxdesign/core/Popover";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { holdPopoverInvoker } from "../ui/popover-press";
@@ -85,7 +85,37 @@ export function ModelControlMenu({
   const [modelQuery, setModelQuery] = useState("");
   const openedByPointerDownRef = useRef(false);
   const clickCleanupRef = useRef<(() => void) | null>(null);
+  const modelTriggerRef = useRef<HTMLButtonElement>(null);
+  const effortTriggerRef = useRef<HTMLButtonElement>(null);
   useEffect(() => () => clickCleanupRef.current?.(), []);
+
+  const hideModelSub = useCallback(() => {
+    setDesktopSub((current) => (current === "model" ? null : current));
+  }, []);
+  const hideEffortSub = useCallback(() => {
+    setDesktopSub((current) => (current === "effort" ? null : current));
+  }, []);
+
+  const modelSubPopover = usePopover({
+    anchorRef: modelTriggerRef,
+    role: "none",
+    padding: 0,
+    hasAutoFocus: false,
+    hasCloseButton: false,
+    className: "z-[95] border-0 bg-transparent shadow-none",
+    onHide: hideModelSub,
+  });
+  const effortSubPopover = usePopover({
+    anchorRef: effortTriggerRef,
+    role: "none",
+    padding: 0,
+    hasAutoFocus: false,
+    hasCloseButton: false,
+    className: "z-[95] border-0 bg-transparent shadow-none",
+    onHide: hideEffortSub,
+  });
+  const { isOpen: modelSubOpen, show: showModelSub, hide: hideModelSubLayer } = modelSubPopover;
+  const { isOpen: effortSubOpen, show: showEffortSub, hide: hideEffortSubLayer } = effortSubPopover;
 
   const index = useMemo(
     () => ({
@@ -190,33 +220,129 @@ export function ModelControlMenu({
 
   const effortDisabled = !selectedModel || thinkingLevels.length === 0;
 
+  useEffect(() => {
+    const showModel = open && !narrow && desktopSub === "model";
+    if (showModel && !modelSubOpen) showModelSub();
+    else if (!showModel && modelSubOpen) hideModelSubLayer();
+
+    const showEffort = open && !narrow && !effortDisabled && desktopSub === "effort";
+    if (showEffort && !effortSubOpen) showEffortSub();
+    else if (!showEffort && effortSubOpen) hideEffortSubLayer();
+  }, [
+    open,
+    narrow,
+    desktopSub,
+    effortDisabled,
+    modelSubOpen,
+    showModelSub,
+    hideModelSubLayer,
+    effortSubOpen,
+    showEffortSub,
+    hideEffortSubLayer,
+  ]);
+
   const menuBody = open ? (
-    <div
-      role="menu"
-      data-side="top"
-      aria-label={labels.trigger}
-      className={MENU_ROOT_CLASS}
-    >
-      {narrow ? (
-        panel === null ? (
+    <>
+      <div
+        role="menu"
+        data-side="top"
+        aria-label={labels.trigger}
+        className={MENU_ROOT_CLASS}
+      >
+        {narrow ? (
+          panel === null ? (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className={MENU_ITEM_CLASS}
+                onClick={() => setPanel("model")}
+              >
+                <span className="font-medium">{labels.model}</span>
+                <span className="ml-auto max-w-[120px] truncate text-muted">{modelLabel}</span>
+                <ChevronRight size={13} className="shrink-0 text-muted" />
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={effortDisabled}
+                className={MENU_ITEM_CLASS}
+                onClick={() => {
+                  if (!effortDisabled) setPanel("effort");
+                }}
+              >
+                <span className="font-medium">{labels.effort}</span>
+                <span className="ml-auto text-muted">{thinkingLabel}</span>
+                <ChevronRight size={13} className="shrink-0 text-muted" />
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className={MENU_ITEM_CLASS}
+                onClick={() => setPanel(null)}
+              >
+                <ChevronLeft size={13} className="shrink-0 text-muted" />
+                <span className="font-medium">{labels.back}</span>
+              </button>
+              {panel === "model" ? (
+                <ModelList {...modelListProps} autoFocusSearch />
+              ) : (
+                <EffortList
+                  thinking={thinking}
+                  thinkingLevels={thinkingLevels}
+                  isChinese={isChinese}
+                  onThinkingChange={handleThinkingSelect}
+                />
+              )}
+            </>
+          )
+        ) : (
           <>
             <button
+              ref={modelTriggerRef}
               type="button"
               role="menuitem"
+              aria-haspopup="menu"
+              aria-expanded={desktopSub === "model"}
+              aria-controls={modelSubPopover.id}
               className={MENU_ITEM_CLASS}
-              onClick={() => setPanel("model")}
+              onMouseEnter={() => setDesktopSub("model")}
+              onClick={() => setDesktopSub("model")}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowRight") {
+                  event.preventDefault();
+                  setDesktopSub("model");
+                }
+              }}
             >
               <span className="font-medium">{labels.model}</span>
               <span className="ml-auto max-w-[120px] truncate text-muted">{modelLabel}</span>
               <ChevronRight size={13} className="shrink-0 text-muted" />
             </button>
+
             <button
+              ref={effortTriggerRef}
               type="button"
               role="menuitem"
               disabled={effortDisabled}
+              aria-haspopup="menu"
+              aria-expanded={desktopSub === "effort"}
+              aria-controls={effortSubPopover.id}
               className={MENU_ITEM_CLASS}
+              onMouseEnter={() => {
+                if (!effortDisabled) setDesktopSub("effort");
+              }}
               onClick={() => {
-                if (!effortDisabled) setPanel("effort");
+                if (!effortDisabled) setDesktopSub("effort");
+              }}
+              onKeyDown={(event) => {
+                if (!effortDisabled && event.key === "ArrowRight") {
+                  event.preventDefault();
+                  setDesktopSub("effort");
+                }
               }}
             >
               <span className="font-medium">{labels.effort}</span>
@@ -224,132 +350,33 @@ export function ModelControlMenu({
               <ChevronRight size={13} className="shrink-0 text-muted" />
             </button>
           </>
-        ) : (
-          <>
-            <button
-              type="button"
-              role="menuitem"
-              className={MENU_ITEM_CLASS}
-              onClick={() => setPanel(null)}
-            >
-              <ChevronLeft size={13} className="shrink-0 text-muted" />
-              <span className="font-medium">{labels.back}</span>
-            </button>
-            {panel === "model" ? (
-              <ModelList {...modelListProps} autoFocusSearch />
-            ) : (
+        )}
+      </div>
+      {!narrow &&
+        modelSubPopover.render(
+          desktopSub === "model" ? (
+            <div role="menu" aria-label={labels.model} className={MENU_CONTENT_CLASS}>
+              <ModelList {...modelListProps} />
+            </div>
+          ) : null,
+          { placement: "end", alignment: "start" },
+        )}
+      {!narrow &&
+        !effortDisabled &&
+        effortSubPopover.render(
+          desktopSub === "effort" ? (
+            <div role="menu" aria-label={labels.effort} className={MENU_CONTENT_CLASS}>
               <EffortList
                 thinking={thinking}
                 thinkingLevels={thinkingLevels}
                 isChinese={isChinese}
                 onThinkingChange={handleThinkingSelect}
               />
-            )}
-          </>
-        )
-      ) : (
-        <>
-          <Popover
-            role="none"
-            isOpen={desktopSub === "model"}
-            onOpenChange={(next) => setDesktopSub(next ? "model" : null)}
-            placement="end"
-            alignment="start"
-            padding={0}
-            hasAutoFocus={false}
-            hasCloseButton={false}
-            className="z-[95] border-0 bg-transparent shadow-none"
-            content={
-              desktopSub === "model" ? (
-                <div role="menu" aria-label={labels.model} className={MENU_CONTENT_CLASS}>
-                  <ModelList {...modelListProps} />
-                </div>
-              ) : null
-            }
-          >
-            {(subProps) => (
-              <button
-                ref={subProps.ref}
-                type="button"
-                role="menuitem"
-                aria-haspopup="menu"
-                aria-expanded={desktopSub === "model"}
-                aria-controls={subProps["aria-controls"]}
-                className={MENU_ITEM_CLASS}
-                onMouseEnter={() => setDesktopSub("model")}
-                onClick={() => setDesktopSub((current) => (current === "model" ? null : "model"))}
-                onKeyDown={(event) => {
-                  if (event.key === "ArrowRight") {
-                    event.preventDefault();
-                    setDesktopSub("model");
-                  }
-                }}
-              >
-                <span className="font-medium">{labels.model}</span>
-                <span className="ml-auto max-w-[120px] truncate text-muted">{modelLabel}</span>
-                <ChevronRight size={13} className="shrink-0 text-muted" />
-              </button>
-            )}
-          </Popover>
-
-          <Popover
-            role="none"
-            isOpen={desktopSub === "effort"}
-            onOpenChange={(next) => {
-              if (!effortDisabled) setDesktopSub(next ? "effort" : null);
-            }}
-            isEnabled={!effortDisabled}
-            placement="end"
-            alignment="start"
-            padding={0}
-            hasAutoFocus={false}
-            hasCloseButton={false}
-            className="z-[95] border-0 bg-transparent shadow-none"
-            content={
-              desktopSub === "effort" ? (
-                <div role="menu" aria-label={labels.effort} className={MENU_CONTENT_CLASS}>
-                  <EffortList
-                    thinking={thinking}
-                    thinkingLevels={thinkingLevels}
-                    isChinese={isChinese}
-                    onThinkingChange={handleThinkingSelect}
-                  />
-                </div>
-              ) : null
-            }
-          >
-            {(subProps) => (
-              <button
-                ref={subProps.ref}
-                type="button"
-                role="menuitem"
-                disabled={effortDisabled}
-                aria-haspopup="menu"
-                aria-expanded={desktopSub === "effort"}
-                aria-controls={subProps["aria-controls"]}
-                className={MENU_ITEM_CLASS}
-                onMouseEnter={() => {
-                  if (!effortDisabled) setDesktopSub("effort");
-                }}
-                onClick={() => {
-                  if (!effortDisabled) setDesktopSub((current) => (current === "effort" ? null : "effort"));
-                }}
-                onKeyDown={(event) => {
-                  if (!effortDisabled && event.key === "ArrowRight") {
-                    event.preventDefault();
-                    setDesktopSub("effort");
-                  }
-                }}
-              >
-                <span className="font-medium">{labels.effort}</span>
-                <span className="ml-auto text-muted">{thinkingLabel}</span>
-                <ChevronRight size={13} className="shrink-0 text-muted" />
-              </button>
-            )}
-          </Popover>
-        </>
-      )}
-    </div>
+            </div>
+          ) : null,
+          { placement: "end", alignment: "start" },
+        )}
+    </>
   ) : null;
 
   return (

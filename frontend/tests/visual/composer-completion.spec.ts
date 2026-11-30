@@ -198,25 +198,40 @@ test("AC-22 a key pressed on a settings control is not consumed by completion", 
   await composer.fill("/sum");
   await expect(page.getByRole("listbox")).toBeVisible();
 
-  await page.getByRole("button", { name: "Settings" }).click();
+  await page.locator('#workspace-context-panel [aria-label="Primary navigation"]:visible, [aria-label="Expand sidebar"]:visible').first().waitFor();
+  const settingsButton = page.getByRole("button", { name: "Settings" });
+  if (!(await settingsButton.isVisible())) {
+    await page.getByRole("button", { name: "Expand sidebar" }).click();
+  }
+  await settingsButton.click();
   const dialog = page.getByRole("dialog", { name: "Settings" });
   await expect(dialog).toBeVisible();
   // The list belongs to the composer and left with the focus; the draft is still a completion token.
   await expect(page.getByRole("listbox")).toHaveCount(0);
   await expect(composer).toHaveValue("/sum");
 
+  const tablist = dialog.getByRole("tablist", { name: "Settings" });
   const general = dialog.getByRole("tab", { name: "General & appearance" });
   await general.click();
-  await expect(general).toHaveAttribute("aria-selected", "true");
 
-  await page.keyboard.press("Tab");
-  const movedTo = await page.evaluate(() => document.activeElement?.id ?? "");
-  expect(movedTo, "Tab must move focus between the settings controls").toMatch(/^settings-tab-.+/);
-  expect(movedTo).not.toBe("settings-tab-general");
+  if (await tablist.isVisible()) {
+    await expect(general).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(() => page.evaluate(() => document.activeElement?.id ?? ""), {
+      message: "ArrowDown must move focus between the settings tabs",
+    }).toMatch(/^settings-tab-(?!general$).+/);
+    const movedTo = await page.evaluate(() => document.activeElement?.id ?? "");
 
-  // Enter belongs to the focused settings tab: it activates that tab and never the composer.
-  await page.keyboard.press("Enter");
-  await expect(dialog.locator(`#${movedTo}`)).toHaveAttribute("aria-selected", "true");
+    // Enter belongs to the focused settings tab: it activates that tab and never the composer.
+    await page.keyboard.press("Enter");
+    await expect(dialog.locator(`#${movedTo}`)).toHaveAttribute("aria-selected", "true");
+  } else {
+    await expect(dialog.getByRole("tabpanel", { name: "General & appearance" })).toBeVisible();
+    const dark = dialog.getByRole("button", { name: "Dark", exact: true });
+    await dark.focus();
+    await page.keyboard.press("Enter");
+    await expect(dark).toHaveAttribute("aria-pressed", "true");
+  }
 
   await expect(composer).toHaveValue("/sum");
   await expect(page.getByRole("listbox")).toHaveCount(0);
@@ -289,7 +304,7 @@ test.describe("inline structured references", () => {
 
     // Browsing moves the menu into the folder and leaves the sentence untouched.
     await expect(composer).toHaveValue("@");
-    const breadcrumbs = page.getByRole("navigation", { name: "Workspace folder path" });
+    const breadcrumbs = page.getByRole("navigation", { name: "Workspace" });
     await expect(breadcrumbs.getByRole("button", { name: "data" })).toBeVisible();
     const fileRow = menu.getByRole("option", { name: /protein\.csv/ });
     await expect(fileRow).toHaveCount(1);

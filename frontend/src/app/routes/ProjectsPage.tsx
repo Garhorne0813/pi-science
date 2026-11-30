@@ -485,8 +485,8 @@ export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingNam
   const isPinned = pinned.has(w.path);
   const isList = viewMode === "list";
 
-  const startEdit = (e: { stopPropagation(): void }) => {
-    e.stopPropagation();
+  const startEdit = (e?: { stopPropagation?: () => void }) => {
+    e?.stopPropagation?.();
     setEditingName(w.path);
     setEditValue(w.name);
     setTimeout(() => nameInputRef.current?.focus(), 50);

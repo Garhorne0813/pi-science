@@ -79,6 +79,9 @@ test("representative ordinary and scientific previews share responsive chrome", 
   await page.locator("#workspace-context-panel").getByRole("button", { name: "Files", exact: true }).click();
   const tree = page.getByRole("region", { name: "Workspace file tree" });
   for (const name of Object.keys(previewFiles)) {
+    if (!(await tree.isVisible())) {
+      await page.locator("#workspace-context-panel").getByRole("button", { name: "Files", exact: true }).click();
+    }
     await tree.getByRole("button", { name, exact: true }).click();
     const panel = page.getByRole("tabpanel").filter({ has: page.locator('[data-variant="file"]') });
     await expect(panel).toBeVisible();
@@ -199,6 +202,7 @@ test("iframe keyboard navigation contains focus and prioritizes native dialogs",
   await expect(page.getByRole("button", { name: "Focus file", exact: true })).toBeFocused();
 
   await tree.getByRole("button", { name: "focus.pdf", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "focus.pdf", selected: true })).toBeVisible();
   await page.getByRole("button", { name: "Focus file", exact: true }).click();
   const pdfDialog = page.getByRole("dialog", { name: "focus.pdf", exact: true });
   await expect(pdfDialog.getByRole("note")).toContainText("browser PDF viewer may handle Esc itself");
@@ -261,8 +265,8 @@ for (const newConversation of [false, true]) {
     const input = page.getByRole("combobox", { name: "Message", exact: true });
     await input.fill("Keep this chat draft");
     const sidebar = page.locator("#workspace-context-panel");
-    await sidebar.getByRole("tab", { name: "Files", exact: true }).click();
-    await sidebar.getByRole("button", { name: "sample.svg", exact: true }).click();
+    await sidebar.getByRole("button", { name: "Files", exact: true }).click();
+    await page.getByRole("region", { name: "Workspace file tree" }).getByRole("button", { name: "sample.svg", exact: true }).click();
     await page.getByRole("button", { name: "Expand workspace", exact: true }).click();
     const image = page.getByRole("img", { name: "sample.svg", exact: true });
     await page.getByRole("button", { name: "Select image region" }).click();
