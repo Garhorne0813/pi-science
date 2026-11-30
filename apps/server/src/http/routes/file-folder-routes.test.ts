@@ -36,6 +36,37 @@ async function git(cwd: string, ...args: string[]): Promise<void> {
   );
 }
 
+describe("GET /api/files", () => {
+  it("can list names and types alone while preserving the default metadata response", async () => {
+    const cwd = await makeWorkspace();
+    const { app, query } = await buildApp(cwd);
+    const work = join(cwd, "work");
+    await mkdir(join(work, "results"), { recursive: true });
+    await mkdir(join(work, "node_modules"));
+    await writeFile(join(work, "report.txt"), "data");
+    await writeFile(join(work, ".hidden"), "");
+
+    const url = `/api/files?${query}&subdir=work`;
+    const [lightweight, regular] = await Promise.all([
+      app.inject({ method: "GET", url: `${url}&metadata=false` }),
+      app.inject({ method: "GET", url }),
+    ]);
+    expect(lightweight.statusCode).toBe(200);
+    expect(lightweight.json()).toEqual([
+      { path: "work/results", name: "results", isDir: true },
+      { path: "work/report.txt", name: "report.txt", isDir: false },
+    ]);
+    expect(regular.statusCode).toBe(200);
+    expect(regular.json()[1]).toEqual({
+      path: "work/report.txt",
+      name: "report.txt",
+      isDir: false,
+      size: 4,
+      modified: expect.any(Number),
+    });
+  });
+});
+
 describe("GET /api/files/git-status", () => {
   it("returns tracked and untracked changes without exposing git output", async () => {
     const cwd = await makeWorkspace();

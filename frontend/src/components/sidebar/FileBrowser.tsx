@@ -116,6 +116,8 @@ export function FileBrowser({
   const draftRef = useRef<InlineEditDraft | null>(null);
   const updateDraft = (next: InlineEditDraft | null) => { draftRef.current = next; setDraft(next); };
   const [loading, setLoading] = useState(true);
+  const [readyCwd, setReadyCwd] = useState<string | null>(null);
+  const [gitRefresh, setGitRefresh] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const visible = embedded || expanded;
   const shouldPoll = active && visible;
@@ -250,7 +252,7 @@ export function FileBrowser({
     };
   }, [resizing, setFileBrowserHeight]);
 
-  const loadFiles = useCallback(async (signal?: AbortSignal, quiet = false) => {
+  const loadFiles = useCallback(async (signal?: AbortSignal, quiet = false, refreshGit = false) => {
     const token = ++requestTokenRef.current;
     if (!quiet) {
       visibleLoadTokenRef.current = token;
@@ -262,6 +264,10 @@ export function FileBrowser({
         : await workspaceFiles.sidebar(cwd, signal, recentRootPathsRef.current);
       if (token !== requestTokenRef.current || signal?.aborted) return;
       setEntries(rootEntries);
+      if (!initializedRef.current && token === visibleLoadTokenRef.current) {
+        visibleLoadTokenRef.current = null;
+        setLoading(false);
+      }
 
       // Re-read every folder that is currently expanded (not just work/), so
       // files created by a finished turn show up everywhere the user is looking.
@@ -314,6 +320,10 @@ export function FileBrowser({
     } catch (error) {
       if (!signal?.aborted) toast(error instanceof Error ? error.message : t("files.loadError"), "error");
     } finally {
+      if (token === requestTokenRef.current && !signal?.aborted) {
+        setReadyCwd(cwd);
+        if (refreshGit) setGitRefresh((revision) => revision + 1);
+      }
       if (!quiet && token === visibleLoadTokenRef.current) {
         visibleLoadTokenRef.current = null;
         setLoading(false);
@@ -325,6 +335,7 @@ export function FileBrowser({
   useEffect(() => {
     initializedRef.current = false;
     requestTokenRef.current += 1;
+    setReadyCwd(null);
     openFoldersRef.current = new Set();
     setOpenFolders(new Set());
     setFolderStates(new Map());
@@ -334,7 +345,7 @@ export function FileBrowser({
   useEffect(() => {
     if (!shouldPoll) return;
     const controller = new AbortController();
-    void loadFiles(controller.signal);
+    void loadFiles(controller.signal, false, true);
     return () => controller.abort();
   }, [shouldPoll, fileRevision, loadFiles]);
 
@@ -348,28 +359,39 @@ export function FileBrowser({
         setGitStats(status.repository ? status.stats : {});
       }
     } catch {
-      if (!signal?.aborted) {
-        setGitRepository(false);
-        setGitStatuses({});
-        setGitStats({});
-      }
+      // Keep the previous badges until a fresh response is available.
     }
   }, [cwd, fullTreeMode]);
 
   useEffect(() => {
-    if (!shouldPoll) return;
+    if (!shouldPoll || readyCwd !== cwd) return;
     const controller = new AbortController();
     void loadGitStatus(controller.signal);
+    return () => controller.abort();
+  }, [cwd, gitRefresh, loadGitStatus, readyCwd, shouldPoll]);
+
+  useEffect(() => {
+    if (!shouldPoll || readyCwd !== cwd) return;
+    const controller = new AbortController();
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const changedDirectories = new Set<string>();
+    let refreshWorkspace = false;
     const unsubscribe = subscribeWorkspaceFileEvents(cwd, (event, connected) => {
       setWatchConnected(connected);
       if (!event) return;
+      if (event.type === "rename" || !event.path) refreshWorkspace = true;
+      else changedDirectories.add(parentDir(event.path));
       if (refreshTimer !== null) clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
         refreshTimer = null;
-        workspaceFiles.invalidate();
-        void loadFiles(undefined, true);
-        void loadGitStatus();
+        if (refreshWorkspace) workspaceFiles.invalidate(cwd);
+        else {
+          for (const directory of changedDirectories) workspaceFiles.invalidate(cwd, directory);
+        }
+        workspaceFiles.invalidateGitStatus(cwd);
+        changedDirectories.clear();
+        refreshWorkspace = false;
+        void loadFiles(controller.signal, true, true);
       }, 150);
     });
     return () => {
@@ -378,7 +400,7 @@ export function FileBrowser({
       if (refreshTimer !== null) clearTimeout(refreshTimer);
       setWatchConnected(false);
     };
-  }, [cwd, loadFiles, loadGitStatus, shouldPoll]);
+  }, [cwd, loadFiles, readyCwd, shouldPoll]);
 
   // Keep a low-frequency safety net while the watcher is healthy; fall back to
   // the old fast poll when the platform cannot establish a recursive watcher.
@@ -617,9 +639,9 @@ export function FileBrowser({
   };
 
   const refreshFiles = () => {
-    workspaceFiles.invalidate();
-    void loadFiles();
-    void loadGitStatus();
+    workspaceFiles.invalidate(cwd);
+    workspaceFiles.invalidateGitStatus(cwd);
+    void loadFiles(undefined, false, true);
   };
 
   const uploadToDirectory = async (files: File[], directory: string, rejected: string[]) => {

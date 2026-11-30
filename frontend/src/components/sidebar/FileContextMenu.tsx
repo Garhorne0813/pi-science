@@ -6,8 +6,8 @@ export interface FileListEntry {
   path: string;
   name: string;
   isDir: boolean;
-  size: number;
-  modified: number;
+  size?: number;
+  modified?: number;
 }
 
 export interface ContextPoint { x: number; y: number }

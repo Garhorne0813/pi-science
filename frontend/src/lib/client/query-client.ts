@@ -15,7 +15,8 @@ import { ApiError } from "./api";
  *   ["project-knowledge", "summary" | "project" | "proposals" | "items" | …, cwd, …]
  *   ["settings", "config", cwd | null]                   ["settings", "skills"]
  *   ["skills", "list", cwd]                              ["skills", "tools"]
- *   ["workspace-files", cwd, subdir]                     entries + breadcrumbs
+ *   ["workspace-files", cwd, "directory", subdir, …]     entries or breadcrumbs
+ *   ["workspace-files", cwd, "git-status"]
  *   ["runs", cwd]                                        ["runs", cwd, executionId, "log"]
  *   ["provenance", cwd, "versions" | "env", path | hash]
  *   ["artifact-file", cwd, root, path, maxBytes]

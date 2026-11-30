@@ -85,6 +85,8 @@ async function safeWorkspace(request: { query: unknown }): Promise<string> {
 function normalizeApiPath(path: string): string {
   return path.replaceAll("\\", "/");
 }
+const hiddenFilePath = /(?:^|[/\\])(?:\.|node_modules(?:[/\\]|$))/;
+
 function apiPath(root: string, target: string): string {
   return relative(root, target).split(sep).join("/");
 }
@@ -215,7 +217,9 @@ async function countUntrackedLines(
           const content = await readFile(target);
           if (!isUtf8(content)) continue;
           let additions = content.length > 0 && content.at(-1) !== 10 ? 1 : 0;
-          for (const byte of content) if (byte === 10) additions += 1;
+          for (let index = 0; index < content.length; index += 1) {
+            if (content[index] === 10) additions += 1;
+          }
           stats[path] = { additions, deletions: 0 };
         } catch {
           // The working tree may change while status is being collected.
@@ -250,22 +254,29 @@ async function readGitStatus(root: string): Promise<GitStatusResult> {
     }
   }
 
-  // Comparing the working tree directly with HEAD avoids double-counting a
-  // file that contains both staged and unstaged edits.
-  const diffResult = await runGit(root, ["diff", "--numstat", "-z", "--no-renames", "HEAD", "--"]);
   const stats: Record<string, GitLineStats> = {};
-  if (diffResult.code === 0 && !diffResult.overflow) {
-    mergeGitStats(stats, parseNumstat(diffResult.stdout));
-  } else {
-    // An unborn repository has no HEAD. Match ZCode's staged/unstaged fallback
-    // so newly added files still receive useful line counts before first commit.
-    const [staged, unstaged] = await Promise.all([
-      runGit(root, ["diff", "--cached", "--numstat", "-z", "--no-renames", "--"]),
-      runGit(root, ["diff", "--numstat", "-z", "--no-renames", "--"]),
+  if (Object.values(entries).some((status) => status !== "??")) {
+    // Comparing with HEAD avoids double-counting staged and unstaged edits.
+    const diffResult = await runGit(root, [
+      "diff",
+      "--numstat",
+      "-z",
+      "--no-renames",
+      "HEAD",
+      "--",
     ]);
-    if (staged.code === 0 && !staged.overflow) mergeGitStats(stats, parseNumstat(staged.stdout));
-    if (unstaged.code === 0 && !unstaged.overflow)
-      mergeGitStats(stats, parseNumstat(unstaged.stdout));
+    if (diffResult.code === 0 && !diffResult.overflow) {
+      mergeGitStats(stats, parseNumstat(diffResult.stdout));
+    } else {
+      // An unborn repository has no HEAD, but staged files still have useful counts.
+      const [staged, unstaged] = await Promise.all([
+        runGit(root, ["diff", "--cached", "--numstat", "-z", "--no-renames", "--"]),
+        runGit(root, ["diff", "--numstat", "-z", "--no-renames", "--"]),
+      ]);
+      if (staged.code === 0 && !staged.overflow) mergeGitStats(stats, parseNumstat(staged.stdout));
+      if (unstaged.code === 0 && !unstaged.overflow)
+        mergeGitStats(stats, parseNumstat(unstaged.stdout));
+    }
   }
   await countUntrackedLines(root, entries, stats);
   return { repository: true, entries, stats };
@@ -294,19 +305,23 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
       return reply.code(403).send({ error: String(error) });
     }
     try {
+      const includeMetadata = queryValue(request, "metadata") !== "false";
       const entries = await readdir(target, { withFileTypes: true });
+      const directoryPath = apiPath(root, target);
       const rows = [];
       for (const entry of entries) {
         if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
-        const path = join(target, entry.name);
-        const metadata = await stat(path);
-        rows.push({
-          path: relative(root, path).split(sep).join("/"),
+        const row = {
+          path: directoryPath ? `${directoryPath}/${entry.name}` : entry.name,
           name: entry.name,
           isDir: entry.isDirectory(),
-          size: metadata.size,
-          modified: metadata.mtimeMs / 1000,
-        });
+        };
+        if (includeMetadata) {
+          const metadata = await stat(join(target, entry.name));
+          rows.push({ ...row, size: metadata.size, modified: metadata.mtimeMs / 1000 });
+        } else {
+          rows.push(row);
+        }
       }
       return rows.sort(
         (left, right) =>
@@ -366,11 +381,12 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
     reply.raw.write(": connected\n\n");
     let watcher: ReturnType<typeof watchFiles>;
     try {
-      watcher = watchFiles(root, { recursive: true }, (eventType, filename) => {
+      // Keep event filtering for runtimes that do not support the ignore option.
+      const options = { recursive: true, ignore: hiddenFilePath };
+      watcher = watchFiles(root, options, (eventType, filename) => {
         if (!filename) return;
         const path = normalizeApiPath(String(filename));
-        const parts = path.split("/");
-        if (parts.some((part) => part.startsWith(".")) || parts.includes("node_modules")) return;
+        if (hiddenFilePath.test(path)) return;
         push({ type: eventType, path });
       });
     } catch {

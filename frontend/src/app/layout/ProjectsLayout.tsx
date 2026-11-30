@@ -13,12 +13,12 @@ import { NARROW_MEDIA_QUERY, isNarrowViewport } from "../../lib/ui/viewport";
 
 // Load workspace-only tabs and menus without adding them to the initial page graph.
 const SidebarMainArea = lazy(() => import("../../components/sidebar/SidebarMainArea").then(module => ({ default: module.SidebarMainArea })));
-const PreviewFileTreePane = lazy(() => import("../../components/inspector/PreviewFileTreePane").then(module => ({ default: module.PreviewFileTreePane })));
 
 // The settings bundle (dialog + tabs) only loads on first open.
 const SettingsDialog = lazy(() => import("../../components/settings/SettingsDialog").then((m) => ({ default: m.SettingsDialog })));
 
 type InspectorTabsModule = { default: typeof import("../../components/inspector/InspectorTabs").InspectorTabs };
+type FileTreePaneComponent = typeof import("../../components/inspector/PreviewFileTreePane").PreviewFileTreePane;
 
 const INSPECTOR_LOAD_TIMEOUT_MS = 15_000;
 let inspectorTabsModule: Promise<InspectorTabsModule> | null = null;
@@ -79,6 +79,8 @@ export function ProjectsLayout() {
   const settingsOpen = useUiStore((s) => s.settingsOpen);
   const [LazyInspectorTabs, setLazyInspectorTabs] = useState(() => InitialInspectorTabs);
   const [inspectorLoadAttempt, setInspectorLoadAttempt] = useState(0);
+  const [FileTreePane, setFileTreePane] = useState<FileTreePaneComponent | null>();
+  const [fileTreeLoadAttempt, setFileTreeLoadAttempt] = useState(0);
   const [sidebarDragWidth, setSidebarDragWidth] = useState<number | null>(null);
   const [sidebarDragging, setSidebarDragging] = useState(false);
   const sidebarDragWidthRef = useRef<number | null>(null);
@@ -145,6 +147,17 @@ export function ProjectsLayout() {
     if (!isWorkspace) return;
     void loadInspectorTabs().catch(() => undefined);
   }, [isWorkspace]);
+
+  useEffect(() => {
+    if (!isConversationRoute) return;
+    let cancelled = false;
+    // Warm the code when entering a conversation. Directory reads begin when the pane opens.
+    void import("../../components/inspector/PreviewFileTreePane").then(
+      ({ PreviewFileTreePane }) => { if (!cancelled) setFileTreePane(() => PreviewFileTreePane); },
+      () => { if (!cancelled) setFileTreePane(null); },
+    );
+    return () => { cancelled = true; };
+  }, [fileTreeLoadAttempt, isConversationRoute]);
 
   useEffect(() => {
     if (!isConversationRoute && inspectorMaximized) setInspectorMaximized(false);
@@ -278,9 +291,26 @@ export function ProjectsLayout() {
         >
           <div className="relative flex h-full min-w-0 overflow-hidden">
             {showFileTree && activeCwd && (
-              <Suspense fallback={<div className="flex h-full flex-1 items-center justify-center text-sm text-muted">{t("inspector.loading")}</div>}>
-                <PreviewFileTreePane cwd={activeCwd} conversationKey={activeConversationSessionId} split={hasActivePreview} />
-              </Suspense>
+              FileTreePane ? <FileTreePane cwd={activeCwd} conversationKey={activeConversationSessionId} split={hasActivePreview} />
+                : (
+                  <div className="flex h-full flex-1 items-center justify-center gap-2 text-sm text-muted">
+                    {FileTreePane === null ? (
+                      <>
+                        <span role="alert">{t("errors.somethingWentWrong")}</span>
+                        <button
+                          type="button"
+                          className="rounded-input bg-surface-2 px-3 py-1 text-xs text-text hover:bg-surface"
+                          onClick={() => {
+                            setFileTreePane(undefined);
+                            setFileTreeLoadAttempt((attempt) => attempt + 1);
+                          }}
+                        >
+                          {t("common.tryAgain")}
+                        </button>
+                      </>
+                    ) : <span role="status">{t("inspector.loading")}</span>}
+                  </div>
+                )
             )}
             {hasActivePreview && activeInspectorTabId && (
               <div className="h-full min-w-0 flex-1">
