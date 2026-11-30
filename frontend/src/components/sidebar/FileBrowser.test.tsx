@@ -34,6 +34,7 @@ vi.mock("../../lib/workspace", async (importOriginal) => {
     downloadWorkspaceFile: vi.fn(async () => undefined),
     workspaceFiles: {
       invalidate: vi.fn(),
+      invalidateGitStatus: vi.fn(),
       sidebar: vi.fn(async () => sidebarEntries(["work", "reports"])),
       search: vi.fn(async () => []),
       gitStatus: vi.fn(async () => ({ repository: false, entries: {}, stats: {} })),
@@ -170,6 +171,24 @@ describe("FileBrowser", () => {
     fireEvent.click(screen.getByRole("button", { name: "src/features/files" }));
     expect(await screen.findByRole("button", { name: "src" })).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("button", { name: "index.ts" })).not.toBeInTheDocument();
+  });
+
+  it("shows root rows before work/ finishes and starts Git after the initial listings", async () => {
+    let finishWork!: (value: { entries: FileListEntry[] }) => void;
+    files.directory
+      .mockResolvedValueOnce({ entries: sidebarEntries(["work", "reports"]) })
+      .mockImplementationOnce(() => new Promise<{ entries: FileListEntry[] }>((resolve) => { finishWork = resolve; }));
+
+    render(<FileBrowser cwd="proj" embedded mode="pane" />);
+
+    expect(await screen.findByRole("button", { name: "reports" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "work" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Refresh files" }).querySelector("svg")).not.toHaveClass("animate-spin");
+    expect(files.gitStatus).not.toHaveBeenCalled();
+
+    await act(async () => { finishWork({ entries: sidebarEntries(["data.csv"]) }); });
+    expect(screen.getByRole("button", { name: "data.csv" })).toBeInTheDocument();
+    expect(files.gitStatus).toHaveBeenCalledTimes(1);
   });
 
   it("shows git status for files and aggregates it on parent folders", async () => {

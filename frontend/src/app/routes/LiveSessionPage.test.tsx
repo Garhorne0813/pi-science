@@ -410,10 +410,11 @@ describe("composer send-failure restore", () => {
 });
 
 describe("conversation without workflow shortcuts", () => {
-  it("does not render the five research shortcut buttons for a new conversation", async () => {
+  it("shows the official logo and omits research shortcuts in a new conversation", async () => {
     renderWorkspaceLanding();
     await screen.findByTestId("model-control");
 
+    expect(screen.getByRole("img", { name: "Pi Science" })).toHaveAttribute("src", "/favicon.png");
     for (const label of ["Research loop", "Optimize", "Compare approaches", "Evaluate results", "Reproduce experiment"]) {
       expect(screen.queryByRole("button", { name: label })).toBeNull();
     }

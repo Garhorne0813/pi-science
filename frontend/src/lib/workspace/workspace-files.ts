@@ -59,6 +59,8 @@ export function subscribeWorkspaceFileEvents(
 }
 
 export const workspaceFilesKey = (...selector: string[]) => ["workspace-files", ...selector];
+const directoryKey = (cwd: string, subdir: string) => workspaceFilesKey(cwd, "directory", subdir);
+const gitStatusKey = (cwd: string) => workspaceFilesKey(cwd, "git-status");
 
 // Sort at the directory level, not after flattening the tree. Natural sorting
 // keeps file2 before file10 regardless of the API/fixture enumeration order.
@@ -70,44 +72,50 @@ export function sortFileEntries<T extends Pick<FileListEntry, "name" | "isDir">>
   );
 }
 
-// Entries and breadcrumbs are always read together and always shown together, so
-// they are one cache entry — that is also what shares the request between the
-// sidebar and the files page (the role the old directoryLoads map played).
-const directoryQuery = (cwd: string, subdir: string) => ({
-  queryKey: workspaceFilesKey(cwd, subdir),
+// The tree and composer share listings. Only the composer's navigation needs breadcrumbs.
+export const workspaceFilesQuery = (cwd: string, subdir: string) => ({
+  queryKey: [...directoryKey(cwd, subdir), "entries"],
   queryFn: async () => {
-    const params = new URLSearchParams({ cwd });
+    const params = new URLSearchParams({ cwd, metadata: "false" });
     if (subdir) params.set("subdir", subdir);
-    const [entries, breadcrumbs] = await Promise.all([
-      apiRequest<FileListEntry[]>(`/api/files?${params}`),
-      apiRequest<Breadcrumb[]>(`/api/files/breadcrumbs?cwd=${encodeURIComponent(cwd)}&subdir=${encodeURIComponent(subdir)}`),
-    ]);
-    return { entries: sortFileEntries(entries), breadcrumbs };
+    const entries = await apiRequest<FileListEntry[]>(`/api/files?${params}`);
+    return { entries: sortFileEntries(entries) };
   },
 });
 
-// Exposed so the composer's completion hook shares the sidebar's cache entry for a directory.
-export const workspaceFilesQuery = (cwd: string, subdir: string) => directoryQuery(cwd, subdir);
+export const workspaceBreadcrumbsQuery = (cwd: string, subdir: string) => ({
+  queryKey: [...directoryKey(cwd, subdir), "breadcrumbs"],
+  queryFn: () => apiRequest<Breadcrumb[]>(`/api/files/breadcrumbs?cwd=${encodeURIComponent(cwd)}&subdir=${encodeURIComponent(subdir)}`),
+});
 
 export const workspaceFiles = {
-  invalidate(): void {
-    void queryClient.invalidateQueries({ queryKey: workspaceFilesKey() });
+  invalidate(cwd?: string, subdir?: string): void {
+    const queryKey = cwd === undefined ? workspaceFilesKey()
+      : subdir === undefined ? workspaceFilesKey(cwd)
+      : directoryKey(cwd, subdir);
+    void queryClient.invalidateQueries({ queryKey });
   },
 
-  async directory(cwd: string, subdir = "", signal?: AbortSignal): Promise<{ entries: FileListEntry[]; breadcrumbs: Breadcrumb[] }> {
+  invalidateGitStatus(cwd: string): void {
+    const queryKey = gitStatusKey(cwd);
+    void queryClient.cancelQueries({ queryKey });
+    void queryClient.invalidateQueries({ queryKey });
+  },
+
+  async directory(cwd: string, subdir = "", signal?: AbortSignal): Promise<{ entries: FileListEntry[] }> {
     // The shared request is never aborted by one observer leaving; the caller that
     // gave up simply stops caring about the result.
-    const result = await queryClient.fetchQuery(directoryQuery(cwd, subdir));
+    const result = await queryClient.fetchQuery(workspaceFilesQuery(cwd, subdir));
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     return result;
   },
 
-  async refreshDirectory(cwd: string, subdir = "", signal?: AbortSignal): Promise<{ entries: FileListEntry[]; breadcrumbs: Breadcrumb[] }> {
+  async refreshDirectory(cwd: string, subdir = "", signal?: AbortSignal): Promise<{ entries: FileListEntry[] }> {
     // Invalidate only this directory's cache entry, then re-read it. The default
     // 3s staleTime would otherwise serve a stale listing to callers that read
     // directly (no useQuery observer), so the invalidation must happen before
     // the fetch.
-    void queryClient.invalidateQueries({ queryKey: workspaceFilesKey(cwd, subdir) });
+    this.invalidate(cwd, subdir);
     return this.directory(cwd, subdir, signal);
   },
 
@@ -117,7 +125,12 @@ export const workspaceFiles = {
   },
 
   async gitStatus(cwd: string, signal?: AbortSignal): Promise<WorkspaceGitStatus> {
-    return apiRequest<WorkspaceGitStatus>(`/api/files/git-status?${new URLSearchParams({ cwd })}`, { signal });
+    const result = await queryClient.fetchQuery({
+      queryKey: gitStatusKey(cwd),
+      queryFn: ({ signal }) => apiRequest<WorkspaceGitStatus>(`/api/files/git-status?${new URLSearchParams({ cwd })}`, { signal }),
+    });
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    return result;
   },
 
   async sidebar(cwd: string, signal?: AbortSignal, recentPaths: readonly string[] = []): Promise<FileListEntry[]> {

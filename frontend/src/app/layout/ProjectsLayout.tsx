@@ -1,4 +1,4 @@
-import { Outlet, useLocation } from "react-router-dom";
+import { Outlet, useLocation, useMatch } from "react-router-dom";
 import { lazy, Suspense, useState, useEffect, useRef, useCallback } from "react";
 import { useUiStore } from "../../lib/ui";
 import { RightPane } from "../../components/inspector/RightPane";
@@ -13,12 +13,12 @@ import { NARROW_MEDIA_QUERY, isNarrowViewport } from "../../lib/ui/viewport";
 
 // Load workspace-only tabs and menus without adding them to the initial page graph.
 const SidebarMainArea = lazy(() => import("../../components/sidebar/SidebarMainArea").then(module => ({ default: module.SidebarMainArea })));
-const PreviewFileTreePane = lazy(() => import("../../components/inspector/PreviewFileTreePane").then(module => ({ default: module.PreviewFileTreePane })));
 
 // The settings bundle (dialog + tabs) only loads on first open.
 const SettingsDialog = lazy(() => import("../../components/settings/SettingsDialog").then((m) => ({ default: m.SettingsDialog })));
 
 type InspectorTabsModule = { default: typeof import("../../components/inspector/InspectorTabs").InspectorTabs };
+type FileTreePaneComponent = typeof import("../../components/inspector/PreviewFileTreePane").PreviewFileTreePane;
 
 const INSPECTOR_LOAD_TIMEOUT_MS = 15_000;
 let inspectorTabsModule: Promise<InspectorTabsModule> | null = null;
@@ -79,6 +79,8 @@ export function ProjectsLayout() {
   const settingsOpen = useUiStore((s) => s.settingsOpen);
   const [LazyInspectorTabs, setLazyInspectorTabs] = useState(() => InitialInspectorTabs);
   const [inspectorLoadAttempt, setInspectorLoadAttempt] = useState(0);
+  const [FileTreePane, setFileTreePane] = useState<FileTreePaneComponent | null>();
+  const [fileTreeLoadAttempt, setFileTreeLoadAttempt] = useState(0);
   const [sidebarDragWidth, setSidebarDragWidth] = useState<number | null>(null);
   const [sidebarDragging, setSidebarDragging] = useState(false);
   const sidebarDragWidthRef = useRef<number | null>(null);
@@ -89,6 +91,7 @@ export function ProjectsLayout() {
   const focusBeforeExplicitClose = useRef<{ element: Element | null } | null>(null);
   const [narrowViewport, setNarrowViewport] = useState(isNarrowViewport);
   const location = useLocation();
+  const isFilesPage = useMatch("/workspace/:cwd/files") !== null;
   const activeCwd = useWorkspaceCwd();
   const isWorkspace = !!activeCwd;
   const isProjectsHome = !isWorkspace && location.pathname === "/";
@@ -101,9 +104,12 @@ export function ProjectsLayout() {
   const isConversationRoute = isWorkspace && (
     location.pathname === workspaceRoot || location.pathname === `${workspaceRoot}/new` || location.pathname.startsWith(`${workspaceRoot}/session/`)
   );
-  const previewOnLeft = isConversationRoute && previewPaneSide === "left";
+  const supportsFileTree = isWorkspace && !isFilesPage;
+  const previewOnLeft = supportsFileTree && previewPaneSide === "left";
   const hasActivePreview = !!activeInspectorTabId && inspectorTabs.length > 0;
-  const showFileTree = isConversationRoute && fileTreeOpen;
+  const showFileTree = supportsFileTree && fileTreeOpen;
+  const shouldLoadFileTree = isConversationRoute || showFileTree;
+  const showPreviewControls = supportsFileTree && (isConversationRoute || showFileTree || hasActivePreview);
   const showPreviewPane = isWorkspace && inspectorOpen && (showFileTree || hasActivePreview);
   const clampSidebarWidth = (width: number) => Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width));
   const beginSidebarResize = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -147,8 +153,19 @@ export function ProjectsLayout() {
   }, [isWorkspace]);
 
   useEffect(() => {
-    if (!isConversationRoute && inspectorMaximized) setInspectorMaximized(false);
-  }, [inspectorMaximized, isConversationRoute, setInspectorMaximized]);
+    if (!shouldLoadFileTree) return;
+    let cancelled = false;
+    // Warm the code when entering a conversation. Directory reads begin when the pane opens.
+    void import("../../components/inspector/PreviewFileTreePane").then(
+      ({ PreviewFileTreePane }) => { if (!cancelled) setFileTreePane(() => PreviewFileTreePane); },
+      () => { if (!cancelled) setFileTreePane(null); },
+    );
+    return () => { cancelled = true; };
+  }, [fileTreeLoadAttempt, shouldLoadFileTree]);
+
+  useEffect(() => {
+    if (!supportsFileTree && inspectorMaximized) setInspectorMaximized(false);
+  }, [inspectorMaximized, supportsFileTree, setInspectorMaximized]);
 
   // A desktop sidebar left open becomes an overlay when the viewport crosses
   // the mobile breakpoint. Close it during that transition so it cannot cover
@@ -267,7 +284,7 @@ export function ProjectsLayout() {
         <Outlet />
       </main>
 
-      {isConversationRoute && !inspectorOpen && <PreviewPaneControls inert={drawerOpen} showFileTreeToggle />}
+      {showPreviewControls && !showPreviewPane && <PreviewPaneControls inert={drawerOpen} showFileTreeToggle />}
 
       {/* Inspector — only in workspace context */}
       {showPreviewPane && (
@@ -278,9 +295,26 @@ export function ProjectsLayout() {
         >
           <div className="relative flex h-full min-w-0 overflow-hidden">
             {showFileTree && activeCwd && (
-              <Suspense fallback={<div className="flex h-full flex-1 items-center justify-center text-sm text-muted">{t("inspector.loading")}</div>}>
-                <PreviewFileTreePane cwd={activeCwd} conversationKey={activeConversationSessionId} split={hasActivePreview} />
-              </Suspense>
+              FileTreePane ? <FileTreePane cwd={activeCwd} conversationKey={activeConversationSessionId} split={hasActivePreview} />
+                : (
+                  <div className="flex h-full flex-1 items-center justify-center gap-2 text-sm text-muted">
+                    {FileTreePane === null ? (
+                      <>
+                        <span role="alert">{t("errors.somethingWentWrong")}</span>
+                        <button
+                          type="button"
+                          className="rounded-input bg-surface-2 px-3 py-1 text-xs text-text hover:bg-surface"
+                          onClick={() => {
+                            setFileTreePane(undefined);
+                            setFileTreeLoadAttempt((attempt) => attempt + 1);
+                          }}
+                        >
+                          {t("common.tryAgain")}
+                        </button>
+                      </>
+                    ) : <span role="status">{t("inspector.loading")}</span>}
+                  </div>
+                )
             )}
             {hasActivePreview && activeInspectorTabId && (
               <div className="h-full min-w-0 flex-1">
@@ -309,8 +343,8 @@ export function ProjectsLayout() {
                       activeTabId={activeInspectorTabId}
                       cwd={activeCwd || undefined}
                       sessionId={activeConversationSessionId}
-                      reserveControls={isConversationRoute}
-                      showFileTreeToggle={isConversationRoute}
+                      reserveControls={showPreviewControls}
+                      showFileTreeToggle={supportsFileTree}
                     />
                   </Suspense>
                 </ErrorBoundary>

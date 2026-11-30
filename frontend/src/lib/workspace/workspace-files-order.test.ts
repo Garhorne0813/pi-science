@@ -25,7 +25,7 @@ describe("sortFileEntries", () => {
       ...Array.from({ length: 32 }, (_, i) => entry(`file${i + 1}.csv`, false)),
       entry("Dir10", true), entry("dir2", true), entry(".hidden", true),
     ];
-    vi.spyOn(workspaceFiles, "directory").mockResolvedValue({ entries, breadcrumbs: [] });
+    vi.spyOn(workspaceFiles, "directory").mockResolvedValue({ entries });
     const result = await workspaceFiles.sidebar("proj");
     expect(result).toHaveLength(30);
     expect(result.slice(0, 2).map(item => item.name)).toEqual(["dir2", "Dir10"]);
@@ -37,7 +37,7 @@ describe("sortFileEntries", () => {
       ...Array.from({ length: 2000 }, (_, i) => entry(`file${i}.csv`, false)),
       entry("work", true), entry("z-upload.csv", false), entry(".uploaded", false), entry(".hidden", false),
     ];
-    vi.spyOn(workspaceFiles, "directory").mockResolvedValue({ entries, breadcrumbs: [] });
+    vi.spyOn(workspaceFiles, "directory").mockResolvedValue({ entries });
     const result = await workspaceFiles.sidebar("proj", undefined, ["z-upload.csv", ".uploaded"]);
     expect(result).toHaveLength(30);
     expect(result.map(item => item.path)).toEqual(expect.arrayContaining(["work", "z-upload.csv", ".uploaded"]));
@@ -47,7 +47,7 @@ describe("sortFileEntries", () => {
 
   it("limits reservations to the latest 30 paths and drops removed files on subsequent reads", async () => {
     let entries = Array.from({ length: 100 }, (_, i) => entry(`upload${i}.csv`, false));
-    vi.spyOn(workspaceFiles, "directory").mockImplementation(async () => ({ entries, breadcrumbs: [] }));
+    vi.spyOn(workspaceFiles, "directory").mockImplementation(async () => ({ entries }));
     const recent = entries.map(item => item.path);
     expect(await workspaceFiles.sidebar("proj", undefined, recent)).toEqual(entries.slice(-30));
     entries = entries.filter(item => item.path !== "upload99.csv");
@@ -59,7 +59,7 @@ describe("sortFileEntries", () => {
   it.each([30, 50])("keeps root folders when %i recent uploads exceed the remaining slots", async (count) => {
     const folders = [entry("work", true), entry("data", true), entry("reports", true)];
     const uploads = Array.from({ length: count }, (_, i) => entry(`upload${i}.csv`, false));
-    vi.spyOn(workspaceFiles, "directory").mockResolvedValue({ entries: [...folders, ...uploads], breadcrumbs: [] });
+    vi.spyOn(workspaceFiles, "directory").mockResolvedValue({ entries: [...folders, ...uploads] });
     const result = await workspaceFiles.sidebar("proj", undefined, uploads.map(item => item.path));
     expect(result).toHaveLength(30);
     expect(result.filter(item => item.isDir).map(item => item.path)).toEqual(["data", "reports", "work"]);
@@ -69,7 +69,7 @@ describe("sortFileEntries", () => {
   it("keeps the directory-first limit when folders alone fill the sidebar", async () => {
     const folders = Array.from({ length: 35 }, (_, i) => entry(`dir${i}`, true));
     const uploads = Array.from({ length: 30 }, (_, i) => entry(`upload${i}.csv`, false));
-    vi.spyOn(workspaceFiles, "directory").mockResolvedValue({ entries: [...uploads, ...folders], breadcrumbs: [] });
+    vi.spyOn(workspaceFiles, "directory").mockResolvedValue({ entries: [...uploads, ...folders] });
     const result = await workspaceFiles.sidebar("proj", undefined, uploads.map(item => item.path));
     expect(result).toEqual(folders.slice(0, 30));
   });

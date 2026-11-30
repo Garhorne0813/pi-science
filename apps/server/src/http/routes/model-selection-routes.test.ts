@@ -122,47 +122,57 @@ describe("ModelSelection v2", () => {
       expect(await readFile(join(home, "models.json"), "utf8")).toBe(before);
     },
   );
-  it("separates defaults, existing sessions and cold durable resumes", async () => {
-    const reload = vi.spyOn(modules.sessions, "reloadConfiguration");
-    const a = await create();
-    expect(
-      (await app.inject({ method: "PUT", url: path(a), payload: { model: pro, thinking: "high" } }))
-        .statusCode,
-    ).toBe(200);
-    expect(await selection(a)).toEqual({ model: pro, thinking: "high" });
-    expect(
-      (await app.inject({ method: "GET", url: "/api/model-selection/default" })).json().selection,
-    ).toEqual({ model: flash, thinking: "off" });
-    const b = await create();
-    expect(await selection(b)).toEqual({ model: flash, thinking: "off" });
-    expect(modules.sessions.processCount).toBe(2);
-    expect(
-      (
-        await app.inject({
-          method: "PUT",
-          url: "/api/model-selection/default",
-          payload: { model: pro, thinking: "max" },
-        })
-      ).statusCode,
-    ).toBe(200);
-    expect(modules.sessions.processCount).toBe(2);
-    expect(await selection(a)).toEqual({ model: pro, thinking: "high" });
-    expect(await selection(b)).toEqual({ model: flash, thinking: "off" });
-    const c = await create();
-    expect(await selection(c)).toEqual({ model: pro, thinking: "max" });
-    expect(reload).not.toHaveBeenCalled();
-    await modules.sessions.shutdownAll();
-    expect(modules.sessions.processCount).toBe(0);
-    for (const [id, model, thinking] of [
-      [a, pro, "high"],
-      [b, flash, "off"],
-      [c, pro, "max"],
-    ]) {
-      expect(await selection(id!)).toEqual({ model, thinking });
-      expect(await modules.sessions.resume(id!, cwd)).toMatchObject({ success: true });
-      expect(await selection(id!)).toEqual({ model, thinking });
-    }
-  }, 30000);
+  // Creating and cold-resuming all three sessions starts six real workers.
+  it(
+    "separates defaults, existing sessions and cold durable resumes",
+    async () => {
+      const reload = vi.spyOn(modules.sessions, "reloadConfiguration");
+      const a = await create();
+      expect(
+        (
+          await app.inject({
+            method: "PUT",
+            url: path(a),
+            payload: { model: pro, thinking: "high" },
+          })
+        ).statusCode,
+      ).toBe(200);
+      expect(await selection(a)).toEqual({ model: pro, thinking: "high" });
+      expect(
+        (await app.inject({ method: "GET", url: "/api/model-selection/default" })).json().selection,
+      ).toEqual({ model: flash, thinking: "off" });
+      const b = await create();
+      expect(await selection(b)).toEqual({ model: flash, thinking: "off" });
+      expect(modules.sessions.processCount).toBe(2);
+      expect(
+        (
+          await app.inject({
+            method: "PUT",
+            url: "/api/model-selection/default",
+            payload: { model: pro, thinking: "max" },
+          })
+        ).statusCode,
+      ).toBe(200);
+      expect(modules.sessions.processCount).toBe(2);
+      expect(await selection(a)).toEqual({ model: pro, thinking: "high" });
+      expect(await selection(b)).toEqual({ model: flash, thinking: "off" });
+      const c = await create();
+      expect(await selection(c)).toEqual({ model: pro, thinking: "max" });
+      expect(reload).not.toHaveBeenCalled();
+      await modules.sessions.shutdownAll();
+      expect(modules.sessions.processCount).toBe(0);
+      for (const [id, model, thinking] of [
+        [a, pro, "high"],
+        [b, flash, "off"],
+        [c, pro, "max"],
+      ]) {
+        expect(await selection(id!)).toEqual({ model, thinking });
+        expect(await modules.sessions.resume(id!, cwd)).toMatchObject({ success: true });
+        expect(await selection(id!)).toEqual({ model, thinking });
+      }
+    },
+    process.platform === "win32" ? 60_000 : 30_000,
+  );
   it("keeps default reads lightweight and rejects malformed or unavailable writes", async () => {
     const catalog = vi.spyOn(modules.runtimeCatalog, "getCatalog");
     const models = vi.spyOn(modules.sessions, "availableModels");

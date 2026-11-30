@@ -90,6 +90,16 @@ describe("single workspace sidebar", () => {
     expect(memory).toHaveTextContent("2");
   });
 
+  it.each(["memory", "runs"])("opens the sidebar Files panel without leaving %s", async (page) => {
+    const path = `/workspace/proj/${page}`;
+    renderWorkspaceShell(path);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Files" }));
+
+    expect(await screen.findByRole("region", { name: "Workspace file tree" })).toHaveTextContent("Embedded file tree");
+    expect(screen.getByTestId("path").textContent).toBe(path);
+  });
+
   it("collapses to one explicit toggle and restores the same sidebar", async () => {
     const { container } = renderWorkspaceShell();
     fireEvent.click(await screen.findByRole("button", { name: "Collapse sidebar" }));
