@@ -13,7 +13,7 @@ const railLayout = "relative flex h-header shrink-0 items-center rounded-input";
 const railInteraction = "transition-colors hover:bg-surface-hover hover:text-text";
 const railBox = cn(railLayout, "w-full text-muted", railInteraction);
 const brandBox = cn(railLayout, "mx-1 w-[calc(100%-8px)] bg-surface-2 text-text");
-const brandMark = <span className="flex h-header w-header shrink-0 items-center justify-center text-ui-title font-semibold">pi</span>;
+const brandMark = <span className="flex h-header w-header shrink-0 items-center justify-center"><img src="/favicon.png" alt="" className="h-6 w-6" /></span>;
 const currentBox = "bg-surface-selected text-accent before:absolute before:-left-1 before:h-[26px] before:w-[3px] before:rounded-[3px] before:bg-accent before:content-['']";
 
 function RailLabel({ label }: { label: string }) {
