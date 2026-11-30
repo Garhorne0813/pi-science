@@ -1065,7 +1065,7 @@ export function FileBrowser({
           >
             {!draft && displayedEntries.length === 0 ? (
               <p className="px-2 py-4 text-center text-ui-meta italic text-muted/60">
-                {loading || searchLoading ? t("common.loading") : normalizedSearch ? t("files.noSearchResults") : t("files.empty")}
+                {loading || searchLoading ? t("common.loading") : normalizedSearch ? t("files.emptyState") : t("files.emptyState")}
               </p>
             ) : fullTreeMode ? (
               <div className="min-h-0 flex-1">

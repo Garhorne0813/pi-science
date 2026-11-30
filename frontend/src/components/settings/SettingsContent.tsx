@@ -197,7 +197,7 @@ export function SettingsContent({ scope, onClose, initialTab="general" }: { scop
             <div className="flex min-w-0 items-center gap-2">
               <IconButton icon={ChevronLeft} label={t("settings.backToSettings")} size="standard" className="h-8 w-8 md:hidden" data-settings-mobile-only="true" onClick={() => setMobileMenuOpen(true)} />
               <div className="min-w-0">
-                <h1 id="settings-panel-title" className="truncate text-ui-title font-medium tracking-tight text-text">{t(activeTab.titleKey)}</h1>
+                <h1 id="settings-panel-title" className={cn("truncate text-ui-title font-medium tracking-tight text-text", activeTab.labelKey === activeTab.titleKey && "md:sr-only")}>{t(activeTab.titleKey)}</h1>
                 <p className="mt-1 flex items-center gap-1.5 text-ui-meta text-muted"><Icon icon={scopeIcon} size={13} />{scopeLabel}</p>
               </div>
             </div>
