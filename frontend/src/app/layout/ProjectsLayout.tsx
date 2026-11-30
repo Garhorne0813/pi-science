@@ -1,4 +1,4 @@
-import { Outlet, useLocation } from "react-router-dom";
+import { Outlet, useLocation, useMatch } from "react-router-dom";
 import { lazy, Suspense, useState, useEffect, useRef, useCallback } from "react";
 import { useUiStore } from "../../lib/ui";
 import { RightPane } from "../../components/inspector/RightPane";
@@ -91,6 +91,7 @@ export function ProjectsLayout() {
   const focusBeforeExplicitClose = useRef<{ element: Element | null } | null>(null);
   const [narrowViewport, setNarrowViewport] = useState(isNarrowViewport);
   const location = useLocation();
+  const isFilesPage = useMatch("/workspace/:cwd/files") !== null;
   const activeCwd = useWorkspaceCwd();
   const isWorkspace = !!activeCwd;
   const isProjectsHome = !isWorkspace && location.pathname === "/";
@@ -103,9 +104,12 @@ export function ProjectsLayout() {
   const isConversationRoute = isWorkspace && (
     location.pathname === workspaceRoot || location.pathname === `${workspaceRoot}/new` || location.pathname.startsWith(`${workspaceRoot}/session/`)
   );
-  const previewOnLeft = isConversationRoute && previewPaneSide === "left";
+  const supportsFileTree = isWorkspace && !isFilesPage;
+  const previewOnLeft = supportsFileTree && previewPaneSide === "left";
   const hasActivePreview = !!activeInspectorTabId && inspectorTabs.length > 0;
-  const showFileTree = isConversationRoute && fileTreeOpen;
+  const showFileTree = supportsFileTree && fileTreeOpen;
+  const shouldLoadFileTree = isConversationRoute || showFileTree;
+  const showPreviewControls = supportsFileTree && (isConversationRoute || showFileTree || hasActivePreview);
   const showPreviewPane = isWorkspace && inspectorOpen && (showFileTree || hasActivePreview);
   const clampSidebarWidth = (width: number) => Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width));
   const beginSidebarResize = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -149,7 +153,7 @@ export function ProjectsLayout() {
   }, [isWorkspace]);
 
   useEffect(() => {
-    if (!isConversationRoute) return;
+    if (!shouldLoadFileTree) return;
     let cancelled = false;
     // Warm the code when entering a conversation. Directory reads begin when the pane opens.
     void import("../../components/inspector/PreviewFileTreePane").then(
@@ -157,11 +161,11 @@ export function ProjectsLayout() {
       () => { if (!cancelled) setFileTreePane(null); },
     );
     return () => { cancelled = true; };
-  }, [fileTreeLoadAttempt, isConversationRoute]);
+  }, [fileTreeLoadAttempt, shouldLoadFileTree]);
 
   useEffect(() => {
-    if (!isConversationRoute && inspectorMaximized) setInspectorMaximized(false);
-  }, [inspectorMaximized, isConversationRoute, setInspectorMaximized]);
+    if (!supportsFileTree && inspectorMaximized) setInspectorMaximized(false);
+  }, [inspectorMaximized, supportsFileTree, setInspectorMaximized]);
 
   // A desktop sidebar left open becomes an overlay when the viewport crosses
   // the mobile breakpoint. Close it during that transition so it cannot cover
@@ -280,7 +284,7 @@ export function ProjectsLayout() {
         <Outlet />
       </main>
 
-      {isConversationRoute && !inspectorOpen && <PreviewPaneControls inert={drawerOpen} showFileTreeToggle />}
+      {showPreviewControls && !showPreviewPane && <PreviewPaneControls inert={drawerOpen} showFileTreeToggle />}
 
       {/* Inspector — only in workspace context */}
       {showPreviewPane && (
@@ -339,8 +343,8 @@ export function ProjectsLayout() {
                       activeTabId={activeInspectorTabId}
                       cwd={activeCwd || undefined}
                       sessionId={activeConversationSessionId}
-                      reserveControls={isConversationRoute}
-                      showFileTreeToggle={isConversationRoute}
+                      reserveControls={showPreviewControls}
+                      showFileTreeToggle={supportsFileTree}
                     />
                   </Suspense>
                 </ErrorBoundary>
