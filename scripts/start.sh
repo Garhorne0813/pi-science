@@ -150,6 +150,20 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+begin_service_start() {
+  # Cleanup needs the child's PID and start identity even if a signal arrives
+  # immediately after the asynchronous spawn.
+  START_SIGNAL_STATUS=""
+  trap 'START_SIGNAL_STATUS=130' INT
+  trap 'START_SIGNAL_STATUS=143' TERM
+}
+
+finish_service_start() {
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  [ -z "$START_SIGNAL_STATUS" ] || exit "$START_SIGNAL_STATUS"
+}
+
 port_is_available() {
   "$NODE_COMMAND" -e 'const net=require("net");const s=net.createServer();s.once("error",()=>process.exit(1));s.listen(Number(process.argv[1]),"127.0.0.1",()=>s.close(()=>process.exit(0)));' "$1" >/dev/null 2>&1
 }
@@ -192,6 +206,7 @@ export PI_SCIENCE_BACKEND_URL="${PI_SCIENCE_BACKEND_URL:-http://127.0.0.1:${CONT
 export PI_SCIENCE_NODE_SESSIONS="${PI_SCIENCE_NODE_SESSIONS:-1}"
 export PI_SCIENCE_NODE_SSE="${PI_SCIENCE_NODE_SSE:-1}"
 export PI_SCIENCE_NODE_PI_MANAGER="${PI_SCIENCE_NODE_PI_MANAGER:-1}"
+begin_service_start
 (
   cd "$PROJECT_DIR/apps/server"
   if [ "$DEPLOYMENT_MODE" = production ]; then
@@ -204,6 +219,7 @@ export PI_SCIENCE_NODE_PI_MANAGER="${PI_SCIENCE_NODE_PI_MANAGER:-1}"
 ) &
 CONTROL_PLANE_PID=$!
 CONTROL_PLANE_STARTED="$(process_start_identity "$CONTROL_PLANE_PID")"
+finish_service_start
 [ -n "$CONTROL_PLANE_STARTED" ] || { echo "Error: unable to establish control-plane process identity." >&2; exit 1; }
 
 echo "  Waiting for control plane..."
@@ -212,12 +228,14 @@ wait_for_health "$CONTROL_PLANE_PID" "http://127.0.0.1:${CONTROL_PLANE_PORT}/int
 if [ "$DEPLOYMENT_MODE" = dev ]; then
   echo "==> Starting frontend on http://127.0.0.1:$FRONTEND_PORT"
   port_is_available "$FRONTEND_PORT" || { echo "Error: port $FRONTEND_PORT is already in use; refusing to reuse an unverified frontend." >&2; exit 1; }
+  begin_service_start
   (
     cd "$PROJECT_DIR/frontend"
     exec "$VITE_BIN" --host 127.0.0.1 --port "$FRONTEND_PORT" --strictPort
   ) &
   FRONTEND_PID=$!
   FRONTEND_STARTED="$(process_start_identity "$FRONTEND_PID")"
+  finish_service_start
   [ -n "$FRONTEND_STARTED" ] || { echo "Error: unable to establish frontend process identity." >&2; exit 1; }
   wait_for_health "$FRONTEND_PID" "http://127.0.0.1:$FRONTEND_PORT" "frontend"
 else

@@ -582,6 +582,30 @@ for port in (control, frontend):
 PY
 python3 "$TEMP_ROOT/test-sigint.py" "$FIXTURE/scripts/start.sh" "$INT_CONTROL_PORT" "$INT_RUNTIME_PORT" "$INT_FRONTEND_PORT" "$(command -v python3)" "$FIXTURE/pi-cli.mjs" "$TEMP_ROOT/int.log" || { cat "$TEMP_ROOT/int.log" >&2; fail "SIGINT cleanup failed"; }
 
+# Deliver TERM after Bash launches the child, just before the supervisor
+# records its PID. A port check alone could miss a child that has yet to bind.
+cat > "$TEMP_ROOT/term-after-spawn.sh" <<'EOF'
+trap 'if [[ $BASH_COMMAND == "CONTROL_PLANE_PID=\$!" ]]; then
+  trap - DEBUG
+  printf "%s\n" "$!" > "$PI_SCIENCE_TEST_SPAWNED_PID"
+  kill -TERM "$$"
+fi' DEBUG
+EOF
+SPAWN_CONTROL_PORT="$(free_port)"
+SPAWNED_PID_FILE="$TEMP_ROOT/spawned-control.pid"
+SPAWN_STATUS=0
+BASH_ENV="$TEMP_ROOT/term-after-spawn.sh" PI_SCIENCE_TEST_SPAWNED_PID="$SPAWNED_PID_FILE" \
+  PI_SCIENCE_PYTHON="$(command -v python3)" PI_SCIENCE_CONTROL_PLANE_PORT="$SPAWN_CONTROL_PORT" \
+  bash "$FIXTURE/scripts/start.sh" >"$TEMP_ROOT/term-after-spawn.log" 2>&1 || SPAWN_STATUS=$?
+[ "$SPAWN_STATUS" -eq 143 ] || fail "TERM during service registration exited $SPAWN_STATUS instead of 143"
+[ -s "$SPAWNED_PID_FILE" ] || fail "TERM fixture did not capture the spawned process"
+SPAWNED_PID="$(cat "$SPAWNED_PID_FILE")"
+if ! wait_pid_gone "$SPAWNED_PID"; then
+  PI_SCIENCE_SOURCE_ONLY=1 bash -c 'source "$1"; stop_process_tree "$2" "$(process_start_identity "$2")"' _ "$FIXTURE/scripts/pi-science.sh" "$SPAWNED_PID"
+  fail "TERM during service registration left a control-plane process alive"
+fi
+wait_port_available "$SPAWN_CONTROL_PORT" || fail "TERM during service registration left control-plane port occupied"
+
 # Descendant cleanup fences every snapshot PID with its process-start identity.
 # Injecting a changed identity after the snapshot proves a reused PID is skipped.
 IDENTITY_DIR="$TEMP_ROOT/process-identities"; IDENTITY_BARRIER="$TEMP_ROOT/process-snapshot"
