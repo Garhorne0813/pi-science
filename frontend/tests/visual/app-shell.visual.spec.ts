@@ -18,8 +18,10 @@ test("workspace landing shows the hero composer", async ({ page }) => {
   await page.goto(workspaceRoute(VISUAL_LANDING_CWD));
   // Real landing hero: welcome copy plus the centered composer.
   const greeting = page.getByRole("heading", { name: "What are you researching today?" });
+  const logo = page.getByRole("img", { name: "Pi Science" });
   const input = page.getByPlaceholder("Enter a research question or drop a data file", { exact: true });
   await expect(greeting).toBeVisible();
+  await expect(logo).toBeVisible();
   await expect(input).toBeVisible();
   const { cardCenter, areaCenter, cardTop, cardMiddle } = await input.evaluate((element) => {
     const card = element.closest(".rounded-composer")!;
@@ -34,8 +36,11 @@ test("workspace landing shows the hero composer", async ({ page }) => {
     };
   });
   const headingBox = (await greeting.boundingBox())!;
-  expect(headingBox.y + headingBox.height).toBeLessThan(cardTop);
-  expect(Math.abs(headingBox.x + headingBox.width / 2 - cardCenter)).toBeLessThan(2);
+  const logoBox = (await logo.boundingBox())!;
+  expect(logoBox.x + logoBox.width).toBeLessThan(headingBox.x);
+  expect(Math.abs(logoBox.y + logoBox.height / 2 - headingBox.y - headingBox.height / 2)).toBeLessThan(2);
+  expect(Math.max(headingBox.y + headingBox.height, logoBox.y + logoBox.height)).toBeLessThan(cardTop);
+  expect(Math.abs((logoBox.x + headingBox.x + headingBox.width) / 2 - cardCenter)).toBeLessThan(2);
   expect(Math.abs(cardMiddle - areaCenter)).toBeLessThan(2);
   // No auto-navigation: the URL still points at the workspace root and the
   // session list for this cwd is empty.
