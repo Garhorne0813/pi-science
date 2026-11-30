@@ -167,7 +167,8 @@ jobs:
         run: |
           pnpm --filter @pi-science/contracts test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pnpm --filter @pi-science/server exec vitest run --fileParallelism=false
+          # Process and SQLite startup can exceed Vitest's default on hosted Windows runners.
+          pnpm --filter @pi-science/server exec vitest run --fileParallelism=false --testTimeout=15000
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm --filter frontend test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
