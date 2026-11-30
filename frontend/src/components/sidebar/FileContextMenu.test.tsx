@@ -12,7 +12,8 @@ function renderMenu(entry: FileListEntry, onDownload?: () => void) {
       entry={entry}
       point={{ x: 10, y: 20 }}
       onClose={() => undefined}
-      onReference={() => undefined}
+      referenced={false}
+      onToggleReference={() => undefined}
       onCopy={() => undefined}
       onReveal={() => undefined}
       onDownload={onDownload}
