@@ -29,6 +29,13 @@ test("opens command palette via shortcut and button, filters and navigates @acce
     new Promise((resolve) => setTimeout(resolve, 1_000)),
   ]));
 
+  if (testInfo.project.name.startsWith("desktop") || testInfo.project.name === "wide") {
+    const viewport = page.viewportSize()!;
+    const box = (await dialog.boundingBox())!;
+    expect(Math.abs(box.x + box.width / 2 - viewport.width / 2)).toBeLessThanOrEqual(4);
+    expect(Math.abs(box.y + box.height / 2 - viewport.height / 2)).toBeLessThanOrEqual(4);
+  }
+
   const violations = (
     await new AxeBuilder({ page }).include('dialog[open], [role="dialog"]').analyze()
   ).violations.filter((v) => v.impact === "critical" || v.impact === "serious");

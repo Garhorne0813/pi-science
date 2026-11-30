@@ -49,15 +49,27 @@ test("Settings defaults and Composer session selection remain independent", asyn
   expect(session).toEqual({ model: "deepseek/deepseek-chat", thinking: "off" });
   await dialog.screenshot({ path: testInfo.outputPath("model-selection-default.png"), animations: "disabled" });
   await page.goto(workspaceRoute(VISUAL_CWD, `/session/${VISUAL_SESSION}`));
+  const isDesktop = testInfo.project.name.startsWith("desktop") || testInfo.project.name === "wide";
   const composer = page.getByRole("button", { name: "Select model and thinking level and view context", exact: true });
   await expect(composer).toContainText("deepseek-chat");
+  const triggerBox = (await composer.boundingBox())!;
   await composer.click();
+  const rootMenu = page.getByRole("menu", { name: "Select model and thinking level and view context", exact: true });
+  await expect(rootMenu).toBeVisible();
+  if (isDesktop) {
+    const rootBox = (await rootMenu.boundingBox())!;
+    expect(rootBox.y + rootBox.height).toBeLessThanOrEqual(triggerBox.y);
+  }
   await page.getByRole("menuitem", { name: /^Model/ }).click();
   const submenu = page.getByRole("menu").filter({ has: page.getByRole("textbox", { name: "Search models", exact: true }) });
   await expect(submenu).toBeVisible();
   const bounds = await submenu.boundingBox();
   expect(bounds!.x).toBeGreaterThanOrEqual(0);
   expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  if (isDesktop) {
+    const rootBox = (await rootMenu.boundingBox())!;
+    expect(bounds!.x >= rootBox.x + rootBox.width || bounds!.x + bounds!.width <= rootBox.x).toBe(true);
+  }
   await page.screenshot({ path: testInfo.outputPath("composer-model-menu.png"), animations: "disabled" });
   await page.getByRole("textbox", { name: "Search models", exact: true }).fill("reasoner");
   await selectInSubmenu(page, page.getByRole("menuitemradio", { name: "deepseek-reasoner", exact: true }), page.getByRole("menuitem", { name: /^Model/ }));
@@ -73,6 +85,20 @@ test("Settings defaults and Composer session selection remain independent", asyn
   await expect(composer).toContainText("High");
   await expect.poll(() => session.thinking).toBe("high");
   expect(defaults.thinking).toBe("off");
+  if (isDesktop) {
+    const approvalTrigger = page.getByRole("button", { name: "Approval mode", exact: true });
+    await expect(approvalTrigger).toBeEnabled();
+    const approvalTriggerBox = (await approvalTrigger.boundingBox())!;
+    await approvalTrigger.click();
+    const approvalMenu = page.getByRole("menu");
+    await expect(approvalMenu).toBeVisible();
+    const approvalPopover = approvalMenu.locator("xpath=ancestor::*[@popover][1]");
+    const approvalPopoverBox = (await approvalPopover.boundingBox())!;
+    expect(approvalPopoverBox.y + approvalPopoverBox.height).toBeLessThanOrEqual(approvalTriggerBox.y);
+    expect(approvalPopoverBox.width).toBeLessThanOrEqual(350);
+    await page.keyboard.press("Escape");
+    await expect(approvalMenu).toHaveCount(0);
+  }
   await page.goto("/settings");
   await dialog.getByRole("tab", { name: "Agent behavior", exact: true }).click();
   await expect(dialog.getByRole("button", { name: /^Thinking Level:/ })).toContainText("Off");

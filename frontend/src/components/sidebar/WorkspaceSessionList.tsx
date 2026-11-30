@@ -214,7 +214,6 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
                 placement="below"
                 alignment="end"
                 menuWidth={160}
-                className="ui-popover z-[110]"
                 renderTrigger={(triggerProps) => (
                   <button
                     {...triggerProps}

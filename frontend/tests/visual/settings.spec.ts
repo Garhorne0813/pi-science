@@ -49,6 +49,14 @@ test("settings navigation, model facts and saved compaction across viewports", a
   await openSettingsTab(dialog, "General & appearance");
   await expect(dialog.getByRole("button", { name: "Light", exact: true })).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
+  if (testInfo.project.name.startsWith("desktop") || testInfo.project.name === "wide") {
+    const viewport = page.viewportSize()!;
+    await expect(async () => {
+      const box = (await dialog.boundingBox())!;
+      expect(Math.abs(box.x + box.width / 2 - viewport.width / 2)).toBeLessThanOrEqual(4);
+      expect(Math.abs(box.y + box.height / 2 - viewport.height / 2)).toBeLessThanOrEqual(4);
+    }).toPass();
+  }
   for (const tab of ["General & appearance", "Model connections", "Agent behavior"]) {
     await openSettingsTab(dialog, tab);
     await expect(dialog.getByRole("heading", { name: tab, exact: true })).toBeVisible();

@@ -547,7 +547,6 @@ export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingNam
           placement="below"
           alignment="end"
           menuWidth={160}
-          className="ui-popover z-[110]"
           renderTrigger={(triggerProps) => (
             <button
               {...triggerProps}

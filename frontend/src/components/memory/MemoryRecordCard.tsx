@@ -144,7 +144,6 @@ export function MemoryRecordCard({
             placement="below"
             alignment="end"
             menuWidth={160}
-            className="ui-popover z-[110]"
             onOpenChange={(open) => {
               if (open) openingEditor.current = false;
             }}

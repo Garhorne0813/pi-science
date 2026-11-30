@@ -6,6 +6,21 @@ import path from "path";
 
 export default defineConfig({
   plugins: [
+    {
+      name: "pi-science-css-layer-order",
+      transformIndexHtml: {
+        order: "pre",
+        handler() {
+          return [
+            {
+              tag: "style",
+              children: "@layer reset, theme, base, astryx-base, astryx-theme, components, product, utilities;",
+              injectTo: "head-prepend",
+            },
+          ];
+        },
+      },
+    },
     ...astryxStylex({ rootDir: __dirname }).filter((plugin) => plugin.name !== "astryx-css-layer-order"),
     tailwindcss(),
     react(),

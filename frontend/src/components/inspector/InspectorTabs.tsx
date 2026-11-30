@@ -207,7 +207,6 @@ export function InspectorTabs({
               placement="below"
               alignment="end"
               menuWidth={220}
-              className="ui-popover z-[110]"
               aria-label={t("filePreview.openFiles")}
               renderTrigger={(triggerProps) => (
                 <button

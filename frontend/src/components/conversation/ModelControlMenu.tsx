@@ -359,7 +359,7 @@ export function ModelControlMenu({
               <ModelList {...modelListProps} />
             </div>
           ) : null,
-          { placement: "end", alignment: "start" },
+          { placement: "end", alignment: "start", offset: 11 },
         )}
       {!narrow &&
         !effortDisabled &&
@@ -374,7 +374,7 @@ export function ModelControlMenu({
               />
             </div>
           ) : null,
-          { placement: "end", alignment: "start" },
+          { placement: "end", alignment: "start", offset: 11 },
         )}
     </>
   ) : null;

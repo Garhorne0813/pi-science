@@ -31,7 +31,6 @@ export function WorkspaceProjectSwitcher({ cwd }: { cwd: string }) {
       placement="below"
       alignment="start"
       menuWidth={240}
-      className="ui-popover z-[120]"
       renderTrigger={(triggerProps) => (
         <button
           {...triggerProps}

@@ -268,7 +268,6 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
               placement="below"
               alignment="end"
               menuWidth={240}
-              className="ui-popover z-[110]"
               renderTrigger={(triggerProps) => (
                 <button
                   {...triggerProps}
