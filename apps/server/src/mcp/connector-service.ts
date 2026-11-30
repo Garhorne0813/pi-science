@@ -8,7 +8,6 @@ import {
   type McpRuntimePolicyRequest,
 } from "./runtime-policy.js";
 import { runtimeApprovalQueue } from "../runtime/agent/approval-queue.js";
-import { updateWebSettings, webSettingsSchema } from "../web/settings.js";
 import { redactMcpError } from "./diagnostics.js";
 export { redactMcpError } from "./diagnostics.js";
 import { bindingError } from "./bindings.js";
@@ -44,7 +43,6 @@ import type {
   StoredMcpSettings,
 } from "../storage/sqlite/repositories/mcp-repository.js";
 import type { WorkspaceRepository } from "../storage/sqlite/repositories/workspace-repository.js";
-import type { SettingsStore } from "../storage/settings-store.js";
 import type { McpRuntimeProjection } from "./runtime-projection.js";
 import { connectAndListMcpTools } from "./connector-probe.js";
 import { builtinMcpConnectors } from "./builtin-connectors.js";
@@ -65,45 +63,14 @@ export class McpConnectorService {
   constructor(
     readonly repository: McpRepository,
     private readonly workspaces: WorkspaceRepository,
-    private readonly settings: SettingsStore,
     private readonly sessions?: NodeSessionService,
     private readonly projection?: McpRuntimeProjection,
     private readonly credentials: CredentialStore = new CredentialStore(),
   ) {}
 
   async ensureBuiltins(): Promise<void> {
-    // Retire the built-in connector; web access is now a native harness capability.
-    const oldWeb = await this.repository.get("mcp_builtin_web_access");
-    if (oldWeb) {
-      const grants = await this.repository.globalToolGrants(oldWeb.connector_id);
-      await this.settings.update(async (config) => {
-        if (config.web_access !== undefined) return;
-        const enabled = (tool: string) =>
-          oldWeb.enabled &&
-          !oldWeb.exclude_tools.includes(tool) &&
-          (!oldWeb.include_tools.length || oldWeb.include_tools.includes(tool)) &&
-          grants.get(tool) !== "deny";
-        await updateWebSettings(config, {
-          search_enabled: enabled("web_search"),
-          fetch_enabled: enabled("fetch_content"),
-        });
-        const migrated = webSettingsSchema.parse(config.web_access);
-        const binding = oldWeb.runtime_config.environment.BRAVE_API_KEY;
-        if (binding?.kind === "credential") {
-          migrated.credential_refs.brave ??= binding.credential_ref;
-        } else if (binding?.kind === "environment") {
-          const entry = await this.credentials.put({
-            kind: "api_key",
-            backend: "environment",
-            environment_variable: binding.name,
-            label: "Web search: brave",
-          });
-          migrated.credential_refs.brave ??= entry.id;
-        }
-        config.web_access = migrated;
-      });
-      await this.repository.delete(oldWeb.connector_id);
-    }
+    // Drop the retired connector from existing databases before rebuilding workspace projections.
+    await this.repository.delete("mcp_builtin_web_access");
     for (const builtin of builtinMcpConnectors()) {
       const connector = await this.repository.upsertBuiltin(
         builtin.connector_id,
@@ -912,9 +879,6 @@ function suggestedCredential(connector: StoredMcpConnector): {
 } {
   const builtinTargets: Record<string, string> = {
     mcp_builtin_paper_search: "NCBI_API_KEY",
-    // Credential delivery only; choosing a key must not silently change the
-    // Provider. Web Access selects it via its isolated config or call arguments.
-    mcp_builtin_web_access: "BRAVE_API_KEY",
     mcp_builtin_literature_graph: "OPENALEX_API_KEY",
     mcp_builtin_omics_archives: "NCBI_API_KEY",
     mcp_builtin_nucleotide_archives: "NCBI_API_KEY",

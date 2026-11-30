@@ -13,7 +13,9 @@ const directories: string[] = [];
 
 afterEach(async () => {
   await Promise.allSettled(stores.splice(0).map((store) => store.close()));
-  await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+  await Promise.all(
+    directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
+  );
 });
 
 describe("MCP connector startup materialization", () => {
@@ -29,7 +31,6 @@ describe("MCP connector startup materialization", () => {
     const service = new McpConnectorService(
       repository,
       workspaces,
-      {} as unknown as ConstructorParameters<typeof McpConnectorService>[2],
       undefined,
       new McpRuntimeProjection(repository),
     );
@@ -44,7 +45,9 @@ describe("MCP connector startup materialization", () => {
 
     await expect(service.ensureBuiltins()).resolves.toBeUndefined();
 
-    const paths = (await workspaces.listKnown({ includeMissing: false })).map((location) => location.path);
+    const paths = (await workspaces.listKnown({ includeMissing: false })).map(
+      (location) => location.path,
+    );
     expect(paths).toContain(await realpath(alive));
     expect(paths).not.toContain(removedPath);
     const stale = (await workspaces.listKnown()).find((location) => location.path === removedPath);

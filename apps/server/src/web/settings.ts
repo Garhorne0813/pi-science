@@ -22,7 +22,7 @@ export const webSettingsPatchSchema = z
     api_keys: apiKeys.optional(),
   })
   .strict();
-export const webSettingsSchema = z
+const webSettingsSchema = z
   .object({
     search_enabled: z.boolean().default(true),
     fetch_enabled: z.boolean().default(true),
@@ -106,8 +106,7 @@ export function publicWebSettings(settings: WebSettings) {
   };
 }
 
-/** Keep existing operator provider options, but never inherit another Pi agent's
- * configuration, browser cookies, clone commands or SSRF exceptions. */
+/** Generate isolated native configuration from app-owned settings. */
 export async function prepareNativeWebConfig(settings: WebSettings): Promise<string> {
   const directory = configPath("web/runtime");
   await writeJsonAtomic(

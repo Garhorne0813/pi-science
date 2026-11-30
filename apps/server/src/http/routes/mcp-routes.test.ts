@@ -1,7 +1,7 @@
 import { builtinMcpConnectors } from "../../mcp/builtin-connectors.js";
 import { SettingsStore } from "../../storage/settings-store.js";
 import { readWebSettings } from "../../web/settings.js";
-import { access, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
@@ -26,7 +26,12 @@ async function fixture() {
   process.env.PI_SCIENCE_HOME = join(cwd, "control-home");
   const store = new InMemorySqliteStateStore(); stores.push(store); await store.start();
   const repository = new McpRepository(store);
-  const service = new McpConnectorService(repository, new WorkspaceRepository(store), new SettingsStore(), undefined, new McpRuntimeProjection(repository));
+  const service = new McpConnectorService(
+    repository,
+    new WorkspaceRepository(store),
+    undefined,
+    new McpRuntimeProjection(repository),
+  );
   const app = Fastify({ logger: false }); registerMcpRoutes(app, service);
   await service.materializeWorkspace(cwd);
   return { app, cwd, service, store };
@@ -249,25 +254,58 @@ describe("canonical MCP routes", () => {
     await app.close();
   });
 
-  it("retires Web Access while preserving its key and global disabled-tool policy", async () => {
+  it("retires Web Access and ignores its old connector settings and operator file", async () => {
     const { app, cwd, service } = await fixture();
     try {
       await service.ensureBuiltins();
       const paper = await service.repository.get("mcp_builtin_paper_search");
-      const old = await service.repository.upsertBuiltin("mcp_builtin_web_access", {
-        name: "web-access", display_name: "Web Search & Fetch", description: "legacy", transport: "stdio", command: process.execPath,
-        args: [], endpoint_url: null, socket_path: null, credential_ref: null, runtime_config: paper!.runtime_config,
-      }, true);
-      await service.setCredential(old.connector_id, { backend: "managed", delivery: "environment", target_name: "BRAVE_API_KEY", secret: "web-access-test-secret", revision: old.revision });
+      const old = await service.repository.upsertBuiltin(
+        "mcp_builtin_web_access",
+        {
+          name: "web-access",
+          display_name: "Web Search & Fetch",
+          description: "legacy",
+          transport: "stdio",
+          command: process.execPath,
+          args: [],
+          endpoint_url: null,
+          socket_path: null,
+          credential_ref: null,
+          runtime_config: {
+            ...paper!.runtime_config,
+            environment: { BRAVE_API_KEY: { kind: "environment", name: "OLD_BRAVE_KEY" } },
+          },
+        },
+        true,
+      );
+      vi.stubEnv("OLD_BRAVE_KEY", "legacy-brave-fixture");
       await service.repository.setGlobalToolGrant(old.connector_id, "fetch_content", "deny");
+      const legacyDir = join(process.env.PI_SCIENCE_HOME!, "mcp", "web-access");
+      await mkdir(legacyDir, { recursive: true });
+      await writeFile(
+        join(legacyDir, "config.json"),
+        JSON.stringify({ provider: "tavily", tavilyApiKey: "legacy-tavily-fixture" }),
+      );
+      const projection = join(cwd, ".pi-science", "mcp-runtime.json");
+      await service.materializeWorkspace(cwd);
+      expect(JSON.parse(await readFile(projection, "utf8")).mcpServers).toHaveProperty("web-access");
+
       await service.ensureBuiltins();
+
       expect(await service.repository.get(old.connector_id)).toBeNull();
-      expect(await readWebSettings()).toMatchObject({ search_enabled: true, fetch_enabled: false, api_keys: { brave: "web-access-test-secret" } });
-      expect(JSON.parse(await readFile(join(cwd, ".pi-science", "mcp-runtime.json"), "utf8")).mcpServers).not.toHaveProperty("web-access");
-      expect(await readFile(join(process.env.PI_SCIENCE_HOME!, "config.json"), "utf8")).not.toContain("web-access-test-secret");
-      await service.ensureBuiltins();
-      expect((await readWebSettings()).fetch_enabled).toBe(false);
-    } finally { await app.close(); }
+      expect(JSON.parse(await readFile(projection, "utf8")).mcpServers).not.toHaveProperty(
+        "web-access",
+      );
+      expect(await readWebSettings()).toEqual({
+        search_enabled: true,
+        fetch_enabled: true,
+        provider: "auto",
+        api_keys: {},
+      });
+      expect(await new SettingsStore().read()).not.toHaveProperty("web_access");
+    } finally {
+      await app.close();
+    }
   });
 
   it("lists globally enabled connectors and cached tools without workspace parameters", async () => {

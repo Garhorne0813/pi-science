@@ -158,7 +158,6 @@ export function createServerModules(
   const mcp = new McpConnectorService(
     mcpRepository,
     workspaces,
-    settings,
     sessions,
     new McpRuntimeProjection(mcpRepository),
   );

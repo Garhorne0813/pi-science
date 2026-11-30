@@ -33,7 +33,6 @@ import { McpRepository } from "../../storage/sqlite/repositories/mcp-repository.
 import { WorkspaceRepository } from "../../storage/sqlite/repositories/workspace-repository.js";
 import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { metadataRoot } from "../../storage/persistence.js";
-import { SettingsStore } from "../../storage/settings-store.js";
 import { registerNodeSessionRoutes } from "./node-session-routes.js";
 
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -64,14 +63,7 @@ async function fixture(withServer = false) {
   const workspaces = new WorkspaceRepository(store);
   const projection = new McpRuntimeProjection(repository);
   const credentials = new CredentialStore();
-  const mcp = new McpConnectorService(
-    repository,
-    workspaces,
-    new SettingsStore(),
-    undefined,
-    projection,
-    credentials,
-  );
+  const mcp = new McpConnectorService(repository, workspaces, undefined, projection, credentials);
   await mcp.materializeWorkspace(cwd);
   const serverScript = join(cwd, "echo.mjs");
   if (withServer)
@@ -497,7 +489,6 @@ it.each(["project", "global"])(
     const otherService = new McpConnectorService(
       f.repository,
       f.workspaces,
-      new SettingsStore(),
       undefined,
       otherProjection,
     );
