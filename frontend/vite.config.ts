@@ -59,9 +59,8 @@ export default defineConfig({
           if (
             /[\\/]node_modules[\\/](?:react|react-dom|react-router|react-router-dom|scheduler)[\\/]/.test(id)
           ) return "vendor-react";
-          // Let the bundler follow Radix's and Astryx's import graphs so heavy
-          // overlays, tables, and date pickers stay in lazy route/panel chunks.
-          if (id.includes("node_modules/@radix-ui")) return undefined;
+          // Let the bundler follow Astryx's import graph so heavy overlays,
+          // tables, and date pickers stay in lazy route/panel chunks.
           if (id.includes("node_modules/@astryxdesign")) return undefined;
           if (id.includes("node_modules/@stylexjs")) return "vendor-stylex";
           if (

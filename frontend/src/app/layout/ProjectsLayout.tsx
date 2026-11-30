@@ -4,12 +4,15 @@ import { useUiStore } from "../../lib/ui";
 import { RightPane } from "../../components/inspector/RightPane";
 import { PreviewPaneControls } from "../../components/inspector/PreviewPaneControls";
 import { ErrorBoundary } from "../../components/ErrorBoundary";
-import { WorkspaceProjectSwitcher } from "../../components/sidebar/WorkspaceProjectSwitcher";
-import { useWorkspaceCwd } from "../../lib/workspace";
+import { useWorkspaceCwd, workspacePathLeaf } from "../../lib/workspace";
 import { cn } from "../../lib/ui";
-import { ChevronsLeft, PanelLeftOpen } from "lucide-react";
+import { ChevronDown, ChevronsLeft, FolderOpen, PanelLeftOpen } from "lucide-react";
 import { IconButton } from "../../components/ui/Icon";
 import { NARROW_MEDIA_QUERY, isNarrowViewport } from "../../lib/ui/viewport";
+
+const WorkspaceProjectSwitcher = lazy(() =>
+  import("../../components/sidebar/WorkspaceProjectSwitcher").then((module) => ({ default: module.WorkspaceProjectSwitcher })),
+);
 
 // Load workspace-only tabs and menus without adding them to the initial page graph.
 const SidebarMainArea = lazy(() => import("../../components/sidebar/SidebarMainArea").then(module => ({ default: module.SidebarMainArea })));
@@ -242,7 +245,23 @@ export function ProjectsLayout() {
         <aside ref={panelRef} tabIndex={-1} id="workspace-context-panel" aria-label={t("sidebar.workspaceContent")} hidden={contextPanelCollapsed} className={cn(contextPanelCollapsed && "!hidden", "app-sidebar sidebar-enter absolute inset-y-0 left-0 z-[60] flex h-full shrink-0 flex-col overflow-hidden border-r border-faint md:relative md:z-auto")} style={{ width: sidebarDragWidth ?? sidebarWidth, maxWidth: "min(88vw, 420px)" }}>
           <div className="flex h-full min-h-0 flex-col px-3 py-3">
             <header className="mb-2.5 flex shrink-0 items-center gap-1.5">
-              <div ref={headerLinkRef} tabIndex={-1} className="flex min-w-0 flex-1"><WorkspaceProjectSwitcher cwd={activeCwd} /></div>
+              <div ref={headerLinkRef} tabIndex={-1} className="flex min-w-0 flex-1">
+                <Suspense
+                  fallback={
+                    <button
+                      type="button"
+                      className="flex min-w-0 flex-1 items-center gap-2 rounded-input px-2 py-1.5 text-left text-text transition-colors hover:bg-surface-hover"
+                      aria-label={t("projects.switchProject")}
+                    >
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-input bg-accent-soft text-accent"><FolderOpen size={15} /></span>
+                      <span className="min-w-0 flex-1 truncate text-ui-body font-semibold tracking-[-0.015em]">{workspacePathLeaf(activeCwd)}</span>
+                      <ChevronDown size={15} className="shrink-0 text-muted" />
+                    </button>
+                  }
+                >
+                  <WorkspaceProjectSwitcher cwd={activeCwd} />
+                </Suspense>
+              </div>
               <IconButton icon={ChevronsLeft} label={t("shell.collapseContextPanel")} title={t("shell.collapseContextPanel")} aria-controls="workspace-context-panel" aria-expanded={!contextPanelCollapsed} onClick={closeContextPanel} className="hover:bg-surface-hover" />
             </header>
             <Suspense fallback={<div role="status" className="min-h-0 flex-1 p-2 text-ui-label text-muted">{t("inspector.loading")}</div>}><SidebarMainArea key={activeCwd} cwd={activeCwd} /></Suspense>

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { GitFork, Loader2, MoreHorizontal, Pencil, Sparkles, Trash2 } from "lucide-react";
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { useTranslation } from "react-i18next";
 import type { SessionInfo } from "../../lib/client/types";
 import { useRuntimeStore } from "../../lib/agent-runtime";
@@ -210,22 +210,46 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
               {/* Outside the row button so the live region is a normal element and
                   the row's accessible name stays the title. */}
               {regenerating.has(session.id) && <span role="status" className="shrink-0 text-muted"><Loader2 size={12} aria-hidden="true" className="animate-spin motion-reduce:animate-none" /><span className="sr-only">{t("sidebar.generatingTitle")}</span></span>}
-              <DropdownMenu.Root>
-                <DropdownMenu.Trigger asChild>
-                  <button type="button" aria-label={t("sidebar.manageSession", { name: label })} disabled={deleting === session.id || forking === session.id}
-                    className="mr-1 flex h-tool w-tool shrink-0 items-center justify-center rounded-input text-muted transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 data-[state=open]:opacity-100 disabled:opacity-60">
+              <DropdownMenu
+                placement="below"
+                alignment="end"
+                menuWidth={160}
+                className="ui-popover z-[110]"
+                renderTrigger={(triggerProps) => (
+                  <button
+                    {...triggerProps}
+                    type="button"
+                    aria-label={t("sidebar.manageSession", { name: label })}
+                    disabled={deleting === session.id || forking === session.id}
+                    className="mr-1 flex h-tool w-tool shrink-0 items-center justify-center rounded-input text-muted transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 aria-expanded:opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 disabled:opacity-60"
+                  >
                     <MoreHorizontal size={16} />
                   </button>
-                </DropdownMenu.Trigger>
-                <DropdownMenu.Portal>
-                  <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8} className="ui-popover z-[110] min-w-40 rounded-card p-1 text-ui-label text-text shadow-lg">
-                    <DropdownMenu.Item onSelect={(e) => { e.stopPropagation(); openRename(label, session.id); }} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 outline-none data-[highlighted]:bg-surface-hover"><Pencil size={14} />{t("sidebar.renameSession")}</DropdownMenu.Item>
-                    <DropdownMenu.Item disabled={regenerating.has(session.id) || (isConnected && working)} onSelect={(e) => { e.stopPropagation(); void handleRegenerate(session.id); }} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 outline-none data-[highlighted]:bg-surface-hover data-[disabled]:opacity-60">{regenerating.has(session.id) ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}{t("sidebar.regenerateTitle")}</DropdownMenu.Item>
-                    <DropdownMenu.Item onSelect={(e) => void handleFork(e, session.id)} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 outline-none data-[highlighted]:bg-surface-hover"><GitFork size={14} />{t("sidebar.forkSession")}</DropdownMenu.Item>
-                    <DropdownMenu.Item onSelect={(e) => void handleDelete(e, session.id)} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 text-error-text outline-none data-[highlighted]:bg-surface-hover"><Trash2 size={14} />{t("sidebar.deleteSession")}</DropdownMenu.Item>
-                  </DropdownMenu.Content>
-                </DropdownMenu.Portal>
-              </DropdownMenu.Root>
+                )}
+              >
+                <DropdownMenuItem
+                  icon={<Pencil size={14} />}
+                  label={t("sidebar.renameSession")}
+                  onClick={(event) => { event.stopPropagation(); openRename(label, session.id); }}
+                />
+                <DropdownMenuItem
+                  icon={regenerating.has(session.id) ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                  label={t("sidebar.regenerateTitle")}
+                  isDisabled={regenerating.has(session.id) || (isConnected && working)}
+                  onClick={(event) => { event.stopPropagation(); void handleRegenerate(session.id); }}
+                />
+                <DropdownMenuItem
+                  icon={<GitFork size={14} />}
+                  label={t("sidebar.forkSession")}
+                  onClick={(event) => void handleFork(event, session.id)}
+                />
+                <DropdownMenuItem
+                  icon={<Trash2 size={14} />}
+                  label={t("sidebar.deleteSession")}
+                  variant="destructive"
+                  onClick={(event) => void handleDelete(event, session.id)}
+                />
+              </DropdownMenu>
             </div>;
           })}
           </div>
@@ -234,7 +258,7 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
         {query.trim() && sessionsHasMore && <p className="px-2 pb-2 text-ui-micro text-muted">{t("sidebar.searchScope")}</p>}
       </div>
       {renaming && <Modal title={t("sidebar.renameSession")} onClose={() => { if (!renameBusy) setRenaming(null); }} footer={<div className="flex justify-end gap-2"><button type="button" disabled={renameBusy} onClick={() => setRenaming(null)} className="min-h-9 rounded-input border border-border px-3 text-ui-caption text-text hover:bg-surface-hover disabled:opacity-40">{t("common.cancel")}</button><button type="button" disabled={renameBusy || normalizeSessionTitle(renaming.value) === ""} onClick={() => void handleRename()} className="min-h-9 rounded-input bg-accent-fill px-3 text-ui-caption font-medium text-accent-fg disabled:opacity-40">{t("common.save")}</button></div>}>
-        <input autoFocus disabled={renameBusy} aria-label={t("sidebar.renameSession")} value={renaming.value} onChange={(event) => setRenaming({ ...renaming, value: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void handleRename(); } }} className="min-h-10 w-full rounded-input border border-border bg-bg px-3 py-2 text-ui-label text-text outline-none focus:border-accent disabled:opacity-60" />
+        <input autoFocus data-autofocus disabled={renameBusy} aria-label={t("sidebar.renameSession")} value={renaming.value} onChange={(event) => setRenaming({ ...renaming, value: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void handleRename(); } }} className="min-h-10 w-full rounded-input border border-border bg-bg px-3 py-2 text-ui-label text-text outline-none focus:border-accent disabled:opacity-60" />
         {renameError ? <p role="alert" className="mt-2 text-ui-caption text-error-text">{renameError}</p> : <p className="mt-2 text-ui-caption text-muted">{t("sidebar.renameHint")}</p>}
       </Modal>}
     </div>

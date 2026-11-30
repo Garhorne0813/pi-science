@@ -211,7 +211,7 @@ describe("conversation menu actions", () => {
     expect(screen.getByRole("button", { name: "Manage conversation: Alpha" })).toBeInTheDocument();
 
     release(jsonResponse({ ok: true, title: "AlphaFold", revision: 1 }));
-    await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText("Generating title")).not.toBeInTheDocument());
     expect(await screen.findByRole("button", { name: "Manage conversation: AlphaFold" })).toBeInTheDocument();
   });
 
@@ -222,7 +222,7 @@ describe("conversation menu actions", () => {
     const menu = await openMenu("Alpha");
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Regenerate title with AI" }));
 
-    await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText("Generating title")).not.toBeInTheDocument());
     expect(screen.getByRole("button", { name: "Manage conversation: Alpha" })).toBeInTheDocument();
     expect(await screen.findByText("Unable to generate a title")).toBeInTheDocument();
   });
@@ -234,7 +234,7 @@ describe("conversation menu actions", () => {
     const menu = await openMenu("Alpha");
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Regenerate title with AI" }));
 
-    await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText("Generating title")).not.toBeInTheDocument());
     expect(screen.getByRole("button", { name: "Manage conversation: Alpha" })).toBeInTheDocument();
     expect(screen.queryByText("Unable to generate a title")).not.toBeInTheDocument();
   });

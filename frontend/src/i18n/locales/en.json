@@ -59,6 +59,7 @@
   "filePreview.tabs.preview": "Preview",
   "filePreview.tabs.code": "Code",
   "filePreview.openFiles": "Open file previews",
+  "filePreview.switchTab": "Switch open file",
   "filePreview.closeTab": "Close {{filename}}",
   "filePreview.zoomOut": "Zoom out",
   "filePreview.resetZoom": "Reset zoom to 100%",

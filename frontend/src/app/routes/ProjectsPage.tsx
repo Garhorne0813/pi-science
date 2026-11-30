@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { FolderOpen, Plus, Loader2, MessageSquare, FolderInput, Pin, PinOff, Pencil, Trash2, Activity, Search, Grid2X2, LayoutList, ArrowRight, Clock3, X, Settings, MoreHorizontal } from "lucide-react";
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { DropdownMenu, DropdownMenuDivider, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
+import { ToggleButton, ToggleButtonGroup } from "@astryxdesign/core/ToggleButton";
 import { cn, useUiStore } from "../../lib/ui";
 import { SettingsSelectMenu } from "../../components/settings/SettingsSelectMenu";
 import { preloadSettingsContent } from "../../components/settings/settings-loading";
@@ -388,12 +389,16 @@ export function ProjectsPage() {
                   onSelect={(next) => setSort(next as ProjectSort)}
                   className="h-control bg-surface-2/85 hover:bg-surface-hover"
                 />
-                <div role="group" aria-label={t("projects.viewLabel")} className="inline-flex h-control w-fit shrink-0 gap-0.5 rounded-input border border-border bg-surface p-0.5">
-                  <button type="button" onClick={() => setViewMode("grid")} aria-label={t("projects.gridView")} aria-pressed={viewMode === "grid"}
-                    className={cn("flex h-full w-8 items-center justify-center rounded-small transition-colors", viewMode === "grid" ? "bg-surface-raised text-accent shadow-sm" : "text-muted hover:text-text")}><Grid2X2 size={15} /></button>
-                  <button type="button" onClick={() => setViewMode("list")} aria-label={t("projects.listView")} aria-pressed={viewMode === "list"}
-                    className={cn("flex h-full w-8 items-center justify-center rounded-small transition-colors", viewMode === "list" ? "bg-surface-raised text-accent shadow-sm" : "text-muted hover:text-text")}><LayoutList size={15} /></button>
-                </div>
+                <ToggleButtonGroup
+                  type="single"
+                  size="sm"
+                  label={t("projects.viewLabel")}
+                  value={viewMode}
+                  onChange={(next) => { if (next === "grid" || next === "list") setViewMode(next); }}
+                >
+                  <ToggleButton value="grid" label={t("projects.gridView")} icon={<Grid2X2 size={15} />} isIconOnly />
+                  <ToggleButton value="list" label={t("projects.listView")} icon={<LayoutList size={15} />} isIconOnly />
+                </ToggleButtonGroup>
               </div>
             </div>
 
@@ -440,7 +445,7 @@ export function ProjectsPage() {
       </div>
       {createDialogOpen && <Modal title={t("projects.createTitle")} onClose={() => { if (!creating) setCreateDialogOpen(false); }} footer={<div className="flex justify-end gap-2"><button type="button" disabled={creating} onClick={() => setCreateDialogOpen(false)} className="min-h-9 rounded-input border border-border px-3 text-ui-caption text-text hover:bg-surface-hover disabled:opacity-40">{t("common.cancel")}</button><button type="button" disabled={creating || !createName.trim()} onClick={() => void handleCreate()} className="min-h-9 rounded-input bg-accent-fill px-3 text-ui-caption font-medium text-accent-fg disabled:opacity-40">{creating ? <Loader2 size={14} className="animate-spin" /> : t("projects.createAction")}</button></div>}>
         <label className="block text-ui-caption font-medium text-text" htmlFor="new-project-name">{t("projects.nameLabel")}</label>
-        <input id="new-project-name" autoFocus disabled={creating} value={createName} onChange={event => setCreateName(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void handleCreate(); } }} placeholder={t("projects.namePlaceholder")} className="mt-2 min-h-10 w-full rounded-input border border-border bg-bg px-3 py-2 text-ui-label text-text outline-none focus:border-accent disabled:opacity-60" />
+        <input id="new-project-name" autoFocus data-autofocus disabled={creating} value={createName} onChange={event => setCreateName(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void handleCreate(); } }} placeholder={t("projects.namePlaceholder")} className="mt-2 min-h-10 w-full rounded-input border border-border bg-bg px-3 py-2 text-ui-label text-text outline-none focus:border-accent disabled:opacity-60" />
       </Modal>}
     </ErrorBoundary>
   );
@@ -538,15 +543,27 @@ export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingNam
           className={cn("flex h-8 w-8 items-center justify-center rounded-small transition-colors hover:bg-surface-hover", isPinned ? "text-accent" : "text-muted hover:text-text")}>
           {isPinned ? <Pin size={14} fill="currentColor" /> : <PinOff size={14} />}
         </button>
-        <DropdownMenu.Root>
-          <DropdownMenu.Trigger asChild><button type="button" aria-label={t("projects.manage", { name: w.name })} className="flex h-8 w-8 items-center justify-center rounded-small text-muted transition-colors hover:bg-surface-hover hover:text-text"><MoreHorizontal size={16} /></button></DropdownMenu.Trigger>
-          <DropdownMenu.Portal><DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8} className="ui-popover z-[110] min-w-40 rounded-card p-1 text-ui-label text-text shadow-lg">
-            <DropdownMenu.Item onSelect={startEdit} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 outline-none data-[highlighted]:bg-surface-hover"><Pencil size={14} />{t("projects.rename")}</DropdownMenu.Item>
-            <DropdownMenu.Item onSelect={() => navigate("/workspace/" + encodeURIComponent(w.path) + "/runs")} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 outline-none data-[highlighted]:bg-surface-hover"><Activity size={14} />{t("runs.viewAll")}</DropdownMenu.Item>
-            <DropdownMenu.Separator className="my-1 h-px bg-faint" />
-            <DropdownMenu.Item onSelect={() => void handleDelete(w.path)} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 text-error-text outline-none data-[highlighted]:bg-surface-hover"><Trash2 size={14} />{t("projects.deleteTitle")}</DropdownMenu.Item>
-          </DropdownMenu.Content></DropdownMenu.Portal>
-        </DropdownMenu.Root>
+        <DropdownMenu
+          placement="below"
+          alignment="end"
+          menuWidth={160}
+          className="ui-popover z-[110]"
+          renderTrigger={(triggerProps) => (
+            <button
+              {...triggerProps}
+              type="button"
+              aria-label={t("projects.manage", { name: w.name })}
+              className="flex h-8 w-8 items-center justify-center rounded-small text-muted transition-colors hover:bg-surface-hover hover:text-text"
+            >
+              <MoreHorizontal size={16} />
+            </button>
+          )}
+        >
+          <DropdownMenuItem icon={<Pencil size={14} />} label={t("projects.rename")} onClick={startEdit} />
+          <DropdownMenuItem icon={<Activity size={14} />} label={t("runs.viewAll")} onClick={() => navigate("/workspace/" + encodeURIComponent(w.path) + "/runs")} />
+          <DropdownMenuDivider />
+          <DropdownMenuItem icon={<Trash2 size={14} />} label={t("projects.deleteTitle")} variant="destructive" onClick={() => void handleDelete(w.path)} />
+        </DropdownMenu>
       </div>
     </article>
   );

@@ -84,7 +84,7 @@ describe("SettingsSelectMenu", () => {
     fireEvent.pointerDown(trigger);
     fireEvent.click(trigger);
     const menu = await screen.findByRole("menu");
-    expect(menu).toHaveClass("max-h-[min(22rem,var(--radix-dropdown-menu-content-available-height))]");
+    expect(menu).toHaveClass("max-h-[min(22rem,70dvh)]");
     expect(menu).toHaveClass("overflow-y-auto", "overscroll-contain");
   });
 

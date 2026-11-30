@@ -59,6 +59,7 @@
   "filePreview.tabs.preview": "预览",
   "filePreview.tabs.code": "代码",
   "filePreview.openFiles": "已打开的文件预览",
+  "filePreview.switchTab": "切换已打开文件",
   "filePreview.closeTab": "关闭 {{filename}}",
   "filePreview.zoomOut": "缩小",
   "filePreview.resetZoom": "重置缩放至 100%",

@@ -21,7 +21,7 @@ describe("context settings drafts", () => {
   it("keeps a failed draft retryable and never reports success", async () => {
     const onSave = vi.fn().mockRejectedValueOnce(new Error("busy")).mockResolvedValueOnce(undefined);
     render(<ContextManagementSection config={config} saving={false} onSave={onSave} />);
-    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("switch"));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     expect(screen.queryByText("Settings saved")).not.toBeInTheDocument();
     expect(screen.queryByRole("slider")).not.toBeInTheDocument();

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Maximize2, Minimize2, X } from "lucide-react";
+import { ChevronDown, Maximize2, Minimize2, X } from "lucide-react";
+import { Tab, TabList } from "@astryxdesign/core/TabList";
+import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { useTranslation } from "react-i18next";
 import type { Inspector } from "../../types/thread";
 import { useUiStore, type InspectorTab } from "@/lib/ui";
@@ -110,7 +112,8 @@ export function InspectorTabs({
   }, [expandedTabId]);
 
   useEffect(() => {
-    const scroller = tabScrollRef.current;
+    const root = tabScrollRef.current;
+    const scroller = root?.matches('[role="tablist"]') ? root : root?.querySelector<HTMLElement>('[role="tablist"]');
     if (!scroller) return;
     const handleWheel = (event: WheelEvent) => {
       if (scroller.scrollWidth <= scroller.clientWidth) return;
@@ -160,83 +163,84 @@ export function InspectorTabs({
     }
   };
 
-  const focusSibling = (currentId: string, direction: -1 | 1) => {
-    const index = tabs.findIndex((tab) => tab.id === currentId);
-    if (index === -1) return;
-    const nextIndex = (index + direction + tabs.length) % tabs.length;
-    activateTab(tabs[nextIndex].id);
-    window.requestAnimationFrame(() => {
-      document.querySelector<HTMLElement>(`[role="tab"][data-tab-index="${nextIndex}"]`)?.focus();
-    });
-  };
+  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const activeTitle = activeTab ? tabTitle(activeTab.data, t("notebook.sessionKernel")) : "";
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="relative h-11 shrink-0 border-b border-border bg-surface">
+      <div className="relative flex h-11 shrink-0 items-center border-b border-border bg-surface">
         <div
           ref={tabScrollRef}
-          role="tablist"
-          aria-label={t("filePreview.openFiles")}
           className={cn(
-            "h-11 overflow-x-auto overflow-y-hidden border-b border-border [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-            // Reserve a real layout column for the two floating controls. A
-            // padding-only reservation still lets the scroll viewport extend
-            // underneath them when the tabs are scrolled to the end.
+            "flex h-11 min-w-0 flex-1 items-center gap-0.5 border-b border-border pr-1",
+            // Reserve a real layout column for the floating layout controls.
             reserveControls && (showFileTreeToggle ? "mr-28" : "mr-20"),
           )}
         >
-          <div className="flex h-11 w-max min-w-full px-1">
+          <TabList
+            role="tablist"
+            aria-label={t("filePreview.openFiles")}
+            value={activeTabId}
+            onChange={activateTab}
+            overflow="scroll"
+            size="md"
+            className="h-11 min-w-0 flex-1 px-1"
+          >
             {tabs.map((tab, index) => {
-            const active = tab.id === activeTabId;
-            const title = tabTitle(tab.data, t("notebook.sessionKernel"));
-            return (
-              <div
-                key={tab.id}
-                title={title}
-                className={cn(
-                  "group relative flex h-full min-w-28 max-w-48 shrink-0 cursor-default items-center gap-1.5 px-2.5 outline-none transition-colors",
-                  active ? "bg-surface-raised text-text" : "text-muted hover:bg-surface-hover/70 hover:text-text",
-                )}
-              >
-                {active && <span className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-accent" />}
-                <button
-                  type="button"
-                  role="tab"
-                  tabIndex={active ? 0 : -1}
-                  data-tab-index={index}
-                  aria-selected={active}
-                  aria-controls={`inspector-panel-${index}`}
-                  className="min-w-0 flex-1 truncate text-left text-ui-label outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                  onClick={() => activateTab(tab.id)}
+              const title = tabTitle(tab.data, t("notebook.sessionKernel"));
+              return (
+                <Tab
+                  key={tab.id}
+                  value={tab.id}
+                  label={title}
+                  panelId={`inspector-panel-${index}`}
                   onAuxClick={(event) => {
                     if (event.button === 1) closeTab(tab.id);
                   }}
-                  onKeyDown={(event) => {
-                    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-                      event.preventDefault();
-                      focusSibling(tab.id, event.key === "ArrowLeft" ? -1 : 1);
-                    }
-                  }}
-                >
-                  {title}
-                </button>
-                <IconButton
-                  icon={X}
-                  label={t("filePreview.closeTab", { filename: title })}
-                  size="compact"
-                  className={cn(
-                    "h-11 w-11 hover:bg-border hover:text-text",
-                    active ? "text-muted" : "text-transparent group-hover:text-muted group-focus-within:text-muted",
-                  )}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    closeTab(tab.id);
-                  }}
+                  className="max-w-48 text-ui-label"
                 />
-              </div>
-            );
+              );
             })}
-          </div>
+          </TabList>
+          {tabs.length > 1 && (
+            <DropdownMenu
+              placement="below"
+              alignment="end"
+              menuWidth={220}
+              className="ui-popover z-[110]"
+              aria-label={t("filePreview.openFiles")}
+              renderTrigger={(triggerProps) => (
+                <button
+                  {...triggerProps}
+                  type="button"
+                  aria-label={t("filePreview.switchTab")}
+                  className="flex h-icon w-icon shrink-0 items-center justify-center rounded-input text-muted hover:bg-surface-hover hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <ChevronDown size={14} />
+                </button>
+              )}
+            >
+              {tabs.map((tab) => {
+                const title = tabTitle(tab.data, t("notebook.sessionKernel"));
+                return (
+                  <DropdownMenuItem
+                    key={tab.id}
+                    label={title}
+                    onClick={() => activateTab(tab.id)}
+                  />
+                );
+              })}
+            </DropdownMenu>
+          )}
+          {activeTab && (
+            <IconButton
+              icon={X}
+              label={t("filePreview.closeTab", { filename: activeTitle })}
+              size="compact"
+              className="h-9 w-9 shrink-0 text-muted hover:bg-surface-hover hover:text-text"
+              onClick={() => closeTab(activeTab.id)}
+            />
+          )}
         </div>
         {reserveControls && <PreviewPaneControls embedded showFileTreeToggle={showFileTreeToggle} />}
       </div>

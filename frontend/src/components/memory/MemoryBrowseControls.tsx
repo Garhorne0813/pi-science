@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import * as Dialog from "@radix-ui/react-dialog";
+import { BottomSheet } from "@astryxdesign/core/BottomSheet";
 import { SlidersHorizontal, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { SettingsSelectMenu } from "../settings/SettingsSelectMenu";
@@ -153,96 +153,101 @@ export function MemoryBrowseControls({
           </button>
         )}
       </div>
-      <Dialog.Root
-        open={open}
+      <div className="flex min-w-0 items-center gap-2 sm:hidden">
+        <button
+          type="button"
+          aria-label={t("memory.filters")}
+          onClick={() => {
+            setDraft({ ...filters });
+            setOpen(true);
+          }}
+          className="flex min-h-11 shrink-0 items-center gap-2 rounded-input border border-border px-3 text-ui-caption"
+        >
+          <SlidersHorizontal size={14} />
+          {t("memory.filterButton")}
+          {count > 0 && (
+            <span className="rounded bg-accent-soft px-1.5 text-accent">
+              {count}
+            </span>
+          )}
+        </button>
+        <p
+          className="min-w-0 flex-1 truncate text-ui-caption text-muted"
+          title={summary}
+        >
+          {summary}
+        </p>
+        {active && (
+          <button
+            type="button"
+            aria-label={t("memory.clearFilters")}
+            className="flex h-11 w-9 shrink-0 items-center justify-center rounded-input text-muted hover:bg-surface-hover"
+            onClick={clear}
+          >
+            <X size={14} />
+          </button>
+        )}
+      </div>
+      <BottomSheet
+        isOpen={open}
         onOpenChange={(value) => {
           if (value) setDraft({ ...filters });
           setOpen(value);
         }}
+        label={t("memory.filters")}
+        height="85dvh"
+        padding={0}
+        purpose="info"
+        className="ui-dialog"
       >
-        <div className="flex min-w-0 items-center gap-2 sm:hidden">
-          <Dialog.Trigger asChild>
+        <div className="flex h-full min-h-0 flex-col">
+          <header className="flex shrink-0 items-center justify-between border-b border-faint px-4 py-3">
+            <h2 className="text-ui-title font-semibold text-text">
+              {t("memory.filters")}
+            </h2>
             <button
-              aria-label={t("memory.filters")}
-              className="flex min-h-11 shrink-0 items-center gap-2 rounded-input border border-border px-3 text-ui-caption"
+              type="button"
+              aria-label={t("common.close")}
+              onClick={() => setOpen(false)}
+              className="flex h-11 w-11 items-center justify-center rounded-input text-muted hover:bg-surface-hover"
             >
-              <SlidersHorizontal size={14} />
-              {t("memory.filterButton")}
-              {count > 0 && (
-                <span className="rounded bg-accent-soft px-1.5 text-accent">
-                  {count}
-                </span>
-              )}
+              <X size={18} />
             </button>
-          </Dialog.Trigger>
-          <p
-            className="min-w-0 flex-1 truncate text-ui-caption text-muted"
-            title={summary}
-          >
-            {summary}
-          </p>
-          {active && (
-            <button
-              aria-label={t("memory.clearFilters")}
-              className="flex h-11 w-9 shrink-0 items-center justify-center rounded-input text-muted hover:bg-surface-hover"
-              onClick={clear}
-            >
-              <X size={14} />
-            </button>
-          )}
-        </div>
-        <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-[100] bg-black/40 backdrop-blur-[2px]" />
-          <Dialog.Content
-            className="ui-dialog fixed inset-x-0 bottom-0 z-[101] flex max-h-[85dvh] flex-col overflow-hidden rounded-t-2xl border border-border bg-surface-raised text-text shadow-pop outline-none"
-            aria-describedby={undefined}
-          >
-            <header className="flex shrink-0 items-center justify-between border-b border-faint px-4 py-3">
-              <Dialog.Title className="text-ui-title font-semibold">
-                {t("memory.filters")}
-              </Dialog.Title>
-              <Dialog.Close asChild>
-                <button
-                  aria-label={t("common.close")}
-                  className="flex h-11 w-11 items-center justify-center rounded-input text-muted hover:bg-surface-hover"
-                >
-                  <X size={18} />
-                </button>
-              </Dialog.Close>
-            </header>
-            <div className="min-h-0 overflow-y-auto overscroll-contain px-4">
-              <div className="divide-y divide-faint">
-                {fields.map((f) => select(f, true))}
-              </div>
+          </header>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">
+            <div className="divide-y divide-faint">
+              {fields.map((f) => select(f, true))}
             </div>
-            <footer className="flex shrink-0 gap-3 border-t border-faint px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
-              <button
-                className="min-h-11 flex-1 rounded-input border border-border text-ui-label"
-                onClick={() =>
-                  setDraft({
-                    status: "",
-                    kind: "",
-                    scope: "",
-                    categoryId: "",
-                    sort: defaultSort,
-                  })
-                }
-              >
-                {t("memory.resetFilters")}
-              </button>
-              <button
-                className="min-h-11 flex-1 rounded-input bg-accent-fill text-ui-label font-medium text-accent-fg"
-                onClick={() => {
-                  update(draft);
-                  setOpen(false);
-                }}
-              >
-                {t("memory.applyFilters")}
-              </button>
-            </footer>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+          </div>
+          <footer className="flex shrink-0 gap-3 border-t border-faint px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+            <button
+              type="button"
+              className="min-h-11 flex-1 rounded-input border border-border text-ui-label"
+              onClick={() =>
+                setDraft({
+                  status: "",
+                  kind: "",
+                  scope: "",
+                  categoryId: "",
+                  sort: defaultSort,
+                })
+              }
+            >
+              {t("memory.resetFilters")}
+            </button>
+            <button
+              type="button"
+              className="min-h-11 flex-1 rounded-input bg-accent-fill text-ui-label font-medium text-accent-fg"
+              onClick={() => {
+                update(draft);
+                setOpen(false);
+              }}
+            >
+              {t("memory.applyFilters")}
+            </button>
+          </footer>
+        </div>
+      </BottomSheet>
     </>
   );
 }

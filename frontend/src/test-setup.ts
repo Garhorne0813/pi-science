@@ -82,6 +82,59 @@ if (typeof globalThis.CSS === "undefined") {
   });
 }
 
+// Astryx Dialog, AlertDialog, Drawer, and BottomSheet use native <dialog>
+// showModal()/close(), which jsdom@29 does not implement.
+if (typeof HTMLDialogElement !== "undefined") {
+  if (typeof HTMLDialogElement.prototype.showModal !== "function") {
+    HTMLDialogElement.prototype.showModal = function showModal() {
+      this.setAttribute("open", "");
+      if (!this.contains(document.activeElement)) {
+        const target =
+          this.querySelector<HTMLElement>("[autofocus]") ??
+          this.querySelector<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ) ??
+          this;
+        if (target === this && !this.hasAttribute("tabindex")) {
+          this.tabIndex = -1;
+        }
+        target.focus();
+      }
+    };
+  }
+  if (typeof HTMLDialogElement.prototype.show !== "function") {
+    HTMLDialogElement.prototype.show = function show() {
+      this.setAttribute("open", "");
+    };
+  }
+  if (typeof HTMLDialogElement.prototype.close !== "function") {
+    HTMLDialogElement.prototype.close = function close(returnValue?: string) {
+      this.removeAttribute("open");
+      if (returnValue !== undefined) this.returnValue = returnValue;
+      this.dispatchEvent(new Event("close"));
+    };
+  }
+}
+
+// Match real browser behavior where hidden, inert, or display:none subtrees
+// cannot receive focus (prevents closed Astryx Popover/DropdownMenu rAF focus
+// timers from stealing focus out of newly opened dialogs in jsdom).
+if (typeof HTMLElement !== "undefined") {
+  const isInHiddenSubtree = (el: HTMLElement) => {
+    for (let cur: HTMLElement | null = el; cur; cur = cur.parentElement) {
+      if (cur.hidden || cur.hasAttribute("inert") || cur.style.display === "none") {
+        return true;
+      }
+    }
+    return false;
+  };
+  const nativeFocus = HTMLElement.prototype.focus;
+  HTMLElement.prototype.focus = function focus(options?: FocusOptions) {
+    if (isInHiddenSubtree(this)) return;
+    return nativeFocus.call(this, options);
+  };
+}
+
 // Node 26 exposes localStorage as an experimental global that is undefined
 // under jsdom (it requires --localstorage-file). Components and stores read
 // localStorage at render time, so provide an in-memory fallback when the

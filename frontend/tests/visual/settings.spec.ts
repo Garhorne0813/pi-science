@@ -49,7 +49,7 @@ test("settings navigation, model facts and saved compaction across viewports", a
       await expect(clearDefault).toBeEnabled();
       await expect(clearDefault).toHaveCSS("opacity", "1");
     }
-    const violations = (await new AxeBuilder({ page }).include('[role="dialog"]').analyze()).violations.filter((item) => item.impact === "critical" || item.impact === "serious");
+    const violations = (await new AxeBuilder({ page }).include('dialog[open], [role="dialog"]').analyze()).violations.filter((item) => item.impact === "critical" || item.impact === "serious");
     expect(violations, `${tab} accessibility`).toEqual([]);
     expect(await dialog.getByRole("tabpanel").evaluate((element) => element.scrollWidth <= element.clientWidth + 1), `${tab} must fit the viewport`).toBe(true);
     await dialog.screenshot({ path: testInfo.outputPath(`${tab.replaceAll(" ", "-").toLowerCase()}.png`), animations: "disabled" });
@@ -100,7 +100,7 @@ test("Agent owns built-in capability guidance", async ({ page }, testInfo) => {
   await expect(dialog.getByRole("tab", { name: "Extensions", exact: true })).toHaveCount(0);
   await expect(dialog.getByText("Installed Extensions", { exact: true })).toHaveCount(0);
   expect(await dialog.getByRole("tabpanel").evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
-  const violations = (await new AxeBuilder({ page }).include('[role="dialog"]').analyze()).violations.filter((item) => item.impact === "critical" || item.impact === "serious");
+  const violations = (await new AxeBuilder({ page }).include('dialog[open], [role="dialog"]').analyze()).violations.filter((item) => item.impact === "critical" || item.impact === "serious");
   expect(violations).toEqual([]);
   await dialog.screenshot({ path: testInfo.outputPath("agent-capabilities.png"), animations: "disabled" });
   await dialog.getByRole("tab", { name: "MCP connectors", exact: true }).click();
@@ -121,11 +121,11 @@ test("native web search settings save provider credentials and switches @accessi
   await page.goto("/settings");
   const dialog = page.getByRole("dialog", { name: "Settings" });
   await dialog.getByRole("tab", { name: "Web access", exact: true }).click();
-  await expect(dialog.getByRole("checkbox", { name: "Enable web search" })).toBeChecked();
+  await expect(dialog.getByRole("switch", { name: "Enable web search" })).toBeChecked();
   await dialog.getByRole("button", { name: /^Search provider:/ }).click();
   await page.getByRole("menuitemradio", { name: "Brave", exact: true }).click();
   await expect.poll(() => writes.length).toBe(1);
-  await dialog.getByRole("checkbox", { name: "Enable web search" }).uncheck();
+  await dialog.getByRole("switch", { name: "Enable web search" }).uncheck();
   await expect.poll(() => writes.length).toBe(2);
   await dialog.getByLabel("API key", { exact: true }).fill("fixture-key");
   expect(writes).toHaveLength(2);
@@ -138,7 +138,7 @@ test("native web search settings save provider credentials and switches @accessi
   ]);
   await expect(dialog.getByLabel("API key", { exact: true })).toHaveValue("");
   expect(await dialog.getByRole("tabpanel").evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
-  const violations = (await new AxeBuilder({ page }).include('[role="dialog"]').analyze()).violations.filter(item => item.impact === "critical" || item.impact === "serious");
+  const violations = (await new AxeBuilder({ page }).include('dialog[open], [role="dialog"]').analyze()).violations.filter(item => item.impact === "critical" || item.impact === "serious");
   expect(violations).toEqual([]);
   await dialog.screenshot({ path: testInfo.outputPath("web-search-settings.png"), animations: "disabled" });
 });
@@ -163,19 +163,19 @@ test("settings switches autosave and expose only applicable controls", async ({ 
   await expect(dialog.getByRole("tab", { name: "Agent Capabilities", exact: true })).toHaveCount(0);
   const webTab = dialog.getByRole("tab", { name: "Web access", exact: true });
   await webTab.click();
-  await dialog.getByRole("checkbox", { name: "Enable web search", exact: true }).uncheck();
+  await dialog.getByRole("switch", { name: "Enable web search", exact: true }).uncheck();
   await expect(dialog.getByLabel("API key", { exact: true })).toBeVisible();
-  await dialog.getByRole("checkbox", { name: "Enable webpage and PDF reading", exact: true }).uncheck();
+  await dialog.getByRole("switch", { name: "Enable webpage and PDF reading", exact: true }).uncheck();
   await expect(dialog.getByLabel("API key", { exact: true })).toHaveCount(0);
   const agentTab = dialog.getByRole("tab", { name: "Agent behavior", exact: true });
   await agentTab.click();
-  const compact = dialog.getByRole("checkbox", { name: "Automatic compaction", exact: true });
+  const compact = dialog.getByRole("switch", { name: "Automatic compaction", exact: true });
   await compact.uncheck();
   await expect(dialog.getByRole("slider")).toHaveCount(0);
   await expect(dialog.getByRole("status").filter({ hasText: /^Settings saved$/ })).toBeVisible();
   await webTab.click();
-  await expect(dialog.getByRole("checkbox", { name: "Enable web search", exact: true })).not.toBeChecked();
-  await expect(dialog.getByRole("checkbox", { name: "Enable webpage and PDF reading", exact: true })).not.toBeChecked();
+  await expect(dialog.getByRole("switch", { name: "Enable web search", exact: true })).not.toBeChecked();
+  await expect(dialog.getByRole("switch", { name: "Enable webpage and PDF reading", exact: true })).not.toBeChecked();
   await expect(webTab.locator('[title="Unsaved changes"]')).toHaveCount(0);
   expect(web).toMatchObject({ search_enabled: false, fetch_enabled: false });
   await agentTab.click();

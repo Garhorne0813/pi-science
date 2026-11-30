@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { useListFocus } from "@astryxdesign/core/hooks";
 import { Copy, Download, ExternalLink, FilePlus, FolderPlus, Link2, Pencil, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -35,14 +36,20 @@ export function FileContextMenu({ entry, referenced, point, onClose, onToggleRef
   onDelete: () => void;
 }) {
   const { t } = useTranslation();
-  const ref = useRef<HTMLDivElement>(null);
   const [direction, setDirection] = useState({ left: false, up: false });
+  const closeMenu = useCallback(() => onClose(), [onClose]);
+  const { listRef, handleKeyDown, handleFocus } = useListFocus<HTMLDivElement>({
+    orientation: "vertical",
+    itemSelector: '[role="menuitem"]',
+    wrap: true,
+    onEscape: closeMenu,
+  });
 
   useLayoutEffect(() => {
-    const rect = ref.current?.getBoundingClientRect();
+    const rect = listRef.current?.getBoundingClientRect();
     if (!rect) return;
     setDirection({ left: point.x + rect.width > window.innerWidth - 8, up: point.y + rect.height > window.innerHeight - 8 });
-  }, [point.x, point.y]);
+  }, [listRef, point.x, point.y]);
 
   useEffect(() => {
     const close = () => onClose();
@@ -60,7 +67,17 @@ export function FileContextMenu({ entry, referenced, point, onClose, onToggleRef
   }, [onClose]);
 
   return (
-    <div ref={ref} role="menu" className="ui-popover fixed z-50 w-[180px] max-w-[calc(100vw-16px)] rounded-card p-1" style={{ left: point.x, top: point.y, transform: `translate(${direction.left ? "-100%" : "0"}, ${direction.up ? "-100%" : "0"})` }} onClick={(event) => event.stopPropagation()}>
+    <div
+      ref={listRef}
+      role="menu"
+      aria-label={entry.name}
+      tabIndex={-1}
+      onKeyDown={handleKeyDown}
+      onFocus={handleFocus}
+      className="ui-popover fixed z-50 w-[180px] max-w-[calc(100vw-16px)] rounded-card p-1 outline-none"
+      style={{ left: point.x, top: point.y, transform: `translate(${direction.left ? "-100%" : "0"}, ${direction.up ? "-100%" : "0"})` }}
+      onClick={(event) => event.stopPropagation()}
+    >
       {onCreateFile && <MenuButton icon={<FilePlus size={12} />} label={t("files.newFile")} onClick={onCreateFile} />}
       {onCreateFolder && <MenuButton icon={<FolderPlus size={12} />} label={t("files.newFolder")} onClick={onCreateFolder} />}
       <MenuDivider />
@@ -82,5 +99,5 @@ function MenuDivider() {
 }
 
 function MenuButton({ icon, label, onClick, danger = false }: { icon: React.ReactNode; label: string; onClick: () => void; danger?: boolean }) {
-  return <button type="button" role="menuitem" onClick={onClick} className={`flex w-full items-center gap-2 rounded-input px-3 py-1.5 text-left text-[12px] ${danger ? "text-error-text hover:bg-error/10" : "text-text hover:bg-surface-hover"}`}><span className={danger ? "" : "text-muted"}>{icon}</span>{label}</button>;
+  return <button type="button" role="menuitem" onClick={onClick} className={`flex w-full items-center gap-2 rounded-input px-3 py-1.5 text-left text-[12px] ${danger ? "text-error-text hover:bg-error/10 focus-visible:bg-error/10" : "text-text hover:bg-surface-hover focus-visible:bg-surface-hover"} focus-visible:outline-none`}><span className={danger ? "" : "text-muted"}>{icon}</span>{label}</button>;
 }
