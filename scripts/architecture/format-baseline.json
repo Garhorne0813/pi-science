@@ -33,7 +33,7 @@
   "apps/server/src/http/routes/file-routes.surface-policy.test.ts": "e330d3ad06d7dee90e5e1fc0382ac6317f6f7704eda94326abd74221d4d19214",
   "apps/server/src/http/routes/file-routes.ts": "c4bf20fb6dc48f54bc8a4dab55cc0d397b97f89f49bc608635bc99dc5e1d2c24",
   "apps/server/src/http/routes/mcp-approval.test.ts": "38bbda6b2b1e394151ca4bf620feea0975bf14b8adafacb7d45ceda4c8b21feb",
-  "apps/server/src/http/routes/mcp-routes.test.ts": "32c405a558b1de10d0e8d4a9f6259e776216d8b2d6f4cace5fcf84073e15286e",
+  "apps/server/src/http/routes/mcp-routes.test.ts": "183e81f6b5208a346269375ff378d84e0bb522291cc0cc8201bf5e1f82904dd2",
   "apps/server/src/http/routes/memory-routes.test.ts": "fac27a593287f0801634e3e273d82b0a916614980a0c133ecce1d6d9b63fcdb1",
   "apps/server/src/http/routes/model-config-routes.ts": "1f5997ae25583df00b8b02129d591215a3c4a09879fd8b0ab4cc72b6800e0597",
   "apps/server/src/http/routes/model-resource-routes.test.ts": "83c6375a8cc834e6ba68bd30f1c233f7f15280ee810ee44c3c0a1d205df12436",
