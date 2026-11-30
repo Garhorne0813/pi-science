@@ -873,8 +873,8 @@ select:disabled {
 }
 
 @keyframes msg-enter {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: none; }
+  from { transform: translateY(4px); }
+  to { transform: none; }
 }
 .msg-enter {
   animation: msg-enter 180ms var(--ease-standard) both;
