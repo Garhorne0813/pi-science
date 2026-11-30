@@ -6,7 +6,7 @@ import type { CompletionContext } from "./types";
 
 const AGENTS = [
   { name: "reviewer", description: "Review work", source: "builtin" },
-  { name: "scout", description: "Gather context", source: "builtin" },
+  { name: "explorer", description: "Gather context", source: "builtin" },
 ];
 
 const ENTRIES = [
@@ -75,7 +75,7 @@ describe("mentionProvider candidates", () => {
   });
 
   it("keeps the existing space when the draft already has one there", () => {
-    expect(complete("@scout tail", 6)[0].insertText).toBe("@scout");
+    expect(complete("@explorer tail", "@explorer".length)[0].insertText).toBe("@explorer");
   });
 
   it("uses separate boundaries for agent names and file paths in a mixed list", () => {
@@ -140,7 +140,7 @@ describe("mentionProvider candidates", () => {
 
   it("answers a bare @ with root files, folders, and agents", () => {
     expect(complete("@").map((item) => item.id)).toEqual([
-      "mention:agent:reviewer", "mention:agent:scout",
+      "mention:agent:reviewer", "mention:agent:explorer",
       "mention:navigate:data/protein_structure", "mention:directory-reference:data/protein_structure",
       "mention:path:data/notes.md", "mention:path:data/protein.csv",
     ]);

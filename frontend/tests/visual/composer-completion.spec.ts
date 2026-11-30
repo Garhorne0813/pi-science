@@ -40,7 +40,7 @@ const COMMANDS = {
 const AGENTS = {
   agents: [
     { name: "reviewer", description: "Review work", source: "builtin" },
-    { name: "scout", description: "Gather context", source: "builtin" },
+    { name: "explorer", description: "Gather context", source: "builtin" },
   ],
 };
 

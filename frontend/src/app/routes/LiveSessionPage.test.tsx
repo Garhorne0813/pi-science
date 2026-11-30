@@ -91,7 +91,7 @@ function defaultFetch(url: string, init: RequestInit): Promise<Response> {
   if (url.startsWith("/api/settings/subagents/discovery")) {
     return Promise.resolve(jsonResponse({ agents: [
       { name: "reviewer", description: "Review work", source: "builtin" },
-      { name: "scout", description: "Gather context", source: "builtin" },
+      { name: "explorer", description: "Gather context", source: "builtin" },
     ] }));
   }
   if (url.startsWith("/api/sessions/s1/messages/index")) {
