@@ -26,7 +26,7 @@ async function openSettingsGeneral(page: Page) {
   return dialog;
 }
 
-async function settleBoxes(page: Page, anchor: Locator, surface: Locator) {
+async function settleBoxes(anchor: Locator, surface: Locator) {
   await expect
     .poll(async () => {
       const a = await anchor.boundingBox();
@@ -71,7 +71,7 @@ test("@accessibility settings select surfaces sit beside their trigger and fit t
   await trigger.click();
   const surface = page.locator("[popover]:popover-open .ui-popover").last();
   await expect(surface).toBeVisible();
-  await settleBoxes(page, trigger, surface);
+  await settleBoxes(trigger, surface);
 
   const triggerBox = await box(trigger);
   const surfaceBox = await box(surface);
@@ -103,7 +103,7 @@ test("@accessibility a trigger near the bottom flips the menu above it at 1024x6
   await trigger.click();
   const surface = page.locator("[popover]:popover-open .ui-popover").last();
   await expect(surface).toBeVisible();
-  await settleBoxes(page, trigger, surface);
+  await settleBoxes(trigger, surface);
 
   const triggerBox = await box(trigger);
   const surfaceBox = await box(surface);
@@ -125,7 +125,7 @@ test("@accessibility composer model menu and its submenu keep the 8px and 4px of
   await composer.click();
   const root = page.getByRole("menu", { name: "Select model and thinking level and view context", exact: true });
   await expect(root).toBeVisible();
-  await settleBoxes(page, composer, root);
+  await settleBoxes(composer, root);
 
   const triggerBox = await box(composer);
   const rootBox = await box(root);
@@ -137,7 +137,7 @@ test("@accessibility composer model menu and its submenu keep the 8px and 4px of
   await page.getByRole("menuitem", { name: /^Model/ }).click();
   const submenu = page.getByRole("menu", { name: "Model", exact: true });
   await expect(submenu).toBeVisible();
-  await settleBoxes(page, root, submenu);
+  await settleBoxes(root, submenu);
 
   const rowBox = (await page.getByRole("menuitem", { name: /^Model/ }).boundingBox())!;
   let submenuBox = await box(submenu);
@@ -155,7 +155,7 @@ test("@accessibility composer model menu and its submenu keep the 8px and 4px of
   expect(submenuBox.y + submenuBox.height).toBeLessThanOrEqual(1000 - 8);
 
   await page.setViewportSize({ width: 1024, height: 620 });
-  await settleBoxes(page, root, submenu);
+  await settleBoxes(root, submenu);
   const narrowRootBox = await box(root);
   const narrowRowBox = (await page.getByRole("menuitem", { name: /^Model/ }).boundingBox())!;
   submenuBox = await box(submenu);
@@ -199,7 +199,7 @@ test("@accessibility questionnaire preview opens 4px above its trigger and scrol
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: /Preview Differential expression/ });
   await expect(dialog).toBeVisible();
-  await settleBoxes(page, trigger, dialog);
+  await settleBoxes(trigger, dialog);
 
   const triggerBox = await box(trigger);
   const dialogBox = await box(dialog);

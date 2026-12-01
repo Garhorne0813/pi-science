@@ -340,7 +340,7 @@ describe("settings host across the drawer/dialog breakpoint", () => {
     expect(configCalls).toBe(1);
   });
 
-  it("keeps an MCP connector form draft across the shell swap", async () => {
+  it("keeps an MCP connector form draft across resize until leaving its tab", async () => {
     const setCompact = installCompactMatchMedia(false);
     renderDialog();
     openSettings(null);
@@ -356,5 +356,107 @@ describe("settings host across the drawer/dialog breakpoint", () => {
     setCompact(false);
     expect(await screen.findByLabelText("Name")).toHaveValue("Lab connector");
     expect(screen.getByLabelText("ID")).toHaveValue("lab-connector");
+
+    act(() => useUiStore.getState().openSettings(null, "network"));
+    expect(await screen.findByRole("heading", { name: "Network access rules" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
+    act(() => useUiStore.getState().openSettings(null, "mcp"));
+    fireEvent.click(await screen.findByRole("button", { name: "Add connector" }));
+    expect(screen.getByLabelText("Name")).toHaveValue("");
+  });
+
+  it.each(["reopen", "scope change"])("keeps credential writes exclusive across a Settings %s", async (transition) => {
+    const credentialUrl = "/api/mcp/connectors/lab/credential";
+    const settingsUrl = "/api/mcp/connectors/lab/settings";
+    let revision = 1;
+    let finishSave!: () => void;
+    const pendingSave = new Promise<void>((resolve) => { finishSave = resolve; });
+    const credential = () => ({
+      capability: "optional", configured: revision > 1, credential_ref: revision > 1 ? "lab" : null,
+      backend: "managed", delivery: "bearer", target_name: "Authorization",
+    });
+    fetchMock.mockImplementation(async (input, init = {}) => {
+      const url = String(input);
+      if (url === credentialUrl) {
+        if (init.method === "PUT") {
+          await pendingSave;
+          revision = 2;
+        }
+        return jsonResponse(credential());
+      }
+      if (url.startsWith("/api/mcp/connectors/lab/tools")) return jsonResponse({ tools: [], cached_at: null });
+      if (url === settingsUrl) return jsonResponse({ ok: true });
+      if (url === "/api/mcp/connectors") return jsonResponse({ connectors: [{
+        connector_id: "lab", name: "lab", display_name: "Lab connector", description: "",
+        source: "custom", transport: "streamable_http", endpoint_url: "https://example.org/mcp",
+        args: [], runtime_config: {}, settings: { enabled: true, revision, include_tools: [], exclude_tools: [], approval_mode: "ask" },
+        revision, runtime_state: "ready", auth_state: "not-required", tool_count: 0,
+      }] });
+      return defaultFetch(url, init);
+    });
+    renderDialog();
+    act(() => useUiStore.getState().openSettings(null, "mcp"));
+    const firstDialog = await screen.findByRole("dialog", { name: "Settings" });
+    fireEvent.click(await screen.findByRole("button", { name: "Show details for Lab connector" }));
+    fireEvent.change(await screen.findByLabelText("API key or token"), { target: { value: "test-secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save authentication" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(credentialUrl, expect.objectContaining({ method: "PUT" })));
+
+    if (transition === "reopen") {
+      act(() => useUiStore.getState().closeSettings());
+      expect(firstDialog).not.toBeInTheDocument();
+    }
+    act(() => useUiStore.getState().openSettings(transition === "reopen" ? null : "project", "mcp"));
+    const toggle = await screen.findByRole("checkbox", { name: "Enable Lab connector" });
+    expect(screen.getByRole("dialog", { name: "Settings" })).not.toBe(firstDialog);
+    expect(screen.getByRole("button", { name: "Add connector" })).toBeDisabled();
+    expect(toggle).toBeDisabled();
+    fireEvent.click(toggle);
+    expect(fetchMock.mock.calls.some(([url]) => url === settingsUrl)).toBe(false);
+
+    await act(async () => finishSave());
+    await waitFor(() => expect(toggle).toBeEnabled());
+    fireEvent.click(toggle);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(settingsUrl, expect.objectContaining({
+      method: "PUT", body: expect.stringContaining('"revision":2'),
+    })));
+    await waitFor(() => expect(toggle).toBeEnabled());
+  });
+
+  it("moves to an externally requested section in place without remounting the open dialog", async () => {
+    let configCalls = 0;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      if (url.startsWith("/api/settings/config")) {
+        configCalls += 1;
+        return jsonResponse({ ok: true, providers: [], available_models: [], model: "", thinking: "high" });
+      }
+      if (url === "/api/settings/web-access") {
+        return jsonResponse({ web_access: { search_enabled: true, fetch_enabled: true, provider: "brave", api_keys: {} }, session_replacements: [] });
+      }
+      return defaultFetch(url, init);
+    });
+    renderDialog();
+    act(() => useUiStore.getState().openSettings(null, "agent"));
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    await screen.findByRole("heading", { name: "Context Management" });
+
+    fireEvent.click(screen.getByRole("tab", { name: "Network access rules" }));
+    const hostname = await screen.findByLabelText("Hostname or private IPv4 address");
+    fireEvent.change(hostname, { target: { value: "draft.example.org" } });
+    expect(useUiStore.getState().settingsSection).toBe("network");
+
+    act(() => useUiStore.getState().openSettings(null, "agent"));
+    await screen.findByRole("heading", { name: "Context Management" });
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
+    expect(fetchMock.mock.calls.some(([input, init]) => String(input) === "/api/settings/network" && init?.method === "POST")).toBe(false);
+
+    fireEvent.click(screen.getByRole("tab", { name: "Network access rules" }));
+    expect(await screen.findByLabelText("Hostname or private IPv4 address")).toHaveValue("");
+
+    act(() => useUiStore.getState().openSettings(null, "web-search"));
+    expect(await screen.findByRole("heading", { name: "Web access" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
+    expect(configCalls).toBe(1);
   });
 });

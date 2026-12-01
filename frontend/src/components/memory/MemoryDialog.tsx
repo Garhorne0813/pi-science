@@ -1,10 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
-import { X } from "lucide-react";
-import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/ui";
-import { Dialog, DialogHeader, Layout, LayoutContent, LayoutFooter } from "../ui/Dialog";
-import { IconButton } from "../ui/Icon";
+import { Dialog, DialogHeaderInset, Layout, LayoutContent, LayoutFooter } from "../ui/Dialog";
 
 /** Shared responsive modal built on Astryx Dialog + Layout. */
 export function MemoryDialog({
@@ -26,7 +23,6 @@ export function MemoryDialog({
   busy?: boolean;
   fallbackFocus?: () => HTMLElement | null;
 }) {
-  const { t } = useTranslation();
   const isCompact = useMediaQuery("(max-width: 639px)", false);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const opener = useRef(document.activeElement as HTMLElement | null);
@@ -94,26 +90,15 @@ export function MemoryDialog({
           : undefined
       }
       padding={0}
-      purpose="info"
+      purpose={busy ? "required" : "info"}
       className={cn("ui-dialog overflow-hidden", !scrollBody && "flex flex-col")}
     >
       <Layout
         header={
-          <DialogHeader
+          <DialogHeaderInset
             title={title}
             hasDivider
             onOpenChange={busy ? undefined : handleOpenChange}
-            endContent={
-              busy ? (
-                <IconButton
-                  icon={X}
-                  label={t("common.close")}
-                  disabled
-                  size="standard"
-                  onClick={() => undefined}
-                />
-              ) : undefined
-            }
           />
         }
         content={

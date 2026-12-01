@@ -1,0 +1,192 @@
+diff --git a/dist/Chat/useSpeechRecognition.js b/dist/Chat/useSpeechRecognition.js
+index c9d3ddd13df5b3e7673673cc44296a17e4ef85cb..ad93a55c5a250579bbfddb699205ac022bca18ce 100644
+--- a/dist/Chat/useSpeechRecognition.js
++++ b/dist/Chat/useSpeechRecognition.js
+@@ -211,8 +211,9 @@ export function useSpeechRecognition(options = {}) {
+   // unmount.
+   useEffect(() => {
+     return () => {
+-      recognitionRef.current?.abort();
++      const recognition = recognitionRef.current;
+       recognitionRef.current = null;
++      recognition?.abort();
+       analyserRef.current?.cleanup();
+       analyserRef.current = null;
+       cancelAnimationFrame(rafRef.current);
+@@ -243,22 +244,31 @@ export function useSpeechRecognition(options = {}) {
+     if (!SR) {
+       return;
+     }
+-    recognitionRef.current?.abort();
++    const previous = recognitionRef.current;
++    recognitionRef.current = null;
++    previous?.abort();
++    stopVolumePolling();
+     const recognition = new SR();
++    let ended = false;
+     recognition.lang = lang ?? providerLocale;
+     recognition.continuous = continuous;
+     recognition.interimResults = interimResults;
+     recognition.onstart = () => {
++      if (recognitionRef.current !== recognition) return;
+       setIsListening(true);
+       callbacksRef.current.onStart?.();
+       void createVolumeAnalyser(getAudioContextRef.current).then(a => {
+-        if (a) {
++        if (recognitionRef.current !== recognition || ended) {
++          a?.cleanup();
++        } else if (a) {
+           analyserRef.current = a;
+           startVolumePolling();
+         }
+       });
+     };
+     recognition.onend = () => {
++      if (recognitionRef.current !== recognition) return;
++      ended = true;
+       setIsListening(false);
+       setIsSpeaking(false);
+       setInterimTranscript('');
+@@ -266,12 +276,15 @@ export function useSpeechRecognition(options = {}) {
+       callbacksRef.current.onEnd?.();
+     };
+     recognition.onspeechstart = () => {
++      if (recognitionRef.current !== recognition) return;
+       setIsSpeaking(true);
+     };
+     recognition.onspeechend = () => {
++      if (recognitionRef.current !== recognition) return;
+       setIsSpeaking(false);
+     };
+     recognition.onresult = event => {
++      if (recognitionRef.current !== recognition) return;
+       let interim = '';
+       for (let i = event.resultIndex; i < event.results.length; i++) {
+         const result = event.results[i];
+@@ -293,12 +306,14 @@ export function useSpeechRecognition(options = {}) {
+       }
+     };
+     recognition.onerror = event => {
++      if (recognitionRef.current !== recognition) return;
+       callbacksRef.current.onError?.({
+         error: event.error,
+         message: event.message
+       });
+     };
+     recognition.onnomatch = () => {
++      if (recognitionRef.current !== recognition) return;
+       callbacksRef.current.onError?.({
+         error: 'no-speech',
+         message: t('@astryx.chat.speechRecognition.noSpeechDetected')
+@@ -311,7 +326,12 @@ export function useSpeechRecognition(options = {}) {
+     recognitionRef.current?.stop();
+   }, []);
+   const abort = useCallback(() => {
+-    recognitionRef.current?.abort();
++    const recognition = recognitionRef.current;
++    recognitionRef.current = null;
++    recognition?.abort();
++    setIsListening(false);
++    setIsSpeaking(false);
++    setInterimTranscript('');
+     stopVolumePolling();
+   }, [stopVolumePolling]);
+   const toggle = useCallback(() => {
+diff --git a/src/Chat/useSpeechRecognition.ts b/src/Chat/useSpeechRecognition.ts
+index d52bf5b58e6dbd39bb6db45538c4a11bd3d644ab..05a9c53fbc6dcacf14484b2f148845a7a6a9c614 100644
+--- a/src/Chat/useSpeechRecognition.ts
++++ b/src/Chat/useSpeechRecognition.ts
+@@ -330,8 +330,9 @@ export function useSpeechRecognition(
+   // unmount.
+   useEffect(() => {
+     return () => {
+-      recognitionRef.current?.abort();
++      const recognition = recognitionRef.current;
+       recognitionRef.current = null;
++      recognition?.abort();
+       analyserRef.current?.cleanup();
+       analyserRef.current = null;
+       cancelAnimationFrame(rafRef.current);
+@@ -365,17 +366,24 @@ export function useSpeechRecognition(
+     if (!SR) {
+       return;
+     }
+-    recognitionRef.current?.abort();
++    const previous = recognitionRef.current;
++    recognitionRef.current = null;
++    previous?.abort();
++    stopVolumePolling();
+     const recognition = new SR();
++    let ended = false;
+     recognition.lang = lang ?? providerLocale;
+     recognition.continuous = continuous;
+     recognition.interimResults = interimResults;
+ 
+     recognition.onstart = () => {
++      if (recognitionRef.current !== recognition) return;
+       setIsListening(true);
+       callbacksRef.current.onStart?.();
+       void createVolumeAnalyser(getAudioContextRef.current).then(a => {
+-        if (a) {
++        if (recognitionRef.current !== recognition || ended) {
++          a?.cleanup();
++        } else if (a) {
+           analyserRef.current = a;
+           startVolumePolling();
+         }
+@@ -383,6 +391,8 @@ export function useSpeechRecognition(
+     };
+ 
+     recognition.onend = () => {
++      if (recognitionRef.current !== recognition) return;
++      ended = true;
+       setIsListening(false);
+       setIsSpeaking(false);
+       setInterimTranscript('');
+@@ -391,13 +401,16 @@ export function useSpeechRecognition(
+     };
+ 
+     recognition.onspeechstart = () => {
++      if (recognitionRef.current !== recognition) return;
+       setIsSpeaking(true);
+     };
+     recognition.onspeechend = () => {
++      if (recognitionRef.current !== recognition) return;
+       setIsSpeaking(false);
+     };
+ 
+     recognition.onresult = (event: SpeechRecognitionEvent) => {
++      if (recognitionRef.current !== recognition) return;
+       let interim = '';
+       for (let i = event.resultIndex; i < event.results.length; i++) {
+         const result = event.results[i];
+@@ -420,6 +433,7 @@ export function useSpeechRecognition(
+     };
+ 
+     recognition.onerror = event => {
++      if (recognitionRef.current !== recognition) return;
+       callbacksRef.current.onError?.({
+         error: event.error,
+         message: event.message,
+@@ -427,6 +441,7 @@ export function useSpeechRecognition(
+     };
+ 
+     recognition.onnomatch = () => {
++      if (recognitionRef.current !== recognition) return;
+       callbacksRef.current.onError?.({
+         error: 'no-speech',
+         message: t('@astryx.chat.speechRecognition.noSpeechDetected'),
+@@ -450,7 +465,12 @@ export function useSpeechRecognition(
+   }, []);
+ 
+   const abort = useCallback(() => {
+-    recognitionRef.current?.abort();
++    const recognition = recognitionRef.current;
++    recognitionRef.current = null;
++    recognition?.abort();
++    setIsListening(false);
++    setIsSpeaking(false);
++    setInterimTranscript('');
+     stopVolumePolling();
+   }, [stopVolumePolling]);
+ 

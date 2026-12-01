@@ -370,6 +370,47 @@ describe("WorkspaceCommandPalette", () => {
     expect(useUiStore.getState().inspectorData).toBeNull();
   });
 
+  it("a directory reveal discards a file open that is still in flight", async () => {
+    const pendingInspector = deferred<unknown>();
+    vi.mocked(pinnedFileInspector).mockImplementationOnce(() => pendingInspector.promise as never);
+    const entriesKey = [...workspaceFilesKey("/proj", "directory", ""), "entries"];
+    queryClient.setQueryData(entriesKey, {
+      entries: [
+        { name: "data", path: "data", isDir: true },
+        { name: "notes.md", path: "notes.md", isDir: false },
+      ],
+    });
+    renderHarness();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const firstDialog = await screen.findByRole("dialog", { name: "Command palette" });
+    fireEvent.click(await within(firstDialog).findByRole("option", { name: /notes\.md/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull());
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const secondDialog = await screen.findByRole("dialog", { name: "Command palette" });
+    fireEvent.click(await within(secondDialog).findByRole("option", { name: /data/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull());
+
+    await act(async () => {
+      pendingInspector.resolve({
+        variant: "file",
+        path: "notes.md",
+        filename: "notes.md",
+        root: "workspace",
+        cwd: "/proj",
+        content: "file-body",
+        language: "plaintext",
+      });
+      await Promise.resolve();
+    });
+
+    // The directory branch may open the panel itself; the stale file must not
+    // publish its content there.
+    expect(useUiStore.getState().inspectorData).toBeNull();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
   it("drops an inspector result after the workspace returns to the same cwd (A → B → A)", async () => {
     const pendingInspector = deferred<unknown>();
     vi.mocked(pinnedFileInspector).mockImplementationOnce(() => pendingInspector.promise as never);

@@ -24,9 +24,11 @@ export interface AnchorGeometryState {
   anchorWidth: number | null;
   /** Clearance between the anchor and the overlay, in pixels. */
   offset: number;
+  /** Whether a measurement has landed; a zero cap is real only when true. */
+  measured: boolean;
 }
 
-const INITIAL_GEOMETRY: AnchorGeometryState = { maxBlock: 0, anchorWidth: null, offset: 0 };
+const INITIAL_GEOMETRY: AnchorGeometryState = { maxBlock: 0, anchorWidth: null, offset: 0, measured: false };
 
 /**
  * Tracks the room available around an anchor and exposes the matching overlay
@@ -53,6 +55,7 @@ export function useAnchorGeometry(
         matchAnchorWidth,
       }),
       offset: overlayOffset({ anchor, panel: offsetFrom?.current ?? null, placement, offset }),
+      measured: true,
     });
   }, [anchorRef, offset, maxBlock, matchAnchorWidth, offsetFrom, placement]);
 

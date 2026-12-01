@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { cn } from "../../lib/ui";
-import { Dialog, DialogHeader, Layout, LayoutContent, LayoutFooter } from "./Dialog";
+import { Dialog, DialogHeaderInset, Layout, LayoutContent, LayoutFooter } from "./Dialog";
 
 export function Modal({
   title,
@@ -51,7 +51,7 @@ export function Modal({
     >
       <Layout
         header={
-          <DialogHeader
+          <DialogHeaderInset
             title={title}
             hasDivider
             onOpenChange={(open) => {

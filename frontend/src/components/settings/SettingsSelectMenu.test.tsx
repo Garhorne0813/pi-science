@@ -42,6 +42,30 @@ describe("SettingsSelectMenu", () => {
     expect(onSelect).toHaveBeenCalledWith("dark");
   });
 
+  it("closes an already-open menu when disabled and keeps it closed when re-enabled", async () => {
+    const onSelect = vi.fn();
+    const props = {
+      value: "light",
+      options: [{ value: "light", label: "Light" }, { value: "dark", label: "Dark" }],
+      onSelect,
+      ariaLabel: "Appearance",
+    };
+    const view = render(<SettingsSelectMenu {...props} />);
+    const trigger = screen.getByRole("button", { name: "Appearance: Light" });
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+    const option = await screen.findByRole("menuitemradio", { name: "Dark" });
+
+    view.rerender(<SettingsSelectMenu {...props} disabled />);
+    expect(trigger).toBeDisabled();
+    expect(option).not.toBeInTheDocument();
+    fireEvent.click(option);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    view.rerender(<SettingsSelectMenu {...props} />);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
   it("field variant renders the full-width bordered trigger", () => {
     render(
       <SettingsSelectMenu

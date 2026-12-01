@@ -39,19 +39,21 @@ export function WebSearchTab() {
   async function save(credential?: string) {
     if (!data || busy) return;
     const updatingKey = credential !== undefined;
+    const submitted = (credential ?? "").trim();
     const provider = data.provider;
     setBusy(true); setError(null); setSaved(false);
     if (!updatingKey) setFailed(false);
     try {
-      const result = await settingsApi.saveWebAccess<{ web_access: WebSettings }>(updatingKey ? { api_keys: { [provider]: credential } } : {
+      const result = await settingsApi.saveWebAccess<{ web_access: WebSettings }>(updatingKey ? { api_keys: { [provider]: submitted } } : {
         search_enabled: data.search_enabled, fetch_enabled: data.fetch_enabled, provider: data.provider,
       });
       setBase(result.web_access);
       if (updatingKey) {
         setData((previous) => previous ? { ...previous, api_keys: result.web_access.api_keys } : result.web_access);
-        // Clear only the draft that was submitted; a newer key typed for the
-        // same provider while the request was in flight is a different draft.
-        setKeyDrafts((previous) => (previous[provider] === credential ? { ...previous, [provider]: "" } : previous));
+        // Clear only the draft that was submitted, comparing the same trimmed
+        // form the request used; a newer key typed while the request was in
+        // flight is a different draft.
+        setKeyDrafts((previous) => (previous[provider] !== undefined && previous[provider].trim() === submitted ? { ...previous, [provider]: "" } : previous));
       } else setData(result.web_access);
       setSaved(true);
     } catch (reason) {

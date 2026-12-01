@@ -6,6 +6,7 @@ settings:
 
 patchedDependencies:
   '@anthropic-ai/sandbox-runtime@0.0.79': f15ddb61c3b9f687fc820a338d45f723fac4e0261242fed9db25a1f605fcd740
+  '@astryxdesign/core@0.7.17': a4dfe3b2c48eec56ff00b7478696e3763e34880486541d4006f841a0e5d4fb23
 
 importers:
 
@@ -107,10 +108,10 @@ importers:
     dependencies:
       '@astryxdesign/core':
         specifier: 0.7.17
-        version: 0.7.17(@stylexjs/stylex@0.19.2)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+        version: 0.7.17(patch_hash=a4dfe3b2c48eec56ff00b7478696e3763e34880486541d4006f841a0e5d4fb23)(@stylexjs/stylex@0.19.2)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       '@astryxdesign/theme-neutral':
         specifier: 0.7.17
-        version: 0.7.17(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.2)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@types/react@19.2.17)(react@19.2.8)
+        version: 0.7.17(@astryxdesign/core@0.7.17(patch_hash=a4dfe3b2c48eec56ff00b7478696e3763e34880486541d4006f841a0e5d4fb23)(@stylexjs/stylex@0.19.2)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@types/react@19.2.17)(react@19.2.8)
       '@fontsource/inter':
         specifier: ^5.2.8
         version: 5.3.0
@@ -216,7 +217,7 @@ importers:
         version: 0.7.17(@babel/core@7.29.7)(@stylexjs/babel-plugin@0.19.2)(@stylexjs/unplugin@0.19.2(unplugin@2.3.11))(postcss@8.5.26)(vite@8.1.5(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.23.1)(yaml@2.9.0))
       '@astryxdesign/cli':
         specifier: 0.7.17
-        version: 0.7.17(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.2)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))
+        version: 0.7.17(@astryxdesign/core@0.7.17(patch_hash=a4dfe3b2c48eec56ff00b7478696e3763e34880486541d4006f841a0e5d4fb23)(@stylexjs/stylex@0.19.2)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))
       '@axe-core/playwright':
         specifier: ^4.13.0
         version: 4.13.0(playwright-core@1.62.1)
@@ -4818,7 +4819,7 @@ snapshots:
     transitivePeerDependencies:
       - postcss
 
-  '@astryxdesign/cli@0.7.17(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.2)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))':
+  '@astryxdesign/cli@0.7.17(@astryxdesign/core@0.7.17(patch_hash=a4dfe3b2c48eec56ff00b7478696e3763e34880486541d4006f841a0e5d4fb23)(@stylexjs/stylex@0.19.2)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))':
     dependencies:
       '@babel/core': 7.29.7
       '@babel/parser': 7.29.8
@@ -4842,22 +4843,22 @@ snapshots:
       recast: 0.23.21
       zod: 4.6.7
     optionalDependencies:
-      '@astryxdesign/core': 0.7.17(@stylexjs/stylex@0.19.2)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      '@astryxdesign/core': 0.7.17(patch_hash=a4dfe3b2c48eec56ff00b7478696e3763e34880486541d4006f841a0e5d4fb23)(@stylexjs/stylex@0.19.2)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
     transitivePeerDependencies:
       - '@babel/preset-env'
       - canvas
       - supports-color
 
-  '@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.2)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
+  '@astryxdesign/core@0.7.17(patch_hash=a4dfe3b2c48eec56ff00b7478696e3763e34880486541d4006f841a0e5d4fb23)(@stylexjs/stylex@0.19.2)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
     dependencies:
       '@stylexjs/stylex': 0.19.2
       intl-messageformat: 11.2.15
       react: 19.2.8
       react-dom: 19.2.8(react@19.2.8)
 
-  '@astryxdesign/theme-neutral@0.7.17(@astryxdesign/core@0.7.17(@stylexjs/stylex@0.19.2)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@types/react@19.2.17)(react@19.2.8)':
+  '@astryxdesign/theme-neutral@0.7.17(@astryxdesign/core@0.7.17(patch_hash=a4dfe3b2c48eec56ff00b7478696e3763e34880486541d4006f841a0e5d4fb23)(@stylexjs/stylex@0.19.2)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@types/react@19.2.17)(react@19.2.8)':
     dependencies:
-      '@astryxdesign/core': 0.7.17(@stylexjs/stylex@0.19.2)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      '@astryxdesign/core': 0.7.17(patch_hash=a4dfe3b2c48eec56ff00b7478696e3763e34880486541d4006f841a0e5d4fb23)(@stylexjs/stylex@0.19.2)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       lucide-react: 1.84.0(@types/react@19.2.17)(react@19.2.8)
       react: 19.2.8
     transitivePeerDependencies:

@@ -323,6 +323,52 @@ afterEach(() => {
 });
 
 
+it("reuses the composer across blank routes without delivering old dictation", async () => {
+  type Result = { resultIndex: number; results: Array<{ isFinal: boolean; 0: { transcript: string } }> };
+  let emitResult: (transcript: string) => void = () => { throw new Error("No recognition operation"); };
+  const abortRecognition = vi.fn();
+  vi.stubGlobal("SpeechRecognition", class {
+    onresult?: (result: Result) => void;
+    start() {
+      emitResult = (transcript) => this.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript } }] });
+    }
+    abort = abortRecognition;
+  });
+  useRuntimeStore.setState({
+    activeSessionId: null,
+    connect: vi.fn(async (cwd: string) => {
+      useRuntimeStore.setState({ cwd, activeSessionId: null });
+    }),
+  });
+  const navigate = renderSwitchableLanding();
+  const composer = textarea();
+  const button = () => screen.findByRole("button", { name: /voice input|dictation|microphone/i });
+  fireEvent.click(await button());
+  const emitFromFirstDraft = emitResult;
+
+  // A fresh history entry for the same blank route gets its own dictation owner.
+  act(() => navigate(`/workspace/${CWD}`));
+  expect(textarea()).toBe(composer);
+  expect(abortRecognition).toHaveBeenCalledTimes(1);
+  fireEvent.click(await button());
+  const emitFromSecondDraft = emitResult;
+
+  act(() => navigate("/workspace/other"));
+  expect(textarea()).toBe(composer);
+  expect(useRuntimeStore.getState().activeSessionId).toBeNull();
+  expect(abortRecognition).toHaveBeenCalledTimes(2);
+  fireEvent.change(composer, { target: { value: "Other workspace draft" } });
+  act(() => {
+    emitFromFirstDraft("same-workspace stale transcript");
+    emitFromSecondDraft("cross-workspace stale transcript");
+  });
+  expect(useRuntimeStore.getState().draft).toBe("Other workspace draft");
+
+  fireEvent.click(await button());
+  act(() => emitResult("current transcript"));
+  expect(composer).toHaveValue("Other workspace draft current transcript");
+});
+
 describe("composer send-failure restore", () => {
   it("uses the compact conversation header height", async () => {
     await renderReady();

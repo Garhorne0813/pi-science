@@ -11,15 +11,6 @@ import type { SqliteStateStore } from "../state-store.js";
 
 export type McpToolDecision = "allow" | "ask" | "deny";
 
-export interface StoredMcpMigrationConflict {
-  connector_id: string;
-  kind: "enabled" | "include_tools" | "exclude_tools" | "approval_mode" | "tool_grant";
-  tool_name: string | null;
-  project_ids: string[];
-  details: string;
-  created_at: number;
-}
-
 export interface StoredMcpConnector {
   connector_id: string;
   name: string;
@@ -474,27 +465,6 @@ export class McpRepository {
       [projectId, connectorId],
     );
     return new Map(rows.map((row) => [row.tool_name, row.decision]));
-  }
-
-  async migrationConflicts(): Promise<StoredMcpMigrationConflict[]> {
-    const rows = await this.store.all<{
-      connector_id: string;
-      conflict_kind: StoredMcpMigrationConflict["kind"];
-      tool_name: string;
-      project_ids_json: string;
-      details: string;
-      created_at: number;
-    }>(
-      "SELECT connector_id, conflict_kind, tool_name, project_ids_json, details, created_at FROM mcp_scope_migration_conflicts ORDER BY connector_id, conflict_kind, tool_name",
-    );
-    return rows.map((row) => ({
-      connector_id: row.connector_id,
-      kind: row.conflict_kind,
-      tool_name: row.tool_name || null,
-      project_ids: JSON.parse(row.project_ids_json) as string[],
-      details: row.details,
-      created_at: row.created_at,
-    }));
   }
 
   /** Observe cached metadata and its live connector in one SQLite statement.

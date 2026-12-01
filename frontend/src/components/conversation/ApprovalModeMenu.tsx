@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { sessionApprovalSchema, approvalPreferencesSchema, type ApprovalMode } from "@pi-science/contracts";
 import { request, responseError } from "../../lib/client/http";
 import { useRuntimeStore } from "../../lib/agent-runtime";
-import { Dialog, DialogHeader, Layout, LayoutContent, LayoutFooter } from "../ui/Dialog";
+import { Dialog, DialogHeaderInset, Layout, LayoutContent, LayoutFooter } from "../ui/Dialog";
 
 export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; sessionId: string | null; disabled: boolean }) {
   const { i18n } = useTranslation();
@@ -176,7 +176,7 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
         >
           <Layout
             header={
-              <DialogHeader
+              <DialogHeaderInset
                 title={zh ? "启用此会话的完全访问？" : "Enable full access for this conversation?"}
                 hasDivider
                 onOpenChange={(open) => { if (!open && !saving) setConfirmFull(false); }}
