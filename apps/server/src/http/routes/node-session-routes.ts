@@ -202,7 +202,9 @@ export function registerNodeSessionRoutes(
     );
     return status
       ? { ok: true, ...status }
-      : reply.code(404).send({ ok: false, code: "not_found", error: "prompt request not found" });
+      : reply
+          .code(404)
+          .send({ ok: false, code: "prompt_request_not_found", error: "prompt request not found" });
   };
   const promptStatusUrl = "/api/sessions/:session_id/prompt-requests/:client_message_id";
   app.get<PromptRequestRoute>(promptStatusUrl, (request, reply) => promptStatus(request, reply));

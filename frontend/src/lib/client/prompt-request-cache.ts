@@ -2,6 +2,7 @@ import type { PromptDeliveryState } from "./types";
 
 const PREFIX = "pi-science.prompt-request.v4.";
 const TOMBSTONE_PREFIX = "pi-science.prompt-request-closed.v4.";
+const WAIT_DISMISSAL_PREFIX = "pi-science.prompt-wait-dismissed.v4.";
 const FACT_PREFIX = "pi-science.prompt-request-fact.v4.";
 const DRAFT_TTL_MS = 6 * 60 * 60 * 1000;
 const METADATA_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -29,6 +30,7 @@ interface PromptMetadata {
 export interface LocalPromptRequest extends PromptMetadata {
   text: string;
   attempt?: string;
+  waitDismissed?: boolean;
 }
 
 const drafts = new Map<string, ReturnType<typeof setTimeout>>();
@@ -36,6 +38,40 @@ const drafts = new Map<string, ReturnType<typeof setTimeout>>();
 const tombstoneKey = (id: string) => TOMBSTONE_PREFIX + encodeURIComponent(id);
 const generationKey = (id: string) => factKey(id, "attempt");
 const factKey = (id: string, fact: string) => FACT_PREFIX + encodeURIComponent(id) + "." + fact;
+
+type WaitDismissal = { cwd: string; sessionId: string; expiresAt: number };
+const volatileWaitDismissals = new Map<string, WaitDismissal>();
+const waitDismissalKey = (id: string) => WAIT_DISMISSAL_PREFIX + encodeURIComponent(id);
+
+function readWaitDismissal(key: string): WaitDismissal | undefined {
+  let marker = volatileWaitDismissals.get(key);
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) marker = JSON.parse(raw) as WaitDismissal;
+  } catch { /* use the in-memory marker when storage is unavailable */ }
+  if (marker && marker.expiresAt > Date.now()) return marker;
+  if (marker) clearWaitDismissal(key);
+}
+
+function clearWaitDismissal(key: string) {
+  volatileWaitDismissals.delete(key);
+  try { localStorage.removeItem(key); } catch { /* storage unavailable */ }
+}
+
+export function isLocalPromptWaitDismissed(cwd: string, sessionId: string, id: string): boolean {
+  const marker = readWaitDismissal(waitDismissalKey(id));
+  return marker?.cwd === cwd && marker.sessionId === sessionId;
+}
+
+// This is local presentation and replay state. Keep the request metadata so
+// later status reads can still associate an original POST that arrived late.
+export function dismissLocalPromptWait(cwd: string, sessionId: string, id: string): void {
+  const key = waitDismissalKey(id);
+  const marker = { cwd, sessionId, expiresAt: Date.now() + METADATA_TTL_MS };
+  try { localStorage.setItem(key, JSON.stringify(marker)); }
+  catch { volatileWaitDismissals.set(key, marker); }
+  try { clearDraft(PREFIX + id); } catch { /* storage unavailable */ }
+}
 
 function clearDraft(key: string) {
   clearTimeout(drafts.get(key));
@@ -86,10 +122,11 @@ function readRecord(key: string): LocalPromptRequest | null {
     const status = STATES.find((state) => localStorage.getItem(factKey(id, `status.${attempt ?? "initial"}.${state}`)) !== null)
       ?? (attempt === null ? record.status : "pending");
     const sessionId = localStorage.getItem(factKey(id, "session")) ?? record.sessionId;
+    const waitDismissed = !record.mode && isLocalPromptWaitDismissed(record.cwd, sessionId, id);
     let text = "";
     try {
       const remaining = DRAFT_TTL_MS - (Date.now() - record.createdAt);
-      if (remaining <= 0 || (status !== "pending" && status !== "indeterminate")) clearDraft(key);
+      if (waitDismissed || remaining <= 0 || (status !== "pending" && status !== "indeterminate")) clearDraft(key);
       else {
         text = sessionStorage.getItem(key) ?? "";
         if (text && !drafts.has(key)) {
@@ -99,7 +136,7 @@ function readRecord(key: string): LocalPromptRequest | null {
         }
       }
     } catch { /* status recovery still uses shared metadata */ }
-    return { ...record, sessionId, status, text, ...(attempt ? { attempt } : {}) };
+    return { ...record, sessionId, status, text, ...(attempt ? { attempt } : {}), ...(waitDismissed ? { waitDismissed } : {}) };
   } catch { return null; }
 }
 
@@ -110,11 +147,13 @@ function readRecords(): LocalPromptRequest[] {
     .map(readRecord)
     .filter((record): record is LocalPromptRequest => record !== null);
   for (const key of keys) {
+    if (key?.startsWith(WAIT_DISMISSAL_PREFIX)) readWaitDismissal(key);
     if (key?.startsWith(TOMBSTONE_PREFIX) && Number(localStorage.getItem(key)) <= Date.now()) {
       clearRequestData(decodeURIComponent(key.slice(TOMBSTONE_PREFIX.length)));
       localStorage.removeItem(key);
     }
   }
+  for (const key of volatileWaitDismissals.keys()) readWaitDismissal(key);
   return records;
 }
 
@@ -155,7 +194,7 @@ export function saveLocalPromptRequest(record: LocalPromptRequest, retryAttempt?
       return result("already_persisted");
     }
     const records = !existing || existing.status === "rejected" ? readRecords() : [];
-    if (records.filter((entry) => entry.dismissedAt === undefined && entry.status !== "persisted" && entry.status !== "rejected").length >= MAX_ACTIVE_REQUESTS) return result("capacity_exceeded");
+    if (records.filter((entry) => entry.dismissedAt === undefined && !entry.waitDismissed && entry.status !== "persisted" && entry.status !== "rejected").length >= MAX_ACTIVE_REQUESTS) return result("capacity_exceeded");
     const attempt = retryAttempt ?? existing?.attempt ?? null;
     if (!existing) {
       const rejected = records.filter((entry) => entry.status === "rejected").sort((a, b) => a.createdAt - b.createdAt);
@@ -176,7 +215,7 @@ export function saveLocalPromptRequest(record: LocalPromptRequest, retryAttempt?
       return result("already_persisted");
     }
     const current = readRecord(key);
-    if (!record.mode && current?.status === "pending" && text && Date.now() - createdAt < DRAFT_TTL_MS) {
+    if (!record.mode && current?.status === "pending" && !current.waitDismissed && text && Date.now() - createdAt < DRAFT_TTL_MS) {
       sessionStorage.setItem(key, text);
       readRecord(key);
     }
@@ -194,7 +233,7 @@ if (typeof window !== "undefined") {
     if (event.key?.startsWith(TOMBSTONE_PREFIX) && event.newValue !== null) {
       try { clearDraft(PREFIX + decodeURIComponent(event.key.slice(TOMBSTONE_PREFIX.length))); }
       catch { /* storage unavailable */ }
-    } else if (event.key?.startsWith(PREFIX) || event.key?.startsWith(FACT_PREFIX)) read();
+    } else if (event.key?.startsWith(PREFIX) || event.key?.startsWith(FACT_PREFIX) || event.key?.startsWith(WAIT_DISMISSAL_PREFIX)) read();
   });
 }
 
@@ -213,7 +252,7 @@ export function promptContentDigest(message: string): string {
 
 export function findLocalPromptRequest(cwd: string, sessionId: string, contentDigest: string): LocalPromptRequest | null {
   return read()
-    .filter((record) => record.mode !== "steer" && record.cwd === cwd && record.sessionId === sessionId && record.contentDigest === contentDigest && record.status !== "persisted")
+    .filter((record) => record.mode !== "steer" && record.cwd === cwd && record.sessionId === sessionId && record.contentDigest === contentDigest && !record.waitDismissed && record.status !== "persisted")
     .sort((left, right) => right.createdAt - left.createdAt)[0] ?? null;
 }
 
@@ -222,7 +261,7 @@ export function localPromptRequests(cwd: string, sessionId: string): LocalPrompt
 }
 
 export function pendingPromptRequests(cwd: string): LocalPromptRequest[] {
-  return read().filter((record) => record.mode !== "steer" && record.cwd === cwd && record.status !== "persisted" && record.status !== "rejected");
+  return read().filter((record) => record.mode !== "steer" && !record.waitDismissed && record.cwd === cwd && record.status !== "persisted" && record.status !== "rejected");
 }
 
 export function isPromptRequestClosed(clientMessageId: string): boolean {
@@ -284,6 +323,19 @@ export function clearLocalPromptRequests(cwd: string | undefined, sessionId?: st
   for (const record of read()) {
     if ((cwd === undefined || record.cwd === cwd) && (sessionId === undefined || record.sessionId === sessionId)) {
       removeLocalPromptRequest(record.clientMessageId);
+    }
+  }
+  const keys = new Set(volatileWaitDismissals.keys());
+  try {
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (key?.startsWith(WAIT_DISMISSAL_PREFIX)) keys.add(key);
+    }
+  } catch { /* storage unavailable */ }
+  for (const key of keys) {
+    const marker = readWaitDismissal(key);
+    if (marker && (cwd === undefined || marker.cwd === cwd) && (sessionId === undefined || marker.sessionId === sessionId)) {
+      clearWaitDismissal(key);
     }
   }
 }

@@ -1,7 +1,7 @@
 /** Persisted request identity and optimistic delivery reconciliation. */
 import type { ThreadBlock } from "../../../types/thread";
 import { getClient, type PromptRequestStatus } from "../../client/pi-science-client";
-import { isPromptRequestClosed, localPromptRequests, promptRequestAttempt, removeLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
+import { dismissLocalPromptWait, isLocalPromptWaitDismissed, isPromptRequestClosed, localPromptRequests, promptRequestAttempt, removeLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
 import type { GetState, SetState } from "./types";
 
 function applyPromptDeliveryStatus(
@@ -43,6 +43,21 @@ function applyPromptDeliveryStatus(
       : {}),
   });
 }
+export function endLocalPromptWait(
+  get: GetState,
+  set: SetState,
+  cwd: string,
+  sessionId: string,
+  id: string,
+): PromptRequestStatus {
+  dismissLocalPromptWait(cwd, sessionId, id);
+  const status = { status: "indeterminate", client_message_id: id, dismissed_at: new Date().toISOString() } as const;
+  if (get().cwd === cwd && get().activeSessionId === sessionId) {
+    applyPromptDeliveryStatus(get, set, id, status);
+  }
+  return status;
+}
+
 export function updateOptimisticStatus(
   get: GetState,
   set: SetState,
@@ -59,7 +74,7 @@ export function updateOptimisticStatus(
     return;
   }
   const isStale = () => status.status !== "persisted" &&
-    (isPromptRequestClosed(id) || (attempt !== undefined && attempt !== promptRequestAttempt(id)));
+    (isLocalPromptWaitDismissed(cwd, sessionId, id) || isPromptRequestClosed(id) || (attempt !== undefined && attempt !== promptRequestAttempt(id)));
   if (isStale()) return;
   const saved = updateLocalPromptRequest(id, { status: status.status }, attempt, scope);
   if (isStale()) return;

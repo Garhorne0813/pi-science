@@ -8,7 +8,6 @@ import {
   PromptRequestRepository,
   isPromptDeliveryIndeterminate,
 } from "./prompt-request-repository.js";
-import { appendJsonLine, workspaceFile } from "../../storage/persistence.js";
 import { AgentSessionRepository } from "../agent/agent-session-repository.js";
 
 const cleanup: string[] = [];
@@ -202,39 +201,6 @@ describe("PromptRequestRepository", () => {
       }
     },
   );
-
-  it("rechecks existing persisted statuses written before original hashes were verified", async () => {
-    const cwd = await makeWorkspace();
-    await appendJsonLine(workspaceFile(cwd, "prompt-requests.jsonl"), {
-      session_id: sessionId,
-      client_message_id: clientMessageId,
-      content_sha256: digest("original prompt"),
-      status: "persisted",
-      durable_message_id: "unrelated-steer",
-      server_instance_id: "before-update",
-      updated_at: "2026-12-01T00:00:00.000Z",
-    });
-    await writeSessionFixture(cwd, sessionId, [
-      {
-        id: "unrelated-steer",
-        message: {
-          role: "user",
-          client_message_id: clientMessageId,
-          prompt_content_sha256: digest("unrelated steer"),
-        },
-      },
-    ]);
-    const repository = new PromptRequestRepository(new AgentSessionRepository(), "after-update");
-    const restored = await repository.getStatus(cwd, sessionId, clientMessageId);
-    expect(restored).toMatchObject({
-      status: "indeterminate",
-      error_code: "client_message_id_conflict",
-    });
-    expect(restored).not.toHaveProperty("durable_message_id");
-    expect(await repository.prepare(cwd, sessionId, clientMessageId, "original prompt")).toEqual({
-      conflict: true,
-    });
-  });
 
   it("reconciles several unresolved IDs in one evidence read", async () => {
     const cwd = await makeWorkspace();

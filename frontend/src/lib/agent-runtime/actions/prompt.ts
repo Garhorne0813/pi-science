@@ -2,7 +2,7 @@
 import { v4 as uuidv4 } from "uuid";
 import type { ThreadBlock } from "../../../types/thread";
 import { getClient, type PromptRequestStatus } from "../../client/pi-science-client";
-import { promptContentDigest, saveLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
+import { isLocalPromptWaitDismissed, promptContentDigest, saveLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
 import { appendRuntimeError, isMissingSessionError } from "../errors";
 import { resetTurnBuffer } from "../folding/state";
 import { generations, turnState } from "../generations";
@@ -13,7 +13,7 @@ import { reconcilePromptAfterLateStream } from "../recovery/prompt-monitor";
 import { reconcileWorkingState } from "../recovery/runtime-state";
 import type { RuntimeState } from "../types";
 import type { GetState, SetState } from "./types";
-import { monitorPromptRequest, updateOptimisticStatus } from "./prompt-delivery";
+import { endLocalPromptWait, monitorPromptRequest, updateOptimisticStatus } from "./prompt-delivery";
 
 export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeState, "sendPrompt" | "dismissPromptRequest" | "abort"> {
 
@@ -22,10 +22,17 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
       const { cwd, activeSessionId, promptRequestToDismiss } = get();
       if (!activeSessionId || promptRequestToDismiss !== clientMessageId) return null;
       const client = getClient();
-      const status = await client.dismissPromptRequest(activeSessionId, clientMessageId, cwd);
-      updateOptimisticStatus(get, set, status, { cwd, sessionId: activeSessionId });
+      let status: PromptRequestStatus;
+      try {
+        status = await client.dismissPromptRequest(activeSessionId, clientMessageId, cwd);
+        updateOptimisticStatus(get, set, status, { cwd, sessionId: activeSessionId });
+      } catch (error) {
+        const failure = error as { status?: number; code?: string };
+        if (failure?.status !== 404 || failure.code !== "prompt_request_not_found") throw error;
+        status = endLocalPromptWait(get, set, cwd, activeSessionId, clientMessageId);
+      }
       const current = get();
-      if (status.dismissed_at && current.working && current.cwd === cwd && current.activeSessionId === activeSessionId) {
+      if (status.dismissed_at && current.cwd === cwd && current.activeSessionId === activeSessionId) {
         await reconcileWorkingState(client, activeSessionId, cwd, generations.connection, generations.activity);
       }
       return status;
@@ -61,6 +68,7 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
           updateOptimisticStatus(get, set, recoveredStatus, { cwd, sessionId: activeSessionId });
           return activeSessionId;
         }
+        if (isLocalPromptWaitDismissed(cwd, activeSessionId, clientMessageId)) return activeSessionId;
         if (current.working || current.pendingInteraction || current.pendingQuestionnaire) throw new Error("The current conversation is still running");
       }
       const requestId = clientMessageId;
@@ -206,9 +214,9 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
           } catch {
             // Fall through to the original request error.
           }
+          if (isLocalPromptWaitDismissed(cwd, activeSessionId, requestId)) return null;
           appendRuntimeError(error, activeSessionId, cwd);
-          const ambiguousTransportFailure = metadata.code === "timeout"
-            || (!metadata.code && (metadata.status === undefined || metadata.status >= 500));
+          const ambiguousTransportFailure = failedDelivery.status === "indeterminate";
           set({
             // Pi keeps its busy guard after an ambiguous prompt acknowledgement
             // until the user aborts. Keep Stop visible so the UI cannot submit a

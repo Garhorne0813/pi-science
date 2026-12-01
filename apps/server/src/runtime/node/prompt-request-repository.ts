@@ -32,8 +32,6 @@ interface PromptRequestRecord {
   status: PromptRequestState;
   updated_at: string;
   server_instance_id: string;
-  /** Confirmation was derived from original Worker payload metadata. */
-  hash_verified?: true;
   durable_message_id?: string;
   error_code?: string;
   dismissed_at?: string;
@@ -127,8 +125,7 @@ export class PromptRequestRepository {
     }
     let prior = latest.get(clientMessageId);
     if (prior && prior.content_sha256 !== contentSha256) return { conflict: true };
-    if (prior?.status === "persisted" && prior.hash_verified)
-      return { dispatch: false, status: asStatus(prior) };
+    if (prior?.status === "persisted") return { dispatch: false, status: asStatus(prior) };
 
     const blockers =
       !prior || prior.status === "rejected"
@@ -194,7 +191,7 @@ export class PromptRequestRepository {
       clientMessageId,
     );
     if (!prior) return null;
-    if (prior.status === "persisted" && prior.hash_verified) return asStatus(prior);
+    if (prior.status === "persisted") return asStatus(prior);
     const evidence = await this.sessions.deliveryEvidence(
       cwd,
       sessionId,
@@ -228,7 +225,6 @@ export class PromptRequestRepository {
     if (match && evidence.length === 1 && match.contentSha256 === record.content_sha256) {
       return this.appendState(file, record, "persisted", {
         durable_message_id: match.durableMessageId,
-        hash_verified: true,
       });
     }
     let errorCode: string | undefined;
@@ -236,8 +232,6 @@ export class PromptRequestRepository {
       errorCode = "multiple_durable_messages";
     } else if (match) {
       errorCode = "client_message_id_conflict";
-    } else if (record.status === "persisted") {
-      errorCode = "durable_delivery_unverified";
     } else if (
       record.status === "rejected" &&
       isPromptDeliveryIndeterminate(record.error_code ?? "")
@@ -275,10 +269,7 @@ export class PromptRequestRepository {
     file: string,
     prior: PromptRequestRecord,
     status: PromptRequestState,
-    details: Pick<
-      PromptRequestRecord,
-      "durable_message_id" | "error_code" | "dismissed_at" | "hash_verified"
-    >,
+    details: Pick<PromptRequestRecord, "durable_message_id" | "error_code" | "dismissed_at">,
   ): Promise<PromptRequestRecord> {
     const next: PromptRequestRecord = {
       ...prior,

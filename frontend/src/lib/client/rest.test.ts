@@ -22,6 +22,19 @@ describe("PiScienceClient REST calls", () => {
     expect(String(fetchMock.mock.calls[1]?.[0])).toBe(`/api/sessions/session-a/prompt-requests/${id}?cwd=%2Fworkspace`);
   });
 
+  it.each([
+    ["malformed JSON", "{"],
+    ["missing status", '{"client_message_id":"prompt-id"}'],
+    ["invalid status", '{"status":"unknown","client_message_id":"prompt-id"}'],
+    ["missing ID", '{"status":"persisted"}'],
+    ["different ID", '{"status":"persisted","client_message_id":"other-id"}'],
+  ])("treats a successful HTTP response with %s as unconfirmed delivery", async (_label, body) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body, { status: 202 })));
+    await expect(new PiScienceClient().sendPrompt("session-a", "original", "prompt-id", "/workspace")).rejects.toMatchObject({
+      message: "Send prompt failed: invalid response payload", status: 202, deliveryState: "indeterminate",
+    });
+  });
+
   it("exposes the blocking prompt ID and ends its wait through the recovery endpoint", async () => {
     const id = "8fd824aa-51d3-4f63-839c-09e021b7970b";
     const blockingId = "91d824aa-51d3-4f63-839c-09e021b7970b";

@@ -10,7 +10,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { getClient } from "../client/pi-science-client";
 import { useRuntimeStore } from "./index";
 import { getMessagesPage } from "../client/rest";
-import { FakeEventSource, installRuntimeTestEnvironment, jsonResponse, state } from "./test-helpers";
+import { FakeEventSource, installRuntimeTestEnvironment, jsonResponse, state, promptAcceptedResponse } from "./test-helpers";
 import { resetTransportDiagnostics, transportDiagnostics, type TransportStatus } from "./transport-status";
 
 installRuntimeTestEnvironment();
@@ -28,13 +28,13 @@ function recordStatus(): { foreground: string[]; transport: TransportStatus[]; s
 }
 
 function stubFetch(overrides: { messages?: () => unknown; runtimeState?: () => unknown } = {}) {
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes("/messages")) return jsonResponse(overrides.messages?.() ?? { messages: [] });
     if (url.includes("/state")) return jsonResponse(overrides.runtimeState?.() ?? state("session-a"));
     if (url.includes("/artifacts")) return jsonResponse([]);
     if (url.startsWith("/api/sessions?")) return jsonResponse([]);
-    if (url.includes("/prompt")) return jsonResponse({ ok: true, id: "session-a" });
+    if (url.includes("/prompts?")) return promptAcceptedResponse(init);
     throw new Error(`Unexpected request: ${url}`);
   }));
 }

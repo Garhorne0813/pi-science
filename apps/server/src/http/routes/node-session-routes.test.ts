@@ -315,6 +315,33 @@ describe("native Node conversation routes", () => {
     await server.close();
   });
 
+  it("distinguishes a missing receipt in an existing session from a missing session", async () => {
+    const cwd = await workspaceWithSessions("receipt-session");
+    const server = Fastify({ logger: false });
+    registerNodeSessionRoutes(server, nodeSessionService, sessionRepository);
+    const id = "8fd824aa-51d3-4f63-839c-09e021b7970b";
+    const get = (session: string, suffix: string, method: "GET" | "POST") =>
+      server.inject({
+        method,
+        url: `/api/sessions/${session}/prompt-requests/${id}${suffix}?cwd=${encodeURIComponent(cwd)}`,
+      });
+    try {
+      for (const [method, suffix] of [
+        ["GET", ""],
+        ["POST", "/dismiss"],
+      ] as const) {
+        const existing = await get("receipt-session", suffix, method);
+        const missing = await get("missing-session", suffix, method);
+        expect(existing.statusCode).toBe(404);
+        expect(existing.json()).toMatchObject({ code: "prompt_request_not_found" });
+        expect(missing.statusCode).toBe(404);
+        expect(missing.json()).toMatchObject({ code: "not_found" });
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
   it("ends an unconfirmed wait after restart and only dispatches the new ID", async () => {
     const sessionId = "prompt-after-crash";
     const cwd = await workspaceWithSessions(sessionId);
