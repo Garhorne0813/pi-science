@@ -1,12 +1,26 @@
 import { resolve } from "node:path";
-import { mkdtemp, mkdir, opendir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  opendir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Fastify from "fastify";
 import { catalogToolCommands, expandUserPath, registerCatalogRoutes } from "./catalog-routes.js";
-import { ensureProject } from "../../project/project-registry.js";
+import { ensureProject, readProject } from "../../project/project-registry.js";
 import { sessionRepository } from "../../runtime/agent/agent-session-repository.js";
+import { workspaceStateRoot } from "../../storage/persistence.js";
+import { WorkspaceRepository } from "../../storage/sqlite/repositories/workspace-repository.js";
+import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { userHome } from "../../support/platform-utils.js";
 
 describe("catalog route platform defaults", () => {
@@ -253,4 +267,49 @@ describe("workspace activity", () => {
       await app.close();
     }
   });
+});
+
+it("rolls back workspace files, metadata and the pinned location when rename fails after moving them", async () => {
+  const managed = join(await realpath(home), "managed-workspaces");
+  vi.stubEnv("PI_SCIENCE_WORKSPACES", managed);
+  const source = join(managed, "original");
+  const destination = join(managed, "renamed");
+  await mkdir(source, { recursive: true });
+  const sourceState = workspaceStateRoot(source);
+  const destinationState = workspaceStateRoot(destination);
+  await mkdir(sourceState, { recursive: true });
+  await writeFile(join(source, "notes.txt"), "workspace data");
+  await writeFile(join(sourceState, "marker"), "workspace metadata");
+  const project = await ensureProject(source);
+  const store = new InMemorySqliteStateStore();
+  const repository = new WorkspaceRepository(store);
+  const app = Fastify();
+  registerCatalogRoutes(app, undefined, repository);
+
+  try {
+    await store.start();
+    await repository.rememberWorkspace(source, { managed: true, pinned: true, preservePath: true });
+    const remember = vi.spyOn(repository, "rememberWorkspace").mockImplementationOnce(async () => {
+      expect(await readFile(join(destination, "notes.txt"), "utf8")).toBe("workspace data");
+      expect(await readFile(join(destinationState, "marker"), "utf8")).toBe("workspace metadata");
+      expect(await repository.listPinned()).toMatchObject([{ path: destination }]);
+      throw new Error("injected rename failure");
+    });
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/workspaces/rename",
+      payload: { path: source, name: "renamed" },
+    });
+    expect(remember).toHaveBeenCalledWith(destination, expect.anything());
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toEqual({ error: "injected rename failure" });
+    expect(await readFile(join(source, "notes.txt"), "utf8")).toBe("workspace data");
+    expect(await readFile(join(sourceState, "marker"), "utf8")).toBe("workspace metadata");
+    expect(await readProject(source)).toMatchObject({ id: project.id, name: project.name });
+    await expect(stat(destination)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(destinationState)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await repository.listPinned()).toMatchObject([{ path: source, project_id: project.id }]);
+  } finally {
+    await Promise.all([app.close(), store.close()]);
+  }
 });

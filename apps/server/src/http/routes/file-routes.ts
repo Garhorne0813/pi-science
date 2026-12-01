@@ -10,7 +10,7 @@ import {
   resolveSurfaceableApiFile,
 } from "../../runtime/workspace/workspace-files.js";
 import { isUtf8 } from "node:buffer";
-import { simpleError, workspaceErrorHandler } from "../error-handler.js";
+import { workspaceErrorHandler } from "../error-handler.js";
 import { queryString } from "../request-input.js";
 import { requireQueryWorkspace } from "../workspace-context.js";
 import { createReadStream, watch as watchFiles } from "node:fs";
@@ -493,8 +493,8 @@ async function createEntry(request: FastifyRequest, reply: FastifyReply, kind: "
     return { ok: true, path };
   } catch (error) {
     if (error instanceof ApplicationError && error.code === "workspace_entry_exists")
-      return simpleError(reply, applicationErrorStatus(error), error.message);
-    return simpleError(reply, 400, String(error));
+      return reply.code(applicationErrorStatus(error)).send({ error: error.message });
+    return reply.code(400).send({ error: String(error) });
   }
 }
 

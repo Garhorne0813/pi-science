@@ -3,20 +3,23 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { z } from "zod";
-import type { McpConnectorService } from "../../mcp/connector-service.js";
+import { mcpConnectorCreateSchema } from "@pi-science/contracts";
+import { McpConnectorService } from "../../mcp/connector-service.js";
+import { McpRepository } from "../../storage/sqlite/repositories/mcp-repository.js";
+import { WorkspaceRepository } from "../../storage/sqlite/repositories/workspace-repository.js";
+import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
 import type { JobCoordinator } from "../../runtime/jobs/job-coordinator.js";
 import { defaultErrorHandler } from "../error-handler.js";
 import { registerFileReadRoutes } from "./file-routes.js";
 import { registerJobRoutes } from "./job-routes.js";
 import { registerMcpRoutes } from "./mcp-routes.js";
 
-it("keeps MCP input issues local and passes parser and service failures to the parent", async () => {
+it("keeps MCP input issues local and passes parser and stored configuration failures to the parent", async () => {
   const app = Fastify({ bodyLimit: 64, requestIdHeader: "x-request-id" });
   app.setErrorHandler(defaultErrorHandler);
-  const service = {
-    list: async () => z.string().parse(42),
-  } as unknown as McpConnectorService;
+  const store = new InMemorySqliteStateStore();
+  const repository = new McpRepository(store);
+  const service = new McpConnectorService(repository, new WorkspaceRepository(store));
   registerMcpRoutes(app, service);
   const headers = { "x-request-id": "test-id" };
   app.get("/outside", async () => {
@@ -24,6 +27,23 @@ it("keeps MCP input issues local and passes parser and service failures to the p
   });
 
   try {
+    await store.start();
+    const connector = await repository.create(
+      mcpConnectorCreateSchema.parse({
+        name: "stored-connector",
+        display_name: "Stored connector",
+        transport: "stdio",
+        command: process.execPath,
+        runtime_config: {},
+      }),
+    );
+    const connectorUrl = `/api/mcp/connectors/${connector.connector_id}`;
+    expect((await app.inject({ url: connectorUrl, headers })).statusCode).toBe(200);
+    await store.run("UPDATE mcp_connectors SET runtime_config_json = ? WHERE connector_id = ?", [
+      JSON.stringify({ auth: "invalid-stored-auth" }),
+      connector.connector_id,
+    ]);
+
     const invalid = await app.inject({
       method: "POST",
       url: "/api/mcp/runtime/connect",
@@ -45,13 +65,13 @@ it("keeps MCP input issues local and passes parser and service failures to the p
     expect(oversized.statusCode).toBe(413);
     expect(oversized.json()).toEqual({ error: "request body too large", request_id: "test-id" });
 
-    for (const url of ["/api/mcp/connectors", "/outside"]) {
+    for (const url of [connectorUrl, "/api/mcp/connectors", "/outside"]) {
       const response = await app.inject({ url, headers });
       expect(response.statusCode).toBe(500);
       expect(response.json()).toEqual({ error: "internal server error", request_id: "test-id" });
     }
   } finally {
-    await app.close();
+    await Promise.all([app.close(), store.close()]);
   }
 });
 

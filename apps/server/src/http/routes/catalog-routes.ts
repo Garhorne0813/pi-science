@@ -1,6 +1,5 @@
 import { ApplicationError } from "../../modules/application-error.js";
 import { applicationErrorStatus } from "../application-error.js";
-import { simpleError } from "../error-handler.js";
 import {
   createWorkspace,
   deleteWorkspace,
@@ -70,7 +69,7 @@ async function workspaceResponse<T>(reply: FastifyReply, operation: Promise<T>) 
     return await operation;
   } catch (error) {
     if (error instanceof ApplicationError && error.code === "workspace_catalog")
-      return simpleError(reply, applicationErrorStatus(error), error.message);
+      return reply.code(applicationErrorStatus(error)).send({ error: error.message });
     throw error;
   }
 }

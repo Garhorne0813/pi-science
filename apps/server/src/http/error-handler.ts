@@ -31,10 +31,6 @@ export const defaultErrorHandler: HttpErrorHandler = function (error, request, r
   });
 };
 
-export function simpleError(reply: FastifyReply, status: number, message: string) {
-  return reply.code(status).send({ error: message });
-}
-
 export function sendJobError(
   request: FastifyRequest,
   reply: FastifyReply,
@@ -101,6 +97,6 @@ export const workspaceErrorHandler: HttpErrorHandler = (error, _request, reply) 
     error.kind === "forbidden" &&
     error.code === "workspace_invalid"
   )
-    return simpleError(reply, applicationErrorStatus(error), error.message);
+    return reply.code(applicationErrorStatus(error)).send({ error: error.message });
   throw error;
 };
