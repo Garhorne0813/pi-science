@@ -77,6 +77,7 @@ export function WorkspaceCommandPalette({
   const searchAbortRef = useRef<AbortController | null>(null);
   const cwdRef = useRef(cwd);
   cwdRef.current = cwd;
+  const staleToastCwdRef = useRef<string | null>(null);
 
   // Root directory entries are cached by the file browser; observe that cache
   // instead of reading it once inside useMemo, so add/remove/rename refreshes
@@ -115,7 +116,12 @@ export function WorkspaceCommandPalette({
     void pinnedFileInspector(entry.path, entry.name, undefined, requestCwd)
       .then((inspector) => {
         if (!isCurrentCwd()) {
-          toast(t("commandPalette.staleFileOpen"), "error");
+          // One notice per batch of requests that outlived the same workspace,
+          // instead of one toast for every file that resolved late.
+          if (staleToastCwdRef.current !== requestCwd) {
+            staleToastCwdRef.current = requestCwd;
+            toast(t("commandPalette.staleFileOpen"), "error");
+          }
           return;
         }
         if (openRequestRef.current !== requestId) return;

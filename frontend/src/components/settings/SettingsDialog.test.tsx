@@ -13,10 +13,41 @@ function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
+type MediaListener = (event: { matches: boolean }) => void;
+
+/** Drives the drawer/dialog breakpoint the same way a window resize does. */
+function installCompactMatchMedia(compact: boolean) {
+  const listeners = new Set<MediaListener>();
+  let matches = compact;
+  const media = (query: string) => ({
+    get matches() {
+      return query.includes("max-width: 767px") ? matches : false;
+    },
+    media: query,
+    onchange: null,
+    addEventListener: (_type: string, listener: MediaListener) => listeners.add(listener),
+    removeEventListener: (_type: string, listener: MediaListener) => listeners.delete(listener),
+    addListener: (listener: MediaListener) => listeners.add(listener),
+    removeListener: (listener: MediaListener) => listeners.delete(listener),
+    dispatchEvent: () => false,
+  });
+  vi.stubGlobal("matchMedia", media);
+  return (next: boolean) => {
+    matches = next;
+    act(() => {
+      for (const listener of listeners) listener({ matches: next });
+    });
+  };
+}
+
 function defaultFetch(url: string, init: RequestInit): Promise<Response> {
   const method = (init.method || "GET").toUpperCase();
   if (url === "/api/memory/settings") return Promise.resolve(jsonResponse({...settingsSchema.parse({}),revision:0}));
   if (url.startsWith("/api/provider-views")) return Promise.resolve(jsonResponse({ providers: [] }));
+  if (url === "/api/settings/network" && method === "GET") {
+    return Promise.resolve(jsonResponse({ revision: 0, rules: [], profiles: { analysis: { allowedDomains: [], deniedDomains: [] }, mcp: { allowedDomains: [], deniedDomains: [] } } }));
+  }
+  if (url === "/api/mcp/connectors") return Promise.resolve(jsonResponse({ connectors: [] }));
   if (url.startsWith("/api/settings/config")) {
     return Promise.resolve(jsonResponse({ ok: true, providers: [], available_models: [], model: "", thinking: "high" }));
   }
@@ -219,4 +250,71 @@ it('opens the requested Memory section directly and resets ordinary Settings ent
   expect(fetchMock.mock.calls.some(([url])=>url==='/api/memory/settings')).toBe(true);
   act(()=>useUiStore.getState().closeSettings());act(()=>useUiStore.getState().openSettings('project'));
   expect(await screen.findByRole('tab',{name:'General & appearance'})).toHaveAttribute('aria-selected','true');
+});
+
+describe("Settings session state across the drawer/dialog breakpoint", () => {
+  it("keeps a network draft and an in-flight save across 768 -> 767 -> 768", async () => {
+    const setCompact = installCompactMatchMedia(false);
+    let releasePost!: () => void;
+    let saved = false;
+    const postGate = new Promise<void>((resolve) => { releasePost = resolve; });
+    const savedRules = () => [{ profile: "analysis", domain: "draft.example.org", decision: "allow", createdAt: "2025-01-01T00:00:00.000Z" }];
+    const networkBody = () => ({
+      revision: saved ? 1 : 0,
+      rules: saved ? savedRules() : [],
+      profiles: { analysis: { allowedDomains: [], deniedDomains: [] }, mcp: { allowedDomains: [], deniedDomains: [] } },
+    });
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      const method = (init.method || "GET").toUpperCase();
+      if (url === "/api/settings/network" && method === "POST") {
+        await postGate;
+        saved = true;
+        return jsonResponse(networkBody());
+      }
+      if (url === "/api/settings/network" && method === "GET") return jsonResponse(networkBody());
+      return defaultFetch(url, init);
+    });
+
+    renderDialog();
+    openSettings(null);
+    fireEvent.click(await screen.findByRole("tab", { name: "Network access rules" }));
+    fireEvent.change(await screen.findByLabelText("Hostname or private IPv4 address"), { target: { value: "draft.example.org" } });
+
+    // Draft survives the host swap in both directions before any save starts.
+    setCompact(true);
+    expect(await screen.findByLabelText("Hostname or private IPv4 address")).toHaveValue("draft.example.org");
+    setCompact(false);
+    expect(await screen.findByLabelText("Hostname or private IPv4 address")).toHaveValue("draft.example.org");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save permission" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save permission" })).toBeDisabled());
+
+    // The in-flight save keeps its busy state and its draft across the swap.
+    setCompact(true);
+    expect(await screen.findByLabelText("Hostname or private IPv4 address")).toHaveValue("draft.example.org");
+    expect(screen.getByRole("button", { name: "Save permission" })).toBeDisabled();
+
+    act(() => releasePost());
+    expect(await screen.findByText("draft.example.org")).toBeInTheDocument();
+    expect(screen.getByLabelText("Hostname or private IPv4 address")).toHaveValue("");
+  });
+
+  it("keeps an MCP connector form draft across the shell swap", async () => {
+    const setCompact = installCompactMatchMedia(false);
+    renderDialog();
+    openSettings(null);
+    fireEvent.click(await screen.findByRole("tab", { name: "MCP connectors" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add connector" }));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Lab connector" } });
+    fireEvent.change(screen.getByLabelText("ID"), { target: { value: "lab-connector" } });
+
+    setCompact(true);
+    expect(await screen.findByLabelText("Name")).toHaveValue("Lab connector");
+    expect(screen.getByLabelText("ID")).toHaveValue("lab-connector");
+
+    setCompact(false);
+    expect(await screen.findByLabelText("Name")).toHaveValue("Lab connector");
+    expect(screen.getByLabelText("ID")).toHaveValue("lab-connector");
+  });
 });

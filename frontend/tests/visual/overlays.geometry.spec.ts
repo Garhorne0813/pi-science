@@ -65,7 +65,7 @@ async function emitQuestion(page: Page) {
   return question;
 }
 
-test("settings select surfaces sit beside their trigger and fit the free space", async ({ page }) => {
+test("@accessibility settings select surfaces sit beside their trigger and fit the free space", async ({ page }) => {
   const dialog = await openSettingsGeneral(page);
   const trigger = dialog.getByRole("button", { name: /^Language: / });
   await trigger.click();
@@ -94,7 +94,7 @@ test("settings select surfaces sit beside their trigger and fit the free space",
   expect(lastBox.y + lastBox.height).toBeLessThanOrEqual(surfaceBox.y + surfaceBox.height + 1);
 });
 
-test("a trigger near the bottom flips the menu above it at 1024x620", async ({ page }) => {
+test("@accessibility a trigger near the bottom flips the menu above it at 1024x620", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 620 });
   const dialog = await openSettingsGeneral(page);
   const panel = dialog.getByRole("tabpanel");
@@ -115,7 +115,7 @@ test("a trigger near the bottom flips the menu above it at 1024x620", async ({ p
   expect(surfaceBox.y + surfaceBox.height).toBeLessThanOrEqual(620 - 8);
 });
 
-test("composer model menu and its submenu keep the 8px and 4px offsets", async ({ page }) => {
+test("@accessibility composer model menu and its submenu keep the 8px and 4px offsets", async ({ page }) => {
   await page.route("**/api/model-selection/default", (route) => route.fulfill({ json: { scope: "default", selection: { model: "deepseek/deepseek-chat", thinking: "off" } } }));
   await page.route("**/api/settings/config*", (route) => route.fulfill({ json: { ...FIXTURES.config, model: "deepseek/deepseek-chat", thinking: "off" } }));
   await page.route(`**/api/sessions/${VISUAL_SESSION}/model-selection*`, (route) => route.fulfill({ json: { scope: "session", session_id: VISUAL_SESSION, selection: { model: "deepseek/deepseek-chat", thinking: "off" } } }));
@@ -182,7 +182,7 @@ test("composer model menu and its submenu keep the 8px and 4px offsets", async (
   await expect(page.locator("[popover]:popover-open:visible")).toHaveCount(0);
 });
 
-test("questionnaire preview opens 4px above its trigger and scrolls its long body", async ({ page }) => {
+test("@accessibility questionnaire preview opens 4px above its trigger and scrolls its long body", async ({ page }) => {
   await page.addInitScript(() => {
     const Native = window.EventSource;
     (window as unknown as PreviewWindow).questionSources = [];
@@ -223,7 +223,7 @@ test("questionnaire preview opens 4px above its trigger and scrolls its long bod
   await expect(trigger).toBeFocused();
 });
 
-test("memory editor docks at the bottom on a phone and keeps the draft after resize", async ({ page }) => {
+test("@accessibility memory editor docks at the bottom on a phone and keeps the draft after resize", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   const record = {
     id: "visual-memory-1",
@@ -258,7 +258,10 @@ test("memory editor docks at the bottom on a phone and keeps the draft after res
   // G6: bottom sheet spans the phone width and the bottom edge.
   expect(Math.abs(docked.width - 375)).toBeLessThanOrEqual(1);
   expect(Math.abs(docked.y + docked.height - 812)).toBeLessThanOrEqual(1);
-  await expect(dialog).toHaveCSS("border-top-left-radius", "0px");
+  // G6: the sheet is full-width and docked, but keeps the dialog's top corners.
+  await expect(dialog).toHaveCSS("border-top-left-radius", "16px");
+  await expect(dialog).toHaveCSS("border-top-right-radius", "16px");
+  await expect(dialog).toHaveCSS("border-bottom-left-radius", "0px");
   const title = dialog.getByRole("textbox", { name: "Title", exact: true });
   await title.fill("Visual memory record draft");
 
@@ -271,5 +274,13 @@ test("memory editor docks at the bottom on a phone and keeps the draft after res
       return resized ? resized.width : 0;
     })
     .toBeLessThanOrEqual(760);
-  await expect(dialog).not.toHaveCSS("border-top-left-radius", "0px");
+  // Back on the desktop dialog none of the sheet overrides remain: every corner
+  // falls back to the dialog's own radius (top and bottom pairs match).
+  const corners = await dialog.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomLeftRadius, style.borderBottomRightRadius];
+  });
+  for (const radius of corners) expect(Number.parseFloat(radius)).toBeGreaterThan(0);
+  expect(corners[0]).toBe(corners[1]);
+  expect(corners[2]).toBe(corners[3]);
 });

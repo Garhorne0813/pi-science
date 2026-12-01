@@ -88,10 +88,14 @@ export function MemoryDialog({
       width={isCompact ? "100vw" : width}
       maxHeight="90dvh"
       position={isCompact ? { bottom: 0, start: 0, end: 0 } : undefined}
-      style={isCompact ? { height: "90dvh", maxWidth: "100vw", borderRadius: 0 } : undefined}
+      style={
+        isCompact
+          ? { height: "90dvh", maxWidth: "100vw", borderRadius: "16px 16px 0 0" }
+          : undefined
+      }
       padding={0}
       purpose="info"
-      className={cn("ui-dialog overflow-hidden", !scrollBody && "flex flex-col", isCompact && "rounded-none")}
+      className={cn("ui-dialog overflow-hidden", !scrollBody && "flex flex-col")}
     >
       <Layout
         header={

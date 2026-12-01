@@ -4,6 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "../../lib/client/query-client";
 import i18n from "../../i18n";
 import { MCPTab } from "./MCPTab";
+import { SettingsDraftProvider } from "./settings-draft";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -40,7 +41,7 @@ const fetchMock = vi.fn(defaultFetch);
 function renderTab(cwd: string | null) {
   return render(
     <QueryClientProvider client={queryClient}>
-      <MCPTab workspaceCwd={cwd} />
+      <SettingsDraftProvider initialTab="mcp"><MCPTab workspaceCwd={cwd} /></SettingsDraftProvider>
     </QueryClientProvider>,
   );
 }

@@ -329,4 +329,50 @@ describe("WorkspaceCommandPalette", () => {
     });
     expect(useUiStore.getState().inspectorData).toBeNull();
   });
+
+  it("notifies once when a batch of inspector results outlives its workspace", async () => {
+    const pending = new Map<string, ReturnType<typeof deferred<unknown>>>();
+    vi.mocked(pinnedFileInspector).mockImplementation((path: string) => {
+      const request = deferred<unknown>();
+      pending.set(path, request);
+      return request.promise as never;
+    });
+    queryClient.setQueryData([...workspaceFilesKey("/proj", "directory", ""), "entries"], {
+      entries: [
+        { name: "alpha.csv", path: "alpha.csv", isDir: false },
+        { name: "beta.csv", path: "beta.csv", isDir: false },
+      ],
+    });
+    const view = renderHarness();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const first = await screen.findByRole("dialog", { name: "Command palette" });
+    fireEvent.click(await within(first).findByRole("option", { name: /alpha\.csv/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull());
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const second = await screen.findByRole("dialog", { name: "Command palette" });
+    fireEvent.click(await within(second).findByRole("option", { name: /beta\.csv/ }));
+
+    rerenderHarness(view, "/other");
+
+    await act(async () => {
+      pending.get("alpha.csv")?.resolve({
+        variant: "file", path: "alpha.csv", filename: "alpha.csv", root: "workspace",
+        cwd: "/proj", content: "file-body", language: "plaintext",
+      });
+      pending.get("beta.csv")?.resolve({
+        variant: "file", path: "beta.csv", filename: "beta.csv", root: "workspace",
+        cwd: "/proj", content: "file-body", language: "plaintext",
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(toast).toHaveBeenCalledWith(
+        "That file belongs to another workspace. Open it again from the current project.",
+        "error",
+      );
+    });
+    expect(toast).toHaveBeenCalledTimes(1);
+  });
 });

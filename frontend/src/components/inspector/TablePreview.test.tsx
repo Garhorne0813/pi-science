@@ -179,6 +179,8 @@ describe("TablePreview", () => {
     );
 
     expect(screen.getByRole("columnheader", { name: "value" })).toHaveClass("text-right");
+    // A lone "-" is a missing value, not a text cell: the column stays numeric.
+    expect(screen.getByRole("cell", { name: "-" })).toHaveClass("text-right", "font-mono");
     const samplesInOrder = () =>
       screen.getAllByRole("cell").filter((_, index) => index % 2 === 0).map((cell) => cell.textContent);
 

@@ -8,6 +8,7 @@ import { mcpConnectorsKey, mcpConnectorsQuery, settingsApi } from "../../lib/set
 import { McpRow } from "./McpRow";
 import { McpConnectorDetails } from "./McpConnectorDetails";
 import { SettingsSelectMenu } from "./SettingsSelectMenu";
+import { useSettingsSessionState } from "./settings-draft";
 
 type Transport = McpConnectorCreate["transport"];
 type Filter = "all" | "enabled" | "ready" | "needs-auth" | "local" | "remote" | "imported";
@@ -30,11 +31,11 @@ export function MCPTab({ workspaceCwd }: { workspaceCwd: string | null }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [tools, setTools] = useState<McpToolSummary[]>([]);
   const [toolsCachedAt, setToolsCachedAt] = useState<number | null>(null);
-  const [form, setForm] = useState<FormState>(blank);
-  const [adding, setAdding] = useState(false);
-  const [editing, setEditing] = useState<McpConnector | null>(null);
-  const [advanced, setAdvanced] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [form, setForm] = useSettingsSessionState<FormState>("mcp.form", blank);
+  const [adding, setAdding] = useSettingsSessionState("mcp.adding", false);
+  const [editing, setEditing] = useSettingsSessionState<McpConnector | null>("mcp.editing", null);
+  const [advanced, setAdvanced] = useSettingsSessionState("mcp.advanced", false);
+  const [busy, setBusy] = useSettingsSessionState<string | null>("mcp.busy", null);
   const [error, setError] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [search, setSearch] = useState("");

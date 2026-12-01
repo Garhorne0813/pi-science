@@ -162,6 +162,7 @@ describe("TB-01 differential evidence", () => {
       expect(isMissingTableCellValue(` ${token} `)).toBe(true);
       expect(isNumericTableColumn(["1", token, "2.5"])).toBe(true);
     }
+    expect(isNumericTableColumn(["-", "1"])).toBe(true);
     expect(isMissingTableCellValue("-0")).toBe(false);
     expect(isMissingTableCellValue("+5")).toBe(false);
     expect(compareNumericTableCellValues("-", "NA")).toBe(0);

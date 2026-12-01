@@ -17,7 +17,7 @@ it("searches and filters model types without dropping selections outside the vis
   expect(screen.getByText("Found 3 · selected 2")).toBeInTheDocument();
   fireEvent.change(screen.getByRole("textbox", { name: "Search models" }), { target: { value: "" } });
   expect(screen.getByRole("checkbox", { name: /chat/i })).toBeChecked();
-  fireEvent.pointerDown(screen.getByRole("button", { name: /^Model type:/ }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+  fireEvent.click(screen.getByRole("button", { name: /^Model type:/ }));
   fireEvent.click(await screen.findByRole("menuitemradio", { name: "Embedding" }));
   expect(screen.queryByRole("checkbox", { name: /chat/i })).not.toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: /embed/i })).toBeChecked();

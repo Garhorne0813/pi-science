@@ -53,11 +53,14 @@ describe("MemoryDialog", () => {
 
     const docked = screen.getByRole("dialog");
     expect(docked.style.height).toBe("90dvh");
-    expect(docked.style.borderRadius).toBe("0px");
+    expect(docked.style.borderRadius).toBe("16px 16px 0 0");
     expect((screen.getByLabelText("Draft note") as HTMLTextAreaElement).value).toBe("keep me");
 
     setCompact(false);
-    expect(screen.getByRole("dialog").style.height).toBe("");
+    const expanded = screen.getByRole("dialog");
+    expect(expanded.style.height).toBe("");
+    // Leaving the sheet restores every corner to the dialog's own radius.
+    expect(expanded.style.borderRadius).toBe("");
     expect((screen.getByLabelText("Draft note") as HTMLTextAreaElement).value).toBe("keep me");
   });
 });

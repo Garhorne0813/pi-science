@@ -65,9 +65,12 @@ export function SettingsDialog() {
   ) : null;
   const draftKey = `${settingsScope === null ? "global" : `workspace:${settingsScope}`}:${settingsSection}:${settingsOpen ? "open" : "closed"}`;
 
-  if (isNarrow) {
-    return (
-      <SettingsDraftProvider key={draftKey} initialTab={settingsSection}>
+  // Keep the provider above the host swap: the drawer and the dialog are
+  // different hosts, so the contents remount on resize while the session state
+  // (tabs, unsaved forms, in-flight saves) stays in this one provider.
+  return (
+    <SettingsDraftProvider key={draftKey} initialTab={settingsSection}>
+      {isNarrow ? (
         <Drawer
           isOpen={settingsOpen}
           onOpenChange={handleOpenChange}
@@ -81,24 +84,20 @@ export function SettingsDialog() {
         >
           <div className="flex h-full min-h-0 w-full flex-col overflow-hidden">{body}</div>
         </Drawer>
-      </SettingsDraftProvider>
-    );
-  }
-
-  return (
-    <SettingsDraftProvider key={draftKey} initialTab={settingsSection}>
-      <Dialog
-        isOpen={settingsOpen}
-        onOpenChange={handleOpenChange}
-        aria-label={t("nav.settings")}
-        width="min(1040px, calc(100vw - 40px))"
-        maxHeight="min(88vh, 880px)"
-        padding={0}
-        purpose="info"
-        className="ui-dialog overflow-hidden"
-      >
-        <div className="flex h-[min(88vh,880px)] min-h-0 w-full flex-col overflow-hidden">{body}</div>
-      </Dialog>
+      ) : (
+        <Dialog
+          isOpen={settingsOpen}
+          onOpenChange={handleOpenChange}
+          aria-label={t("nav.settings")}
+          width="min(1040px, calc(100vw - 40px))"
+          maxHeight="min(88vh, 880px)"
+          padding={0}
+          purpose="info"
+          className="ui-dialog overflow-hidden"
+        >
+          <div className="flex h-[min(88vh,880px)] min-h-0 w-full flex-col overflow-hidden">{body}</div>
+        </Dialog>
+      )}
     </SettingsDraftProvider>
   );
 }

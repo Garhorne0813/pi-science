@@ -1,9 +1,9 @@
 import type { SettingsSection } from "../../lib/settings/settings-sections";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef } from "react";
 import { Activity, Blocks, BookOpen, Boxes, BrainCircuit, ChevronLeft, ChevronRight, ServerCog, Settings2, ShieldCheck, FolderOpen, Globe2, Laptop, Unplug, UserRound, WandSparkles, X, type LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/ui";
-import { useSettingsDraft } from "./settings-draft";
+import { useSettingsDraft, useSettingsSessionState } from "./settings-draft";
 import { settingsApi } from "../../lib/settings";
 import type { SettingsConfig } from "../../lib/settings";
 import { GeneralTab } from "./GeneralTab";
@@ -49,10 +49,10 @@ const TABS: { id: Tab; labelKey: string; titleKey: string; icon: LucideIcon; sco
 export function SettingsContent({ scope, onClose }: { scope: string | null; onClose?: () => void }) {
   const { t } = useTranslation();
   const { tab, setTab, mobileMenuOpen, setMobileMenuOpen, apiKeyInput, setApiKeyInput, showKey, setShowKey } = useSettingsDraft();
-  const [config, setConfig] = useState<SettingsConfig | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [config, setConfig] = useSettingsSessionState<SettingsConfig | null>("content.config", null);
+  const [loading, setLoading] = useSettingsSessionState("content.loading", false);
+  const [saving, setSaving] = useSettingsSessionState<string | null>("content.saving", null);
+  const [error, setError] = useSettingsSessionState<string | null>("content.error", null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const needsModelConfig = tab === "agent";
   const requestId = useRef(0);
@@ -109,7 +109,7 @@ export function SettingsContent({ scope, onClose }: { scope: string | null; onCl
     } finally {
       if (id === requestId.current) setLoading(false);
     }
-  }, [scope]);
+  }, [scope, setConfig, setError, setLoading]);
 
   useEffect(() => {
     if (needsModelConfig) void loadConfig().catch(() => undefined);

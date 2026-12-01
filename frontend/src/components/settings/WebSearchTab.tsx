@@ -10,6 +10,7 @@ import { SettingsSelectMenu } from "./SettingsSelectMenu";
 import { SettingsSaveBar } from "./SettingsSaveBar";
 import { Section } from "./Section";
 import { useSettingsAutosave } from "./useSettingsAutosave";
+import { useSettingsSessionState } from "./settings-draft";
 
 type WebSettings = { search_enabled: boolean; fetch_enabled: boolean; provider: string; api_keys: Record<string, boolean> };
 const providers = ["auto", "exa", "brave", "tavily", "perplexity", "jina", "deepseek"];
@@ -18,7 +19,7 @@ export function WebSearchTab() {
   const { t } = useTranslation();
   const [data, setData] = useState<WebSettings | null>(null);
   const [base, setBase] = useState<WebSettings | null>(null);
-  const [key, setKey] = useState("");
+  const [key, setKey] = useSettingsSessionState("webSearch.key", "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
