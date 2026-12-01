@@ -165,23 +165,32 @@ describe("AgentCoreRuntimeClient", () => {
   it("forwards operator sandbox settings while rejecting workspace and credential overrides", () => {
     vi.stubEnv("PI_SCIENCE_SANDBOX_PYTHON", "/trusted/python");
     vi.stubEnv("PI_SCIENCE_SANDBOX_BWRAP", "/trusted/bwrap");
+    vi.stubEnv("PI_SCIENCE_SANDBOX_CA_FILE", "/trusted/roots.pem");
     vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
     try {
       const environment = workerEnvironment(
         {
           PI_SCIENCE_SANDBOX_PYTHON: "/workspace/evil",
           PI_SCIENCE_SANDBOX_BWRAP: "/workspace/evil-bwrap",
+          PI_SCIENCE_SANDBOX_CA_FILE: "/workspace/evil.pem",
           PI_SCIENCE_EXECUTION_MODE: "trusted-host",
         },
-        ["PI_SCIENCE_SANDBOX_PYTHON", "PI_SCIENCE_SANDBOX_BWRAP", "PI_SCIENCE_EXECUTION_MODE"],
+        [
+          "PI_SCIENCE_SANDBOX_PYTHON",
+          "PI_SCIENCE_SANDBOX_BWRAP",
+          "PI_SCIENCE_SANDBOX_CA_FILE",
+          "PI_SCIENCE_EXECUTION_MODE",
+        ],
       );
       expect(environment).toMatchObject({
         PI_SCIENCE_SANDBOX_PYTHON: "/trusted/python",
         PI_SCIENCE_SANDBOX_BWRAP: "/trusted/bwrap",
+        PI_SCIENCE_SANDBOX_CA_FILE: "/trusted/roots.pem",
         PI_SCIENCE_EXECUTION_MODE: "required",
       });
       expect(toolEnvironment(environment)).not.toHaveProperty("PI_SCIENCE_SANDBOX_PYTHON");
       expect(toolEnvironment(environment)).not.toHaveProperty("PI_SCIENCE_SANDBOX_BWRAP");
+      expect(toolEnvironment(environment)).not.toHaveProperty("PI_SCIENCE_SANDBOX_CA_FILE");
     } finally {
       vi.unstubAllEnvs();
     }
@@ -239,16 +248,7 @@ describe("AgentCoreRuntimeClient", () => {
     const client = await AgentCoreRuntimeClient.start(start, 15_000);
     clients.push(client);
     const events: string[] = [];
-    const settled = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("run did not settle")), 5_000);
-      client.on("event", (event: { type: string }) => {
-        events.push(event.type);
-        if (event.type === "operation.settled") {
-          clearTimeout(timer);
-          resolve();
-        }
-      });
-    });
+    client.on("event", (event: { type: string }) => events.push(event.type));
     const result = await client.sendCommand("prompt", {
       message: "Say hello",
       client_message_id: "browser-123",
@@ -267,7 +267,7 @@ describe("AgentCoreRuntimeClient", () => {
       }),
     ).toMatchObject({ success: false, code: "client_message_id_conflict" });
     // No credential is provided; the run fails after admission, through the event stream.
-    await settled;
+    await vi.waitFor(() => expect(events).toContain("operation.settled"), { timeout: 5_000 });
     expect(events).toContain("operation.started");
     expect((await client.sendCommand("get_state")).data).toMatchObject({ busy: false });
     expect(await client.sendCommand("get_messages")).toMatchObject({

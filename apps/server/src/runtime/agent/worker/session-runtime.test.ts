@@ -993,6 +993,53 @@ describe("agent-core worker mutations", () => {
     ).toMatchObject({ success: false, code: "unknown_skill" });
   });
 
+  it("serializes delivery lookup with the background drive snapshot", async () => {
+    const { instance, parts } = await runtime();
+    captureRequests(parts);
+    const watch = (instance as unknown as { watch: Awaited<ReturnType<AgentLane["watch"]>> }).watch;
+    const original = watch.resnapshot.bind(watch);
+    let release!: () => void;
+    let entered!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let calls = 0;
+    let inProgress = false;
+    const resnapshot = vi.spyOn(watch, "resnapshot").mockImplementation(async (...args) => {
+      if (inProgress) throw new Error("WatchHandle resnapshot is already in progress");
+      inProgress = true;
+      try {
+        if (++calls === 2) {
+          entered();
+          await blocked;
+        }
+        return await original(...args);
+      } finally {
+        inProgress = false;
+      }
+    });
+    try {
+      expect(
+        await instance.command("prompt", {
+          message: "review the result",
+          client_message_id: "first",
+        }),
+      ).toMatchObject({ success: true });
+      await started;
+      const status = instance.command("get_state", {});
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(resnapshot).toHaveBeenCalledTimes(2);
+      release();
+      expect(await status).toMatchObject({ success: true });
+      await parts.lane.waitForIdle(context);
+    } finally {
+      release();
+    }
+  });
+
   it("proves a Prompt delivery only for its original content", async () => {
     const { instance, parts } = await runtime();
     captureRequests(parts);

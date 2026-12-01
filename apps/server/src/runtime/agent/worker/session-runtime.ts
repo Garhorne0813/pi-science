@@ -156,6 +156,7 @@ export class SessionRuntime {
   private activated = false;
   private activateWatch: (() => void) | undefined;
   private mutationTail: Promise<unknown> = Promise.resolve();
+  private snapshotTail: Promise<void> = Promise.resolve();
   private settings: RuntimeSettings = {};
   private subagents?: SubagentBridge;
   private applied!: AppliedRuntimeSettings;
@@ -595,7 +596,7 @@ export class SessionRuntime {
       }
       runtime.runtimeEpoch = runtimeEpoch;
       runtime.eventSequence = () => eventSequence;
-      const snapshot = await watch.resnapshot(context);
+      const snapshot = await runtime.resnapshot();
       // Keep pending MCP preferences in the lane until discovery can reconcile
       // them. The separate Harness registry contains only executable tools, and
       // driveWhenReady prevents generation before discovery finishes.
@@ -664,7 +665,7 @@ export class SessionRuntime {
               ],
               context,
             );
-            const current = await watch.resnapshot(context);
+            const current = await runtime.resnapshot();
             const discoveredNames = new Set(tools.map((tool) => tool.name));
             const selected = current.configuration.activeToolNames.filter(
               (name) => !name.startsWith("mcp__") || discoveredNames.has(name),
@@ -817,8 +818,19 @@ export class SessionRuntime {
     };
   }
 
+  private resnapshot(): Promise<LaneSnapshot> {
+    // Agent Core allows only one refresh per watch handle. Background drive
+    // and command admission both need a fresh snapshot of the same lane.
+    const snapshot = this.snapshotTail.then(() => this.watch.resnapshot(context));
+    this.snapshotTail = snapshot.then(
+      () => undefined,
+      () => undefined,
+    );
+    return snapshot;
+  }
+
   private async findUserDelivery(id: string) {
-    const snapshot = await this.watch.resnapshot(context);
+    const snapshot = await this.resnapshot();
     for (const entry of snapshot.queues) {
       if (
         entry.type === "message" &&
@@ -903,7 +915,7 @@ export class SessionRuntime {
           this.approvalBarrier = true;
           let admitted = false;
           try {
-            const snapshot = await this.watch.resnapshot(context);
+            const snapshot = await this.resnapshot();
             if (
               snapshot.operation ||
               snapshot.queues.length ||
@@ -947,7 +959,7 @@ export class SessionRuntime {
           return { success: true };
         }
         case "get_state": {
-          const snapshot = await this.watch.resnapshot(context);
+          const snapshot = await this.resnapshot();
           return {
             success: true,
             data: {
@@ -1099,7 +1111,7 @@ export class SessionRuntime {
         case "set_thinking_level":
           return await this.configure(type, params);
         case "get_available_thinking_levels": {
-          const { model: ref } = (await this.watch.resnapshot(context)).configuration;
+          const { model: ref } = (await this.resnapshot()).configuration;
           const model = this.models.getModel(ref.provider, ref.modelId);
           return model
             ? {
@@ -1232,7 +1244,7 @@ export class SessionRuntime {
           return { success: true, data: { sessionId: id }, sessionId: id };
         }
         case "get_session_stats":
-          return { success: true, data: (await this.watch.resnapshot(context)).stats };
+          return { success: true, data: (await this.resnapshot()).stats };
         case "get_operation_result": {
           if (typeof params.operationId !== "string")
             return { success: false, code: "invalid_operation", error: "operationId is required" };
@@ -1256,7 +1268,7 @@ export class SessionRuntime {
   }
 
   private async configure(type: string, params: Record<string, unknown>): Promise<RuntimeResult> {
-    const before = await this.watch.resnapshot(context);
+    const before = await this.resnapshot();
     if (before.operation)
       return {
         success: false,
@@ -1306,7 +1318,7 @@ export class SessionRuntime {
       // rolls the change back instead of leaving the worker on a model nothing recorded.
       // this.applied is assigned only after that read, so the rollback restores the settings
       // that were in force before this call rather than the ones being rolled back.
-      const snapshot = await this.watch.resnapshot(context);
+      const snapshot = await this.resnapshot();
       this.applied = applied;
       return {
         success: true,
@@ -1358,8 +1370,9 @@ export class SessionRuntime {
   private async driveWhenReady(operationId: string, resume = false): Promise<void> {
     try {
       await this.ensureMcp();
-      if (this.closed || (await this.watch.resnapshot(context)).operation?.id !== operationId)
-        return;
+      if (this.closed) return;
+      const snapshot = await this.resnapshot();
+      if (this.closed || snapshot.operation?.id !== operationId) return;
       if (resume) await this.lane.resume(context);
       else await this.lane.drive({ operationId, waitForRetry: true, pollDeferred: true }, context);
     } catch (error) {
@@ -1428,8 +1441,9 @@ export class SessionRuntime {
     this.mcpController?.abort(new Error("Agent worker closed"));
     await this.mcpStartup?.catch(() => undefined);
     await this.networkApproval?.close();
-    this.watch.unsubscribe();
     await this.mutationTail;
+    await this.snapshotTail;
+    this.watch.unsubscribe();
     await this.harness.close(context);
     await this.mcp?.close();
     await this.repo.close(context);

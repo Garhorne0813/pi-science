@@ -393,6 +393,9 @@ describe.skipIf(
       const cwd = await fixture();
       vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
       vi.stubEnv("PI_SCIENCE_HOME", await fixture());
+      // Full mode authorizes this fixture's home. Keep runner tooling and
+      // caches outside the credential scan and the sandbox's read/write roots.
+      vi.stubEnv("HOME", await fixture());
       const { saveSessionApproval } = await import("./session-approval.js");
       const { AgentCoreSessionService } = await import("../agent/agent-core-session-service.js");
       const { workspaceIdentity } = await import("../agent/workspace-session-identity.js");
