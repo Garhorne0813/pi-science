@@ -1,10 +1,13 @@
+import { workspaceErrorHandler } from "../error-handler.js";
+import { queryString } from "../request-input.js";
+import { hasLiveSession } from "../session-context.js";
+import { requireWorkspace } from "../workspace-context.js";
 import { BoundedSseStream } from "../sse-stream.js";
 export { SseBackpressureBuffer } from "../sse-stream.js";
 import type { FastifyInstance } from "fastify";
 import type { ConversationEventHub } from "../../runtime/events/conversation-event-hub.js";
 import type { SseEventRecord } from "../../runtime/events/event-store.js";
 import type { NodeSessionService } from "../../runtime/node/node-session-service.js";
-import { validateWorkspaceCwd } from "../../security/workspace-security.js";
 
 export function resolveLastEventId(headerValue: unknown, queryValue: unknown): string | undefined {
   const headerCursor =
@@ -19,22 +22,28 @@ export function registerSseRoutes(
   nodeSessionService: NodeSessionService,
   conversationEventHub: ConversationEventHub,
 ): void {
+  void app.register(async (scope) => {
+    scope.setErrorHandler(workspaceErrorHandler);
+    registerRoutes(scope, nodeSessionService, conversationEventHub);
+  });
+}
+
+function registerRoutes(
+  app: FastifyInstance,
+  nodeSessionService: NodeSessionService,
+  conversationEventHub: ConversationEventHub,
+): void {
+  // The runtime can be live before the transcript has flushed. The service's
+  // persisted lookup keeps its own workspace validation and failure semantics.
+  const sessionExists = async (cwd: string, id: string) =>
+    (await nodeSessionService.exists(id, cwd)) || hasLiveSession(nodeSessionService, cwd, id);
+
   app.get<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/events/cursor",
     async (request, reply) => {
-      const query = request.query as { cwd?: unknown };
-      const requestedCwd = typeof query.cwd === "string" && query.cwd.length > 0 ? query.cwd : ".";
-      let cwd: string;
-      try {
-        cwd = await validateWorkspaceCwd(requestedCwd);
-      } catch (error) {
-        return reply.code(403).send({ error: String(error) });
-      }
+      const cwd = await requireWorkspace(queryString(request.query, "cwd", "."));
       const sessionId = request.params.session_id;
-      const sessionExists =
-        (await nodeSessionService.exists(sessionId, cwd)) ||
-        nodeSessionService.liveSessions(cwd).some((session) => session.id === sessionId);
-      if (!sessionExists)
+      if (!(await sessionExists(cwd, sessionId)))
         return reply.code(404).send({ error: "session not found in this workspace" });
       return { resumeCursor: await conversationEventHub.latestCursor(cwd, sessionId) };
     },
@@ -43,26 +52,11 @@ export function registerSseRoutes(
   app.get<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/events",
     async (request, reply) => {
-      const query = request.query as { cwd?: unknown; lastEventId?: unknown };
-      const requestedCwd = typeof query.cwd === "string" && query.cwd.length > 0 ? query.cwd : ".";
-      let cwd: string;
-      try {
-        cwd = await validateWorkspaceCwd(requestedCwd);
-      } catch (error) {
-        return reply.code(403).send({ error: String(error) });
-      }
+      const query = request.query as { lastEventId?: unknown };
+      const cwd = await requireWorkspace(queryString(request.query, "cwd", "."));
 
       const sessionId = request.params.session_id;
-      // A freshly-created session may not have flushed its JSONL yet: the Pi
-      // process writes the session file only after emitting the session event,
-      // so an SSE connect that arrives right after POST /api/sessions returns
-      // would see exists()==false and tear the conversation down. Treat a
-      // still-running in-memory runtime as proof of existence so the stream
-      // attaches and replays events as they land.
-      const sessionExists =
-        (await nodeSessionService.exists(sessionId, cwd)) ||
-        nodeSessionService.liveSessions(cwd).some((session) => session.id === sessionId);
-      if (!sessionExists) {
+      if (!(await sessionExists(cwd, sessionId))) {
         return reply.type("text/event-stream").send(
           serializeSseEvent({
             event: "error",

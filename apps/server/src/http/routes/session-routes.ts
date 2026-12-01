@@ -1,4 +1,5 @@
-import { sessionRuntimeStatus } from "./node-session-routes.js";
+import { queryString } from "../request-input.js";
+import { sessionRuntimeStatus } from "../session-runtime-status.js";
 import type { FastifyInstance } from "fastify";
 import type { AgentSessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import type { SessionTitleRepository } from "../../runtime/node/session-titles.js";
@@ -6,11 +7,6 @@ import { sessionTitleRepository } from "../../runtime/node/session-titles.js";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
 import type { NodeSessionService } from "../../runtime/node/node-session-service.js";
 import { ensureProject } from "../../project/project-registry.js";
-
-function queryCwd(request: { query: unknown }): string {
-  const query = request.query as { cwd?: unknown };
-  return typeof query.cwd === "string" && query.cwd.length > 0 ? query.cwd : ".";
-}
 
 const SESSION_LIST_DEFAULT_LIMIT = 30;
 const SESSION_LIST_MAX_LIMIT = 100;
@@ -55,7 +51,7 @@ export function registerSessionReadRoutes(
           .code(400)
           .send({ error: `session list limit must be between 1 and ${SESSION_LIST_MAX_LIMIT}` });
       }
-      const cwd = await validateWorkspaceCwd(queryCwd(request));
+      const cwd = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
       const project = await ensureProject(cwd);
       const sessions = await sessionRepository.list(cwd);
       const live = nodeSessionService.liveSessions(cwd);
@@ -132,7 +128,7 @@ export function registerSessionReadRoutes(
         ) {
           return reply.code(400).send({ error: "invalid history pagination parameters" });
         }
-        const cwd = await validateWorkspaceCwd(queryCwd(request));
+        const cwd = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
         const prepared = await nodeSessionService.prepareHistory(cwd, request.params.session_id);
         if (!prepared.success)
           return reply.code(sessionRuntimeStatus(prepared.code)).send({ ok: false, ...prepared });
@@ -153,7 +149,7 @@ export function registerSessionReadRoutes(
     "/api/sessions/:session_id/messages/index",
     async (request, reply) => {
       try {
-        const cwd = await validateWorkspaceCwd(queryCwd(request));
+        const cwd = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
         const prepared = await nodeSessionService.prepareHistory(cwd, request.params.session_id);
         if (!prepared.success)
           return reply.code(sessionRuntimeStatus(prepared.code)).send({ ok: false, ...prepared });

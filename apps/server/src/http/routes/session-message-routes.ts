@@ -1,5 +1,11 @@
+import {
+  withSessionWorkspaceAdmission,
+  hasKnownSession,
+  hasLiveSession,
+} from "../session-context.js";
+import { queryString } from "../request-input.js";
 import { createHash } from "node:crypto";
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance } from "fastify";
 import { isPromptDeliveryIndeterminate } from "../../runtime/node/prompt-request-repository.js";
 import { SessionQueueDispatcher } from "../../runtime/node/session-queue-dispatcher.js";
 import { SessionQueueRepository } from "../../modules/session/session-queue-repository.js";
@@ -7,38 +13,15 @@ import { SteerRequestLedger } from "../../runtime/node/steer-request-ledger.js";
 import type { NodeSessionService } from "../../runtime/node/node-session-service.js";
 import type { AgentSessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
-import {
-  withWorkspaceAdmission,
-  WorkspaceLifecycleBusyError,
-} from "../../runtime/workspace/workspace-lifecycle.js";
 import { sessionRuntimeStatus } from "../session-runtime-status.js";
 
 const CLIENT_MESSAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_MESSAGE_LENGTH = 200_000;
 
-function rawCwd(request: { query: unknown }): string {
-  const value = (request.query as { cwd?: unknown }).cwd;
-  return typeof value === "string" && value ? value : ".";
-}
-
 function messageText(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const text = value.trim();
   return text && text.length <= MAX_MESSAGE_LENGTH ? text : null;
-}
-
-async function withWorkspace<T>(
-  request: { query: unknown },
-  reply: FastifyReply,
-  operation: () => Promise<T>,
-): Promise<T | FastifyReply> {
-  try {
-    return await withWorkspaceAdmission(rawCwd(request), operation);
-  } catch (error) {
-    if (error instanceof WorkspaceLifecycleBusyError)
-      return reply.code(409).send({ ok: false, code: "busy", error: error.message });
-    throw error;
-  }
 }
 
 /** Steer and follow-up queue endpoints. Both are running-turn actions, so they
@@ -66,7 +49,7 @@ export function registerSessionMessageRoutes(
           return "error" in state ? { failure: state.error, code: state.code } : state;
         },
         hasLiveSession(sessionId, cwd) {
-          return nodeSessionService.liveSessions(cwd).some((session) => session.id === sessionId);
+          return hasLiveSession(nodeSessionService, cwd, sessionId);
         },
         command(sessionId, cwd, type, params, signal) {
           return type === "delivery_status"
@@ -109,14 +92,12 @@ export function registerSessionMessageRoutes(
     });
   }
 
-  const knownSession = async (workspace: string, sessionId: string) =>
-    (await sessionRepository.findPath(workspace, sessionId)) !== null ||
-    nodeSessionService.liveSessions(workspace).some((session) => session.id === sessionId);
-
+  const knownSession = (workspace: string, sessionId: string) =>
+    hasKnownSession(sessionRepository, nodeSessionService, workspace, sessionId);
   app.get<{ Params: { session_id: string; client_message_id: string } }>(
     "/api/sessions/:session_id/steer/:client_message_id",
     async (request, reply) => {
-      const workspace = await validateWorkspaceCwd(rawCwd(request));
+      const workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
       const { session_id, client_message_id } = request.params;
       if (!(await knownSession(workspace, session_id))) return reply.code(404).send({ ok: false });
       if (!CLIENT_MESSAGE_ID.test(client_message_id)) return reply.code(400).send({ ok: false });
@@ -159,7 +140,7 @@ export function registerSessionMessageRoutes(
   app.get<{ Params: { session_id: string; entry_id: string } }>(
     "/api/sessions/:session_id/queue/:entry_id/delivery",
     async (request, reply) => {
-      const workspace = await validateWorkspaceCwd(rawCwd(request));
+      const workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
       const { session_id: sessionId, entry_id: entryId } = request.params;
       if (!(await knownSession(workspace, sessionId))) return reply.code(404).send({ ok: false });
       const snapshot = await queue.read(workspace, sessionId);
@@ -208,7 +189,7 @@ export function registerSessionMessageRoutes(
   app.post<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/steer",
     async (request, reply) => {
-      return withWorkspace(request, reply, async () => {
+      return withSessionWorkspaceAdmission(request, reply, async () => {
         const body = (request.body ?? {}) as { message?: unknown; client_message_id?: unknown };
         const message = body.message;
         if (typeof message !== "string" || !messageText(message))
@@ -225,7 +206,7 @@ export function registerSessionMessageRoutes(
         }
         let workspace: string;
         try {
-          workspace = await validateWorkspaceCwd(rawCwd(request));
+          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
         } catch (error) {
           return reply
             .code(403)
@@ -326,7 +307,7 @@ export function registerSessionMessageRoutes(
   app.get<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/queue",
     async (request, reply) => {
-      const workspace = await validateWorkspaceCwd(rawCwd(request));
+      const workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
       const sessionId = request.params.session_id;
       if (!(await knownSession(workspace, sessionId)))
         return reply
@@ -349,7 +330,7 @@ export function registerSessionMessageRoutes(
   app.post<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/queue",
     async (request, reply) => {
-      return withWorkspace(request, reply, async () => {
+      return withSessionWorkspaceAdmission(request, reply, async () => {
         const body = (request.body ?? {}) as { message?: unknown; client_message_id?: unknown };
         const message = messageText(body.message);
         if (!message)
@@ -366,7 +347,7 @@ export function registerSessionMessageRoutes(
         }
         let workspace: string;
         try {
-          workspace = await validateWorkspaceCwd(rawCwd(request));
+          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
         } catch (error) {
           return reply
             .code(403)
@@ -401,7 +382,7 @@ export function registerSessionMessageRoutes(
   app.patch<{ Params: { session_id: string; entry_id: string } }>(
     "/api/sessions/:session_id/queue/:entry_id",
     async (request, reply) => {
-      return withWorkspace(request, reply, async () => {
+      return withSessionWorkspaceAdmission(request, reply, async () => {
         const body = (request.body ?? {}) as { message?: unknown };
         const message = messageText(body.message);
         if (!message)
@@ -410,7 +391,7 @@ export function registerSessionMessageRoutes(
             .send({ ok: false, code: "invalid_request", error: "message is required" });
         let workspace: string;
         try {
-          workspace = await validateWorkspaceCwd(rawCwd(request));
+          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
         } catch (error) {
           return reply
             .code(403)
@@ -441,10 +422,10 @@ export function registerSessionMessageRoutes(
   app.delete<{ Params: { session_id: string; entry_id: string } }>(
     "/api/sessions/:session_id/queue/:entry_id",
     async (request, reply) => {
-      return withWorkspace(request, reply, async () => {
+      return withSessionWorkspaceAdmission(request, reply, async () => {
         let workspace: string;
         try {
-          workspace = await validateWorkspaceCwd(rawCwd(request));
+          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
         } catch (error) {
           return reply
             .code(403)
@@ -471,10 +452,10 @@ export function registerSessionMessageRoutes(
   app.post<{ Params: { session_id: string; entry_id: string } }>(
     "/api/sessions/:session_id/queue/:entry_id/retry",
     async (request, reply) => {
-      return withWorkspace(request, reply, async () => {
+      return withSessionWorkspaceAdmission(request, reply, async () => {
         let workspace: string;
         try {
-          workspace = await validateWorkspaceCwd(rawCwd(request));
+          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
         } catch (error) {
           return reply
             .code(403)
@@ -506,10 +487,10 @@ export function registerSessionMessageRoutes(
   app.post<{ Params: { session_id: string; entry_id: string } }>(
     "/api/sessions/:session_id/queue/:entry_id/dispatch",
     async (request, reply) => {
-      return withWorkspace(request, reply, async () => {
+      return withSessionWorkspaceAdmission(request, reply, async () => {
         let workspace: string;
         try {
-          workspace = await validateWorkspaceCwd(rawCwd(request));
+          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
         } catch (error) {
           return reply
             .code(403)
@@ -688,10 +669,10 @@ export function registerSessionMessageRoutes(
   app.post<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/queue/resume",
     async (request, reply) => {
-      return withWorkspace(request, reply, async () => {
+      return withSessionWorkspaceAdmission(request, reply, async () => {
         let workspace: string;
         try {
-          workspace = await validateWorkspaceCwd(rawCwd(request));
+          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
         } catch (error) {
           return reply
             .code(403)

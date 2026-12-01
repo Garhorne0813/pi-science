@@ -1,3 +1,5 @@
+import { withSessionWorkspaceAdmission, hasKnownSession } from "../session-context.js";
+import { queryString } from "../request-input.js";
 import { ApplicationError } from "../../modules/application-error.js";
 import { applicationErrorStatus } from "../application-error.js";
 import { sessionRuntimeStatus } from "../session-runtime-status.js";
@@ -7,10 +9,6 @@ import {
   type SessionUseCaseResult,
 } from "../../runtime/node/session-use-cases.js";
 import { readSessionApproval } from "../../runtime/sandbox/session-approval.js";
-import {
-  withWorkspaceAdmission,
-  WorkspaceLifecycleBusyError,
-} from "../../runtime/workspace/workspace-lifecycle.js";
 import {
   updateSessionApprovalSchema,
   createSessionRequestSchema,
@@ -26,25 +24,6 @@ import type { AiTitleService } from "../../runtime/title/ai-title-service.js";
 import { SessionCreateRepository } from "../../modules/sessions/session-create-repository.js";
 import { type McpConnectorService } from "../../mcp/connector-service.js";
 import type { ConversationEventHub } from "../../runtime/events/conversation-event-hub.js";
-
-function cwd(request: { query: unknown }): string {
-  const value = (request.query as { cwd?: unknown }).cwd;
-  return typeof value === "string" && value ? value : ".";
-}
-
-async function admitSessionRequest<T>(
-  request: { query: unknown },
-  reply: FastifyReply,
-  operation: () => Promise<T>,
-): Promise<T | FastifyReply> {
-  try {
-    return await withWorkspaceAdmission(cwd(request), operation);
-  } catch (error) {
-    if (error instanceof WorkspaceLifecycleBusyError)
-      return reply.code(409).send({ ok: false, code: "busy", error: error.message });
-    throw error;
-  }
-}
 
 export { sessionRuntimeStatus } from "../session-runtime-status.js";
 
@@ -94,11 +73,8 @@ export function registerNodeSessionRoutes(
     approvalInteractions?: ApprovalInteractionService;
   },
 ): void {
-  // A session created moments ago may not have a transcript file yet, so the
-  // runtime is part of the existence check.
-  const hasSession = async (workspace: string, sessionId: string) =>
-    Boolean(await sessionRepository.findPath(workspace, sessionId)) ||
-    nodeSessionService.liveSessions(workspace).some((session) => session.id === sessionId);
+  const hasSession = (workspace: string, sessionId: string) =>
+    hasKnownSession(sessionRepository, nodeSessionService, workspace, sessionId);
   const sessionCreates = new SessionCreateRepository();
   const promptSubmissions =
     useCases?.promptSubmissions ??
@@ -158,12 +134,16 @@ export function registerNodeSessionRoutes(
           error: "message and UUID v4 client_message_id are required",
         });
       const result = await resolveUseCase(() =>
-        promptSubmissions.submit(cwd(request), request.params.session_id, parsed.data),
+        promptSubmissions.submit(
+          queryString(request.query, "cwd", "."),
+          request.params.session_id,
+          parsed.data,
+        ),
       );
       if (result.success && result.disposition === "accepted")
         reply.header(
           "location",
-          `/api/sessions/${request.params.session_id}/prompt-requests/${parsed.data.client_message_id}?cwd=${encodeURIComponent(cwd(request))}`,
+          `/api/sessions/${request.params.session_id}/prompt-requests/${parsed.data.client_message_id}?cwd=${encodeURIComponent(queryString(request.query, "cwd", "."))}`,
         );
       return sendUseCaseResult(reply, result);
     },
@@ -185,7 +165,7 @@ export function registerNodeSessionRoutes(
     }
     let workspace: string;
     try {
-      workspace = await validateWorkspaceCwd(cwd(request));
+      workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
     } catch (error) {
       return reply.code(403).send({ ok: false, code: "workspace_invalid", error: String(error) });
     }
@@ -209,13 +189,13 @@ export function registerNodeSessionRoutes(
   const promptStatusUrl = "/api/sessions/:session_id/prompt-requests/:client_message_id";
   app.get<PromptRequestRoute>(promptStatusUrl, (request, reply) => promptStatus(request, reply));
   app.post<PromptRequestRoute>(`${promptStatusUrl}/dismiss`, (request, reply) =>
-    admitSessionRequest(request, reply, () => promptStatus(request, reply, true)),
+    withSessionWorkspaceAdmission(request, reply, () => promptStatus(request, reply, true)),
   );
 
   app.post<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/title",
     async (request, reply) => {
-      return admitSessionRequest(request, reply, async () => {
+      return withSessionWorkspaceAdmission(request, reply, async () => {
         if (!aiTitleService)
           return reply
             .code(404)
@@ -223,7 +203,7 @@ export function registerNodeSessionRoutes(
         const sessionId = request.params.session_id;
         let workspace: string;
         try {
-          workspace = await validateWorkspaceCwd(cwd(request));
+          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
         } catch (error) {
           return reply
             .code(403)
@@ -270,7 +250,7 @@ export function registerNodeSessionRoutes(
   app.put<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/title",
     async (request, reply) => {
-      return admitSessionRequest(request, reply, async () => {
+      return withSessionWorkspaceAdmission(request, reply, async () => {
         const sessionId = request.params.session_id;
         const body = (request.body ?? {}) as { title?: unknown; mode?: unknown };
         const title = typeof body.title === "string" ? body.title.trim() : "";
@@ -292,7 +272,7 @@ export function registerNodeSessionRoutes(
         const initialize = body.mode === "initialize";
         let workspace: string;
         try {
-          workspace = await validateWorkspaceCwd(cwd(request));
+          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
         } catch (error) {
           return reply
             .code(403)
@@ -301,9 +281,7 @@ export function registerNodeSessionRoutes(
         // A brand-new session is live before its JSONL lands on disk (the file is
         // written when the first message arrives), so accept the derived-name PUT
         // for live sessions too; unknown sessions still 404, scoped per workspace.
-        const exists =
-          (await sessionRepository.findPath(workspace, sessionId)) !== null ||
-          nodeSessionService.liveSessions(workspace).some((session) => session.id === sessionId);
+        const exists = await hasSession(workspace, sessionId);
         if (!exists)
           return reply.code(404).send({ ok: false, code: "not_found", error: "session not found" });
         if (initialize) {
@@ -319,10 +297,13 @@ export function registerNodeSessionRoutes(
   app.post<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/resume",
     async (request, reply) => {
-      return admitSessionRequest(request, reply, async () => {
-        const result = await nodeSessionService.resume(request.params.session_id, cwd(request));
+      return withSessionWorkspaceAdmission(request, reply, async () => {
+        const result = await nodeSessionService.resume(
+          request.params.session_id,
+          queryString(request.query, "cwd", "."),
+        );
         return result.success
-          ? { ok: true, id: request.params.session_id, cwd: cwd(request) }
+          ? { ok: true, id: request.params.session_id, cwd: queryString(request.query, "cwd", ".") }
           : sendFailure(reply, result as Record<string, unknown>);
       });
     },
@@ -331,15 +312,15 @@ export function registerNodeSessionRoutes(
   app.post<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/fork",
     async (request, reply) => {
-      return admitSessionRequest(request, reply, async () => {
+      return withSessionWorkspaceAdmission(request, reply, async () => {
         const body = (request.body ?? {}) as { entry_id?: unknown };
         const result = await nodeSessionService.fork(
           request.params.session_id,
-          cwd(request),
+          queryString(request.query, "cwd", "."),
           typeof body.entry_id === "string" ? body.entry_id : undefined,
         );
         return result.success && result.sessionId
-          ? { ok: true, id: result.sessionId, cwd: cwd(request) }
+          ? { ok: true, id: result.sessionId, cwd: queryString(request.query, "cwd", ".") }
           : sendFailure(reply, result);
       });
     },
@@ -348,10 +329,10 @@ export function registerNodeSessionRoutes(
   app.post<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/abort",
     async (request, reply) => {
-      return admitSessionRequest(request, reply, async () => {
+      return withSessionWorkspaceAdmission(request, reply, async () => {
         const result = await nodeSessionService.command(
           request.params.session_id,
-          cwd(request),
+          queryString(request.query, "cwd", "."),
           "abort",
         );
         // Stop ends the running turn; it is not a queue flush. Undispatched
@@ -365,7 +346,7 @@ export function registerNodeSessionRoutes(
   app.get<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/approval-mode",
     async (request, reply) => {
-      const workspace = await validateWorkspaceCwd(cwd(request));
+      const workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
       if (!(await nodeSessionService.exists(request.params.session_id, workspace)))
         return reply.code(404).send({ error: "Session not found" });
       const approval = await readSessionApproval(workspace, request.params.session_id);
@@ -387,7 +368,7 @@ export function registerNodeSessionRoutes(
           .send({ error: "Invalid mode or missing full-access acknowledgement" });
       const result = await nodeSessionService.setApprovalMode(
         request.params.session_id,
-        cwd(request),
+        queryString(request.query, "cwd", "."),
         parsed.data.mode,
         parsed.data.revision,
       );
@@ -398,7 +379,10 @@ export function registerNodeSessionRoutes(
   app.get<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/state",
     async (request, reply) => {
-      const result = await nodeSessionService.state(request.params.session_id, cwd(request));
+      const result = await nodeSessionService.state(
+        request.params.session_id,
+        queryString(request.query, "cwd", "."),
+      );
       return "error" in result ? sendFailure(reply, result) : { ok: true, ...result };
     },
   );
@@ -406,7 +390,10 @@ export function registerNodeSessionRoutes(
   app.get<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/stats",
     async (request, reply) => {
-      const result = await nodeSessionService.stats(request.params.session_id, cwd(request));
+      const result = await nodeSessionService.stats(
+        request.params.session_id,
+        queryString(request.query, "cwd", "."),
+      );
       return "error" in result ? sendFailure(reply, result) : { ok: true, ...result };
     },
   );
@@ -414,7 +401,7 @@ export function registerNodeSessionRoutes(
   app.post<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/model",
     async (request, reply) => {
-      return admitSessionRequest(request, reply, async () => {
+      return withSessionWorkspaceAdmission(request, reply, async () => {
         const body = request.body as { model?: unknown; thinking?: unknown };
         if (typeof body?.model !== "string" || !body.model.includes("/"))
           return reply.code(400).send({
@@ -424,7 +411,7 @@ export function registerNodeSessionRoutes(
           });
         const result = await nodeSessionService.configure(
           request.params.session_id,
-          cwd(request),
+          queryString(request.query, "cwd", "."),
           body.model,
           typeof body.thinking === "string" ? body.thinking : undefined,
         );
@@ -444,10 +431,10 @@ export function registerNodeSessionRoutes(
   app.post<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/compact",
     async (request, reply) => {
-      return admitSessionRequest(request, reply, async () => {
+      return withSessionWorkspaceAdmission(request, reply, async () => {
         const result = await nodeSessionService.command(
           request.params.session_id,
-          cwd(request),
+          queryString(request.query, "cwd", "."),
           "compact",
         );
         return result.success ? { ok: true } : sendFailure(reply, result);
@@ -460,7 +447,7 @@ export function registerNodeSessionRoutes(
     async (request, reply) => {
       const result = await resolveUseCase(() =>
         approvalInteractions.respond(
-          cwd(request),
+          queryString(request.query, "cwd", "."),
           request.params.session_id,
           request.params.request_id,
           request.body,
@@ -475,7 +462,7 @@ export function registerNodeSessionRoutes(
     async (request, reply) => {
       const result = await nodeSessionService.command(
         request.params.session_id,
-        cwd(request),
+        queryString(request.query, "cwd", "."),
         "get_commands",
       );
       // Dynamic commands are optional composer metadata. A stale session URL can
@@ -492,7 +479,9 @@ export function registerNodeSessionRoutes(
   );
 
   app.get("/api/composer/commands", async (request, reply) => {
-    const result = await nodeSessionService.composerCommands(cwd(request));
+    const result = await nodeSessionService.composerCommands(
+      queryString(request.query, "cwd", "."),
+    );
     if (!result.success) return sendFailure(reply, result);
     return result.data;
   });
@@ -506,7 +495,7 @@ export function registerNodeSessionRoutes(
         return reply.code(400).send({ ok: false, error: "format must be html or jsonl" });
       let root: string;
       try {
-        root = await validateWorkspaceCwd(cwd(request));
+        root = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
       } catch (error) {
         return reply.code(403).send({ ok: false, code: "workspace_invalid", error: String(error) });
       }
@@ -538,17 +527,20 @@ export function registerNodeSessionRoutes(
   app.delete<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id",
     async (request, reply) => {
-      return admitSessionRequest(request, reply, async () => {
+      return withSessionWorkspaceAdmission(request, reply, async () => {
         const sessionId = request.params.session_id;
         let workspace: string;
         try {
-          workspace = await validateWorkspaceCwd(cwd(request));
+          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
         } catch (error) {
           return reply
             .code(403)
             .send({ ok: false, code: "workspace_invalid", error: String(error) });
         }
-        const result = await nodeSessionService.delete(request.params.session_id, cwd(request));
+        const result = await nodeSessionService.delete(
+          request.params.session_id,
+          queryString(request.query, "cwd", "."),
+        );
         if (result.success) await titles.deleteTitle(workspace, sessionId);
         return result.success
           ? { ok: true }
