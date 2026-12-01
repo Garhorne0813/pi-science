@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { SqliteStateStore } from "../../../storage/sqlite/state-store.js";
 import { ExecutionRepository, executionRepository } from "../../executions/execution-repository.js";
 import { McpExecutionClock } from "./mcp-execution-clock.js";
@@ -828,7 +829,7 @@ export class SessionRuntime {
       }
     }
     // An inbox entry may move to the transcript while checking for a receipt.
-    for (const entry of await this.session.findEntries(undefined, context)) {
+    for (const entry of await this.session.findEntries({ type: "message" }, context)) {
       if (
         entry.type === "message" &&
         entry.message.role === "user" &&
@@ -994,7 +995,16 @@ export class SessionRuntime {
           }
           if (this.memoryClient) this.memoryClient.query = message;
           const admitted = await this.lane.accept(
-            { kind: "prompt", operationId, prompt: userPrompt(message, clientMessageId) },
+            {
+              kind: "prompt",
+              operationId,
+              prompt: {
+                ...userPrompt(message, clientMessageId),
+                ...(clientMessageId
+                  ? { prompt_content_sha256: createHash("sha256").update(rawMessage).digest("hex") }
+                  : {}),
+              },
+            },
             context,
           );
           if (!admitted.ok) return resultValue(admitted);
@@ -1003,7 +1013,7 @@ export class SessionRuntime {
           void this.driveWhenReady(acceptedId).catch(this.fatal); // A fresh worker resumes the durable operation.
           return { success: true, operationId: acceptedId };
         }
-        case "steer_status": {
+        case "delivery_status": {
           if (typeof params.client_message_id !== "string") {
             return {
               success: false,
@@ -1016,10 +1026,14 @@ export class SessionRuntime {
             success: true,
             data: {
               accepted: Boolean(
-                typeof params.delivery_attempt_id === "string" &&
-                  prior &&
-                  prior.message.steer_attempt_id === params.delivery_attempt_id,
+                prior &&
+                  (params.mode === "prompt"
+                    ? typeof params.content_sha256 === "string" &&
+                      prior.message.prompt_content_sha256 === params.content_sha256
+                    : typeof params.delivery_attempt_id === "string" &&
+                      prior.message.steer_attempt_id === params.delivery_attempt_id),
               ),
+              durableMessageId: prior?.id,
             },
           };
         }

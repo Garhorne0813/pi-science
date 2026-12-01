@@ -239,7 +239,10 @@ describe("SessionQueueDispatcher", () => {
       expect((await queue.read(cwd, sessionId)).entries[0]?.status).toBe("indeterminate");
       await dispatcher.tick(cwd, sessionId);
       expect((await queue.read(cwd, sessionId)).entries[0]?.status).toBe("dispatched");
-      expect(command.mock.calls.map((call) => call[2])).toEqual(["steer_status", "steer_status"]);
+      expect(command.mock.calls.map((call) => call[2])).toEqual([
+        "delivery_status",
+        "delivery_status",
+      ]);
     } finally {
       await dispatcher.stopAndDrain();
     }
@@ -351,6 +354,77 @@ describe("SessionQueueDispatcher", () => {
         ["prompt", first],
         ["prompt", first],
       ]);
+    } finally {
+      await dispatcher.stopAndDrain();
+    }
+  });
+
+  it.each(["invalid_model", "timeout"])(
+    "unblocks the queue when a timed-out Prompt then returns %s",
+    async (code) => {
+      const queue = new SessionQueueRepository();
+      await queue.enqueue(cwd, sessionId, { id: first, text: "first" });
+      const next = "4b126607-0f3c-499d-a1a5-c65d11a96037";
+      await queue.enqueue(cwd, sessionId, { id: next, text: "next" });
+      const command = vi
+        .fn()
+        .mockResolvedValueOnce({ success: false, code: "timeout" })
+        .mockResolvedValueOnce({ success: false, code })
+        .mockResolvedValue({ success: true });
+      const dispatcher = new SessionQueueDispatcher({ state: async () => ({}), command }, queue);
+      try {
+        expect(await dispatcher.tick(cwd, sessionId)).toBe("requeued");
+        expect(await dispatcher.tick(cwd, sessionId)).toBe("indeterminate");
+        expect(await dispatcher.tick(cwd, sessionId)).toBe("dispatched");
+        expect((await queue.read(cwd, sessionId)).entries).toMatchObject([
+          {
+            id: first,
+            status: "indeterminate",
+            delivery_mode: "prompt",
+            error_code,
+          },
+          { id: next, status: "dispatched" },
+        ]);
+        expect(command.mock.calls.map((call) => call[3].client_message_id)).toEqual([
+          first,
+          first,
+          next,
+        ]);
+      } finally {
+        await dispatcher.stopAndDrain();
+      }
+    },
+  );
+
+  it("reaches unresolved entries beyond the first sixteen", async () => {
+    const queue = new SessionQueueRepository();
+    const steers = new SteerRequestLedger();
+    const ids = Array.from({ length: 18 }, (_, index) => `message-${index}`);
+    for (const id of ids) {
+      await queue.enqueue(cwd, sessionId, { id, text: id });
+      const queueClaim = await queue.claimForSteer(cwd, sessionId, id);
+      const steerClaim = await steers.claim(cwd, sessionId, id, id);
+      if (!queueClaim.ok || !("attemptId" in steerClaim)) throw new Error("missing claim");
+      await steers.begin(cwd, sessionId, id, steerClaim.attemptId);
+      await queue.settle(cwd, sessionId, id, queueClaim.entry.claim_id, {
+        status: "indeterminate",
+      });
+    }
+    const command = vi.fn(async (_id, _cwd, _type, params: Record<string, unknown>) => ({
+      success: true,
+      data: { accepted: params.client_message_id === ids.at(-1) },
+    }));
+    const dispatcher = new SessionQueueDispatcher(
+      { state: async () => ({}), command },
+      queue,
+      400,
+      undefined,
+      steers,
+    );
+    try {
+      for (const _id of ids) await dispatcher.tick(cwd, sessionId);
+      expect(command.mock.calls.map((call) => call[3].client_message_id)).toEqual(ids);
+      expect((await queue.read(cwd, sessionId)).entries.at(-1)?.status).toBe("dispatched");
     } finally {
       await dispatcher.stopAndDrain();
     }

@@ -45,7 +45,7 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
         const current = get();
         if (current.cwd !== cwd || current.activeSessionId !== activeSessionId) throw new Error("Conversation changed while checking prompt delivery");
         if (recoveredStatus?.status === "persisted") {
-          updateOptimisticStatus(get, set, recoveredStatus);
+          updateOptimisticStatus(get, set, recoveredStatus, { cwd, sessionId: activeSessionId });
           return activeSessionId;
         }
         if (current.working || current.pendingInteraction || current.pendingQuestionnaire) throw new Error("The current conversation is still running");
@@ -69,6 +69,8 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
         const blocks = [...threadBeforeSend.blocks, userBlock];
         set({ thread: { blocks, index: { ...threadBeforeSend.index, [userBlock.id]: blocks.length - 1 }, loaded: true } });
       }
+      const retryAttempt = recoveredStatus?.status === "rejected" ? uuidv4() : undefined;
+      const deliveryAttempt = retryAttempt ?? promptRequestAttempt(requestId);
       const recoveryStored = saveLocalPromptRequest({
         cwd,
         sessionId: activeSessionId ?? "",
@@ -79,11 +81,10 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
         text: message,
         createdAt: Date.now(),
         status: recoveredStatus?.status === "rejected" ? "pending" : recoveredStatus?.status ?? "pending",
-      }, recoveredStatus?.status === "rejected");
-      const deliveryAttempt = promptRequestAttempt(requestId);
+      }, retryAttempt);
 
       if (alreadyPending && activeSessionId) {
-        updateOptimisticStatus(get, set, recoveredStatus!);
+        updateOptimisticStatus(get, set, recoveredStatus!, { cwd, sessionId: activeSessionId, attempt: deliveryAttempt });
         return activeSessionId;
       }
 
@@ -101,7 +102,7 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
           // The first prompt of a conversation owns the create: replaying it after a
           // reload reuses this ID so the server adopts the session it already started.
           activeSessionId = await get().createNewSession({ idempotencyKey: requestId });
-          updateLocalPromptRequest(requestId, { sessionId: activeSessionId });
+          updateLocalPromptRequest(requestId, { sessionId: activeSessionId }, deliveryAttempt);
         } catch (error) {
           const current = get();
           // The failure belongs to the conversation that sent the prompt. Once the user has
@@ -130,7 +131,7 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
       const promptTimestamp = Date.now();
       try {
         const delivery = await client.sendPrompt(activeSessionId, message, requestId, cwd);
-        updateOptimisticStatus(get, set, delivery, deliveryAttempt);
+        updateOptimisticStatus(get, set, delivery, { cwd, sessionId: activeSessionId, attempt: deliveryAttempt });
         if (delivery.status !== "persisted" && delivery.status !== "rejected" && delivery.status !== "indeterminate") {
           void monitorPromptRequest(client, cwd, activeSessionId, requestId, get, set);
         }
@@ -158,7 +159,7 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
           client_message_id: requestId,
           ...(metadata.code ? { error_code: metadata.code } : {}),
         };
-        updateOptimisticStatus(get, set, failedDelivery, deliveryAttempt);
+        updateOptimisticStatus(get, set, failedDelivery, { cwd, sessionId: activeSessionId, attempt: deliveryAttempt });
         const current = get();
         if (current.activeSessionId === activeSessionId && current.cwd === cwd) {
           // A stale URL/session can fail before the SSE terminal event arrives.

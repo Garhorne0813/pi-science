@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { connect } from "node:net";
 import { startSandboxNetwork } from "../../sandbox/network.js";
 import { networkGrantSource } from "../../sandbox/network-grant-state.js";
@@ -992,10 +993,36 @@ describe("agent-core worker mutations", () => {
     ).toMatchObject({ success: false, code: "unknown_skill" });
   });
 
+  it("proves a Prompt delivery only for its original content", async () => {
+    const { instance, parts } = await runtime();
+    captureRequests(parts);
+    const client_message_id = "queued-prompt";
+    const message = "review the result";
+    const status = (text: string) =>
+      instance.command("delivery_status", {
+        mode: "prompt",
+        client_message_id,
+        content_sha256: createHash("sha256").update(text).digest("hex"),
+      });
+    expect(await status(message)).toMatchObject({ success: true, data: { accepted: false } });
+    expect(await instance.command("prompt", { message, client_message_id })).toMatchObject({
+      success: true,
+    });
+    await parts.lane.waitForIdle(context);
+    expect(await status(message)).toMatchObject({
+      success: true,
+      data: { accepted: true, durableMessageId: expect.any(String) },
+    });
+    expect(await status("different text")).toMatchObject({
+      success: true,
+      data: { accepted: false },
+    });
+  });
+
   it("reconciles only the matching steer attempt from the worker's persisted inbox", async () => {
     const { instance } = await runtime();
     const receipt = { client_message_id: "browser-steer", delivery_attempt_id: "current-attempt" };
-    expect(await instance.command("steer_status", receipt)).toMatchObject({
+    expect(await instance.command("delivery_status", { ...receipt, mode: "steer" })).toMatchObject({
       success: true,
       data: { accepted: false },
     });
@@ -1003,12 +1030,16 @@ describe("agent-core worker mutations", () => {
       await instance.command("steer", { message: "review the result", ...receipt }),
     ).toMatchObject({ success: true });
     expect(
-      await instance.command("steer_status", { ...receipt, delivery_attempt_id: "other-attempt" }),
+      await instance.command("delivery_status", {
+        ...receipt,
+        mode: "steer",
+        delivery_attempt_id: "other-attempt",
+      }),
     ).toMatchObject({
       success: true,
       data: { accepted: false },
     });
-    expect(await instance.command("steer_status", receipt)).toMatchObject({
+    expect(await instance.command("delivery_status", { ...receipt, mode: "steer" })).toMatchObject({
       success: true,
       data: { accepted: true },
     });

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { isPromptDeliveryIndeterminate } from "../../runtime/node/prompt-request-repository.js";
 import { SessionQueueDispatcher } from "../../runtime/node/session-queue-dispatcher.js";
@@ -68,8 +69,8 @@ export function registerSessionMessageRoutes(
           return nodeSessionService.liveSessions(cwd).some((session) => session.id === sessionId);
         },
         command(sessionId, cwd, type, params, signal) {
-          return type === "steer_status"
-            ? nodeSessionService.checkLiveSteer(sessionId, cwd, params, signal)
+          return type === "delivery_status"
+            ? nodeSessionService.checkLiveDelivery(sessionId, cwd, params, signal)
             : nodeSessionService.command(sessionId, cwd, type, params, signal);
         },
       },
@@ -127,7 +128,8 @@ export function registerSessionMessageRoutes(
         client_message_id,
         receipt,
         () =>
-          nodeSessionService.command(session_id, workspace, "steer_status", {
+          nodeSessionService.command(session_id, workspace, "delivery_status", {
+            mode: "steer",
             client_message_id,
             delivery_attempt_id: receipt.attemptId,
           }),
@@ -141,7 +143,7 @@ export function registerSessionMessageRoutes(
         if (entry) {
           const proof = await steers.lookup(workspace, session_id, client_message_id, entry.text);
           if (proof && !("conflict" in proof) && proof.status === "accepted") {
-            await queue.confirmSteer(workspace, session_id, entry);
+            await queue.confirmDelivery(workspace, session_id, entry);
           }
         }
       }
@@ -151,6 +153,55 @@ export function registerSessionMessageRoutes(
         status: resolved.status,
         error_code: resolved.error_code,
       };
+    },
+  );
+
+  app.get<{ Params: { session_id: string; entry_id: string } }>(
+    "/api/sessions/:session_id/queue/:entry_id/delivery",
+    async (request, reply) => {
+      const workspace = await validateWorkspaceCwd(rawCwd(request));
+      const { session_id: sessionId, entry_id: entryId } = request.params;
+      if (!(await knownSession(workspace, sessionId))) return reply.code(404).send({ ok: false });
+      const snapshot = await queue.read(workspace, sessionId);
+      const entry = snapshot.entries.find((item) => item.id === entryId);
+      if (!entry) return reply.code(404).send({ ok: false });
+      if (entry.status !== "indeterminate")
+        return { ok: true, accepted: entry.status === "dispatched" };
+      const deliveryId = entry.delivery_id ?? entry.id;
+      if (entry.delivery_mode === "prompt") {
+        const result = await nodeSessionService
+          .command(sessionId, workspace, "delivery_status", {
+            mode: "prompt",
+            client_message_id: deliveryId,
+            content_sha256: createHash("sha256").update(entry.text).digest("hex"),
+          })
+          .catch(() => null);
+        const proof = result?.success
+          ? (result.data as { accepted?: boolean; durableMessageId?: string })
+          : undefined;
+        if (proof?.accepted === true) {
+          await queue.confirmDelivery(workspace, sessionId, entry, {
+            durableMessageId: proof.durableMessageId,
+          });
+          return { ok: true, accepted: true };
+        }
+      } else {
+        const receipt = await steers.lookup(workspace, sessionId, deliveryId, entry.text);
+        if (receipt && !("conflict" in receipt)) {
+          const resolved = await steers.reconcile(workspace, sessionId, deliveryId, receipt, () =>
+            nodeSessionService.command(sessionId, workspace, "delivery_status", {
+              mode: "steer",
+              client_message_id: deliveryId,
+              delivery_attempt_id: receipt.attemptId,
+            }),
+          );
+          if (resolved.status === "accepted") {
+            await queue.confirmDelivery(workspace, sessionId, entry);
+            return { ok: true, accepted: true };
+          }
+        }
+      }
+      return { ok: true, accepted: false };
     },
   );
 
@@ -535,7 +586,7 @@ export function registerSessionMessageRoutes(
           await steers.settle(
             workspace,
             sessionId,
-            entry.id,
+            deliveryId,
             receipt.attemptId,
             "indeterminate",
             code,

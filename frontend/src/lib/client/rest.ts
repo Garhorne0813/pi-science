@@ -1,5 +1,4 @@
 import { clearLocalPromptRequests } from "./prompt-request-cache";
-import { clearPendingSteers } from "./steer-request-cache";
 /** REST calls against the pi-science control plane. Each function takes the
  *  client's base URL (empty string = relative URLs through the Vite proxy). */
 
@@ -300,7 +299,6 @@ export async function deleteSession(baseUrl: string, sessionId: string, cwd?: st
     throw new Error(responseError(data, `Delete session failed: ${res.statusText}`));
   }
   clearLocalPromptRequests(cwd, sessionId);
-  clearPendingSteers(cwd, sessionId);
 }
 
 /** How a title write treats a title that is already stored. `initialize` is the
@@ -469,11 +467,23 @@ export async function sendSteer(
 
 export async function getSteerStatus(baseUrl: string, sessionId: string, id: string, cwd?: string): Promise<SteerDeliveryStatus> {
   const query = cwd ? `?${new URLSearchParams({ cwd })}` : "";
-  const res = await request(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/steer/${encodeURIComponent(id)}${query}`);
+  const res = await request(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/steer/${encodeURIComponent(id)}${query}`, { timeoutMs: 5_000 });
   const data = await res.json().catch(() => null);
   if (!res.ok) throw queueError(data ?? {}, "Could not check steer delivery", res.status);
   const { steerResponseSchema } = await import("@pi-science/contracts");
-  return parseWirePayload(data, steerResponseSchema, "Could not check steer delivery").status;
+  const receipt = parseWirePayload(data, steerResponseSchema, "Could not check steer delivery");
+  if (receipt.client_message_id !== id) throw new Error("Steer receipt does not match the request");
+  return receipt.status;
+}
+
+export async function checkQueueDelivery(baseUrl: string, sessionId: string, entryId: string, cwd: string): Promise<boolean> {
+  const url = `${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(entryId)}/delivery?${new URLSearchParams({ cwd })}`;
+  const response = await request(url);
+  const data = await response.json().catch(() => null);
+  if (!response.ok || data?.ok !== true || typeof data.accepted !== "boolean") {
+    throw queueError(data ?? {}, "Could not check queue delivery", response.status);
+  }
+  return data.accepted;
 }
 
 export async function getSessionQueue(

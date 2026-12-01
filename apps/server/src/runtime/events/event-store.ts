@@ -1,4 +1,3 @@
-import { decodeHistoricalProductEvent } from "./historical-product-event.js";
 import {
   appendFile,
   mkdir,
@@ -142,9 +141,7 @@ function parseRecords(text: string): SseEventRecord[] {
     if (!line.trim()) return [];
     try {
       const parsed = JSON.parse(line) as SseEventRecord;
-      return parsed && typeof parsed.data === "string"
-        ? [decodeHistoricalProductEvent(parsed)]
-        : [];
+      return parsed && typeof parsed.data === "string" ? [parsed] : [];
     } catch {
       return [];
     }
@@ -154,25 +151,18 @@ function parseRecords(text: string): SseEventRecord[] {
 export interface ParsedStreamCursor {
   epoch: string;
   sequence: number;
-  legacy: boolean;
 }
 
-/** Parse both the new opaque `<epoch>:<seq>` cursor and the legacy numeric
- * cursor. Epoch strings are intentionally treated as opaque; callers should
- * never infer ordering from them. */
+/** Parse the opaque epoch and its sequence. Epochs have no ordering. */
 export function parseStreamCursor(id: string | null): ParsedStreamCursor | null {
   if (!id) return null;
   const separator = id.lastIndexOf(":");
-  const value = separator >= 0 ? id.slice(separator + 1) : id;
+  if (separator <= 0) return null;
+  const value = id.slice(separator + 1);
   if (!/^\d+$/.test(value)) return null;
   const sequence = Number(value);
   if (!Number.isSafeInteger(sequence)) return null;
-  if (separator >= 0 && !id.slice(0, separator)) return null;
-  return {
-    epoch: separator >= 0 ? id.slice(0, separator) : "legacy",
-    sequence,
-    legacy: separator < 0,
-  };
+  return { epoch: id.slice(0, separator), sequence };
 }
 
 function sequenceFromCursor(id: string | null): number | null {
@@ -180,16 +170,10 @@ function sequenceFromCursor(id: string | null): number | null {
 }
 
 function compareEventRecords(left: SseEventRecord, right: SseEventRecord): number {
-  const leftId = String(left.id ?? "");
-  const rightId = String(right.id ?? "");
-  const leftSeparator = leftId.lastIndexOf(":");
-  const rightSeparator = rightId.lastIndexOf(":");
-  const leftEpoch = leftSeparator >= 0 ? leftId.slice(0, leftSeparator) : "";
-  const rightEpoch = rightSeparator >= 0 ? rightId.slice(0, rightSeparator) : "";
-  const leftSequence = sequenceFromCursor(left.id);
-  const rightSequence = sequenceFromCursor(right.id);
-  if (leftSequence !== null && rightSequence !== null && leftEpoch === rightEpoch) {
-    const sequence = leftSequence - rightSequence;
+  const leftCursor = parseStreamCursor(left.id);
+  const rightCursor = parseStreamCursor(right.id);
+  if (leftCursor && rightCursor && leftCursor.epoch === rightCursor.epoch) {
+    const sequence = leftCursor.sequence - rightCursor.sequence;
     if (sequence) return sequence;
   }
   const time = left.created_at.localeCompare(right.created_at);

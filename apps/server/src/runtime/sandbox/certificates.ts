@@ -40,13 +40,16 @@ async function readCertificates(source: string): Promise<X509Certificate[]> {
 /** Give confined curl/Python the public roots available to the host. */
 export async function writeSandboxCaBundle(
   scratch: string,
-  sources = process.platform === "darwin"
-    ? ["/etc/ssl/cert.pem"]
-    : ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"],
+  sources = process.platform === "linux"
+    ? ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"]
+    : [],
 ) {
   const certificates = new Map<string, string>();
   const add = (certificate: X509Certificate) =>
     certificates.set(certificate.fingerprint256, certificate.toString().trim());
+  // Node reads platform trust directly, including the macOS keychains. Only
+  // Linux needs the extra distro file paths; operator files always use the
+  // strict certificate-only parser.
   for (const certificate of [...rootCertificates, ...getCACertificates("system")])
     add(new X509Certificate(certificate));
 

@@ -191,10 +191,27 @@ describe("SessionQueueRepository", () => {
       ok: true,
       entry: { status: "indeterminate", error_code: "timeout", dismissed_at: expect.any(String) },
     });
-    if (dismissed.ok) await queue.confirmSteer(cwd, sessionId, dismissed.entry);
+    if (dismissed.ok) await queue.confirmDelivery(cwd, sessionId, dismissed.entry);
     expect((await queue.read(cwd, sessionId)).entries[0]).toMatchObject({
       status: "dispatched",
       dismissed_at: expect.any(String),
     });
+  });
+  it("bounds dismissed uncertainty separately while preserving an open receipt", async () => {
+    const queue = new SessionQueueRepository();
+    for (let index = 0; index < 23; index++) {
+      const id = `entry-${index}`;
+      await queue.enqueue(cwd, sessionId, { id, text: id });
+      const claim = await queue.claimNext(cwd, sessionId);
+      if (!claim) throw new Error("missing claim");
+      await queue.settle(cwd, sessionId, id, claim.claim_id, { status: "indeterminate" });
+      if (index > 0) await queue.cancel(cwd, sessionId, id);
+    }
+    const raw = JSON.parse(await readFile(queue.file(cwd, sessionId), "utf8"));
+    expect(raw.entries).toHaveLength(21);
+    expect(raw.entries.map((entry: { id: string }) => entry.id)).toEqual([
+      "entry-0",
+      ...Array.from({ length: 20 }, (_, index) => `entry-${index + 3}`),
+    ]);
   });
 });

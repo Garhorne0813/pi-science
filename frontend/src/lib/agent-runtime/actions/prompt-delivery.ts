@@ -1,7 +1,7 @@
 /** Persisted request identity and optimistic delivery reconciliation. */
 import type { ThreadBlock } from "../../../types/thread";
 import { getClient, type PromptRequestStatus } from "../../client/pi-science-client";
-import { localPromptRequests, promptRequestAttempt, removeLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
+import { localPromptRequests, promptRequestAttempt, updateLocalPromptRequest } from "../../client/prompt-request-cache";
 import type { GetState, SetState } from "./types";
 
 function applyPromptDeliveryStatus(
@@ -37,11 +37,20 @@ function applyPromptDeliveryStatus(
       : {}),
   });
 }
-export function updateOptimisticStatus(get: GetState, set: SetState, status: PromptRequestStatus, attempt?: number): void {
-  if (attempt !== undefined && attempt !== promptRequestAttempt(status.client_message_id)) return;
-  if (status.status === "persisted") removeLocalPromptRequest(status.client_message_id);
-  else updateLocalPromptRequest(status.client_message_id, { status: status.status }, attempt);
-  applyPromptDeliveryStatus(get, set, status.client_message_id, status);
+export function updateOptimisticStatus(
+  get: GetState,
+  set: SetState,
+  status: PromptRequestStatus,
+  scope: { cwd: string; sessionId: string; attempt?: string | null },
+): void {
+  const { cwd, sessionId, attempt } = scope;
+  const id = status.client_message_id;
+  if (status.status !== "persisted" && attempt !== undefined && attempt !== promptRequestAttempt(id)) return;
+  const saved = updateLocalPromptRequest(id, { status: status.status }, attempt, scope);
+  if (status.status !== "persisted" && attempt !== undefined && attempt !== promptRequestAttempt(id)) return;
+  if (get().cwd === cwd && get().activeSessionId === sessionId) {
+    applyPromptDeliveryStatus(get, set, id, saved ? { ...status, status: saved.status } : status);
+  }
 }
 export async function restorePendingPromptRequests(
   client: ReturnType<typeof getClient>,
@@ -55,8 +64,8 @@ export async function restorePendingPromptRequests(
     if (getState().cwd !== cwd || getState().activeSessionId !== sessionId) return;
     try {
       const status = await client.getPromptRequestStatus(sessionId, record.clientMessageId, cwd);
+      updateOptimisticStatus(getState, setState, status, { cwd, sessionId, attempt: record.attempt ?? null });
       if (getState().cwd !== cwd || getState().activeSessionId !== sessionId) return;
-      updateOptimisticStatus(getState, setState, status, record.attempt ?? 0);
       if (status.status === "pending" || status.status === "accepted") {
         void monitorPromptRequest(client, cwd, sessionId, record.clientMessageId, getState, setState);
       }
@@ -65,7 +74,8 @@ export async function restorePendingPromptRequests(
         status: record.status === "persisted" ? "accepted" : record.status,
         client_message_id: record.clientMessageId,
       };
-      applyPromptDeliveryStatus(getState, setState, record.clientMessageId, status);
+      if (getState().cwd !== cwd || getState().activeSessionId !== sessionId) return;
+      updateOptimisticStatus(getState, setState, status, { cwd, sessionId, attempt: record.attempt ?? null });
     }
   }
 }
@@ -85,7 +95,7 @@ export async function monitorPromptRequest(
     if (current.cwd !== cwd || current.activeSessionId !== sessionId || generation !== promptRequestAttempt(clientMessageId)) return;
     try {
       const status = await client.getPromptRequestStatus(sessionId, clientMessageId, cwd);
-      updateOptimisticStatus(get, set, status, generation);
+      updateOptimisticStatus(get, set, status, { cwd, sessionId, attempt: generation });
       if (status.status === "persisted" || status.status === "rejected" || status.status === "indeterminate") return;
     } catch {
       // Keep the stored ID and current visual state; a later connect can

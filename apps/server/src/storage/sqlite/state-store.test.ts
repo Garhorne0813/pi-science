@@ -73,6 +73,7 @@ describe("SQLite state store", () => {
   it("starts the worker, applies migrations, and rolls back a failed batch", async () => {
     const state = await store();
     expect(state.diagnostics()).toMatchObject({ status: "ready", schema_version: 10 });
+    expect(await state.get("SELECT name FROM sqlite_master WHERE name = 'legacy_imports'")).toBeNull();
 
     await expect(
       state.batch([

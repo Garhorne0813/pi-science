@@ -7,6 +7,7 @@ import { withFileWriteLock, workspaceFile, writeJsonAtomic } from "../../storage
 /** Terminal entries stay readable after they settle so a refresh still shows
  *  what happened, but the document must not grow without bound. */
 const TERMINAL_ENTRY_LIMIT = 20;
+const DISMISSED_ENTRY_LIMIT = 20;
 const TERMINAL_STATUSES = new Set<QueuedMessage["status"]>(["dispatched", "cancelled"]);
 /** A claim settles in milliseconds on the normal path, so an entry that stays
  *  `dispatching` for minutes belongs to a request that died mid-flight. The
@@ -79,11 +80,16 @@ function recoverStaleClaims(
 
 function trim(doc: SessionQueue): SessionQueue {
   const terminal = doc.entries.filter((entry) => TERMINAL_STATUSES.has(entry.status));
-  if (terminal.length <= TERMINAL_ENTRY_LIMIT) return doc;
+  const dismissed = doc.entries
+    .filter((entry) => entry.status === "indeterminate" && entry.dismissed_at)
+    .sort((left, right) => left.dismissed_at!.localeCompare(right.dismissed_at!));
   const drop = new Set(
-    terminal.slice(0, terminal.length - TERMINAL_ENTRY_LIMIT).map((entry) => entry.id),
+    [
+      ...terminal.slice(0, Math.max(0, terminal.length - TERMINAL_ENTRY_LIMIT)),
+      ...dismissed.slice(0, Math.max(0, dismissed.length - DISMISSED_ENTRY_LIMIT)),
+    ].map((entry) => entry.id),
   );
-  return { ...doc, entries: doc.entries.filter((entry) => !drop.has(entry.id)) };
+  return drop.size ? { ...doc, entries: doc.entries.filter((entry) => !drop.has(entry.id)) } : doc;
 }
 
 /** Durable follow-up queue for one session. Every mutation runs under the
@@ -322,23 +328,31 @@ export class SessionQueueRepository {
     });
   }
 
-  async confirmSteer(
+  async confirmDelivery(
     cwd: string,
     sessionId: string,
     entry: QueuedMessage,
-    signal?: AbortSignal,
+    { signal, durableMessageId }: { signal?: AbortSignal; durableMessageId?: string } = {},
   ): Promise<void> {
     const file = this.file(cwd, sessionId);
     await withFileWriteLock(file, async () => {
       if (signal?.aborted) return;
       const doc = await this.readLocked(file, sessionId);
       const current = doc.entries.find((candidate) => candidate.id === entry.id);
-      if (signal?.aborted || current?.status !== "indeterminate" || current.text !== entry.text)
+      if (
+        signal?.aborted ||
+        current?.status !== "indeterminate" ||
+        current.delivery_id !== entry.delivery_id ||
+        current.delivery_mode !== entry.delivery_mode ||
+        current.text !== entry.text
+      )
         return;
       await this.replace(file, doc, {
         ...current,
         status: "dispatched",
+        delivery_mode: undefined,
         error_code: undefined,
+        ...(durableMessageId ? { delivered_message_id: durableMessageId } : {}),
         updated_at: new Date().toISOString(),
       });
     });
@@ -476,10 +490,13 @@ export class SessionQueueRepository {
   }
 
   private async replace(file: string, doc: SessionQueue, entry: QueuedMessage): Promise<void> {
-    await writeJsonAtomic(file, {
-      ...doc,
-      entries: doc.entries.map((candidate) => (candidate.id === entry.id ? entry : candidate)),
-      updated_at: entry.updated_at,
-    });
+    await writeJsonAtomic(
+      file,
+      trim({
+        ...doc,
+        entries: doc.entries.map((candidate) => (candidate.id === entry.id ? entry : candidate)),
+        updated_at: entry.updated_at,
+      }),
+    );
   }
 }

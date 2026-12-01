@@ -42,7 +42,7 @@ function harness(
   options: {
     streaming?: boolean;
     pending?: number;
-    command?: { success: boolean; code?: string };
+    command?: { success: boolean; code?: string; data?: unknown };
     nodeRoutes?: boolean;
     stateError?: Error;
     commandThrows?: boolean;
@@ -404,6 +404,60 @@ describe("follow-up queue routes", () => {
     });
     expect(again.statusCode).toBe(409);
     expect(again.json()).toMatchObject({ code: "not_queued" });
+  });
+
+  it("records a lost Steer acknowledgement under the edited delivery ID", async () => {
+    const { app, queue, steers } = harness({ command: { success: false, code: "timeout" } });
+    await queue.enqueue(cwd, sessionId, { id: first, text: "original" });
+    const edit = await queue.edit(cwd, sessionId, first, "updated");
+    if (!edit.ok || !edit.entry.delivery_id) throw new Error("missing edited delivery ID");
+    const id = edit.entry.delivery_id;
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/sessions/${sessionId}/queue/${first}/dispatch?cwd=${encodeURIComponent(cwd)}`,
+    });
+    expect(response.json()).toMatchObject({
+      status: "indeterminate",
+      entry: { id: first, delivery_id: id },
+    });
+    expect(await steers.status(cwd, sessionId, id)).toMatchObject({
+      status: "indeterminate",
+      error_code: "timeout",
+    });
+    expect(await steers.status(cwd, sessionId, first)).toBeNull();
+  });
+
+  it("checks the worker for an unconfirmed queue Prompt without dispatching it again", async () => {
+    const { app, queue, command } = harness();
+    await queue.enqueue(cwd, sessionId, { id: first, text: "original" });
+    const claim = await queue.claimNext(cwd, sessionId);
+    if (!claim) throw new Error("missing queue claim");
+    await queue.beginPrompt(cwd, sessionId, claim, new AbortController().signal);
+    await queue.settle(cwd, sessionId, first, claim.claim_id, {
+      status: "indeterminate",
+      error_code: "invalid_model",
+      keepDeliveryMode: true,
+    });
+    command
+      .mockResolvedValueOnce({ success: true, data: { accepted: false } })
+      .mockResolvedValueOnce({
+        success: true,
+        data: { accepted: true, durableMessageId: "durable" },
+      });
+    const url = `/api/sessions/${sessionId}/queue/${first}/delivery?cwd=${encodeURIComponent(cwd)}`;
+    expect((await app.inject({ method: "GET", url })).json()).toEqual({
+      ok: true,
+      accepted: false,
+    });
+    expect((await app.inject({ method: "GET", url })).json()).toEqual({ ok: true, accepted: true });
+    expect(command.mock.calls.map((call) => call[2])).toEqual([
+      "delivery_status",
+      "delivery_status",
+    ]);
+    expect((await queue.read(cwd, sessionId)).entries[0]).toMatchObject({
+      status: "dispatched",
+      delivered_message_id: "durable",
+    });
   });
 
   it("keeps a queued entry when the session is no longer running", async () => {

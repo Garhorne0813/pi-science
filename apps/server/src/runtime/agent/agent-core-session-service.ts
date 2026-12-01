@@ -176,7 +176,7 @@ export class AgentCoreSessionService {
   ): Promise<RuntimeResult> {
     return importLegacy(this.context, cwd, sessionId, source, config, options);
   }
-  async checkLiveSteer(
+  async checkLiveDelivery(
     cwd: string,
     sessionId: string,
     params: Record<string, unknown>,
@@ -184,7 +184,7 @@ export class AgentCoreSessionService {
   ): Promise<RuntimeResult> {
     const live = this.context.live.get(identity(cwd, sessionId));
     if (!live || live.runtime.isClosed) return { success: false, code: "worker_unavailable" };
-    return live.runtime.sendCommand("steer_status", params, 2_000, signal);
+    return live.runtime.sendCommand("delivery_status", params, 2_000, signal);
   }
 
   liveSessions(cwd: string): Array<{ id: string; cwd: string }> {

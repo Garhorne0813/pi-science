@@ -1,4 +1,4 @@
-import { clearSteerId, reserveSteerId } from "../../client/steer-request-cache";
+import { DELIVERY_RECOVERY_CHANGED, removeLocalPromptRequest, saveSteerRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
 /** Steer delivery and the durable follow-up queue. Both are session-scoped
  *  requests: a late reply is dropped when the user has moved elsewhere. */
 import { v4 as uuidv4 } from "uuid";
@@ -33,13 +33,20 @@ export function createQueueActions(set: SetState, get: GetState): Pick<RuntimeSt
   return {
     sendSteer: async (message: string, clientMessageId?: string) => {
       const { sessionId, cwd } = session();
-      const id = reserveSteerId(cwd, sessionId, message, clientMessageId ?? uuidv4());
+      const id = clientMessageId ?? uuidv4();
+      const recovery = saveSteerRequest(cwd, sessionId, id, message);
+      if (recovery === "already_persisted") return;
+      if (recovery !== "stored") throw new Error("Could not save the Steer recovery ID");
       try {
         await getClient().sendSteer(sessionId, message, id, cwd);
-        clearSteerId(cwd, sessionId, message, id);
+        removeLocalPromptRequest(id);
       } catch (error) {
-        if ((error as { code?: string }).code !== "steer_unconfirmed") clearSteerId(cwd, sessionId, message, id);
+        const code = (error as { code?: string }).code;
+        if (!code || code === "steer_unconfirmed") updateLocalPromptRequest(id, { status: "indeterminate" });
+        else removeLocalPromptRequest(id);
         throw error;
+      } finally {
+        window.dispatchEvent(new Event(DELIVERY_RECOVERY_CHANGED));
       }
     },
     enqueueMessage: async (message: string, clientMessageId?: string) => {

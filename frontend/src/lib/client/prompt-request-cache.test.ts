@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  clearLocalPromptRequests,
   findLocalPromptRequest,
+  pendingSteerRequests,
+  saveSteerRequest,
   localPromptRequests,
   pendingPromptRequests,
   promptContentDigest,
@@ -58,10 +61,51 @@ describe("pending prompt request cache", () => {
   it("keeps a retried attempt recoverable after a timeout and ignores older facts", () => {
     const saved = record({ status: "rejected" });
     saveLocalPromptRequest(saved);
-    saveLocalPromptRequest({ ...saved, status: "pending" }, true);
-    expect(updateLocalPromptRequest(saved.clientMessageId, { status: "rejected" }, 0)).toBeNull();
-    updateLocalPromptRequest(saved.clientMessageId, { status: "indeterminate" }, 1);
-    expect(pendingPromptRequests(saved.cwd)).toMatchObject([{ clientMessageId: saved.clientMessageId, attempt: 1, status: "indeterminate" }]);
+    saveLocalPromptRequest({ ...saved, status: "pending" }, "attempt-a");
+    expect(updateLocalPromptRequest(saved.clientMessageId, { status: "rejected" }, null)).toBeNull();
+    updateLocalPromptRequest(saved.clientMessageId, { status: "indeterminate" }, "attempt-a");
+    expect(pendingPromptRequests(saved.cwd)).toMatchObject([{ clientMessageId: saved.clientMessageId, attempt: "attempt-a", status: "indeterminate" }]);
+  });
+
+  it("isolates concurrent retry attempts and accepts an older attempt's durable proof", () => {
+    const saved = record({ status: "rejected" });
+    saveLocalPromptRequest(saved);
+    const setItem = localStorage.setItem.bind(localStorage);
+    const storage = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+      if (key.endsWith(".attempt") && value === "tab-a") {
+        // Both tabs observed the rejection before either one published its own token.
+        saveLocalPromptRequest({ ...saved, status: "pending" }, "tab-b");
+      }
+      setItem(key, value);
+    });
+    try {
+      saveLocalPromptRequest({ ...saved, status: "pending" }, "tab-a");
+    } finally {
+      storage.mockRestore();
+    }
+    expect(updateLocalPromptRequest(saved.clientMessageId, { status: "rejected" }, "tab-b")).toBeNull();
+    expect(pendingPromptRequests(saved.cwd)).toMatchObject([{ attempt: "tab-a", status: "pending" }]);
+    expect(updateLocalPromptRequest(saved.clientMessageId, { status: "persisted" }, "tab-b", {
+      cwd: "/different", sessionId: saved.sessionId,
+    })).toBeNull();
+    expect(updateLocalPromptRequest(saved.clientMessageId, { status: "persisted" }, "tab-b", saved)?.status).toBe("persisted");
+    expect(pendingPromptRequests(saved.cwd)).toEqual([]);
+  });
+
+  it("keeps independent Steer IDs for identical messages and removes them by scope", () => {
+    saveSteerRequest("/workspace-a", "session-a", "one", "private steer");
+    saveSteerRequest("/workspace-a", "session-a", "two", "private steer");
+    saveSteerRequest("/workspace-a", "session-b", "other", "private steer");
+    sessionStorage.clear();
+    expect(pendingSteerRequests("/workspace-a", "session-a").map((item) => item.clientMessageId)).toEqual(["one", "two"]);
+    expect(pendingPromptRequests("/workspace-a")).toEqual([]);
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index)!;
+      expect(key + localStorage.getItem(key)).not.toContain("private steer");
+    }
+    clearLocalPromptRequests("/workspace-a", "session-a");
+    expect(pendingSteerRequests("/workspace-a", "session-a")).toEqual([]);
+    expect(pendingSteerRequests("/workspace-a", "session-b")).toHaveLength(1);
   });
 
   it("does not treat an expired request as successfully stored", () => {
@@ -98,7 +142,7 @@ describe("pending prompt request cache", () => {
   });
 
   it("keeps the original creation time when a replay re-saves the same record", () => {
-    const saved = record();
+    const saved = record({ sessionId: "" });
     saveLocalPromptRequest(saved);
     saveLocalPromptRequest({ ...saved, sessionId: "session-b", createdAt: saved.createdAt + 60_000 });
 

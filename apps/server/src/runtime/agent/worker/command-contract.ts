@@ -34,9 +34,22 @@ export const commandSchemas = {
       delivery_attempt_id: text.optional(),
     })
     .strict(),
-  steer_status: z
-    .object({ client_message_id: text, delivery_attempt_id: text.optional() })
-    .strict(),
+  delivery_status: z.discriminatedUnion("mode", [
+    z
+      .object({
+        mode: z.literal("prompt"),
+        client_message_id: text,
+        content_sha256: z.string().regex(/^[a-f0-9]{64}$/),
+      })
+      .strict(),
+    z
+      .object({
+        mode: z.literal("steer"),
+        client_message_id: text,
+        delivery_attempt_id: text.optional(),
+      })
+      .strict(),
+  ]),
   follow_up: z.object({ message: text }).strict(),
   abort: empty,
   compact: z.object({ customInstructions: z.string().optional() }).strict(),
@@ -92,7 +105,7 @@ export type CommandData = {
   abort: unknown;
   prompt: undefined;
   steer: unknown;
-  steer_status: { accepted: boolean };
+  delivery_status: { accepted: boolean; durableMessageId?: string };
   follow_up: unknown;
   compact: undefined;
   get_state: RuntimeSnapshot;
@@ -259,7 +272,7 @@ const configResultSchema = z
   .passthrough();
 const resultDataSchemas: Partial<Record<RuntimeCommandName | "initialize", z.ZodType>> = {
   initialize: z.object({ sessionId: text }),
-  steer_status: z.object({ accepted: z.boolean() }),
+  delivery_status: z.object({ accepted: z.boolean(), durableMessageId: text.optional() }),
   get_state: runtimeSnapshotSchema,
   configure: configResultSchema,
   set_model: configResultSchema,

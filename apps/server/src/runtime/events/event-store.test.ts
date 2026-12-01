@@ -151,15 +151,12 @@ describe("durable conversation event replay", () => {
     ]);
   });
 
-  it("continues to replay legacy numeric cursors", async () => {
+  it("fences an invalid cursor without replaying ordinary events", async () => {
     const cwd = await workspace();
     const store = new DurableEventStore();
-    await store.append(cwd, "session-legacy", record("1", "2026-07-23T00:00:01.000Z", "one"));
-    await store.append(cwd, "session-legacy", record("2", "2026-07-23T00:00:02.000Z", "two"));
-
-    expect((await store.readAfter(cwd, "session-legacy", "1")).map((item) => item.id)).toEqual([
-      "2",
-    ]);
+    await store.append(cwd, "session", record("epoch:1", "2026-07-23T00:00:01.000Z", "one"));
+    const [gap] = await store.readAfter(cwd, "session", "1");
+    expect(JSON.parse(gap!.data)).toMatchObject({ reason: "invalid_cursor" });
   });
 
   it("emits a stream gap instead of blindly replaying deltas for a missing cursor", async () => {
@@ -305,14 +302,18 @@ describe("durable conversation event replay", () => {
     const appended = await store.appendConditional(
       cwd,
       "session-conditional",
-      record("1", "2026-07-23T00:00:01.000Z", "cancelled"),
+      record("epoch:1", "2026-07-23T00:00:01.000Z", "cancelled"),
       () => ++checks < 3,
     );
 
     expect(appended).toBe(false);
     expect(await store.readAfter(cwd, "session-conditional")).toEqual([]);
 
-    await store.append(cwd, "session-conditional", record("1", "2026-07-23T00:00:02.000Z", "next"));
+    await store.append(
+      cwd,
+      "session-conditional",
+      record("epoch:1", "2026-07-23T00:00:02.000Z", "next"),
+    );
     expect((await store.readAfter(cwd, "session-conditional")).map((item) => item.data)).toEqual([
       JSON.stringify({ text: "next" }),
     ]);
@@ -353,50 +354,4 @@ describe("durable conversation event replay", () => {
 
     expect(second[0]!.data).toContain("original");
   });
-});
-
-it("decodes old persisted lifecycle only on read, preserving cursor and source bytes", async () => {
-  const cwd = await workspace();
-  const sessionId = "historical-wire";
-  const path = paths(cwd, sessionId).primary;
-  const raw: SseEventRecord[] = [
-    {
-      event: "agent_start",
-      id: "old:1",
-      created_at: "2026-01-01T00:00:00Z",
-      data: JSON.stringify({
-        type: "agent_start",
-        schemaVersion: 2,
-        seq: 1,
-        runId: "r",
-        turnId: "r",
-      }),
-    },
-    {
-      event: "session.idle",
-      id: "old:2",
-      created_at: "2026-01-01T00:00:01Z",
-      data: JSON.stringify({
-        type: "session.idle",
-        schemaVersion: 2,
-        seq: 2,
-        runId: "r",
-        turnId: "r",
-        payload: { type: "session.idle", outcome: "ok" },
-      }),
-    },
-  ];
-  const bytes = raw.map((record) => JSON.stringify(record)).join("\n") + "\n";
-  await writeFile(path, bytes);
-  const replay = await new DurableEventStore().readAfter(cwd, sessionId);
-  expect(replay.map((record) => record.event)).toEqual(["operation.started", "operation.settled"]);
-  expect(replay.map((record) => record.id)).toEqual(["old:1", "old:2"]);
-  expect(replay.map((record) => record.created_at)).toEqual(raw.map((record) => record.created_at));
-  expect(JSON.parse(replay[1]!.data)).toMatchObject({
-    schemaVersion: 3,
-    seq: 2,
-    status: "completed",
-    payload: { type: "operation.settled", status: "completed" },
-  });
-  expect(await readFile(path, "utf8")).toBe(bytes);
 });

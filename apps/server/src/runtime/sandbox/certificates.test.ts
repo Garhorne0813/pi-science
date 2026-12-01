@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getCACertificates, rootCertificates } from "node:tls";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { writeSandboxCaBundle } from "./certificates.js";
 
 const roots: string[] = [];
@@ -40,6 +40,19 @@ it("provides bundled trust even when the OS CA files are absent", async () => {
 it("fails on an unreadable OS bundle instead of silently replacing its trust policy", async () => {
   const root = await scratch();
   await expect(writeSandboxCaBundle(root, [root])).rejects.toThrow();
+});
+
+it("rejects an operator CA file containing non-certificate material independently of system trust", async () => {
+  const root = await scratch();
+  const source = join(root, "operator.pem");
+  await writeFile(source, rootCertificates[0]! + "\nThe operator's deployment metadata\n");
+  vi.stubEnv("PI_SCIENCE_SANDBOX_CA_FILE", source);
+  try {
+    await expect(writeSandboxCaBundle(root, [])).rejects.toThrow("must contain PEM certificates");
+    await expect(stat(join(root, "system-ca.pem"))).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it("rejects bundles that contain secret material alongside a certificate", async () => {

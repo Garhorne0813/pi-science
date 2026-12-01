@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { useComposer } from "./useComposer";
+import { saveSteerRequest } from "../lib/client/prompt-request-cache";
 import { useRuntimeStore } from "../lib/agent-runtime";
 import { apiRequest } from "../lib/client/api";
 import { useUiStore } from "../lib/ui";
@@ -343,7 +344,7 @@ describe("useComposer running send", () => {
   function renderRunningComposer() {
     const sendSteer = vi.fn(async () => undefined);
     const enqueueMessage = vi.fn(async () => undefined);
-    useRuntimeStore.setState({ working: true, draft: "keep going", sendSteer, enqueueMessage });
+    useRuntimeStore.setState({ activeSessionId: "s1", working: true, draft: "keep going", sendSteer, enqueueMessage });
     const hook = renderHook(() =>
       useComposer({
         cwd: "/w",
@@ -376,6 +377,27 @@ describe("useComposer running send", () => {
     act(() => result.current.handleKeyDown(key({ metaKey: true })));
     await vi.waitFor(() => expect(sendSteer).toHaveBeenCalledWith("deliver this now", expect.any(String)));
     expect(enqueueMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires an explicit recovery action to reuse a prior Steer ID", async () => {
+    const { result, sendSteer, enqueueMessage, key } = renderRunningComposer();
+    saveSteerRequest("/w", "s1", "original-id", "keep going");
+    act(() => result.current.handleKeyDown(key()));
+    await vi.waitFor(() => expect(enqueueMessage).toHaveBeenCalledWith("keep going"));
+    expect(sendSteer).not.toHaveBeenCalled();
+    act(() => result.current.setInput("keep going"));
+    await act(async () => result.current.handleSend({ steerRecoveryId: "original-id" }));
+    expect(sendSteer).toHaveBeenCalledWith("keep going", "original-id");
+  });
+
+  it("sends a new idle Prompt when its text matches an older Steer", async () => {
+    const { result, sendSteer, key } = renderRunningComposer();
+    const sendPrompt = vi.fn(async () => "s1");
+    act(() => useRuntimeStore.setState({ working: false, sendPrompt }));
+    saveSteerRequest("/w", "s1", "older-id", "keep going");
+    act(() => result.current.handleKeyDown(key()));
+    await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledWith("keep going"));
+    expect(sendSteer).not.toHaveBeenCalled();
   });
 
   it("keeps the draft when an immediate delivery loses the running turn", async () => {

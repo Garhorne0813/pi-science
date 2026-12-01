@@ -100,10 +100,3 @@ CREATE INDEX jobs_active_lease_idx
 CREATE UNIQUE INDEX jobs_execution_id_idx
   ON jobs(execution_id)
   WHERE execution_id IS NOT NULL;
-
-CREATE TABLE legacy_imports (
-  source TEXT PRIMARY KEY,
-  source_fingerprint TEXT NOT NULL,
-  imported_at INTEGER NOT NULL,
-  row_count INTEGER NOT NULL
-) STRICT;

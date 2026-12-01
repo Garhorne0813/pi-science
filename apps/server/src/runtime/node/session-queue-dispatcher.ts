@@ -21,7 +21,6 @@ export interface QueueSessionFailure {
 
 const RECONCILE_DELAY = [1_000, 5_000, 20_000, 60_000] as const;
 const MAX_RECONCILE_IN_FLIGHT = 4;
-const MAX_RECONCILE_PER_SESSION = 16;
 
 export interface QueueDispatchSessions {
   hasLiveSession?(sessionId: string, cwd: string): boolean;
@@ -254,7 +253,8 @@ export class SessionQueueDispatcher {
     active: { entryId?: string },
   ) {
     const entriesToCheck = entries.filter(
-      (entry) => entry.status === "indeterminate" && !entry.dismissed_at,
+      (entry) =>
+        entry.status === "indeterminate" && !entry.dismissed_at && entry.delivery_mode !== "prompt",
     );
     if (!entriesToCheck.length) {
       this.reconciliation.delete(key);
@@ -263,17 +263,21 @@ export class SessionQueueDispatcher {
     if (this.sessions.hasLiveSession?.(sessionId, cwd) === false) return;
     const attempts =
       this.reconciliation.get(key) ?? new Map<string, { count: number; next: number }>();
-    // Bound each pass, and rotate through pending IDs before retrying one.
-    const candidates = entriesToCheck.slice(0, MAX_RECONCILE_PER_SESSION);
-    for (const id of attempts.keys())
-      if (!candidates.some((entry) => entry.id === id)) attempts.delete(id);
+    const remainingIds = new Set(entriesToCheck.map((entry) => entry.id));
+    for (const id of attempts.keys()) if (!remainingIds.has(id)) attempts.delete(id);
+    const candidates = entriesToCheck.filter((entry) => attempts.get(entry.id)?.next !== Infinity);
     if (!this.reconciliation.has(key) && this.reconciliation.size >= 256) {
       const oldest = this.reconciliation.keys().next().value;
       if (oldest !== undefined) this.reconciliation.delete(oldest);
     }
     this.reconciliation.set(key, attempts);
     const now = Date.now();
-    const entry = candidates.find((item) => (attempts.get(item.id)?.next ?? 0) <= now);
+    let entry: QueuedMessage | undefined;
+    for (const item of candidates) {
+      const attempt = attempts.get(item.id);
+      if ((attempt?.next ?? 0) > now) continue;
+      if (!entry || (attempt?.count ?? 0) < (attempts.get(entry.id)?.count ?? 0)) entry = item;
+    }
     if (entry && this.reconciling < MAX_RECONCILE_IN_FLIGHT) {
       active.entryId = entry.id;
       this.reconciling++;
@@ -286,14 +290,17 @@ export class SessionQueueDispatcher {
           next: delay === undefined ? Infinity : Date.now() + delay,
         });
         if (receipt && !("conflict" in receipt) && receipt.status === "accepted" && !this.stopped) {
-          await this.queue.confirmSteer(cwd, sessionId, entry, this.shutdown.signal);
+          await this.queue.confirmDelivery(cwd, sessionId, entry, { signal: this.shutdown.signal });
           attempts.set(entry.id, { count, next: Infinity });
         }
       } finally {
         this.reconciling--;
       }
     }
-    const next = Math.min(...candidates.map((item) => attempts.get(item.id)?.next ?? 0));
+    const next = candidates.reduce(
+      (earliest, item) => Math.min(earliest, attempts.get(item.id)?.next ?? 0),
+      Infinity,
+    );
     if (Number.isFinite(next))
       this.kick(cwd, sessionId, { delay: Math.max(500, next - Date.now()) });
   }
@@ -312,8 +319,8 @@ export class SessionQueueDispatcher {
         this.sessions.command(
           sessionId,
           cwd,
-          "steer_status",
-          { client_message_id: deliveryId, delivery_attempt_id: receipt.attemptId },
+          "delivery_status",
+          { mode: "steer", client_message_id: deliveryId, delivery_attempt_id: receipt.attemptId },
           this.shutdown.signal,
         ),
       this.shutdown.signal,
@@ -350,10 +357,18 @@ export class SessionQueueDispatcher {
       this.stopped
     )
       return "paused";
+    const previouslyUnconfirmed = entry.delivery_mode === "prompt";
+    const preserveUncertainty = async (code: string): Promise<DispatchTick> => {
+      await settle({
+        status: previouslyUnconfirmed ? "indeterminate" : "queued",
+        error_code: code,
+        keepDeliveryMode: true,
+      });
+      return previouslyUnconfirmed ? "indeterminate" : "requeued";
+    };
     let result: { success: boolean; code?: string; data?: unknown };
     try {
-      // The entry id doubles as the prompt's client message id, so the existing
-      // prompt ledger recognises a retried dispatch instead of sending twice.
+      // Retry with the same logical ID so the Worker can recognize its prior delivery.
       result = await this.sessions.command(
         sessionId,
         cwd,
@@ -370,12 +385,7 @@ export class SessionQueueDispatcher {
         "Queue delivery will be retried",
       );
       if (this.stopped) return "paused";
-      await settle({
-        status: "queued",
-        error_code: "dispatch_threw",
-        keepDeliveryMode: true,
-      });
-      return "requeued";
+      return preserveUncertainty("dispatch_threw");
     }
     if (this.stopped) return "paused";
     if (result.success) {
@@ -393,22 +403,18 @@ export class SessionQueueDispatcher {
       { sessionId, entryId: entry.id, attempt: entry.attempt, code },
       "Queue delivery failed",
     );
-    if (
-      RETRYABLE.has(code) ||
-      isPromptDeliveryIndeterminate(code) ||
-      entry.delivery_mode === "prompt"
-    ) {
+    if (isPromptDeliveryIndeterminate(code)) return preserveUncertainty(code);
+    if (RETRYABLE.has(code)) {
       await settle({
         status: "queued",
         error_code: code,
-        keepDeliveryMode: entry.delivery_mode === "prompt" || isPromptDeliveryIndeterminate(code),
+        keepDeliveryMode: previouslyUnconfirmed,
       });
       return "requeued";
     }
-    await settle({
-      status: "failed",
-      error_code: code,
-    });
+    if (previouslyUnconfirmed && code !== "client_message_id_conflict")
+      return preserveUncertainty(code);
+    await settle({ status: "failed", error_code: code });
     return "failed";
   }
 }
