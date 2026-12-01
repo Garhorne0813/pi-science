@@ -6,7 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type ProviderConfig } from "@pi-science/contracts";
 import { ModelConfigService } from "./model-config-service.js";
 import { ModelRegistryService } from "./model-registry-service.js";
-import { LegacyResourceFixture } from "./migration/legacy-fixture.js";
+import { discoverModels } from "./discovery/index.js";
+import { SettingsStore } from "../storage/settings-store.js";
 
 let root: string;
 beforeEach(async () => {
@@ -115,10 +116,9 @@ it.each([
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     try {
       const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}${versionedBase ? "/v1" : ""}`;
-      const service = new ModelConfigService(),
-        resources = new LegacyResourceFixture();
+      const service = new ModelConfigService();
       for (const source of ["keyless", "managed"] as const) {
-        const discovered = await resources.testProviderConfiguration({
+        const discovered = await discoverModels(new SettingsStore(), {
           base_url: baseUrl,
           protocol: api === "anthropic-messages" ? "anthropic" : "openai",
           auth:

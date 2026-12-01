@@ -34,6 +34,43 @@ it("paginates Anthropic by bounded same-endpoint cursors and deduplicates models
   ]);
   expect(String(fetch.mock.calls[1]![0])).toBe(`${url}?limit=100&after_id=b`);
 });
+it("normalizes mixed model descriptors through the discovery projection", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    json({
+      data: [
+        "string-model",
+        { id: "named", name: "  Named Model  " },
+        { id: "displayed", display_name: "  Displayed Model  " },
+        { id: "unnamed", name: "  " },
+      ],
+    }),
+  );
+  const result = await discoverModels(new SettingsStore(), {
+    base_url: "http://127.0.0.1:9999/v1",
+    protocol: "openai",
+    auth: { kind: "none" },
+  });
+  expect(result.models).toEqual([
+    { id: "string-model", display_name: "string-model", capabilities: {} },
+    { id: "named", display_name: "Named Model", capabilities: {} },
+    { id: "displayed", display_name: "Displayed Model", capabilities: {} },
+    { id: "unnamed", display_name: "unnamed", capabilities: {} },
+  ]);
+});
+it("accepts a legal model list larger than two MiB and below the eight MiB limit", async () => {
+  const description = "x".repeat(3 * 1024 * 1024);
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    json({ data: [{ id: "large-model", description }] }),
+  );
+  const result = await discoverModels(new SettingsStore(), {
+    base_url: "http://127.0.0.1:9999/v1",
+    protocol: "openai",
+    auth: { kind: "none" },
+  });
+  expect(result.models).toEqual([
+    { id: "large-model", display_name: "large-model", capabilities: {} },
+  ]);
+});
 it("maps protocol-specific fields and preserves explicit false without inventing absent values", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(
     json({
