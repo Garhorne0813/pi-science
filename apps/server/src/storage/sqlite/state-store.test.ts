@@ -1,3 +1,5 @@
+import { EnvironmentRepository } from "./repositories/environment-repository.js";
+import { ExecutionRepository } from "../../runtime/executions/execution-repository.js";
 import { copyFile, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { JobRecord } from "../../runtime/jobs/job-coordinator.js";
 import { JobRepository } from "./repositories/job-repository.js";
 import { fingerprintPaths, WorkspaceRepository } from "./repositories/workspace-repository.js";
-import { loadMigrations } from "./migrations.js";
+import { checksum, loadMigrations } from "./migrations.js";
 import { InMemorySqliteStateStore, SqliteStateStore } from "./state-store.js";
 
 const stores: SqliteStateStore[] = [];
@@ -84,6 +86,76 @@ describe("SQLite state store", () => {
       count: 0,
     });
   });
+
+  it("upgrades the main v7 schema, rolls back interrupted DDL and backfills existing jobs", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "pi-science-main-v7-"));
+    directories.push(cwd);
+    const path = join(cwd, "state.sqlite");
+    const migrations = await loadMigrations();
+    const mainSchema = migrations.slice(0, 7);
+    const legacy = new SqliteStateStore({ path, migrations: mainSchema });
+    stores.push(legacy);
+    await legacy.start();
+    const job = completedJob(await realpath(cwd));
+    await new JobRepository(legacy).save(job);
+    const prefix = join(cwd, "main-environment");
+    await legacy.run(
+      `INSERT INTO environment_revisions (revision_id, environment_id, name, display_name, language, status, prefix, packages_json, platform, created_at, updated_at)
+         VALUES ('rev-old', 'env-old', 'science', 'Science', 'python', 'ready', ?, '["numpy=1.26"]', ?, 1000, 1000)`,
+      [prefix, process.platform],
+    );
+    await legacy.run(
+      "INSERT INTO memory_settings (owner_id, revision, data) VALUES ('owner', 3, ?)",
+      ['{"enabled":false}'],
+    );
+    await legacy.close();
+
+    const brokenSql = migrations[7]!.sql + "\nSELECT * FROM missing_migration_table;";
+    const broken = new SqliteStateStore({
+      path,
+      migrations: [
+        ...mainSchema,
+        { ...migrations[7]!, sql: brokenSql, checksum: checksum(brokenSql) },
+      ],
+    });
+    stores.push(broken);
+    await expect(broken.start()).rejects.toThrow();
+    await broken.close();
+
+    const upgraded = new SqliteStateStore({ path });
+    stores.push(upgraded);
+    await upgraded.start();
+    const jobs = new JobRepository(upgraded);
+    const executions = new ExecutionRepository(upgraded);
+    await jobs.backfillExecutions();
+    await jobs.backfillExecutions();
+    const saved = await jobs.get(job.cwd, job.job_id);
+    expect(saved).toMatchObject({
+      status: job.status,
+      created_at: job.created_at,
+      execution_id: expect.any(String),
+    });
+    expect(await executions.list(job.cwd)).toMatchObject([
+      {
+        execution_id: saved!.execution_id,
+        status: "succeeded",
+        correlation: { job_id: job.job_id },
+        ended_at: job.ended_at,
+        result: { exit_code: 0 },
+      },
+    ]);
+    expect(await new EnvironmentRepository(upgraded).findReady("rev-old")).toMatchObject({
+      status: "ready",
+      prefix,
+      packages: ["numpy=1.26"],
+    });
+    expect(
+      await upgraded.get("SELECT revision, data FROM memory_settings WHERE owner_id = 'owner'"),
+    ).toEqual({ revision: 3, data: '{"enabled":false}' });
+    await upgraded.close();
+
+    await expect(legacy.start()).rejects.toThrow();
+  }, 15_000);
 
   it("accepts checksums from the previously shipped compatible MCP migrations", async () => {
     const root = await mkdtemp(join(tmpdir(), "pi-science-compatible-migrations-"));

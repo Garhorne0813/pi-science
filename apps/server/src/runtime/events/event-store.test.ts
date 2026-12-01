@@ -232,6 +232,16 @@ describe("durable conversation event replay", () => {
     expect((await store.readAfter(cwd, sessionId)).length).toBeLessThanOrEqual(2);
   });
 
+  it("persists a record larger than the SSE pending budget and preserves its cursor", async () => {
+    const cwd = await workspace();
+    const store = new DurableEventStore();
+    const first = record("large:1", "2026-07-23T00:00:00.000Z", "start");
+    const large = record("large:2", "2026-07-23T00:00:01.000Z", "x".repeat(800 * 1024));
+    const last = record("large:3", "2026-07-23T00:00:02.000Z", "done");
+    for (const event of [first, large, last]) await store.append(cwd, "oversized", event);
+    expect(await store.readAfter(cwd, "oversized", "large:1")).toEqual([large, last]);
+  });
+
   it("rejects an individual serialized record above the hard record bound", async () => {
     const cwd = await workspace();
     const store = new DurableEventStore({ maxEventRecordBytes: 128 });

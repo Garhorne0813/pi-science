@@ -51,6 +51,7 @@ export function registerSessionMessageRoutes(
     queue?: SessionQueueRepository;
     steers?: SteerRequestLedger;
     dispatcher?: SessionQueueDispatcher;
+    knownWorkspaces?: () => Promise<string[]>;
   } = {},
 ): void {
   const queue = deps.queue ?? new SessionQueueRepository();
@@ -68,14 +69,67 @@ export function registerSessionMessageRoutes(
         },
       },
       queue,
+      undefined,
+      (fields, message) => app.log.warn(fields, message),
+      steers,
     );
-  app.addHook("onClose", async () => {
-    dispatcher.stop();
+  let closing = false;
+  app.addHook("preClose", async () => {
+    closing = true;
+    await dispatcher.stopAndDrain();
   });
+  if (deps.knownWorkspaces) {
+    const knownWorkspaces = deps.knownWorkspaces;
+    app.addHook("onReady", async () => {
+      const workspaces = await knownWorkspaces().catch((error: unknown) => {
+        app.log.warn(
+          { code: (error as NodeJS.ErrnoException)?.code },
+          "Queue workspace discovery failed",
+        );
+        return [];
+      });
+      for (const cwd of workspaces) {
+        if (closing) break;
+        try {
+          for (const sessionId of await queue.pendingSessions(cwd)) dispatcher.kick(cwd, sessionId);
+        } catch (error) {
+          app.log.warn(
+            { cwd, code: (error as NodeJS.ErrnoException).code },
+            "Queue reconciliation failed",
+          );
+        }
+      }
+    });
+  }
 
   const knownSession = async (workspace: string, sessionId: string) =>
     (await sessionRepository.findPath(workspace, sessionId)) !== null ||
     nodeSessionService.liveSessions(workspace).some((session) => session.id === sessionId);
+
+  app.get<{ Params: { session_id: string; client_message_id: string } }>(
+    "/api/sessions/:session_id/steer/:client_message_id",
+    async (request, reply) => {
+      const workspace = await validateWorkspaceCwd(rawCwd(request));
+      const { session_id, client_message_id } = request.params;
+      if (!(await knownSession(workspace, session_id))) return reply.code(404).send({ ok: false });
+      if (!CLIENT_MESSAGE_ID.test(client_message_id)) return reply.code(400).send({ ok: false });
+      let receipt = await steers.status(workspace, session_id, client_message_id);
+      if (receipt?.status === "indeterminate") {
+        const result = await nodeSessionService
+          .command(session_id, workspace, "steer_status", { client_message_id })
+          .catch(() => null);
+        if (
+          result?.success &&
+          (result.data as { accepted?: boolean } | undefined)?.accepted === true
+        ) {
+          await steers.confirm(workspace, session_id, client_message_id);
+          receipt = await steers.status(workspace, session_id, client_message_id);
+        }
+      }
+      if (!receipt) return reply.code(404).send({ ok: false });
+      return { ok: true, client_message_id, ...receipt };
+    },
+  );
 
   app.post<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/steer",
@@ -166,7 +220,12 @@ export function registerSessionMessageRoutes(
           });
         }
 
-        const result = await nodeSessionService.command(sessionId, workspace, "steer", { message });
+        const result = await nodeSessionService
+          .command(sessionId, workspace, "steer", { message, client_message_id: clientMessageId })
+          .catch(() => ({
+            success: false,
+            code: "runtime_command_failed",
+          }));
         if (result.success) {
           await steers.settle(workspace, sessionId, clientMessageId, message, "accepted");
           return reply
@@ -200,7 +259,12 @@ export function registerSessionMessageRoutes(
           .send({ ok: false, code: "not_found", error: "session not found in this workspace" });
       const snapshot = await queue.read(workspace, sessionId);
       // A refresh (or a restart) is a recovery point: drain whatever is pending.
-      if (!snapshot.paused && snapshot.entries.some((entry) => entry.status === "queued"))
+      if (
+        !snapshot.paused &&
+        snapshot.entries.some(
+          (entry) => entry.status === "queued" || entry.status === "dispatching",
+        )
+      )
         dispatcher.kick(workspace, sessionId, { immediate: true });
       return { ok: true, queue: snapshot };
     },
@@ -343,7 +407,10 @@ export function registerSessionMessageRoutes(
             .send({ ok: false, code: "not_found", error: "session not found in this workspace" });
         }
         const result = await queue.retry(workspace, sessionId, request.params.entry_id);
-        if (result.ok) return { ok: true, entry: result.entry };
+        if (result.ok) {
+          dispatcher.kick(workspace, sessionId, { immediate: true });
+          return { ok: true, entry: result.entry };
+        }
         return reply.code(result.code === "not_found" ? 404 : 409).send({
           ok: false,
           code: result.code,
@@ -386,13 +453,13 @@ export function registerSessionMessageRoutes(
           });
         }
         const entry = claimed.entry;
-        // A rejected attempt must stay retryable: the entry goes back to the
-        // queue and no ledger row is written, so the same id can be claimed again.
-        // The claim already wrote `dispatching`, so a failed requeue is recovered
-        // by the stale-claim sweep instead of masking the original error.
+        // Only definitive failures can return to the queue.
         const requeue = async (errorCode: string) => {
           await queue
-            .settle(workspace, sessionId, entry.id, { status: "queued", error_code: errorCode })
+            .settle(workspace, sessionId, entry.id, entry.claim_id, {
+              status: "queued",
+              error_code: errorCode,
+            })
             .catch(() => null);
         };
         // The worker may have taken the steer before the transport broke, so a
@@ -402,19 +469,22 @@ export function registerSessionMessageRoutes(
           await steers
             .settle(workspace, sessionId, entry.id, entry.text, "indeterminate", code)
             .catch(() => undefined);
-          return queue.settle(workspace, sessionId, entry.id, {
+          return queue.settle(workspace, sessionId, entry.id, entry.claim_id, {
             status: "dispatched",
             error_code: "indeterminate",
           });
         };
 
-        let receipt: Awaited<ReturnType<typeof steers.claim>>;
+        let receipt: Awaited<ReturnType<typeof steers.claim>> | null;
         try {
-          receipt = await steers.claim(workspace, sessionId, entry.id, entry.text);
+          receipt = await queue.withClaim(workspace, sessionId, entry, () =>
+            steers.claim(workspace, sessionId, entry.id, entry.text, true),
+          );
         } catch (error) {
           await requeue("ledger_failed");
           return reply.code(500).send({ ok: false, code: "ledger_failed", error: String(error) });
         }
+        if (!receipt) return reply.code(409).send({ ok: false, code: "stale_claim" });
         if ("conflict" in receipt) {
           await requeue("client_message_id_conflict");
           return reply.code(409).send({
@@ -428,7 +498,7 @@ export function registerSessionMessageRoutes(
           // indeterminate receipt means the steer may have landed, so the queue
           // entry is settled instead of delivered twice.
           if (receipt.status === "accepted" || receipt.status === "indeterminate") {
-            const settled = await queue.settle(workspace, sessionId, entry.id, {
+            const settled = await queue.settle(workspace, sessionId, entry.id, entry.claim_id, {
               status: "dispatched",
               ...(receipt.status === "indeterminate" ? { error_code: "indeterminate" } : {}),
             });
@@ -452,10 +522,26 @@ export function registerSessionMessageRoutes(
         try {
           state = await nodeSessionService.state(sessionId, workspace);
         } catch (error) {
+          await steers.settle(
+            workspace,
+            sessionId,
+            entry.id,
+            entry.text,
+            "rejected",
+            "state_failed",
+          );
           await requeue("state_failed");
           return reply.code(500).send({ ok: false, code: "state_failed", error: String(error) });
         }
         if ("error" in state) {
+          await steers.settle(
+            workspace,
+            sessionId,
+            entry.id,
+            entry.text,
+            "rejected",
+            String(state.code ?? "state_failed"),
+          );
           await requeue(String(state.code ?? "state_failed"));
           return reply.code(sessionRuntimeStatus(state.code)).send({
             ok: false,
@@ -464,6 +550,14 @@ export function registerSessionMessageRoutes(
           });
         }
         if (!state.is_streaming && state.pending_message_count === 0) {
+          await steers.settle(
+            workspace,
+            sessionId,
+            entry.id,
+            entry.text,
+            "rejected",
+            "not_running",
+          );
           await requeue("not_running");
           return reply.code(409).send({
             ok: false,
@@ -472,11 +566,20 @@ export function registerSessionMessageRoutes(
           });
         }
 
-        let result: Awaited<ReturnType<typeof nodeSessionService.command>>;
+        let result: Awaited<ReturnType<typeof nodeSessionService.command>> | null;
         try {
-          result = await nodeSessionService.command(sessionId, workspace, "steer", {
-            message: entry.text,
-          });
+          result = await queue.withLease(
+            workspace,
+            sessionId,
+            entry,
+            () =>
+              nodeSessionService.command(sessionId, workspace, "steer", {
+                message: entry.text,
+                client_message_id: entry.id,
+              }),
+            () =>
+              app.log.warn({ sessionId, entryId: entry.id }, "Queue steer lease renewal failed"),
+          );
         } catch (error) {
           const settled = await settleUnconfirmed("steer_unconfirmed");
           return reply.code(202).send({
@@ -487,9 +590,12 @@ export function registerSessionMessageRoutes(
             entry: settled ?? entry,
           });
         }
+        if (!result) {
+          return reply.code(409).send({ ok: false, status: "indeterminate", code: "stale_claim" });
+        }
         if (result.success) {
           await steers.settle(workspace, sessionId, entry.id, entry.text, "accepted");
-          const settled = await queue.settle(workspace, sessionId, entry.id, {
+          const settled = await queue.settle(workspace, sessionId, entry.id, entry.claim_id, {
             status: "dispatched",
           });
           return reply.code(202).send({ ok: true, status: "accepted", entry: settled ?? entry });
@@ -504,6 +610,7 @@ export function registerSessionMessageRoutes(
             entry: settled ?? entry,
           });
         }
+        await steers.settle(workspace, sessionId, entry.id, entry.text, "rejected", code);
         await requeue(code);
         return reply.code(sessionRuntimeStatus(result.code)).send({
           ok: false,
@@ -528,7 +635,11 @@ export function registerSessionMessageRoutes(
             .send({ ok: false, code: "workspace_invalid", error: String(error) });
         }
         const snapshot = await queue.resume(workspace, request.params.session_id);
-        if (snapshot.entries.some((entry) => entry.status === "queued"))
+        if (
+          snapshot.entries.some(
+            (entry) => entry.status === "queued" || entry.status === "dispatching",
+          )
+        )
           dispatcher.kick(workspace, request.params.session_id, { immediate: true });
         return { ok: true, queue: snapshot };
       });

@@ -128,6 +128,7 @@ export class ConversationDelivery {
       if (!records || subscriber.cancelled) return unsubscribe;
       let replayBytes = 0;
       for (const record of records) {
+        await options.beforeReplayRecord?.();
         if (!send(record)) return unsubscribe;
         replayBytes += Buffer.byteLength(record.data);
         if (replayBytes >= 64 * 1024) {
@@ -144,13 +145,15 @@ export class ConversationDelivery {
       const pendingInteraction = this.pendingInteractions.get(key);
       if (pendingInteraction) {
         for (const record of pendingInteraction) {
+          await options.beforeReplayRecord?.();
           if (!send(record)) return unsubscribe;
         }
       }
-      subscriber.ready = true;
       for (const record of subscriber.pending) {
+        await options.beforeReplayRecord?.();
         if (!send(record)) return unsubscribe;
       }
+      subscriber.ready = true;
       subscriber.pending.length = 0;
       subscriber.delivered.clear();
       return unsubscribe;

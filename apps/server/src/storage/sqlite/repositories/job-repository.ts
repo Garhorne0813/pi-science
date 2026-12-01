@@ -6,6 +6,7 @@ import { metadataRoot } from "../../persistence.js";
 import type { SqliteStateStore } from "../state-store.js";
 import { WorkspaceRepository } from "./workspace-repository.js";
 import {
+  executionIdFor,
   executionRecordFromStart,
   executionRecordInsert,
   type StartExecutionInput,
@@ -28,10 +29,35 @@ export class JobRepository {
     await this.store.batch([
       { sql: upsertSql(), params: jobParams(record, location.project_id, location.path) },
       ...(executionId && input
-        ? [executionRecordInsert(executionRecordFromStart(record.cwd, executionId, input))]
+        ? [executionRecordInsert(jobExecutionRecord(record, executionId, input))]
         : []),
     ]);
     return (await this.get(record.cwd, record.job_id))!;
+  }
+
+  /** Existing main databases already contain job rows, so file import alone
+   *  cannot backfill their execution records. Preserve richer imported records. */
+  async backfillExecutions(): Promise<void> {
+    for (;;) {
+      const rows = await this.store.all<JobRow>(
+        `SELECT jobs.* FROM jobs LEFT JOIN execution_records USING (execution_id)
+          WHERE jobs.execution_id IS NULL OR execution_records.execution_id IS NULL LIMIT 100`,
+      );
+      if (!rows.length) return;
+      await this.store.batch(
+        rows.flatMap((row) => {
+          const record = toRecord(row);
+          const id = record.execution_id ?? executionIdFor("legacy-job", record.job_id);
+          return [
+            executionRecordInsert(jobExecutionRecord(record, id, jobExecutionInput(record))),
+            {
+              sql: "UPDATE jobs SET execution_id = ? WHERE job_id = ? AND execution_id IS NULL",
+              params: [id, record.job_id],
+            },
+          ];
+        }),
+      );
+    }
   }
 
   async get(cwd: string, jobId: string): Promise<JobRecord | null> {
@@ -306,7 +332,7 @@ function upsertSql(): string {
     (job_id, execution_id, project_id, workspace_path, execution_cwd, surface, command_json, status, requirement_json, environment_json, artifact_ids_json, stdout, stderr, stdout_truncated, stderr_truncated, return_code, ownership_json, owner_token, owner_generation, lease_expires_at, created_at, started_at, ended_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(job_id) DO UPDATE SET
-      execution_id = excluded.execution_id,
+      execution_id = COALESCE(excluded.execution_id, jobs.execution_id),
       project_id = excluded.project_id,
       workspace_path = excluded.workspace_path,
       execution_cwd = excluded.execution_cwd,
@@ -393,6 +419,23 @@ function toRecord(row: JobRow, workspacePath = row.workspace_path): JobRecord {
     environment,
     requirement,
     ...(ownership ? { ownership } : {}),
+  };
+}
+
+function jobExecutionRecord(record: JobRecord, id: string, input: StartExecutionInput) {
+  const execution = executionRecordFromStart(record.cwd, id, input);
+  return {
+    ...execution,
+    status: record.status,
+    started_at: record.started_at ?? undefined,
+    ended_at: record.ended_at ?? undefined,
+    result: record.ended_at
+      ? {
+          exit_code: record.return_code,
+          stdout_preview: record.stdout?.slice(-64_000),
+          stderr_preview: record.stderr?.slice(-64_000),
+        }
+      : execution.result,
   };
 }
 

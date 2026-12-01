@@ -4,6 +4,7 @@ import type { EventPublishGuard, SseEventRecord } from "../event-store.js";
 export type SubscriberAbandonReason = "delivery_failed" | "replay_backlog_overflow";
 
 export type SubscribeOptions = {
+  beforeReplayRecord?: () => Promise<void>;
   signal?: AbortSignal;
   onAbandon?: (reason: SubscriberAbandonReason) => void;
 };

@@ -46,10 +46,11 @@ function harness(
     nodeRoutes?: boolean;
     stateError?: Error;
     commandThrows?: boolean;
+    recoverOnStartup?: boolean;
   } = {},
 ) {
   const queue = new SessionQueueRepository();
-  const steers = new SteerRequestLedger("server-1");
+  const steers = new SteerRequestLedger();
   const facts = {
     is_streaming: options.streaming ?? true,
     is_compacting: false,
@@ -73,12 +74,57 @@ function harness(
   } as unknown as NodeSessionService;
   const repository = { findPath: async () => "/tmp/session.jsonl" } as unknown as SessionRepository;
   const app = Fastify({ logger: false });
-  registerSessionMessageRoutes(app, sessions, repository, { queue, steers, dispatcher });
+  registerSessionMessageRoutes(app, sessions, repository, {
+    queue,
+    steers,
+    dispatcher,
+    ...(options.recoverOnStartup ? { knownWorkspaces: async () => [cwd] } : {}),
+  });
   if (options.nodeRoutes) registerNodeSessionRoutes(app, sessions, repository);
   return { app, queue, command, dispatcher, steers };
 }
 
 describe("steer route", () => {
+  it("reserves the ID before dispatch for 100 concurrent submissions", async () => {
+    const { app, command } = harness();
+    const path = `/api/sessions/${sessionId}/steer`;
+    const query = `?cwd=${encodeURIComponent(cwd)}`;
+    const payload = { message: "focus on the data", client_message_id: first };
+    await Promise.all(
+      Array.from({ length: 100 }, () =>
+        app.inject({
+          method: "POST",
+          url: path + query,
+          payload,
+        }),
+      ),
+    );
+    expect(command).toHaveBeenCalledTimes(1);
+    const status = await app.inject({ method: "GET", url: `${path}/${first}${query}` });
+    expect(status.json()).toMatchObject({ status: "accepted" });
+    const conflict = await app.inject({
+      method: "POST",
+      url: path + query,
+      payload: { ...payload, message: "different" },
+    });
+    expect(conflict.statusCode).toBe(409);
+    const reopened = new SteerRequestLedger();
+    expect(await reopened.claim(cwd, sessionId, first, payload.message)).toMatchObject({
+      dispatch: false,
+      status: "accepted",
+    });
+    await app.close();
+  });
+
+  it("keeps a reservation after an interrupted server delivery", async () => {
+    const ledger = new SteerRequestLedger();
+    expect(await ledger.claim(cwd, sessionId, first, "reserved")).toEqual({ dispatch: true });
+    expect(await new SteerRequestLedger().claim(cwd, sessionId, first, "reserved")).toMatchObject({
+      dispatch: false,
+      status: "indeterminate",
+    });
+  });
+
   it("delivers a message to the running turn", async () => {
     const { app, command } = harness({ streaming: true });
     const response = await app.inject({
@@ -92,7 +138,10 @@ describe("steer route", () => {
       status: "accepted",
       client_message_id: first,
     });
-    expect(command).toHaveBeenCalledWith(sessionId, cwd, "steer", { message: "focus on the data" });
+    expect(command).toHaveBeenCalledWith(sessionId, cwd, "steer", {
+      message: "focus on the data",
+      client_message_id: first,
+    });
   });
 
   it("refuses to steer an idle session instead of turning it into a prompt", async () => {
@@ -272,7 +321,10 @@ describe("follow-up queue routes", () => {
       status: "accepted",
       entry: { id: first, status: "dispatched" },
     });
-    expect(command).toHaveBeenCalledWith(sessionId, cwd, "steer", { message: "do this now" });
+    expect(command).toHaveBeenCalledWith(sessionId, cwd, "steer", {
+      message: "do this now",
+      client_message_id: first,
+    });
     // The entry is no longer queued, so a second click cannot deliver it twice.
     const again = await app.inject({
       method: "POST",
@@ -351,14 +403,8 @@ describe("follow-up queue routes", () => {
       status: "indeterminate",
       error_code: "steer_unconfirmed",
     });
-    // Replaying the same id is answered by the receipt, not by the worker.
-    await queue.settle(cwd, sessionId, first, { status: "queued" });
     const retry = await app.inject({ method: "POST", url });
-    expect(retry.statusCode).toBe(202);
-    expect(retry.json()).toMatchObject({
-      status: "indeterminate",
-      entry: { id: first, status: "dispatched", error_code: "indeterminate" },
-    });
+    expect(retry.statusCode).toBe(409);
     expect(command).toHaveBeenCalledTimes(1);
   });
 
@@ -403,6 +449,31 @@ describe("follow-up queue routes", () => {
     expect(command).toHaveBeenCalledTimes(1);
   });
 
+  it("discovers durable queued work at startup", async () => {
+    const { app, queue, command } = harness({ streaming: false, recoverOnStartup: true });
+    await queue.enqueue(cwd, sessionId, { id: first, text: "recover after restart" });
+    await app.ready();
+    await vi.waitFor(() => expect(command).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+    await app.close();
+  });
+
+  it("dispatches a retried message without any queue read request", async () => {
+    const { app, queue, command } = harness({ streaming: false });
+    await queue.enqueue(cwd, sessionId, { id: first, text: "try again" });
+    const claim = (await queue.claimNext(cwd, sessionId))!;
+    await queue.settle(cwd, sessionId, first, claim.claim_id, {
+      status: "failed",
+      error_code: "invalid_model",
+    });
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/sessions/${sessionId}/queue/${first}/retry?cwd=${encodeURIComponent(cwd)}`,
+    });
+    expect(response.statusCode).toBe(200);
+    await vi.waitFor(() => expect(command).toHaveBeenCalledTimes(1));
+    await app.close();
+  });
+
   it("retries a failed entry but refuses a queued one", async () => {
     const { app, queue } = harness({ streaming: true });
     await queue.enqueue(cwd, sessionId, { id: first, text: "retry me" });
@@ -410,7 +481,11 @@ describe("follow-up queue routes", () => {
     const refused = await app.inject({ method: "POST", url });
     expect(refused.statusCode).toBe(409);
     expect(refused.json()).toMatchObject({ code: "not_retryable" });
-    await queue.settle(cwd, sessionId, first, { status: "failed", error_code: "steer_failed" });
+    const claimed = await queue.claimNext(cwd, sessionId);
+    await queue.settle(cwd, sessionId, first, claimed!.claim_id, {
+      status: "failed",
+      error_code: "steer_failed",
+    });
     const retried = await app.inject({ method: "POST", url });
     expect(retried.statusCode).toBe(200);
     expect(retried.json()).toMatchObject({ ok: true, entry: { id: first, status: "queued" } });

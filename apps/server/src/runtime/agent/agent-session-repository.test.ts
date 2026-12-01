@@ -392,7 +392,7 @@ it("projects a failed model call as readable assistant content instead of an emp
     expect(messages.find((message) => message.id === failed)?.content).toEqual([
       {
         type: "text",
-        text: "Model request failed (opencode-go/deepseek-v4.1-flash, credential_missing): Provider is not configured: opencode-go",
+        text: "Model request failed (opencode-go/deepseek-v4.1-flash, credential_missing): Authentication failed",
       },
     ]);
     expect(messages.find((message) => message.id === ok)?.content).toEqual([

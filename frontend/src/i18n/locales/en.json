@@ -980,6 +980,7 @@
   "conversation.quoteCardLocate": "Go to the quoted message",
   "conversation.quoteCardMissing": "That message is not loaded in this conversation, so it cannot be shown.",
   "conversation.promptDelivery.indeterminate": "The send status is still unknown. It will be checked again after reconnecting.",
+  "conversation.promptDelivery.storageUnavailable": "The browser could not save recovery data. Keep this tab open until the prompt is delivered.",
   "conversation.promptDelivery.rejected": "The server did not accept this message. You can retry it.",
   "conversation.promptDelivery.retrySameRequest": "Retry send",
   "conversation.suggestions": "Suggested follow-ups",

@@ -101,21 +101,22 @@ describe("conversation connection status", () => {
     expect(transportDiagnostics().counters.foregroundDemotions).toBe(0);
   });
 
-  it("surfaces exhausted stream retries even if the REST recovery succeeds", async () => {
+  it("keeps retrying the stream after repeated disconnects during REST recovery", async () => {
     stubFetch();
     await useRuntimeStore.getState().connect("/workspace", "session-a");
     vi.useFakeTimers();
     try {
-      for (let attempt = 0; attempt < 4; attempt += 1) {
+      for (const delay of [250, 500, 1_000, 2_000, 4_000]) {
         const source = FakeEventSource.instances.at(-1)!;
         source.open();
         source.readyState = FakeEventSource.CONNECTING;
         source.onerror?.({} as Event);
-        if (attempt < 3) await vi.advanceTimersByTimeAsync([250, 500, 1_000][attempt]);
+        await vi.advanceTimersByTimeAsync(delay);
       }
-      await vi.advanceTimersByTimeAsync(0);
-      expect(useRuntimeStore.getState()).toMatchObject({ status: "error", transportStatus: "error" });
-      expect(FakeEventSource.instances.at(-1)!.readyState).toBe(FakeEventSource.CLOSED);
+      const recovered = FakeEventSource.instances.at(-1)!;
+      recovered.open();
+      expect(FakeEventSource.instances).toHaveLength(6);
+      expect(useRuntimeStore.getState()).toMatchObject({ status: "ready", transportStatus: "open" });
     } finally { vi.useRealTimers(); }
   });
 

@@ -25,7 +25,9 @@ export type EventPublishGuard = () => boolean;
 export const MAX_EVENT_FILE_BYTES = 20 * 1024 * 1024;
 export const TARGET_EVENT_FILE_BYTES = 16 * 1024 * 1024;
 export const MAX_EVENT_RECORDS = 5_000;
-export const MAX_EVENT_RECORD_BYTES = 256 * 1024;
+// The SSE transport streams large frames incrementally. Keep a separate
+// journal bound so a large result can replay without consuming the log budget.
+export const MAX_EVENT_RECORD_BYTES = 2 * 1024 * 1024;
 
 class ConditionalAppendRollbackError extends Error {
   constructor() {

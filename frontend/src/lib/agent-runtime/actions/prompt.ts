@@ -70,7 +70,7 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
         const blocks = [...threadBeforeSend.blocks, userBlock];
         set({ thread: { blocks, index: { ...threadBeforeSend.index, [userBlock.id]: blocks.length - 1 }, loaded: true } });
       }
-      saveLocalPromptRequest({
+      const recoveryStored = saveLocalPromptRequest({
         cwd,
         sessionId: activeSessionId ?? "",
         clientMessageId: requestId,
@@ -95,7 +95,7 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
       }
       const index: Record<string, number> = {};
       blocks.forEach((block, position) => { index[block.id] = position; });
-      set({ thread: { blocks, index, loaded: true }, working: true, turnLifecycle: "active", promptDeliveryNotice: null });
+      set({ thread: { blocks, index, loaded: true }, working: true, turnLifecycle: "active", promptDeliveryNotice: recoveryStored ? null : "storage_unavailable" });
       if (!activeSessionId) {
         try {
           // The first prompt of a conversation owns the create: replaying it after a

@@ -18,6 +18,9 @@ export const queuedMessageSchema = z.object({
   created_at: z.string().min(1),
   updated_at: z.string().min(1),
   error_code: z.string().optional(),
+  claim_id: z.string().optional(),
+  attempt: z.number().int().positive().optional(),
+  lease_until: z.number().optional(),
   delivered_message_id: z.string().optional(),
 });
 export type QueuedMessage = z.infer<typeof queuedMessageSchema>;

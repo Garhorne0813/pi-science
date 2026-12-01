@@ -247,8 +247,6 @@ export function buildApp(
       sqliteEnabled ? { mcp, events } : undefined,
       modules,
     );
-  if (config.nodePiManager)
-    registerSessionMessageRoutes(app, nodeSessionService, sessionRepository);
   if (config.nodeJobs !== false) {
     // Keep command execution rate-limited without throttling read-only control
     // plane routes. The child scope ensures the plugin's onRoute hook sees the
@@ -316,6 +314,14 @@ export function buildApp(
       memoryBackground.start();
     }
   });
+  if (config.nodePiManager) {
+    registerSessionMessageRoutes(app, nodeSessionService, sessionRepository, {
+      knownWorkspaces: async () =>
+        sqliteEnabled && stateReady
+          ? (await workspaces.listKnown()).map((workspace) => workspace.path)
+          : knownWorkspacePaths(),
+    });
+  }
   app.addHook("onClose", async () => {
     // Stop producers before draining runtimes; storage is always closed last.
     const failures: unknown[] = [];

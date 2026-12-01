@@ -1,3 +1,4 @@
+import { sanitizeProviderError } from "../../security/provider-error.js";
 import type { HarnessEvent } from "@earendil-works/pi-agent-core";
 import type { AssistantContent } from "../events/assistant-content.js";
 import type { ProductInput } from "../events/product-input.js";
@@ -10,8 +11,16 @@ export function adaptHarnessEvent(event: HarnessEvent): ProductInput[] {
     case "compaction_end":
       return event.status === "failed"
         ? [
-            { type: "compaction.error", runId: event.runId, message: event.error.message },
-            { type: "runtime.error", runId: event.runId, message: event.error.message },
+            {
+              type: "compaction.error",
+              runId: event.runId,
+              message: sanitizeProviderError(event.error.message),
+            },
+            {
+              type: "runtime.error",
+              runId: event.runId,
+              message: sanitizeProviderError(event.error.message),
+            },
           ]
         : [
             {
@@ -26,7 +35,13 @@ export function adaptHarnessEvent(event: HarnessEvent): ProductInput[] {
     case "run_end":
       return [
         ...(event.status === "failed"
-          ? [{ type: "runtime.error" as const, runId: event.runId, message: event.error.message }]
+          ? [
+              {
+                type: "runtime.error" as const,
+                runId: event.runId,
+                message: sanitizeProviderError(event.error.message),
+              },
+            ]
           : []),
         { type: "operation.settled", runId: event.runId, status: event.status },
       ];
@@ -38,7 +53,19 @@ export function adaptHarnessEvent(event: HarnessEvent): ProductInput[] {
       // A per-attempt error is not terminal: the harness decides whether to retry and reports the
       // run's outcome at run_end. Publishing an error card here painted a red line that a successful
       // retry could never take back.
-      return [{ type: "message.completed", runId: event.runId, message: event.message }];
+      return [
+        {
+          type: "message.completed",
+          runId: event.runId,
+          message:
+            event.message.role === "assistant" && event.message.stopReason === "error"
+              ? {
+                  ...event.message,
+                  errorMessage: sanitizeProviderError(event.message.errorMessage),
+                }
+              : event.message,
+        },
+      ];
     case "message_update": {
       if (event.message.role !== "assistant") return [];
       const update = event.frame ?? event.event;
@@ -120,7 +147,7 @@ export function adaptHarnessEvent(event: HarnessEvent): ProductInput[] {
           runId: event.runId,
           step: event.step,
           attempt: event.attempt,
-          message: event.errorMessage,
+          message: sanitizeProviderError(event.errorMessage),
         },
       ];
     default:

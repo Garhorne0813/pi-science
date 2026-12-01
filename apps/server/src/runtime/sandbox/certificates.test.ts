@@ -1,3 +1,4 @@
+import { X509Certificate } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,7 +24,7 @@ it("supplements an incomplete OS file with bundled and platform trust roots", as
   const path = await writeSandboxCaBundle(root, [source]);
   const bundle = await readFile(path, "utf8");
   for (const certificate of [...rootCertificates, ...getCACertificates("system")])
-    expect(bundle).toContain(certificate);
+    expect(bundle).toContain(new X509Certificate(certificate).toString().trim());
   expect(await readFile(source, "utf8")).toBe(original);
   if (process.platform !== "win32") expect((await stat(path)).mode & 0o777).toBe(0o600);
 });
@@ -31,10 +32,26 @@ it("supplements an incomplete OS file with bundled and platform trust roots", as
 it("provides bundled trust even when the OS CA files are absent", async () => {
   const root = await scratch();
   const path = await writeSandboxCaBundle(root, [join(root, "missing.pem")]);
-  expect(await readFile(path, "utf8")).toContain(rootCertificates[0]);
+  expect(await readFile(path, "utf8")).toContain(
+    new X509Certificate(rootCertificates[0]!).toString().trim(),
+  );
 });
 
 it("fails on an unreadable OS bundle instead of silently replacing its trust policy", async () => {
   const root = await scratch();
   await expect(writeSandboxCaBundle(root, [root])).rejects.toThrow();
+});
+
+it("rejects bundles that contain secret material alongside a certificate", async () => {
+  const root = await scratch();
+  const source = join(root, "mixed.pem");
+  await writeFile(
+    source,
+    rootCertificates[0]! +
+      "\n-----BEGIN PRIVATE KEY-----\nplaceholder\n-----END PRIVATE KEY-----\n",
+  );
+  await expect(writeSandboxCaBundle(root, [source])).rejects.toThrow(
+    "must contain PEM certificates",
+  );
+  await expect(stat(join(root, "system-ca.pem"))).rejects.toMatchObject({ code: "ENOENT" });
 });

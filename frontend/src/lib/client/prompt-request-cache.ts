@@ -1,61 +1,110 @@
 import type { PromptDeliveryState } from "./types";
 
-// Stores the prompt text and moves to localStorage. A refresh between the
-// keystroke and `POST /api/sessions/<id>/prompts` used to strand the message:
-// sessionStorage lost it when the tab closed, and the older record carried only
-// a digest, so a reload could not replay what the user had typed.
-const KEY = "pi-science.pending-prompt-requests.v2";
-const SCHEMA_VERSION = 2;
-const MAX_RECORDS = 30;
+const LEGACY_KEY = "pi-science.pending-prompt-requests.v2";
+const PREFIX = "pi-science.prompt-request.v3.";
+const DRAFT_TTL_MS = 6 * 60 * 60 * 1000;
 
-export interface LocalPromptRequest {
+interface PromptMetadata {
   cwd: string;
   sessionId: string;
   clientMessageId: string;
   contentDigest: string;
-  text: string;
   createdAt: number;
   status: PromptDeliveryState;
 }
 
-function storage(): Storage | null {
-  try { return typeof localStorage === "undefined" ? null : localStorage; }
-  catch { return null; }
+export interface LocalPromptRequest extends PromptMetadata {
+  text: string;
 }
 
-function isRecord(item: unknown): item is LocalPromptRequest {
-  if (!item || typeof item !== "object") return false;
-  const record = item as Record<string, unknown>;
-  // The version stamp is what makes a bad or older payload safe to discard: a
-  // record without it is not interpreted, it is dropped.
-  return record.schemaVersion === SCHEMA_VERSION
-    && typeof record.cwd === "string"
-    && typeof record.sessionId === "string"
-    && typeof record.clientMessageId === "string"
-    && typeof record.contentDigest === "string"
-    && typeof record.text === "string"
-    && typeof record.createdAt === "number"
-    && ["pending", "accepted", "persisted", "rejected", "indeterminate"].includes(String(record.status));
+const drafts = new Map<string, ReturnType<typeof setTimeout>>();
+
+function clearDraft(key: string) {
+  clearTimeout(drafts.get(key));
+  drafts.delete(key);
+  sessionStorage.removeItem(key);
+}
+
+function readRecord(key: string): LocalPromptRequest | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const record = JSON.parse(raw) as PromptMetadata;
+    if (key !== PREFIX + record.clientMessageId || typeof record.cwd !== "string" ||
+        typeof record.sessionId !== "string" || typeof record.contentDigest !== "string" ||
+        !Number.isFinite(record.createdAt) ||
+        !["pending", "accepted", "persisted", "rejected", "indeterminate"].includes(record.status)) return null;
+    let text = "";
+    try {
+      const remaining = DRAFT_TTL_MS - (Date.now() - record.createdAt);
+      if (remaining <= 0 || record.status !== "pending") clearDraft(key);
+      else {
+        text = sessionStorage.getItem(key) ?? "";
+        if (text && !drafts.has(key)) {
+          drafts.set(key, setTimeout(() => {
+            try { clearDraft(key); } catch { /* storage is no longer available */ }
+          }, remaining));
+        }
+      }
+    } catch { /* status recovery can still use the shared metadata */ }
+    return { ...record, text };
+  } catch { return null; }
 }
 
 function read(): LocalPromptRequest[] {
   try {
-    const raw = storage()?.getItem(KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isRecord).map((record) => {
-      const { schemaVersion: _version, ...rest } = record as LocalPromptRequest & { schemaVersion?: number };
-      return rest;
-    });
+    localStorage.removeItem(LEGACY_KEY);
+    return Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+      .filter((key): key is string => key?.startsWith(PREFIX) === true)
+      .map(readRecord)
+      .filter((record): record is LocalPromptRequest => record !== null);
   } catch { return []; }
 }
 
-function write(records: LocalPromptRequest[]): void {
+function write(record: LocalPromptRequest): boolean {
+  const { text, ...metadata } = record;
+  const key = PREFIX + record.clientMessageId;
+  if (record.status === "persisted") {
+    removeLocalPromptRequest(record.clientMessageId);
+    return true;
+  }
   try {
-    const stamped = records.slice(-MAX_RECORDS).map((record) => ({ ...record, schemaVersion: SCHEMA_VERSION }));
-    storage()?.setItem(KEY, JSON.stringify(stamped));
-  } catch { /* storage may be disabled; the active page still carries the ID */ }
+    localStorage.removeItem(LEGACY_KEY);
+    const value = JSON.stringify(metadata);
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      // Clear terminal receipts before sacrificing any unfinished request.
+      for (const prior of read()) {
+        if (prior.status === "rejected" && prior.clientMessageId !== record.clientMessageId) {
+          removeLocalPromptRequest(prior.clientMessageId);
+        }
+      }
+      localStorage.setItem(key, value);
+    }
+    if (record.status === "pending" && text && Date.now() - record.createdAt < DRAFT_TTL_MS) {
+      sessionStorage.setItem(key, text);
+      readRecord(key);
+    } else if (record.status !== "pending") {
+      clearDraft(key);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+if (typeof window !== "undefined") {
+  // Erase the legacy shared cache at startup, even when no prompt is sent.
+  read();
+  window.addEventListener("storage", (event) => {
+    if (event.key?.startsWith(PREFIX)) {
+      try {
+        if (event.newValue === null) clearDraft(event.key);
+        else readRecord(event.key);
+      } catch { /* storage is no longer available */ }
+    }
+  });
 }
 
 export function promptContentDigest(message: string): string {
@@ -72,44 +121,44 @@ export function promptContentDigest(message: string): string {
 }
 
 export function findLocalPromptRequest(cwd: string, sessionId: string, contentDigest: string): LocalPromptRequest | null {
-  return read().reverse().find((record) => record.cwd === cwd && record.sessionId === sessionId && record.contentDigest === contentDigest) ?? null;
+  return read()
+    .filter((record) => record.cwd === cwd && record.sessionId === sessionId && record.contentDigest === contentDigest)
+    .sort((left, right) => right.createdAt - left.createdAt)[0] ?? null;
 }
 
 export function localPromptRequests(cwd: string, sessionId: string): LocalPromptRequest[] {
   return read().filter((record) => record.cwd === cwd && record.sessionId === sessionId && record.status !== "persisted");
 }
 
-/** Every unfinished request for a workspace, whatever session it was scoped
- *  to. The replay entry point uses it to find a prompt whose create round trip
- *  never finished (sessionId "") or whose prompt POST never landed. Rejected
- *  requests are excluded on purpose: a 4xx was already shown to the user as a
- *  failure, and replaying it would silently retry a request the server refused. */
 export function pendingPromptRequests(cwd: string): LocalPromptRequest[] {
   return read().filter((record) => record.cwd === cwd && record.status !== "persisted" && record.status !== "rejected");
 }
 
-export function saveLocalPromptRequest(record: LocalPromptRequest): void {
-  const records = read();
-  const existing = records.find((item) => item.clientMessageId === record.clientMessageId);
-  // A replay re-saves the same record; keep the original creation time so the
-  // age guard measures the user's first attempt, not the replay.
-  const next = existing ? { ...existing, ...record, createdAt: existing.createdAt } : record;
-  write([...records.filter((item) => item.clientMessageId !== record.clientMessageId), next]);
+export function saveLocalPromptRequest(record: LocalPromptRequest): boolean {
+  const existing = readRecord(PREFIX + record.clientMessageId);
+  return write({ ...record, createdAt: existing?.createdAt ?? record.createdAt });
 }
 
 export function updateLocalPromptRequest(
   clientMessageId: string,
   update: Partial<Pick<LocalPromptRequest, "cwd" | "sessionId" | "status">>,
 ): LocalPromptRequest | null {
-  const records = read();
-  const index = records.findIndex((item) => item.clientMessageId === clientMessageId);
-  if (index < 0) return null;
-  const updated = { ...records[index]!, ...update };
-  records[index] = updated;
-  write(records);
-  return updated;
+  const existing = readRecord(PREFIX + clientMessageId);
+  if (!existing) return null;
+  const updated = { ...existing, ...update };
+  return write(updated) ? updated : null;
 }
 
 export function removeLocalPromptRequest(clientMessageId: string): void {
-  write(read().filter((item) => item.clientMessageId !== clientMessageId));
+  const key = PREFIX + clientMessageId;
+  try { localStorage.removeItem(key); } catch { /* storage is no longer available */ }
+  try { clearDraft(key); } catch { /* storage is no longer available */ }
+}
+
+export function clearLocalPromptRequests(cwd: string | undefined, sessionId?: string): void {
+  for (const record of read()) {
+    if ((cwd === undefined || record.cwd === cwd) && (sessionId === undefined || record.sessionId === sessionId)) {
+      removeLocalPromptRequest(record.clientMessageId);
+    }
+  }
 }

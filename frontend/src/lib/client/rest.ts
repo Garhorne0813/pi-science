@@ -1,3 +1,4 @@
+import { clearLocalPromptRequests } from "./prompt-request-cache";
 /** REST calls against the pi-science control plane. Each function takes the
  *  client's base URL (empty string = relative URLs through the Vite proxy). */
 
@@ -297,6 +298,7 @@ export async function deleteSession(baseUrl: string, sessionId: string, cwd?: st
   if (!res.ok || data.ok === false) {
     throw new Error(responseError(data, `Delete session failed: ${res.statusText}`));
   }
+  clearLocalPromptRequests(cwd, sessionId);
 }
 
 /** How a title write treats a title that is already stored. `initialize` is the

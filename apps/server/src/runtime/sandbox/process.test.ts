@@ -1,3 +1,5 @@
+import { X509Certificate } from "node:crypto";
+import { rootCertificates } from "node:tls";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,11 +19,9 @@ it.skipIf(!["darwin", "linux"].includes(process.platform))(
     const root = await realpath(await mkdtemp(join(tmpdir(), "pi-sandbox-ca-")));
     roots.push(root);
     const additional = join(root, "operator-ca.pem");
-    await writeFile(
-      additional,
-      "-----BEGIN CERTIFICATE-----\nOPERATOR_TEST_CA\n-----END CERTIFICATE-----\n",
-    );
-    vi.stubEnv("NODE_EXTRA_CA_CERTS", additional);
+    const certificate = new X509Certificate(rootCertificates[0]!).toString().trim();
+    await writeFile(additional, certificate);
+    vi.stubEnv("PI_SCIENCE_SANDBOX_CA_FILE", additional);
     const policy = identifyPolicy({
       mode: "required",
       scope: "candidate",
@@ -40,7 +40,7 @@ it.skipIf(!["darwin", "linux"].includes(process.platform))(
       expect(manifest.env.CURL_CA_BUNDLE).toBe(manifest.env.SSL_CERT_FILE);
       expect(manifest.env.REQUESTS_CA_BUNDLE).toBe(manifest.env.SSL_CERT_FILE);
       expect(manifest.env.NODE_EXTRA_CA_CERTS).toBe(manifest.env.SSL_CERT_FILE);
-      expect(await readFile(manifest.env.SSL_CERT_FILE!, "utf8")).toContain("OPERATOR_TEST_CA");
+      expect(await readFile(manifest.env.SSL_CERT_FILE!, "utf8")).toContain(certificate);
     } finally {
       await prepared.cleanup();
     }

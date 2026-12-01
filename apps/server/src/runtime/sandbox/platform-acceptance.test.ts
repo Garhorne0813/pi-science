@@ -60,6 +60,7 @@ async function execute(
   dependencies: string[] = [],
   timeoutSeconds = 10,
   profile: SandboxProfile = "analysis",
+  onSpawn?: () => Promise<void>,
 ) {
   const prepared = await prepareSandbox(
     await workspacePolicy(cwd, undefined, profile),
@@ -78,10 +79,11 @@ async function execute(
   child.stdout!.on("data", (chunk) => (stdout += chunk));
   child.stderr!.on("data", (chunk) => (stderr += chunk));
   try {
-    const code = await new Promise<number | null>((resolve, reject) => {
+    const exited = new Promise<number | null>((resolve, reject) => {
       child.once("error", reject);
       child.once("close", resolve);
     });
+    const [code] = await Promise.all([exited, onSpawn?.()]);
     return { code, stdout, stderr };
   } finally {
     killSandboxGroup(child.pid);
@@ -131,6 +133,32 @@ describe.skipIf(
     expect(result, result.stderr).toMatchObject({ code: 0, stdout: "isolated\n" });
     expect(await readFile(join(cwd, "result.txt"), "utf8")).toBe("success");
   }, 30_000);
+  it("keeps new files inside an OS-protected directory private after launch", async () => {
+    const cwd = await fixture();
+    vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
+    const protectedDirectory = join(cwd, ".pi-science");
+    await mkdir(protectedDirectory);
+    await writeFile(join(protectedDirectory, "initial.txt"), "test credential");
+    const result = await execute(
+      cwd,
+      [
+        "/bin/bash",
+        "-c",
+        "set -eu; test ! -r .pi-science/initial.txt; touch ready; while [ ! -f proceed ]; do sleep 0.05; done; test ! -r .pi-science/added.txt",
+      ],
+      [],
+      10,
+      "analysis",
+      async () => {
+        await vi.waitFor(async () => expect(await readFile(join(cwd, "ready"), "utf8")).toBe(""), {
+          timeout: 8_000,
+        });
+        await writeFile(join(protectedDirectory, "added.txt"), "another test credential");
+        await writeFile(join(cwd, "proceed"), "");
+      },
+    );
+    expect(result, result.stderr).toMatchObject({ code: 0 });
+  }, 20_000);
   it.skipIf(!process.env.PI_SCIENCE_SANDBOX_PYTHON_ROOT)(
     "executes enabled skill helpers read-only while keeping .pi configuration and disabled skills hidden",
     async () => {

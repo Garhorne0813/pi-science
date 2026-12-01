@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -90,7 +90,7 @@ describe("SessionQueueRepository", () => {
     await queue.enqueue(cwd, sessionId, { id: first, text: "first" });
     const claimed = await queue.claimNext(cwd, sessionId);
     expect(claimed).toMatchObject({ id: first, status: "dispatching" });
-    await queue.settle(cwd, sessionId, first, {
+    await queue.settle(cwd, sessionId, first, claimed!.claim_id, {
       status: "dispatched",
       delivered_message_id: "message-1",
     });
@@ -104,8 +104,11 @@ describe("SessionQueueRepository", () => {
   it("returns a failed entry to the head of the queue with its error kept", async () => {
     const queue = new SessionQueueRepository();
     await queue.enqueue(cwd, sessionId, { id: first, text: "first" });
-    await queue.claimNext(cwd, sessionId);
-    await queue.settle(cwd, sessionId, first, { status: "queued", error_code: "session_busy" });
+    const claimed = await queue.claimNext(cwd, sessionId);
+    await queue.settle(cwd, sessionId, first, claimed!.claim_id, {
+      status: "queued",
+      error_code: "session_busy",
+    });
     const snapshot = await queue.read(cwd, sessionId);
     expect(snapshot.entries[0]).toMatchObject({ status: "queued", error_code: "session_busy" });
   });
@@ -175,5 +178,27 @@ describe("SessionQueueRepository", () => {
     expect((await queue.read(cwd, otherSessionId)).entries.map((entry) => entry.text)).toEqual([
       "for b",
     ]);
+  });
+
+  it("rejects settlement from the previous lease holder after reclaim", async () => {
+    const queue = new SessionQueueRepository();
+    await queue.enqueue(cwd, sessionId, { id: first, text: "first" });
+    const stale = (await queue.claimNext(cwd, sessionId))!;
+    const file = queue.file(cwd, sessionId);
+    const stored = JSON.parse(await readFile(file, "utf8"));
+    stored.entries[0].lease_until = Date.now() - 1;
+    await writeFile(file, JSON.stringify(stored));
+    const current = (await new SessionQueueRepository().claimNext(cwd, sessionId))!;
+    expect(current.claim_id).not.toBe(stale.claim_id);
+    expect(current.attempt).toBe(2);
+    expect(
+      await queue.settle(cwd, sessionId, first, stale.claim_id, {
+        status: "failed",
+        error_code: "stale",
+      }),
+    ).toBeNull();
+    expect(
+      await queue.settle(cwd, sessionId, first, current.claim_id, { status: "dispatched" }),
+    ).toMatchObject({ status: "dispatched" });
   });
 });

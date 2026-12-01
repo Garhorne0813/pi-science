@@ -981,6 +981,33 @@ export class SessionRuntime {
           void this.driveWhenReady(acceptedId).catch(this.fatal); // A fresh worker resumes the durable operation.
           return { success: true, operationId: acceptedId };
         }
+        case "steer_status": {
+          if (typeof params.client_message_id !== "string") {
+            return {
+              success: false,
+              code: "invalid_request",
+              error: "client_message_id is required",
+            };
+          }
+          const deliveryId = `steer:${params.client_message_id}`;
+          const snapshot = await this.watch.resnapshot(context);
+          const queued = snapshot.queues.some(
+            (entry) =>
+              entry.kind === "steer" &&
+              entry.type === "message" &&
+              entry.message.role === "user" &&
+              entry.message.client_message_id === deliveryId,
+          );
+          const accepted =
+            queued ||
+            (await this.session.findEntries(undefined, context)).some(
+              (entry) =>
+                entry.type === "message" &&
+                entry.message.role === "user" &&
+                entry.message.client_message_id === deliveryId,
+            );
+          return { success: true, data: { accepted } };
+        }
         case "steer":
         case "follow_up": {
           const message = params.message;
@@ -990,7 +1017,11 @@ export class SessionRuntime {
             return resultValue(await this.lane.followUp(message, undefined, context));
           const prepared = this.prepareMessage(message);
           if (!prepared.ok) return { success: false, code: prepared.code, error: prepared.error };
-          return resultValue(await this.lane.steer(prepared.message, undefined, context));
+          const input =
+            typeof params.client_message_id === "string"
+              ? userPrompt(prepared.message, `steer:${params.client_message_id}`)
+              : prepared.message;
+          return resultValue(await this.lane.steer(input, undefined, context));
         }
         case "abort": {
           this.aborting = true;

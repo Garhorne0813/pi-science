@@ -59,6 +59,10 @@ async function runGapRecoveryRound(
   const conversationGeneration = generations.conversation;
   const activityGeneration = generations.activity;
   const historyWindowGeneration = generations.historyWindow;
+  // A cursor sampled after the snapshot could acknowledge events absent from it.
+  const resumeCursor = resetTransport
+    ? await client.getConversationResumeCursor(sessionId, cwd).catch(() => null)
+    : null;
   const [historyResult, stateResult, artifactsResult] = await Promise.allSettled([
     client.getMessagesPage(sessionId, cwd),
     client.getSessionState(sessionId, cwd),
@@ -131,16 +135,6 @@ async function runGapRecoveryRound(
     // after the authoritative projection has been installed, then start a
     // fresh live subscription. A later server gap remains recoverable and is
     // coalesced by the single-flight wrapper below.
-    const resumeCursor = await client.getConversationResumeCursor(sessionId, cwd).catch(() => null);
-    const cursorInvalidation = gapRecoveryInvalidation(
-      sessionId,
-      cwd,
-      connectionGeneration,
-      conversationGeneration,
-      activityGeneration,
-      historyWindowGeneration,
-    );
-    if (cursorInvalidation) return cursorInvalidation;
     client.clearCursor(cwd, sessionId);
     client.setResumeCursor(cwd, sessionId, resumeCursor);
     if (reconnectTransport && client.isConnectedTo(sessionId, cwd)) client.reconnect(sessionId, cwd, "stream_gap");

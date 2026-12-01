@@ -22,32 +22,41 @@ function record(overrides: Partial<Parameters<typeof saveLocalPromptRequest>[0]>
     clientMessageId: "8fd824aa-51d3-4f63-839c-09e021b7970b",
     contentDigest: promptContentDigest(text),
     text,
-    createdAt: 1_760_000_000_000,
+    createdAt: Date.now(),
     status: "pending" as const,
     ...overrides,
   };
 }
 
 describe("pending prompt request cache", () => {
-  it("persists the text in localStorage and keeps lookups scoped to workspace and session", () => {
+  it("keeps only recovery metadata in shared storage and scopes draft lookups", () => {
     const saved = record();
     saveLocalPromptRequest(saved);
 
     expect(findLocalPromptRequest("/workspace-a", "session-a", saved.contentDigest)).toEqual(saved);
     expect(findLocalPromptRequest("/workspace-b", "session-a", saved.contentDigest)).toBeNull();
     expect(findLocalPromptRequest("/workspace-a", "session-b", saved.contentDigest)).toBeNull();
-    // The whole point of v2: the text survives a reload.
-    expect(localStorage.getItem(V2_KEY)).toContain(saved.text);
+    const key = localStorage.key(0)!;
+    expect(localStorage.getItem(key)).not.toContain(saved.text);
+    expect(sessionStorage.getItem(key)).toBe(saved.text);
+    updateLocalPromptRequest(saved.clientMessageId, { status: "accepted" });
+    expect(sessionStorage.getItem(key)).toBeNull();
   });
 
-  it("drops malformed payloads instead of trusting them", () => {
-    localStorage.setItem(V2_KEY, JSON.stringify([
-      { cwd: "/workspace-a", sessionId: "s", clientMessageId: "no-version", contentDigest: "d", text: "x", createdAt: 1, status: "pending" },
-      { schemaVersion: 2, cwd: "/workspace-a", sessionId: "s", clientMessageId: "bad-status", contentDigest: "d", text: "x", createdAt: 1, status: "done" },
-      { schemaVersion: 2, cwd: "/workspace-a", sessionId: "s", clientMessageId: "kept", contentDigest: "d", text: "x", createdAt: 1, status: "pending" },
-    ]));
+  it("removes the legacy cache containing full prompts", () => {
+    localStorage.setItem(V2_KEY, JSON.stringify([record()]));
+    expect(localPromptRequests("/workspace-a", "session-a")).toEqual([]);
+    expect(localStorage.getItem(V2_KEY)).toBeNull();
+  });
 
-    expect(localPromptRequests("/workspace-a", "s").map((item) => item.clientMessageId)).toEqual(["kept"]);
+  it("retains pending IDs beyond the old record limit and expires draft text", () => {
+    for (let index = 0; index < 40; index += 1) {
+      const saved = record({ clientMessageId: String(index), createdAt: Date.now() - 8 * 60 * 60 * 1000 });
+      expect(saveLocalPromptRequest(saved)).toBe(true);
+    }
+    const pending = pendingPromptRequests("/workspace-a");
+    expect(pending).toHaveLength(40);
+    expect(pending.every((request) => request.text === "")).toBe(true);
   });
 
   it("keeps the original creation time when a replay re-saves the same record", () => {

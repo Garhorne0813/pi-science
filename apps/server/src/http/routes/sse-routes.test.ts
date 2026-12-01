@@ -124,7 +124,7 @@ describe("bounded SSE transport", () => {
   });
 });
 
-it("starts consuming before replaying history larger than the transport budget", async () => {
+it("replays oversized events and later cursors in order under backpressure", async () => {
   const { Readable } = await import("node:stream");
   const { ConversationEventHub } = await import("../../runtime/events/conversation-event-hub.js");
   const cwd = mkdtempSync(join(tmpdir(), "pi-science-large-replay-"));
@@ -138,7 +138,7 @@ it("starts consuming before replaying history larger than the transport budget",
   const records = Array.from({ length: 256 }, (_, index) => ({
     id: `epoch:${index}`,
     event: "message",
-    data: "x".repeat(8192),
+    data: index < 2 ? "🚀".repeat(150_001) : "x".repeat(8192),
     created_at: new Date().toISOString(),
   }));
   const hub = new ConversationEventHub({
@@ -159,7 +159,11 @@ it("starts consuming before replaying history larger than the transport budget",
     });
     expect(response.statusCode).toBe(200);
     expect(Buffer.byteLength(response.body)).toBeGreaterThan(2 * 1024 * 1024);
-    expect(response.body).toContain("id: epoch:255\n");
+    expect(response.body).toContain(`id: epoch:0\nevent: message\ndata: ${records[0]!.data}\n\n`);
+    expect(response.body).toContain(`id: epoch:1\nevent: message\ndata: ${records[1]!.data}\n\n`);
+    expect(response.body.indexOf("id: epoch:1\n")).toBeLessThan(
+      response.body.indexOf("id: epoch:255\n"),
+    );
     expect(hub.hasSubscribers(cwd, "replay")).toBe(false);
   } finally {
     await app.close();

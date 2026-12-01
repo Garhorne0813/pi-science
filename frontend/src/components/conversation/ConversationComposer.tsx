@@ -42,7 +42,7 @@ export interface ConversationComposerProps {
   compactionEnabled: boolean;
   compactionThresholdPercent: number | null;
   working: boolean;
-  promptDeliveryNotice: "pending" | "indeterminate" | null;
+  promptDeliveryNotice: "pending" | "indeterminate" | "storage_unavailable" | null;
   interactionPending: boolean;
   reviewingProject: boolean;
   reviewNotice: string | null;
@@ -144,6 +144,7 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
       </Suspense>
       <div className="relative mx-auto max-w-[var(--conversation-composer-width)]">
         <McpDiagnosticsNotice diagnostics={mcpDiagnostics} />
+        {promptDeliveryNotice === "storage_unavailable" && <div role="status" className="mb-2 rounded-input border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-muted">{t("conversation.promptDelivery.storageUnavailable")}</div>}
         {promptDeliveryNotice === "indeterminate" && <div role="status" className="mb-2 rounded-input border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-muted">{t("conversation.promptDelivery.indeterminate")}</div>}
         {retryRequest && <button type="button" onClick={() => { void sendPrompt(composedDraft, retryRequest.clientMessageId).catch(() => undefined); }} className="mb-2 text-xs text-accent hover:underline">{t("conversation.promptDelivery.retrySameRequest")}</button>}
         <QueuedMessagesPanel

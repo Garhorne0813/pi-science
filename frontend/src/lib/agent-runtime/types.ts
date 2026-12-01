@@ -103,7 +103,7 @@ export interface RuntimeState {
   historyLoading: boolean;
   historySnapshotVersion: string;
   working: boolean;
-  promptDeliveryNotice: "pending" | "indeterminate" | null;
+  promptDeliveryNotice: "pending" | "indeterminate" | "storage_unavailable" | null;
   /** Explicit lifecycle for the newest turn. `working=false` alone cannot
    *  distinguish a settled answer from an abort or terminal failure. */
   turnLifecycle: "queued" | "active" | "waiting" | "recovering" | "stopping" | "settled" | "aborted" | "failed";

@@ -51,10 +51,12 @@ export class SseBackpressureBuffer {
 export class BoundedSseStream extends Readable {
   private readonly pending: SseBackpressureBuffer;
   private blocked = false;
+  private oversized: { frame: string; offset: number } | null = null;
 
   constructor(
     private readonly maxBytes = MAX_SSE_PENDING_BYTES,
     maxItems = MAX_SSE_PENDING_ITEMS,
+    private readonly allowOversized = false,
   ) {
     super({ highWaterMark: 64 * 1024 });
     this.pending = new SseBackpressureBuffer(maxBytes, maxItems);
@@ -69,6 +71,15 @@ export class BoundedSseStream extends Readable {
 
   enqueue(text: string): boolean {
     if (this.destroyed) return false;
+    if (this.allowOversized && Buffer.byteLength(text) > this.maxBytes) {
+      if (this.oversized || this.pending.length > 0) {
+        this.destroy();
+        return false;
+      }
+      this.oversized = { frame: text, offset: 0 };
+      if (!this.blocked) this.flush();
+      return true;
+    }
     if (
       this.bufferedBytes + Buffer.byteLength(text) > this.maxBytes ||
       !this.pending.enqueue(text)
@@ -80,12 +91,38 @@ export class BoundedSseStream extends Readable {
     return true;
   }
 
+  async waitForReplayCapacity(): Promise<void> {
+    while (!this.destroyed && (this.oversized || this.bufferedBytes >= 64 * 1024)) {
+      await new Promise<void>((resolve) => {
+        const wake = () => {
+          this.off("sse-read", wake);
+          this.off("close", wake);
+          resolve();
+        };
+        this.once("sse-read", wake);
+        this.once("close", wake);
+      });
+    }
+  }
+
   override _read(): void {
     this.blocked = false;
     this.flush();
+    this.emit("sse-read");
   }
 
   private flush(): void {
+    // Keep one oversized frame and write it incrementally under the Readable
+    // high-water mark. EventSource applies its ID only once the frame ends.
+    while (this.oversized && !this.blocked) {
+      const { frame, offset } = this.oversized;
+      let end = Math.min(frame.length, offset + 16 * 1024);
+      const code = frame.charCodeAt(end - 1);
+      if (end < frame.length && code >= 0xd800 && code <= 0xdbff) end -= 1;
+      this.oversized = end < frame.length ? { frame, offset: end } : null;
+      if (!this.push(frame.slice(offset, end))) this.blocked = true;
+    }
+    if (this.blocked) return;
     this.pending.drain((text) => {
       const ready = this.push(text);
       if (!ready) this.blocked = true;
@@ -95,6 +132,7 @@ export class BoundedSseStream extends Readable {
 
   override _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
     this.pending.clear();
+    this.oversized = null;
     callback(error);
   }
 }

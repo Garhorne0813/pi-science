@@ -1,12 +1,8 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { QueuedMessage, SessionQueue } from "@pi-science/contracts";
-import {
-  readJson,
-  withFileWriteLock,
-  workspaceFile,
-  writeJsonAtomic,
-} from "../../storage/persistence.js";
+import { sessionQueueSchema, type QueuedMessage, type SessionQueue } from "@pi-science/contracts";
+import { withFileWriteLock, workspaceFile, writeJsonAtomic } from "../../storage/persistence.js";
 
 /** Terminal entries stay readable after they settle so a refresh still shows
  *  what happened, but the document must not grow without bound. */
@@ -15,7 +11,7 @@ const TERMINAL_STATUSES = new Set<QueuedMessage["status"]>(["dispatched", "cance
 /** A claim settles in milliseconds on the normal path, so an entry that stays
  *  `dispatching` for minutes belongs to a request that died mid-flight. The
  *  generous window only has to cover a slow worker turn, never a live claim. */
-const STALE_CLAIM_MS = 5 * 60 * 1000;
+export const STALE_CLAIM_MS = 5 * 60 * 1000;
 
 export type QueueEditResult =
   | { ok: true; entry: QueuedMessage }
@@ -25,8 +21,10 @@ export type QueueEnqueueResult =
   | { ok: true; created: boolean; entry: QueuedMessage }
   | { ok: false; code: "conflict" };
 
+export type ClaimedMessage = QueuedMessage & { claim_id: string };
+
 export type QueueClaimResult =
-  | { ok: true; entry: QueuedMessage }
+  | { ok: true; entry: ClaimedMessage }
   | { ok: false; code: "not_found" | "not_queued" };
 
 export type QueueRetryResult =
@@ -76,12 +74,14 @@ function recoverStaleClaims(
   const entries = doc.entries.map((entry) => {
     if (entry.status !== "dispatching") return entry;
     const claimedAt = Date.parse(entry.updated_at);
-    if (Number.isFinite(claimedAt) && now - claimedAt < STALE_CLAIM_MS) return entry;
+    if (now < (entry.lease_until ?? claimedAt + STALE_CLAIM_MS)) return entry;
     recovered = true;
     return {
       ...entry,
       status: "queued" as const,
       error_code: "stale_claim",
+      claim_id: undefined,
+      lease_until: undefined,
       updated_at: timestamp,
     };
   });
@@ -108,9 +108,9 @@ export class SessionQueueRepository {
   }
 
   async read(cwd: string, sessionId: string): Promise<SessionQueue> {
-    const stored = await readJson<SessionQueue | null>(this.file(cwd, sessionId), null);
-    if (!stored || stored.session_id !== sessionId || !Array.isArray(stored.entries))
-      return emptyQueue(sessionId);
+    const stored = await this.load(this.file(cwd, sessionId));
+    if (!stored) return emptyQueue(sessionId);
+    if (stored.session_id !== sessionId) throw new SyntaxError("Session queue identity mismatch");
     const legacy = clearLegacyStopPause(trim({ ...stored, paused: stored.paused === true }));
     const normalised = recoverStaleClaims(legacy.doc, Date.now());
     if (legacy.migrated || normalised.recovered) await this.persistNormalisation(cwd, sessionId);
@@ -211,16 +211,19 @@ export class SessionQueueRepository {
 
   /** Claim the head of the queue for dispatch. The `dispatching` write lands
    *  before the agent command, so a crash mid-dispatch is visible afterwards. */
-  async claimNext(cwd: string, sessionId: string): Promise<QueuedMessage | null> {
+  async claimNext(cwd: string, sessionId: string): Promise<ClaimedMessage | null> {
     const file = this.file(cwd, sessionId);
     return withFileWriteLock(file, async () => {
       const doc = await this.readLocked(file, sessionId);
-      if (doc.paused) return null;
+      if (doc.paused || doc.entries.some((entry) => entry.status === "dispatching")) return null;
       const entry = doc.entries.find((candidate) => candidate.status === "queued");
       if (!entry) return null;
-      const claimed: QueuedMessage = {
+      const claimed: ClaimedMessage = {
         ...entry,
         status: "dispatching",
+        claim_id: randomUUID(),
+        attempt: (entry.attempt ?? 0) + 1,
+        lease_until: Date.now() + STALE_CLAIM_MS,
         updated_at: new Date().toISOString(),
       };
       await this.replace(file, doc, claimed);
@@ -238,9 +241,12 @@ export class SessionQueueRepository {
       const entry = doc.entries.find((candidate) => candidate.id === entryId);
       if (!entry) return { ok: false, code: "not_found" };
       if (entry.status !== "queued") return { ok: false, code: "not_queued" };
-      const claimed: QueuedMessage = {
+      const claimed: ClaimedMessage = {
         ...entry,
         status: "dispatching",
+        claim_id: randomUUID(),
+        attempt: (entry.attempt ?? 0) + 1,
+        lease_until: Date.now() + STALE_CLAIM_MS,
         updated_at: new Date().toISOString(),
       };
       await this.replace(file, doc, claimed);
@@ -252,16 +258,19 @@ export class SessionQueueRepository {
     cwd: string,
     sessionId: string,
     entryId: string,
+    claimId: string,
     outcome: DispatchOutcome,
   ): Promise<QueuedMessage | null> {
     const file = this.file(cwd, sessionId);
     return withFileWriteLock(file, async () => {
       const doc = await this.readLocked(file, sessionId);
       const entry = doc.entries.find((candidate) => candidate.id === entryId);
-      if (!entry) return null;
+      if (entry?.status !== "dispatching" || entry.claim_id !== claimId) return null;
       const updated: QueuedMessage = {
         ...entry,
         status: outcome.status,
+        claim_id: undefined,
+        lease_until: undefined,
         updated_at: new Date().toISOString(),
         ...(outcome.status === "dispatched" && outcome.delivered_message_id
           ? { delivered_message_id: outcome.delivered_message_id }
@@ -294,25 +303,117 @@ export class SessionQueueRepository {
   }
 
   private async readLocked(file: string, sessionId: string): Promise<SessionQueue> {
-    const stored = await readJson<SessionQueue | null>(file, null);
-    if (!stored || stored.session_id !== sessionId || !Array.isArray(stored.entries))
-      return emptyQueue(sessionId);
+    const stored = await this.load(file);
+    if (!stored) return emptyQueue(sessionId);
+    if (stored.session_id !== sessionId) throw new SyntaxError("Session queue identity mismatch");
     const legacy = clearLegacyStopPause(trim({ ...stored, paused: stored.paused === true }));
     return recoverStaleClaims(legacy.doc, Date.now()).doc;
   }
 
   private async persistNormalisation(cwd: string, sessionId: string): Promise<void> {
     const file = this.file(cwd, sessionId);
+    await withFileWriteLock(file, async () => {
+      const stored = await this.load(file);
+      if (!stored || stored.session_id !== sessionId) return;
+      const legacy = clearLegacyStopPause(trim(stored));
+      const current = recoverStaleClaims(legacy.doc, Date.now());
+      if (legacy.migrated || current.recovered) await writeJsonAtomic(file, current.doc);
+    });
+  }
+
+  private async load(file: string): Promise<SessionQueue | null> {
     try {
-      await withFileWriteLock(file, async () => {
-        const stored = await readJson<SessionQueue | null>(file, null);
-        if (!stored || stored.session_id !== sessionId || !Array.isArray(stored.entries)) return;
-        const legacy = clearLegacyStopPause(trim({ ...stored, paused: stored.paused === true }));
-        const current = recoverStaleClaims(legacy.doc, Date.now());
-        if (legacy.migrated || current.recovered) await writeJsonAtomic(file, current.doc);
+      const stored = JSON.parse(await readFile(file, "utf8")) as SessionQueue | null;
+      const parsed = sessionQueueSchema.safeParse(
+        stored && { ...stored, paused: stored.paused === true },
+      );
+      if (!parsed.success) throw new SyntaxError("Invalid session queue document");
+      return parsed.data;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+  }
+
+  async pendingSessions(cwd: string): Promise<string[]> {
+    const directory = workspaceFile(cwd, "session-queue");
+    const files = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    const sessions: string[] = [];
+    for (const file of files) {
+      if (!/^[a-f0-9]{64}\.json$/.test(file)) continue;
+      const doc = await this.load(join(directory, file)).catch((error) => {
+        if (error instanceof SyntaxError) return null;
+        throw error;
       });
-    } catch {
-      // The queue is advisory for rendering; a later read retries the migration.
+      if (
+        doc &&
+        (!doc.paused || doc.paused_reason === "stop") &&
+        doc.entries.some((entry) => entry.status === "queued" || entry.status === "dispatching")
+      ) {
+        sessions.push(doc.session_id);
+      }
+    }
+    return sessions;
+  }
+
+  async withClaim<T>(
+    cwd: string,
+    sessionId: string,
+    claim: ClaimedMessage,
+    operation: () => Promise<T>,
+  ): Promise<T | null> {
+    const file = this.file(cwd, sessionId);
+    return withFileWriteLock(file, async () => {
+      const doc = await this.readLocked(file, sessionId);
+      const entry = doc.entries.find((candidate) => candidate.id === claim.id);
+      if (entry?.status !== "dispatching" || entry.claim_id !== claim.claim_id) return null;
+      return operation();
+    });
+  }
+
+  async withLease<T>(
+    cwd: string,
+    sessionId: string,
+    claim: ClaimedMessage,
+    operation: () => Promise<T>,
+    onError: (error: unknown) => void,
+    signal?: AbortSignal,
+  ): Promise<T | null> {
+    const file = this.file(cwd, sessionId);
+    const renew = () =>
+      withFileWriteLock(file, async () => {
+        if (signal?.aborted) return false;
+        const doc = await this.readLocked(file, sessionId);
+        const entry = doc.entries.find((candidate) => candidate.id === claim.id);
+        if (entry?.status !== "dispatching" || entry.claim_id !== claim.claim_id) return false;
+        await this.replace(file, doc, { ...entry, lease_until: Date.now() + STALE_CLAIM_MS });
+        return true;
+      });
+    if (!(await renew()) || signal?.aborted) return null;
+    let renewal: Promise<void> | undefined;
+    const timer = setInterval(() => {
+      if (renewal || signal?.aborted) return;
+      renewal = renew()
+        .then((valid) => {
+          if (!valid) clearInterval(timer);
+        })
+        .catch(onError)
+        .finally(() => {
+          renewal = undefined;
+        });
+    }, STALE_CLAIM_MS / 3);
+    timer.unref();
+    const cancel = () => clearInterval(timer);
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      return await operation();
+    } finally {
+      cancel();
+      signal?.removeEventListener("abort", cancel);
+      await renewal;
     }
   }
 

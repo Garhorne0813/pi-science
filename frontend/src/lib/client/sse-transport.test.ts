@@ -150,27 +150,25 @@ describe("PiScienceClient conversation transport", () => {
     expect(FakeEventSource.instances).toHaveLength(1);
   });
 
-  it("stops repeated open-then-fail reconnects without treating them as a terminal run error", () => {
+  it("recovers after the server was offline for more than a minute", () => {
     vi.useFakeTimers();
     try {
       const client = new PiScienceClient();
-      const events: Array<{ type: string; retryExhausted?: unknown }> = [];
-      client.onEvent((event) => events.push(event));
+      const events: string[] = [];
+      client.onEvent((event) => events.push(event.type));
       client.connect("session-a", "/workspace");
-      for (let attempt = 0; attempt < 4; attempt += 1) {
+      for (const delay of [250, 500, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000]) {
         const source = FakeEventSource.instances.at(-1)!;
-        source.open();
-        source.readyState = FakeEventSource.CONNECTING;
+        source.readyState = FakeEventSource.CLOSED;
         source.onerror?.({} as Event);
-        if (attempt < 3) vi.advanceTimersByTime([250, 500, 1_000][attempt]);
+        vi.advanceTimersByTime(delay);
       }
-      expect(FakeEventSource.instances.at(-1)!.readyState).toBe(FakeEventSource.CLOSED);
-      expect(client.isConnected).toBe(false);
-      expect(events).toContainEqual(expect.objectContaining({ type: "connection.error", retryExhausted: true }));
-      expect(events.some((event) => event.type === "error")).toBe(false);
-
-      client.connect("session-a", "/workspace");
-      expect(FakeEventSource.instances).toHaveLength(5);
+      const recovered = FakeEventSource.instances.at(-1)!;
+      recovered.open();
+      expect(FakeEventSource.instances).toHaveLength(10);
+      expect(recovered.url).toContain("pi-recovery-sentinel");
+      expect(events).toContain("connection.open");
+      expect(events).not.toContain("error");
       client.disconnect();
     } finally {
       vi.useRealTimers();

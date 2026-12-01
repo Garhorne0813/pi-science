@@ -51,6 +51,7 @@ export async function importLegacyState(options: LegacyStateImportOptions): Prom
     known.map((location) => location.path),
   );
   options.logger?.("SQLite legacy execution import complete", executionResult);
+  await options.jobs.backfillExecutions();
 }
 
 async function managedWorkspacePaths(root: string): Promise<string[]> {

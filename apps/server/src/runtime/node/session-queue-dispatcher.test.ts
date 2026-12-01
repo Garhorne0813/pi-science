@@ -135,4 +135,50 @@ describe("SessionQueueDispatcher", () => {
     });
     dispatcher.stop();
   });
+  it("retries a transient state failure and resumes delivery", async () => {
+    const queue = new SessionQueueRepository();
+    await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
+    const command = vi.fn(async () => ({ success: true }));
+    const state = vi
+      .fn()
+      .mockResolvedValueOnce({ failure: "worker offline", code: "process_exit" })
+      .mockResolvedValue({ is_streaming: false });
+    const dispatcher = new SessionQueueDispatcher({ state, command }, queue, 10);
+    try {
+      dispatcher.kick(cwd, sessionId, { immediate: true });
+      await vi.waitFor(() => expect(command).toHaveBeenCalledTimes(1));
+      expect(state).toHaveBeenCalledTimes(2);
+    } finally {
+      await dispatcher.stopAndDrain();
+    }
+  });
+
+  it("does not schedule after shutdown while a state query is in flight", async () => {
+    const queue = new SessionQueueRepository();
+    await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
+    let resolveState!: (state: { is_streaming: boolean }) => void;
+    const state = new Promise<{ is_streaming: boolean }>((resolve) => {
+      resolveState = resolve;
+    });
+    let signalStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      signalStarted = resolve;
+    });
+    const command = vi.fn(async () => ({ success: true }));
+    const readState = vi.fn(async () => {
+      signalStarted();
+      return state;
+    });
+    const dispatcher = new SessionQueueDispatcher({ state: readState, command }, queue, 5);
+    dispatcher.kick(cwd, sessionId, { immediate: true });
+    await started;
+    const closing = dispatcher.stopAndDrain();
+    resolveState({ is_streaming: true });
+    await closing;
+    dispatcher.kick(cwd, sessionId, { immediate: true });
+    expect(await dispatcher.tick(cwd, sessionId)).toBe("paused");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(readState).toHaveBeenCalledTimes(1);
+    expect(command).not.toHaveBeenCalled();
+  });
 });

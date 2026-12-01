@@ -980,6 +980,7 @@
   "conversation.quoteCardLocate": "定位到引用消息",
   "conversation.quoteCardMissing": "该消息不在当前对话中，无法定位。",
   "conversation.promptDelivery.indeterminate": "发送结果暂时无法确认；重连后会继续核对。",
+  "conversation.promptDelivery.storageUnavailable": "浏览器无法保存恢复数据。请保持当前标签页打开，直到消息送达。",
   "conversation.promptDelivery.rejected": "服务端未接受此消息，可以重试。",
   "conversation.promptDelivery.retrySameRequest": "重试发送",
   "conversation.suggestions": "建议追问",

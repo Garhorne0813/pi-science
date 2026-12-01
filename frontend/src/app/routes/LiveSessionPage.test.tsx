@@ -275,6 +275,8 @@ beforeEach(() => {
     setItem: (key: string, value: string) => storage.set(key, value),
     removeItem: (key: string) => storage.delete(key),
     clear: () => storage.clear(),
+    get length() { return storage.size; },
+    key: (index: number) => [...storage.keys()][index] ?? null,
   });
   queryClient.clear();
   useUiStore.setState({ inspectorOpen: false, inspectorData: null, workspaceReferences: [], settingsOpen: false, settingsScope: null, });

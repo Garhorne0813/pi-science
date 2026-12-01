@@ -992,6 +992,24 @@ describe("agent-core worker mutations", () => {
     ).toMatchObject({ success: false, code: "unknown_skill" });
   });
 
+  it("can reconcile a steer from the worker's persisted inbox", async () => {
+    const { instance } = await runtime();
+    const client_message_id = "browser-steer";
+    expect(await instance.command("steer_status", { client_message_id })).toMatchObject({
+      success: true,
+      data: { accepted: false },
+    });
+    expect(
+      await instance.command("steer", { message: "review the result", client_message_id }),
+    ).toMatchObject({
+      success: true,
+    });
+    expect(await instance.command("steer_status", { client_message_id })).toMatchObject({
+      success: true,
+      data: { accepted: true },
+    });
+  });
+
   it("expands a skill invocation in a steer and rejects an unavailable one", async () => {
     const { instance, parts } = await runtime(async (cwd) => {
       await mkdir(join(cwd, ".pi", "skills", "review"), { recursive: true });

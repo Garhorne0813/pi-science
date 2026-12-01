@@ -83,7 +83,7 @@ export function registerSseRoutes(
         request.headers["last-event-id"]?.toString(),
         query.lastEventId,
       );
-      const stream = new BoundedSseStream();
+      const stream = new BoundedSseStream(undefined, undefined, true);
       const subscriptionAbort = new AbortController();
       let closed = false;
       let unsubscribe: (() => void) | null = null;
@@ -99,7 +99,7 @@ export function registerSseRoutes(
       stream.once("close", cleanup);
       const enqueue = (text: string) => stream.enqueue(text);
       heartbeat = setInterval(() => {
-        if (stream.pendingItems < 100) enqueue(": ping\n\n");
+        if (stream.pendingItems < 100) enqueue("event: stream.heartbeat\ndata: {}\n\n");
       }, 15_000);
       request.raw.once("close", cleanup);
       // Attach the consumer before replay, otherwise a healthy client cannot
@@ -116,7 +116,11 @@ export function registerSseRoutes(
           lastEventId,
           (record) => enqueue(serializeSseEvent(record)),
           Boolean(lastEventId),
-          { signal: subscriptionAbort.signal, onAbandon: cleanup },
+          {
+            signal: subscriptionAbort.signal,
+            onAbandon: cleanup,
+            beforeReplayRecord: () => stream.waitForReplayCapacity(),
+          },
         );
         if (closed) unsubscribe();
       } catch (error) {
