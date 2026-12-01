@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { QueryClientProvider } from "@tanstack/react-query";
 import i18n from "../../i18n";
 import { AstryxTestWrapper } from "../../test-utils/AstryxTestWrapper";
 import { useRuntimeStore } from "../../lib/agent-runtime";
@@ -8,8 +9,11 @@ import { useUiStore } from "../../lib/ui";
 import { queryClient } from "../../lib/client/query-client";
 import { workspaceFiles, workspaceFilesKey } from "../../lib/workspace";
 import { pinnedFileInspector } from "../../lib/artifacts";
+import { FeedbackContext } from "../feedback/feedback-context";
 import { WorkspaceCommandPalette } from "./WorkspaceCommandPalette";
 import { useCommandPaletteShortcut } from "./useCommandPaletteShortcut";
+
+const toast = vi.fn();
 
 vi.mock("../../lib/artifacts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/artifacts")>();
@@ -47,22 +51,52 @@ function Harness({ cwd = "/proj" }: { cwd?: string | null }) {
 
 function renderHarness(cwd: string | null = "/proj") {
   return render(
-    <AstryxTestWrapper>
-      <MemoryRouter initialEntries={[cwd ? `/workspace/${encodeURIComponent(cwd)}` : "/"]}>
-        <Harness cwd={cwd} />
-      </MemoryRouter>
-    </AstryxTestWrapper>,
+    <QueryClientProvider client={queryClient}>
+      <AstryxTestWrapper>
+        <MemoryRouter initialEntries={[cwd ? `/workspace/${encodeURIComponent(cwd)}` : "/"]}>
+          <FeedbackContext.Provider value={{ toast, confirm: async () => true }}>
+            <Harness cwd={cwd} />
+          </FeedbackContext.Provider>
+        </MemoryRouter>
+      </AstryxTestWrapper>
+    </QueryClientProvider>,
   );
+}
+
+function rerenderHarness(view: ReturnType<typeof render>, cwd: string | null = "/proj") {
+  view.rerender(
+    <QueryClientProvider client={queryClient}>
+      <AstryxTestWrapper>
+        <MemoryRouter initialEntries={[`/workspace/${encodeURIComponent("/proj")}`]}>
+          <FeedbackContext.Provider value={{ toast, confirm: async () => true }}>
+            <Harness cwd={cwd} />
+          </FeedbackContext.Provider>
+        </MemoryRouter>
+      </AstryxTestWrapper>
+    </QueryClientProvider>,
+  );
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 beforeEach(async () => {
   await i18n.changeLanguage("en");
+  toast.mockClear();
   queryClient.clear();
   useUiStore.setState({
     theme: "light",
     locale: "en",
     settingsOpen: false,
     inspectorOpen: false,
+    inspectorData: null,
     inspectorTabs: [],
     activeInspectorTabId: null,
     fileTreeOpen: false,
@@ -171,5 +205,128 @@ describe("WorkspaceCommandPalette", () => {
     fireEvent.change(secondInput, { target: { value: "Run history" } });
     fireEvent.click(await within(secondDialog).findByRole("option", { name: "Run history" }));
     expect(screen.getByTestId("palette-location")).toHaveTextContent("/workspace/%2Fproj/runs");
+  });
+
+  it("refreshes cached file commands when the workspace directory cache changes", async () => {
+    const entriesKey = [...workspaceFilesKey("/proj", "directory", ""), "entries"];
+    queryClient.setQueryData(entriesKey, {
+      entries: [{ name: "alpha.md", path: "alpha.md", isDir: false }],
+    });
+    renderHarness();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    expect(await within(dialog).findByRole("option", { name: /alpha\.md/ })).toBeInTheDocument();
+
+    act(() => {
+      queryClient.setQueryData(entriesKey, {
+        entries: [
+          { name: "alpha.md", path: "alpha.md", isDir: false },
+          { name: "zeta.md", path: "zeta.md", isDir: false },
+        ],
+      });
+    });
+
+    const input = within(dialog).getByRole("combobox");
+    fireEvent.change(input, { target: { value: "zeta" } });
+    expect(await within(dialog).findByRole("option", { name: /zeta\.md/ })).toBeInTheDocument();
+  });
+
+  it("searches every loaded session of the workspace while recommending only eight", async () => {
+    useRuntimeStore.setState({
+      cwd: "/proj",
+      sessions: Array.from({ length: 10 }, (_, index) => ({
+        id: `s${index}`,
+        name: `Project session ${index}`,
+        updatedAt: "2026-01-01T00:00:00Z",
+      })) as never,
+    });
+    renderHarness();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    const input = within(dialog).getByRole("combobox");
+
+    expect(within(dialog).getByRole("option", { name: /Project session 7/ })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("option", { name: /Project session 8/ })).toBeNull();
+
+    fireEvent.change(input, { target: { value: "Project session 9" } });
+    expect(await within(dialog).findByRole("option", { name: /Project session 9/ })).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "s9" } });
+    expect(await within(dialog).findByRole("option", { name: /Project session 9/ })).toBeInTheDocument();
+
+    act(() => {
+      useRuntimeStore.setState({ cwd: "/other" });
+    });
+    fireEvent.change(input, { target: { value: "Project session 9" } });
+    await waitFor(() => {
+      expect(within(dialog).queryByRole("option", { name: /Project session 9/ })).toBeNull();
+    });
+  });
+
+  it("drops a stale search rejection that arrives after newer results", async () => {
+    const staleSearch = deferred<{ name: string; path: string; isDir: boolean }[]>();
+    vi.spyOn(workspaceFiles, "search").mockImplementation((_cwd, query) =>
+      query === "alpha"
+        ? staleSearch.promise
+        : Promise.resolve([{ name: "beta.csv", path: "beta.csv", isDir: false }]),
+    );
+    renderHarness();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    const input = within(dialog).getByRole("combobox");
+
+    fireEvent.change(input, { target: { value: "alpha" } });
+    fireEvent.change(input, { target: { value: "beta" } });
+    expect(await within(dialog).findByRole("option", { name: /beta\.csv/ })).toBeInTheDocument();
+
+    await act(async () => {
+      staleSearch.reject(new Error("aborted"));
+      await Promise.resolve();
+    });
+
+    fireEvent.click(within(dialog).getByRole("option", { name: /beta\.csv/ }));
+    await waitFor(() => {
+      expect(pinnedFileInspector).toHaveBeenCalledWith("beta.csv", "beta.csv", undefined, "/proj");
+    });
+  });
+
+  it("discards an inspector result that resolves after the workspace changes", async () => {
+    const pendingInspector = deferred<unknown>();
+    vi.mocked(pinnedFileInspector).mockImplementationOnce(() => pendingInspector.promise as never);
+    const entriesKey = [...workspaceFilesKey("/proj", "directory", ""), "entries"];
+    queryClient.setQueryData(entriesKey, {
+      entries: [{ name: "notes.md", path: "notes.md", isDir: false }],
+    });
+    const view = renderHarness();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    fireEvent.click(await within(dialog).findByRole("option", { name: /notes\.md/ }));
+
+    rerenderHarness(view, "/other");
+
+    await act(async () => {
+      pendingInspector.resolve({
+        variant: "file",
+        path: "notes.md",
+        filename: "notes.md",
+        root: "workspace",
+        cwd: "/proj",
+        content: "file-body",
+        language: "plaintext",
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(toast).toHaveBeenCalledWith(
+        "That file belongs to another workspace. Open it again from the current project.",
+        "error",
+      );
+    });
+    expect(useUiStore.getState().inspectorData).toBeNull();
   });
 });

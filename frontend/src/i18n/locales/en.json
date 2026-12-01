@@ -1689,7 +1689,6 @@
   "conversation.queue.status.dispatched": "Sent",
   "conversation.queue.status.failed": "Failed",
   "conversation.queue.status.cancelled": "Cancelled",
-
   "conversation.attachedImages": "Attached images",
   "conversation.openImageRegion": "Open image region",
   "conversation.referencedContext": "Referenced context",
@@ -2215,7 +2214,6 @@
   "memory.extraction": "Memory extraction",
   "memory.scienceReview": "Science review",
   "memory.scienceReviewHelp": "Science review requires Memory and Extraction. Automatic science review also requires PI_SCIENCE_SCIENCE_REVIEW=1 on the server. Findings require approval.",
-
   "memory.enableExtraction": "Check increments after completed turns",
   "memory.model": "Model (inherit or provider/model)",
   "memory.minMessages": "Minimum new messages",
@@ -2493,5 +2491,7 @@
   "commandPalette.group.navigation": "Navigation",
   "commandPalette.hintMove": "Navigate",
   "commandPalette.hintSelect": "Run",
-  "commandPalette.hintClose": "Close"
+  "commandPalette.hintClose": "Close",
+  "commandPalette.staleFileOpen": "That file belongs to another workspace. Open it again from the current project.",
+  "commandPalette.openFileFailed": "Could not open that file."
 }

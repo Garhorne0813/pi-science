@@ -1,10 +1,44 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { useRef, useState } from "react";
 import type { ComponentProps } from "react";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { i18nReady } from "../../i18n";
 import { FeedbackContext } from "../feedback/feedback-context";
+
+class MockSpeechRecognition {
+  continuous = false;
+  interimResults = false;
+  lang = "";
+  onstart: (() => void) | null = null;
+  onend: (() => void) | null = null;
+  onresult: ((event: unknown) => void) | null = null;
+  onerror: ((event: unknown) => void) | null = null;
+
+  static instances: MockSpeechRecognition[] = [];
+
+  constructor() {
+    MockSpeechRecognition.instances.push(this);
+  }
+
+  start = () => {
+    this.onstart?.();
+  };
+  stop = () => {
+    this.onend?.();
+  };
+  abort = () => {
+    this.onend?.();
+  };
+}
+
+const emitTranscript = (transcript: string) => {
+  const instance = MockSpeechRecognition.instances.at(-1);
+  instance?.onresult?.({
+    resultIndex: 0,
+    results: [{ isFinal: true, length: 1, 0: { transcript } }],
+  });
+};
 
 const runtime = vi.hoisted(() => ({ state: {} as Record<string, unknown> }));
 
@@ -50,9 +84,10 @@ interface HarnessProps {
   onAbort?: () => Promise<unknown>;
   cancel?: (entryId: string) => Promise<void>;
   toast?: (message: string, tone?: string) => void;
+  sessionId?: string;
 }
 
-function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbort = noop, cancel = noop, toast = vi.fn() }: HarnessProps) {
+function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbort = noop, cancel = noop, toast = vi.fn(), sessionId = "session-1" }: HarnessProps) {
   const [input, setInput] = useState(initialInput);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   runtime.state = {
@@ -108,7 +143,7 @@ function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbo
         <ConversationComposer
           workspaceCwd="/tmp/pr244"
           status="ready"
-          activeSessionId="session-1"
+          activeSessionId={sessionId}
           sessionStats={null}
           contextTokens={null}
           contextWindow={null}
@@ -160,6 +195,47 @@ describe("ConversationComposer primary action", () => {
     expect(onSend).toHaveBeenCalledTimes(1);
     fireEvent.change(textarea, { target: { value: "" } });
     expect(screen.getByRole("button", { name: "Stop generation" }).className).toContain("bg-accent-fill");
+  });
+});
+
+describe("dictation transcript wiring", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    MockSpeechRecognition.instances = [];
+  });
+
+  it("appends multiple transcripts to the latest draft instead of overwriting it", async () => {
+    vi.stubGlobal("SpeechRecognition", MockSpeechRecognition);
+    render(<Harness working={false} initialInput="manual" />);
+
+    const button = await screen.findByRole("button", { name: /voice input|dictation|microphone/i });
+    fireEvent.click(button);
+
+    act(() => {
+      emitTranscript("first");
+      emitTranscript("second");
+    });
+
+    await waitFor(() => {
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("manual first second");
+    });
+  });
+
+  it("drops a transcript that arrives after the active session changed", async () => {
+    vi.stubGlobal("SpeechRecognition", MockSpeechRecognition);
+    const view = render(<Harness working={false} sessionId="session-1" />);
+
+    const button = await screen.findByRole("button", { name: /voice input|dictation|microphone/i });
+    fireEvent.click(button);
+
+    view.rerender(<Harness working={false} sessionId="session-2" />);
+    act(() => {
+      emitTranscript("wrong session");
+    });
+
+    await waitFor(() => {
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    });
   });
 });
 

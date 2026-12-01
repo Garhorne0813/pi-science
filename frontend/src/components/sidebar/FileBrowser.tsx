@@ -17,6 +17,7 @@ import { useRuntimeStore } from "../../lib/agent-runtime";
 import { Icon } from "../ui/Icon";
 import { ApiError, apiRequest } from "../../lib/client/api";
 import { writeWorkspaceReferenceDrag } from "../../lib/files";
+import { focusWhenMounted } from "./virtual-focus";
 
 interface DirState { entries: FileListEntry[]; loading: boolean; error: string | null }
 interface TreeEntry extends FileListEntry { depth: number; displayName?: string; compactRootPath?: string }
@@ -176,6 +177,30 @@ export function FileBrowser({
   const [gitRepository, setGitRepository] = useState(false);
   const [changedOnly, setChangedOnly] = useState(false);
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
+  const focusedPathRef = useRef<string | null>(focusedPath);
+  focusedPathRef.current = focusedPath;
+  const pendingRowFocusRef = useRef<(() => void) | null>(null);
+  const scheduleTreeRowFocus = useCallback((path: string) => {
+    pendingRowFocusRef.current?.();
+    pendingRowFocusRef.current = null;
+    const mountedRow = rowRefs.current.get(path);
+    if (mountedRow?.isConnected) {
+      mountedRow.focus();
+      return;
+    }
+    pendingRowFocusRef.current = focusWhenMounted({
+      isMounted: () => Boolean(rowRefs.current.get(path)?.isConnected),
+      focus: () => {
+        pendingRowFocusRef.current = null;
+        if (focusedPathRef.current !== path) return;
+        rowRefs.current.get(path)?.focus();
+      },
+    });
+  }, []);
+  useEffect(() => () => {
+    pendingRowFocusRef.current?.();
+    pendingRowFocusRef.current = null;
+  }, []);
   const [locatedPath, setLocatedPath] = useState<string | null>(null);
   const gitStatusIndex = useMemo(() => buildGitStatusIndex(gitStatuses), [gitStatuses]);
   const gitStatsIndex = useMemo(() => buildGitStatsIndex(gitStats), [gitStats]);
@@ -473,9 +498,9 @@ export function FileBrowser({
     setLocatedPath(targetPath);
     const index = displayedEntriesRef.current.findIndex((entry) => entry.path === targetPath);
     if (index >= 0) virtuosoRef.current?.scrollToIndex({ index, align: "center" });
-    window.requestAnimationFrame(() => rowRefs.current.get(targetPath)?.focus());
+    scheduleTreeRowFocus(targetPath);
     window.setTimeout(() => setLocatedPath((current) => current === targetPath ? null : current), 2_000);
-  }, [cwd, t]);
+  }, [cwd, scheduleTreeRowFocus, t]);
 
   const revealFolder = (dirPath: string) => revealTreePath(dirPath, true);
 
@@ -603,8 +628,8 @@ export function FileBrowser({
     if (!entry) return;
     setFocusedPath(entry.path);
     virtuosoRef.current?.scrollToIndex({ index: bounded, align: "center" });
-    window.requestAnimationFrame(() => rowRefs.current.get(entry.path)?.focus());
-  }, []);
+    scheduleTreeRowFocus(entry.path);
+  }, [scheduleTreeRowFocus]);
 
   const handleClickRef = useRef(handleClick);
   handleClickRef.current = handleClick;

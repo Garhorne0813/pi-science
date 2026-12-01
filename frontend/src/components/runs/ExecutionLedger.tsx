@@ -56,12 +56,18 @@ function executionSummaryText(run: ExecutionRecord): string | undefined {
     : run.result.output_preview || run.result.stdout_preview || run.result.stderr_preview;
 }
 
-function durationMs(run: ExecutionRecord): number {
-  if (!run.ended_at && (run.status === "pending" || run.status === "running")) return Number.POSITIVE_INFINITY;
+export function durationMs(run: ExecutionRecord, now: number = Date.now()): number {
   const start = Date.parse(run.started_at ?? run.created_at);
-  const end = run.ended_at ? Date.parse(run.ended_at) : Number.NaN;
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return -1;
-  return end - start;
+  if (!Number.isFinite(start)) return 0;
+  if (run.ended_at) {
+    const end = Date.parse(run.ended_at);
+    if (!Number.isFinite(end) || end < start) return 0;
+    return end - start;
+  }
+  // In-flight runs have no end timestamp yet; compare their elapsed time so
+  // the comparator never subtracts two infinities (which yields NaN).
+  if (run.status === "pending" || run.status === "running") return Math.max(0, now - start);
+  return 0;
 }
 
 function LedgerTable({

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { InternationalizationProvider, type MessagesByLocale } from "@astryxdesign/core/i18n";
 import { LayerProvider } from "@astryxdesign/core/Layer";
 import { Theme } from "@astryxdesign/core/theme";
@@ -8,19 +8,46 @@ import { resolveSystemTheme, useUiStore } from "../../lib/ui";
 
 type RuntimeMessages = Record<string, string>;
 
-let cachedZhCatalog: RuntimeMessages | null = null;
-let pendingZhCatalog: Promise<RuntimeMessages> | null = null;
+export const ZH_CATALOG_MAX_ATTEMPTS = 3;
 
-function loadZhCatalog(): Promise<RuntimeMessages> {
-  if (cachedZhCatalog) return Promise.resolve(cachedZhCatalog);
-  if (!pendingZhCatalog) {
-    pendingZhCatalog = import("@astryxdesign/core/locales/zh-CN.generated.js").then((mod) => {
-      cachedZhCatalog = mod.default;
-      return mod.default;
-    });
-  }
-  return pendingZhCatalog;
+export interface ZhCatalogLoader {
+  load: () => Promise<RuntimeMessages>;
+  getCached: () => RuntimeMessages | null;
 }
+
+/**
+ * Owns the zh-CN catalog cache. A failed import clears the pending promise so a
+ * later call (or the bounded retry in the bridge) can try again instead of
+ * awaiting the same rejected promise forever.
+ */
+export function createZhCatalogLoader(load: () => Promise<RuntimeMessages>): ZhCatalogLoader {
+  let cached: RuntimeMessages | null = null;
+  let pending: Promise<RuntimeMessages> | null = null;
+  return {
+    load: () => {
+      if (cached) return Promise.resolve(cached);
+      if (!pending) {
+        pending = load()
+          .then((catalog) => {
+            cached = catalog;
+            return catalog;
+          })
+          .catch((error: unknown) => {
+            pending = null;
+            throw error;
+          });
+      }
+      return pending;
+    },
+    getCached: () => cached,
+  };
+}
+
+function importZhCatalog(): Promise<RuntimeMessages> {
+  return import("@astryxdesign/core/locales/zh-CN.generated.js").then((mod) => mod.default);
+}
+
+const defaultZhCatalogLoader = createZhCatalogLoader(importZhCatalog);
 
 function useResolvedMode(): "light" | "dark" {
   const theme = useUiStore((state) => state.theme);
@@ -57,25 +84,49 @@ function useResolvedLocale(): string {
   return effective;
 }
 
+function reportCatalogError(error: unknown) {
+  console.error("[i18n] failed to load the Astryx zh-CN catalog", error);
+}
+
 /**
  * Bridges Pi-Science's i18next locale choice to Astryx's
  * InternationalizationProvider, dynamically importing non-English catalogs on demand.
  */
-export function AstryxLocaleBridge({ children }: { children: ReactNode }) {
+export function AstryxLocaleBridge({
+  children,
+  loadCatalog = defaultZhCatalogLoader.load,
+  onCatalogError,
+}: {
+  children: ReactNode;
+  /** Visible for tests; defaults to the shared cache-backed loader. */
+  loadCatalog?: () => Promise<RuntimeMessages>;
+  onCatalogError?: (error: unknown) => void;
+}) {
   const effectiveLocale = useResolvedLocale();
   const isZh = effectiveLocale === "zh-Hans";
-  const [zhCatalog, setZhCatalog] = useState<RuntimeMessages | null>(() => cachedZhCatalog);
+  const [zhCatalog, setZhCatalog] = useState<RuntimeMessages | null>(() => defaultZhCatalogLoader.getCached());
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const onCatalogErrorRef = useRef(onCatalogError);
+  onCatalogErrorRef.current = onCatalogError;
 
   useEffect(() => {
-    if (!isZh || zhCatalog) return;
+    if (!isZh || zhCatalog || failedAttempts >= ZH_CATALOG_MAX_ATTEMPTS) return;
     let cancelled = false;
-    void loadZhCatalog().then((catalog) => {
+    void loadCatalog().then((catalog) => {
       if (!cancelled) setZhCatalog(catalog);
-    }).catch(() => undefined);
+    }).catch((error: unknown) => {
+      if (cancelled) return;
+      (onCatalogErrorRef.current ?? reportCatalogError)(error);
+      setFailedAttempts((attempts) => attempts + 1);
+    });
     return () => {
       cancelled = true;
     };
-  }, [isZh, zhCatalog]);
+  }, [failedAttempts, isZh, loadCatalog, zhCatalog]);
+
+  useEffect(() => {
+    if (!isZh) setFailedAttempts(0);
+  }, [isZh]);
 
   const astryxLocale = isZh ? "zh-CN" : "en";
   const messages: MessagesByLocale | undefined = isZh && zhCatalog
