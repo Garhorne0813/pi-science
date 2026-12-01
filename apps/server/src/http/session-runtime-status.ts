@@ -24,9 +24,6 @@ export function sessionRuntimeStatus(code: unknown): number {
     case "runtime_evicted":
       return 410;
     case "invalid_model":
-    case "legacy_session_invalid":
-    case "legacy_session_unsupported":
-    case "legacy_import_failed":
     case "runtime_initialization_failed":
       return 422;
     case "runtime_capacity_exceeded":

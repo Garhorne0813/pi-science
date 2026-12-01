@@ -189,7 +189,7 @@ export class NodeSessionService {
     } catch (error) {
       return { success: false, error: String(error), code: "workspace_invalid" };
     }
-    // Command metadata needs workspace/session validation and legacy import,
+    // Command metadata needs workspace/session validation,
     // but no model migration, credentials, or runtime activation.
     if (!options.metadataOnly) {
       const migration = await this.ensureModelResources();
@@ -197,13 +197,7 @@ export class NodeSessionService {
     }
     await this.agentCore.waitForMutation(cwd, sessionId);
     if (await this.agentCore.owns(cwd, sessionId)) return { cwd };
-    const source = await this.repository.findPath(cwd, sessionId);
-    if (!source)
-      return { success: false, code: "not_found", error: "session not found in this workspace" };
-    const imported = await this.agentCore.importLegacy(cwd, sessionId, source, effectiveConfig(), {
-      activate: false,
-    });
-    return imported.success ? { cwd } : imported;
+    return { success: false, code: "not_found", error: "session not found in this workspace" };
   }
 
   async prepareHistory(cwdValue: string, sessionId: string): Promise<RuntimeResult> {

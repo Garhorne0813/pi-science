@@ -1040,6 +1040,32 @@ describe("agent-core worker mutations", () => {
     }
   });
 
+  it("reuses the raw delivery identity after a template changes", async () => {
+    const { instance, parts } = await runtime();
+    const requests = captureRequests(parts);
+    const templates = instance as unknown as {
+      promptTemplates: Array<{ name: string; content: string }>;
+    };
+    templates.promptTemplates = [{ name: "review", content: "original template" }];
+    const prompt = { message: "/review", client_message_id: "template-delivery" };
+    expect(await instance.command("prompt", prompt)).toMatchObject({ success: true });
+    await parts.lane.waitForIdle(context);
+    expect(JSON.stringify(requests[0])).toContain("original template");
+    templates.promptTemplates = [{ name: "review", content: "changed template" }];
+    expect(await instance.command("prompt", prompt)).toMatchObject({
+      success: true,
+      deduplicated: true,
+    });
+    expect(await instance.command("steer", prompt)).toMatchObject({
+      success: true,
+      deduplicated: true,
+    });
+    expect(
+      await instance.command("prompt", { ...prompt, message: "original template" }),
+    ).toMatchObject({ success: false, code: "client_message_id_conflict" });
+    expect(requests).toHaveLength(1);
+  });
+
   it("proves a Prompt delivery only for its original content", async () => {
     const { instance, parts } = await runtime();
     captureRequests(parts);

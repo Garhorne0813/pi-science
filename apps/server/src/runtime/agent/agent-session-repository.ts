@@ -166,25 +166,19 @@ async function projectMessages(
 /** Read-only projection of AgentHarness v4 sessions into the existing browser history protocol. */
 export class AgentSessionRepository {
   private readonly registry = new AgentSessionRegistry();
-  private async withRepo<T>(
-    cwd: string,
-    read: (repo: JsonlSessionRepo) => Promise<T>,
-    readOnly = true,
-  ): Promise<T> {
+  private async withRepo<T>(cwd: string, read: (repo: JsonlSessionRepo) => Promise<T>): Promise<T> {
     const environment = new NodeExecutionEnv({ cwd });
-    if (readOnly) {
-      const readTextFile = environment.readTextFile.bind(environment);
-      environment.readTextFile = async (path, ctx) => {
-        const result = await readTextFile(path, ctx);
-        // Agent Core repairs a torn JSONL tail on open. A projection can catch
-        // a live Worker's append midway; trim only the read snapshot so opening
-        // history never truncates the writer's transaction on disk.
-        if (!result.ok || !path.endsWith(".jsonl") || result.value.endsWith("\n")) return result;
-        const headerEnd = result.value.indexOf("\n");
-        if (headerEnd < 0 || JSON.parse(result.value.slice(0, headerEnd)).v !== 4) return result;
-        return { ...result, value: result.value.slice(0, result.value.lastIndexOf("\n") + 1) };
-      };
-    }
+    const readTextFile = environment.readTextFile.bind(environment);
+    environment.readTextFile = async (path, ctx) => {
+      const result = await readTextFile(path, ctx);
+      // Agent Core repairs a torn JSONL tail on open. A projection can catch
+      // a live Worker's append midway; trim only the read snapshot so opening
+      // history never truncates the writer's transaction on disk.
+      if (!result.ok || !path.endsWith(".jsonl") || result.value.endsWith("\n")) return result;
+      const headerEnd = result.value.indexOf("\n");
+      if (headerEnd < 0 || JSON.parse(result.value.slice(0, headerEnd)).v !== 4) return result;
+      return { ...result, value: result.value.slice(0, result.value.lastIndexOf("\n") + 1) };
+    };
     const repo = new JsonlSessionRepo({
       fileSystem: environment,
       sessionsRoot: join(metadataRoot(cwd), "agent-sessions"),
@@ -204,60 +198,6 @@ export class AgentSessionRepository {
   ): Promise<JsonlSessionMetadata | undefined> {
     if ((await this.registry.get(cwd, sessionId))?.state === "deleted") return undefined;
     return (await listWorkspaceSessions(repo, cwd)).find((item) => item.id === sessionId);
-  }
-
-  async upgradeLegacy(
-    cwd: string,
-    sessionId: string,
-    source: string,
-    messageIds: string[],
-  ): Promise<void> {
-    return this.withRepo(
-      cwd,
-      async (repo) => {
-        const metadata = await this.metadata(repo, cwd, sessionId);
-        if (!metadata) throw new Error("imported session not found");
-        const session = await repo.open(metadata, context);
-        try {
-          const entries = await session.findEntries({ type: "message", order: "asc" }, context);
-          if (entries.length !== messageIds.length)
-            throw new Error("Legacy message count changed during conversion");
-          const entryIds = Object.fromEntries(
-            messageIds.map((id, index) => [id, entries[index]!.id]),
-          );
-          // Legacy UUID allocation belongs to this open session. Store the map in
-          // the same transaction that upgrades it; reopening v3 would allocate different IDs.
-          await session.setValue(
-            { kind: "value", namespace: "pi-science", key: "legacy-import" },
-            { source, entryIds, importedAt: new Date().toISOString() },
-            context,
-          );
-        } finally {
-          await session.close(context);
-        }
-      },
-      false,
-    );
-  }
-
-  async migrationEntryIds(cwd: string, sessionId: string): Promise<Record<string, string>> {
-    return this.withRepo(cwd, async (repo) => {
-      const metadata = await this.metadata(repo, cwd, sessionId);
-      if (!metadata) return {};
-      const session = await repo.open(metadata, context);
-      try {
-        return (
-          (
-            await session.getValue<{ entryIds: Record<string, string> }>(
-              { kind: "value", namespace: "pi-science", key: "legacy-import" },
-              context,
-            )
-          )?.value.entryIds ?? {}
-        );
-      } finally {
-        await session.close(context);
-      }
-    });
   }
 
   async configuration(cwd: string, sessionId: string): Promise<LaneConfiguration | null> {

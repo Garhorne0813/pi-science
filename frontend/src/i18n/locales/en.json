@@ -1669,6 +1669,8 @@
   "conversation.steerRecoveryRetryable": "Re-enter the original message, then choose Retry Steer to resume this request.",
   "conversation.steerRecoveryPending": "Steer delivery is still unconfirmed.",
   "conversation.steerRecoveryRetry": "Retry Steer",
+  "conversation.steerRecoveryDismiss": "Dismiss notice",
+  "conversation.steerRecoveryDismissed": "Notice hidden. Delivery may still have occurred.",
   "conversation.steerRecoveryDraftMismatch": "Enter the original message before retrying this Steer.",
   "conversation.queue.status.indeterminate": "Delivery unconfirmed",
   "conversation.steerNotRunning": "The task already finished. The message was not delivered immediately.",

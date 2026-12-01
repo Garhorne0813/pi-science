@@ -1669,6 +1669,8 @@
   "conversation.steerRecoveryRetryable": "重新输入原消息，再选择「重试引导」以恢复此请求。",
   "conversation.steerRecoveryPending": "引导消息仍待确认。",
   "conversation.steerRecoveryRetry": "重试引导",
+  "conversation.steerRecoveryDismiss": "关闭提示",
+  "conversation.steerRecoveryDismissed": "提示已关闭。消息仍可能已经送达。",
   "conversation.steerRecoveryDraftMismatch": "请先输入原消息，再重试引导。",
   "conversation.queue.status.indeterminate": "投递待确认",
   "conversation.steerNotRunning": "任务已经结束，消息未立即投递。",

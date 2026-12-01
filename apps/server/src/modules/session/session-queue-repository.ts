@@ -7,6 +7,7 @@ import { withFileWriteLock, workspaceFile, writeJsonAtomic } from "../../storage
 /** Terminal entries stay readable after they settle so a refresh still shows
  *  what happened, but the document must not grow without bound. */
 const TERMINAL_ENTRY_LIMIT = 20;
+const MAX_UNCONFIRMED_RETRIES = 3;
 const DISMISSED_ENTRY_LIMIT = 20;
 const TERMINAL_STATUSES = new Set<QueuedMessage["status"]>(["dispatched", "cancelled"]);
 /** A claim settles in milliseconds on the normal path, so an entry that stays
@@ -35,7 +36,8 @@ export type QueueRetryResult =
 export type DispatchOutcome =
   | { status: "dispatched"; delivered_message_id?: string; error_code?: string }
   | { status: "failed"; error_code: string }
-  | { status: "queued" | "indeterminate"; error_code?: string; keepDeliveryMode?: boolean };
+  | { status: "queued" | "indeterminate"; error_code?: string; keepDeliveryMode?: boolean }
+  | { status: "retry_unconfirmed_prompt"; error_code: string };
 
 function sessionKey(sessionId: string): string {
   return createHash("sha256").update(sessionId, "utf8").digest("hex");
@@ -268,6 +270,48 @@ export class SessionQueueRepository {
     });
   }
 
+  async recordUnavailablePrompt(
+    cwd: string,
+    sessionId: string,
+    head: QueuedMessage,
+    code: string,
+    signal: AbortSignal,
+  ): Promise<QueuedMessage | null> {
+    const file = this.file(cwd, sessionId);
+    return withFileWriteLock(file, async () => {
+      const doc = await this.readLocked(file, sessionId);
+      const current = doc.entries.find(
+        (candidate) => candidate.status === "queued" || candidate.status === "dispatching",
+      );
+      if (
+        signal.aborted ||
+        current?.id !== head.id ||
+        current.status !== "queued" ||
+        current.delivery_mode !== "prompt" ||
+        current.claim_id !== head.claim_id ||
+        current.attempt !== head.attempt ||
+        current.unconfirmed_retries !== head.unconfirmed_retries
+      )
+        return null;
+      const updated = this.unconfirmedRetry(current, code);
+      await this.replace(file, doc, updated);
+      return updated;
+    });
+  }
+
+  private unconfirmedRetry(entry: QueuedMessage, code: string): QueuedMessage {
+    const retries = (entry.unconfirmed_retries ?? 0) + 1;
+    return {
+      ...entry,
+      status: retries >= MAX_UNCONFIRMED_RETRIES ? "indeterminate" : "queued",
+      unconfirmed_retries: retries,
+      error_code: code,
+      claim_id: undefined,
+      lease_until: undefined,
+      updated_at: new Date().toISOString(),
+    };
+  }
+
   async settle(
     cwd: string,
     sessionId: string,
@@ -282,12 +326,21 @@ export class SessionQueueRepository {
       const entry = doc.entries.find((candidate) => candidate.id === entryId);
       if (signal?.aborted || entry?.status !== "dispatching" || entry.claim_id !== claimId)
         return null;
+      if (outcome.status === "retry_unconfirmed_prompt") {
+        const updated = this.unconfirmedRetry(entry, outcome.error_code);
+        await this.replace(file, doc, updated);
+        return updated;
+      }
       const updated: QueuedMessage = {
         ...entry,
         status: outcome.status,
         delivery_mode:
           "keepDeliveryMode" in outcome && outcome.keepDeliveryMode
             ? entry.delivery_mode
+            : undefined,
+        unconfirmed_retries:
+          "keepDeliveryMode" in outcome && outcome.keepDeliveryMode
+            ? entry.unconfirmed_retries
             : undefined,
         claim_id: undefined,
         lease_until: undefined,
@@ -351,6 +404,7 @@ export class SessionQueueRepository {
         ...current,
         status: "dispatched",
         delivery_mode: undefined,
+        unconfirmed_retries: undefined,
         error_code: undefined,
         ...(durableMessageId ? { delivered_message_id: durableMessageId } : {}),
         updated_at: new Date().toISOString(),

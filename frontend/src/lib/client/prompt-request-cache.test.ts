@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   clearLocalPromptRequests,
+  dismissSteerRequest,
   findLocalPromptRequest,
   pendingSteerRequests,
   saveSteerRequest,
@@ -108,15 +109,43 @@ describe("pending prompt request cache", () => {
     expect(pendingSteerRequests("/workspace-a", "session-b")).toHaveLength(1);
   });
 
+  it.each(["pending", "indeterminate", "missing"] as const)(
+    "publishes the server-authorized retry token when the local record is %s",
+    (local) => {
+      const prompt = record();
+      if (local !== "missing") saveLocalPromptRequest({ ...prompt, status: local });
+      const attempt = saveLocalPromptRequest(prompt, "server-retry");
+      expect(attempt).toEqual({ status: "stored", attempt: "server-retry" });
+      expect(updateLocalPromptRequest(prompt.clientMessageId, { status: "rejected" }, null)).toBeNull();
+      expect(updateLocalPromptRequest(prompt.clientMessageId, { status: "accepted" }, attempt.attempt))
+        .toMatchObject({ status: "accepted", attempt: "server-retry" });
+    },
+  );
+
+  it("dismisses only scoped Steer notices and bounds retained dismissal metadata", () => {
+    for (let index = 0; index < 40; index++) {
+      const id = `steer-${index}`;
+      saveSteerRequest("/workspace-a", "session-a", id, "private steer");
+      expect(dismissSteerRequest("/other", "session-a", id)).toBe(false);
+      expect(dismissSteerRequest("/workspace-a", "session-a", id)).toBe(true);
+    }
+    expect(pendingSteerRequests("/workspace-a", "session-a")).toEqual([]);
+    const retained = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index)!)
+      .map((key) => localStorage.getItem(key))
+      .filter((value) => value?.includes("dismissedAt"));
+    expect(retained).toHaveLength(32);
+    expect(saveLocalPromptRequest(record()).status).toBe("stored");
+  });
+
   it("does not treat an expired request as successfully stored", () => {
-    expect(saveLocalPromptRequest(record({ createdAt: Date.now() - 31 * 24 * 60 * 60 * 1000 }))).toBe("expired");
+    expect(saveLocalPromptRequest(record({ createdAt: Date.now() - 31 * 24 * 60 * 60 * 1000 })).status).toBe("expired");
   });
 
   it("allows active writes after more than 2048 successful requests", () => {
     for (let index = 0; index < 2050; index++) {
-      expect(saveLocalPromptRequest(record({ clientMessageId: `complete-${index}`, status: "persisted" }))).toBe("already_persisted");
+      expect(saveLocalPromptRequest(record({ clientMessageId: `complete-${index}`, status: "persisted" })).status).toBe("already_persisted");
     }
-    expect(saveLocalPromptRequest(record())).toBe("stored");
+    expect(saveLocalPromptRequest(record()).status).toBe("stored");
     expect(pendingPromptRequests("/workspace-a")).toHaveLength(1);
   });
 
@@ -134,7 +163,7 @@ describe("pending prompt request cache", () => {
   it("retains pending IDs beyond the old record limit and expires draft text", () => {
     for (let index = 0; index < 40; index += 1) {
       const saved = record({ clientMessageId: String(index), createdAt: Date.now() - 8 * 60 * 60 * 1000 });
-      expect(saveLocalPromptRequest(saved)).toBe("stored");
+      expect(saveLocalPromptRequest(saved).status).toBe("stored");
     }
     const pending = pendingPromptRequests("/workspace-a");
     expect(pending).toHaveLength(40);

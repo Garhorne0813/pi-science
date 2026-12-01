@@ -1,6 +1,6 @@
 # Agent-core 能力与验收范围
 
-Pi Science 使用 Agent Core SDK 和独立 Worker 执行对话、研究与标题生成。旧会话可自动转换或离线批量转换，参见[转换说明](agent-core-session-conversion.md)。
+Pi Science 使用 Agent Core SDK 和独立 Worker 执行对话、研究与标题生成。会话存储和 Worker 恢复见[会话持久化](agent-core-session-conversion.md)。
 
 | 能力 | agent-core 实现 | 验证/范围 |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ Pi Science 使用 Agent Core SDK 和独立 Worker 执行对话、研究与标题
 | Web access | 通过配置的 managed MCP 工具提供 | Web 工具由 MCP connector 配置管理；媒体提取、浏览器 cookie 和 curator UI 不在当前能力范围内 |
 | subagent 扩展额外模式 | 本轮不提供 | async、workflow、missions/schedules 以及其他执行后端不在现有迁移合同内；不对模型宣称这些能力 |
 | 子代理交互工具 | 本轮不提供 | 隐藏子会话不开放 questionnaire/MCP 确认，避免向不可见会话发送浏览器问题；由父会话处理交互 |
-| v3 迁移 | 复制、完整校验、SDK 原子升级、登记归属 | 首次使用自动转换；`pnpm migrate:sessions` 提供无 Worker、无模型调用的批量转换；原文件保留并记录消息 ID 映射 |
+| 会话持久化 | SDK 存储、会话归属与删除标记 | 使用当前会话格式 |
 | v4 兼容 | 0.87.1 → 0.99.2 | 实际旧 API 生成的 admission fixture；新格式降级读取尚未验收 |
 | context-mode | 未提供 | 仍需独立适配，不属于核心压缩实现 |
 | 图片 prompt | 本轮不提供新入口 | 后续另做端到端验收 |

@@ -20,7 +20,6 @@ import {
   setGlobalSkillPolicy,
   refreshAllSkills,
 } from "./session/resources.js";
-import { importLegacy } from "./session/legacy-import.js";
 import {
   waitForMutation,
   owns,
@@ -166,15 +165,6 @@ export class AgentCoreSessionService {
   }
   owns(cwd: string, sessionId: string): Promise<boolean> {
     return owns(this.context, cwd, sessionId);
-  }
-  importLegacy(
-    cwd: string,
-    sessionId: string,
-    source: string,
-    config: PiConfig,
-    options: { activate?: boolean } = {},
-  ): Promise<RuntimeResult> {
-    return importLegacy(this.context, cwd, sessionId, source, config, options);
   }
   async checkLiveDelivery(
     cwd: string,

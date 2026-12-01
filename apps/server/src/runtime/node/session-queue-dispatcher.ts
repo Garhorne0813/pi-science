@@ -68,7 +68,10 @@ export type DispatchTick =
  *  gate: a queued message is handed to the agent only once the previous turn has
  *  actually finished, so an approval or questionnaire wait is never bypassed. */
 export class SessionQueueDispatcher {
-  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly timers = new Map<
+    string,
+    { handle: ReturnType<typeof setTimeout>; deadline: number }
+  >();
   private stopped = false;
   private readonly shutdown = new AbortController();
   private readonly failures = new Map<string, number>();
@@ -97,31 +100,30 @@ export class SessionQueueDispatcher {
       this.wakeups.add(key);
       return;
     }
+    const delay = options.immediate ? 0 : (options.delay ?? this.intervalMs);
+    const deadline = performance.now() + delay;
     const scheduled = this.timers.get(key);
     if (scheduled) {
-      if (!options.immediate) return;
-      clearTimeout(scheduled);
+      if (scheduled.deadline <= deadline) return;
+      clearTimeout(scheduled.handle);
     }
-    const timer = setTimeout(
-      () => {
-        this.timers.delete(key);
-        if (this.ticking.has(key)) {
-          this.wakeups.add(key);
-          return;
-        }
-        void this.tick(cwd, sessionId).catch((error: unknown) => {
-          const code =
-            error instanceof SyntaxError
-              ? "invalid_queue_state"
-              : ((error as NodeJS.ErrnoException)?.code ?? "queue_tick_failed");
-          this.log({ sessionId, code }, "Queue dispatch failed");
-          if (code !== "ENOSPC" && code !== "invalid_queue_state") this.retry(cwd, sessionId, key);
-        });
-      },
-      options.immediate ? 0 : (options.delay ?? this.intervalMs),
-    );
+    const timer = setTimeout(() => {
+      this.timers.delete(key);
+      if (this.ticking.has(key)) {
+        this.wakeups.add(key);
+        return;
+      }
+      void this.tick(cwd, sessionId).catch((error: unknown) => {
+        const code =
+          error instanceof SyntaxError
+            ? "invalid_queue_state"
+            : ((error as NodeJS.ErrnoException)?.code ?? "queue_tick_failed");
+        this.log({ sessionId, code }, "Queue dispatch failed");
+        if (code !== "ENOSPC" && code !== "invalid_queue_state") this.retry(cwd, sessionId, key);
+      });
+    }, delay);
     timer.unref?.();
-    this.timers.set(key, timer);
+    this.timers.set(key, { handle: timer, deadline });
   }
 
   stop(): void {
@@ -130,7 +132,7 @@ export class SessionQueueDispatcher {
     this.failures.clear();
     this.wakeups.clear();
     this.reconciliation.clear();
-    for (const timer of this.timers.values()) clearTimeout(timer);
+    for (const timer of this.timers.values()) clearTimeout(timer.handle);
     this.timers.clear();
   }
 
@@ -188,7 +190,24 @@ export class SessionQueueDispatcher {
           { sessionId, entryId: head.id, attempt: head.attempt ?? 0, code },
           "Queue session state unavailable",
         );
-        if (code === "not_found" || code === "session_not_found") {
+        if (head.delivery_mode === "prompt") {
+          const updated = await this.queue.recordUnavailablePrompt(
+            cwd,
+            sessionId,
+            head,
+            code,
+            this.shutdown.signal,
+          );
+          if (updated?.status === "indeterminate") {
+            this.failures.delete(key);
+            this.kick(cwd, sessionId);
+            return "indeterminate";
+          }
+        }
+        if (
+          head.delivery_mode !== "prompt" &&
+          (code === "not_found" || code === "session_not_found")
+        ) {
           this.failures.delete(key);
           return "unknown_session";
         }
@@ -238,7 +257,7 @@ export class SessionQueueDispatcher {
     } finally {
       this.ticking.delete(key);
       if (this.wakeups.delete(key)) {
-        clearTimeout(this.timers.get(key));
+        clearTimeout(this.timers.get(key)?.handle);
         this.timers.delete(key);
         this.kick(cwd, sessionId, { immediate: true });
       }
@@ -405,12 +424,11 @@ export class SessionQueueDispatcher {
     );
     if (isPromptDeliveryIndeterminate(code)) return preserveUncertainty(code);
     if (RETRYABLE.has(code)) {
-      await settle({
-        status: "queued",
+      const updated = await settle({
+        status: previouslyUnconfirmed ? "retry_unconfirmed_prompt" : "queued",
         error_code: code,
-        keepDeliveryMode: previouslyUnconfirmed,
       });
-      return "requeued";
+      return updated?.status === "indeterminate" ? "indeterminate" : "requeued";
     }
     if (previouslyUnconfirmed && code !== "client_message_id_conflict")
       return preserveUncertainty(code);

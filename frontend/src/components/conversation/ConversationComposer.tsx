@@ -11,7 +11,7 @@ import type { useComposer } from "../../hooks/useComposer";
 import type { useModelConfig } from "../../hooks/useModelConfig";
 import type { useAutoResearch } from "../../hooks/useAutoResearch";
 import { useRuntimeStore } from "../../lib/agent-runtime";
-import { DELIVERY_RECOVERY_CHANGED, findLocalPromptRequest, pendingSteerRequests, promptContentDigest, removeLocalPromptRequest } from "../../lib/client/prompt-request-cache";
+import { DELIVERY_RECOVERY_CHANGED, dismissSteerRequest, findLocalPromptRequest, pendingSteerRequests, promptContentDigest, removeLocalPromptRequest } from "../../lib/client/prompt-request-cache";
 import { ConversationStatsLine } from "./ConversationStatsLine";
 import { MessageQuoteCard } from "./MessageQuoteCard";
 import { MentionComposer } from "./MentionComposer";
@@ -201,6 +201,13 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
             <button type="button" disabled={checkingSteer !== null} className="text-accent hover:underline" onClick={() => { void checkSteer(record.clientMessageId); }}>
               {t("conversation.queue.checkDelivery")}
             </button>
+            <button type="button" className="text-accent hover:underline" onClick={() => {
+              if (!activeSessionId) return;
+              if (dismissSteerRequest(workspaceCwd, activeSessionId, record.clientMessageId)) {
+                window.dispatchEvent(new Event(DELIVERY_RECOVERY_CHANGED));
+                toast(t("conversation.steerRecoveryDismissed"), "info");
+              } else toast(t("conversation.promptDelivery.storageUnavailable"), "error");
+            }}>{t("conversation.steerRecoveryDismiss")}</button>
             {retryableSteers.includes(record.clientMessageId) && (
               <button type="button" disabled={!canSend} className="text-accent hover:underline" onClick={() => { void composer.handleSend({ steerRecoveryId: record.clientMessageId }); }}>
                 {t("conversation.steerRecoveryRetry")}

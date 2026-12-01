@@ -2,7 +2,7 @@
 import { v4 as uuidv4 } from "uuid";
 import type { ThreadBlock } from "../../../types/thread";
 import { getClient, type PromptRequestStatus } from "../../client/pi-science-client";
-import { promptContentDigest, promptRequestAttempt, saveLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
+import { promptContentDigest, saveLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
 import { appendRuntimeError, isMissingSessionError } from "../errors";
 import { resetTurnBuffer } from "../folding/state";
 import { generations, turnState } from "../generations";
@@ -70,8 +70,7 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
         set({ thread: { blocks, index: { ...threadBeforeSend.index, [userBlock.id]: blocks.length - 1 }, loaded: true } });
       }
       const retryAttempt = recoveredStatus?.status === "rejected" ? uuidv4() : undefined;
-      const deliveryAttempt = retryAttempt ?? promptRequestAttempt(requestId);
-      const recoveryStored = saveLocalPromptRequest({
+      const { status: recoveryStored, attempt: deliveryAttempt } = saveLocalPromptRequest({
         cwd,
         sessionId: activeSessionId ?? "",
         clientMessageId: requestId,

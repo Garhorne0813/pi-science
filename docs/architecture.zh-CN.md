@@ -138,7 +138,7 @@ flowchart LR
 
 全局配置目录由 `PI_SCIENCE_HOME` 指定，默认 `~/.pi-science`。首选目录不可写时，持久层尝试使用进程工作目录下的 `.runtime/pi-science`。SQLite `state.sqlite` 管理工作区注册、环境 revision、持久任务和租约、MCP 资源、Memory 记录和后台任务，以及导入和 schema 迁移状态。数据库使用 WAL 与专用 worker thread，启动迁移在服务就绪前完成，数据库故障使 `/internal/ready` 保持 HTTP 503。
 
-Core 会话由 `JsonlSessionRepo` 管理。旧 v3 会话先校验和复制，再由官方 SDK 升级，原件保持不变；registry 保存归属与条目 ID 映射，删除 tombstone 防止会话被重新导入。转换可离线执行，不需要 Worker、模型密钥或网络。见[会话转换](agent-core-session-conversion.md)。
+Core 会话由 `JsonlSessionRepo` 管理。registry 保存会话归属，删除标记防止会话重新出现在索引中。见[会话持久化](agent-core-session-conversion.md)。
 
 Memory 记录、来源、版本、审核事件、变更提案、全文索引、提取游标与后台任务状态由同一个 SQLite StateStore 持有。迁移 `0005_unified_memory.sql` 初始化空的 Memory 域；不会导入、覆盖或删除旧 `memory/ledger.json` 和 `project-state.json`，这些文件不再是当前 Memory 的权威存储。工作区 `AGENTS.md` 是用户拥有的可选项目指令，用户可以修改、清空或删除，批准记忆不会改写它。应用级规则独立保存在 `harness/SYSTEM.md`。页面 JSON 导出用于交换和审计；完整 StateStore 一致性快照使用 `SqliteStateStore.backup(path)`，恢复须先停止服务。迁移 0006 增加逐次租约的 UTC 日用量账本，0007 记录模型调用阶段，回收未使用预留、单独记录未知用量估算，并持久化安全的调度诊断与重试退避；`pnpm export:legacy-memory` 可只读导出旧数据，供核对来源后手动迁移，不沿用旧审核标记。
 
@@ -214,7 +214,7 @@ Worker 进程提供故障隔离，**不提供 OS sandbox 保证**。工作区路
 | [通信实现](implementation/agent-core-communication-implementation.md) | IPC、事件投影和恢复边界 |
 | [能力清单](agent-core-capability-inventory.md) | 支持的工具、明确限制与验收范围 |
 | [统一记忆](unified-memory.md) | 作用域、审核、召回、后台预算与数据保留 |
-| [会话转换](agent-core-session-conversion.md) | 离线命令、自动转换和 tombstone |
+| [会话持久化](agent-core-session-conversion.md) | 会话归属与 Worker 恢复 |
 
 [实现文档索引](implementation/README.md)汇集功能设计、复核和验证记录。当前系统边界与受支持行为以本文和[文档索引](README.md)为准。
 

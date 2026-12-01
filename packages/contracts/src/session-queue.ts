@@ -22,6 +22,7 @@ export const queuedMessageSchema = z.object({
   delivery_id: z.string().optional(),
   dismissed_at: z.string().optional(),
   delivery_mode: z.enum(["prompt", "steer"]).optional(),
+  unconfirmed_retries: z.number().int().nonnegative().optional(),
   claim_id: z.string().optional(),
   attempt: z.number().int().positive().optional(),
   lease_until: z.number().optional(),

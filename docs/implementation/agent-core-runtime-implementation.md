@@ -18,6 +18,6 @@ watchdog 不把成功读取状态当作进展；当前 operation 长时间没有
 
 MCP 在启动前执行能力检查；受限 Worker 仅解析和连接允许的 connector，发现结果再与完整工具能力及 managed include/exclude 策略取交集。
 
-旧 v3 转换、registry、tombstone 和消息 ID 映射见[转换说明](../agent-core-session-conversion.md)。自动化测试覆盖历史、fork、工具结果、关闭、恢复、能力与凭据隔离；跨平台结果应以目标提交的 GitHub CI 为准。
+会话归属、删除标记和 Worker 恢复见[会话持久化](../agent-core-session-conversion.md)。自动化测试覆盖历史、fork、工具结果、关闭、恢复、能力与凭据隔离；跨平台结果应以目标提交的 GitHub CI 为准。
 
 OS 级 sandbox、真实用户所有复杂 v3 样本、新文件降级读取以及全平台逐项界面验收不由上述测试自动证明。

@@ -219,9 +219,13 @@ describe("workspace environment package mutation", () => {
     const root = await mkdtemp(join(tmpdir(), "pi-science-env-package-validation-"));
     tempDirs.push(root);
     const service = new WorkspaceEnvironmentService();
-    await expect(service.installPackages(root, [" --file=/host/packages.txt"])).rejects.toThrow(
-      "Package specs must not start with '-'",
-    );
+    await expect(
+      service.installPackages(root, {
+        manager: "conda",
+        packages: [" --file=/host/packages.txt"],
+        expectedRevisionId: "rev_old",
+      }),
+    ).rejects.toThrow("Package specs must not start with '-'");
   });
 
   it("creates a new immutable revision with merged packages and binds it", async () => {
@@ -299,7 +303,13 @@ describe("workspace environment package mutation", () => {
       return revision;
     });
 
-    await expect(service.installPackages(workspace, ["numpy"])).resolves.toMatchObject({
+    await expect(
+      service.installPackages(workspace, {
+        manager: "conda",
+        packages: ["numpy"],
+        expectedRevisionId: "rev_old",
+      }),
+    ).resolves.toMatchObject({
       ready: true,
       revision_id: "rev_new",
       prefix: newPrefix,
@@ -374,7 +384,13 @@ describe("workspace environment package mutation", () => {
       return newRevision;
     });
 
-    await expect(service.installPackages(workspace, ["numpy"])).resolves.toMatchObject({
+    await expect(
+      service.installPackages(workspace, {
+        manager: "conda",
+        packages: ["numpy"],
+        expectedRevisionId: "rev_old",
+      }),
+    ).resolves.toMatchObject({
       ready: true,
       revision_id: "rev_new",
       prefix: newPrefix,

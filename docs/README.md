@@ -19,7 +19,7 @@
 - [Dependency patch maintenance](../patches/README.md)
 - [Server code conventions](server-code-conventions.md)
 - [UI style reference](ui/deepseek-harness-reference.md)
-- [Session conversion](agent-core-session-conversion.md)
+- [Session persistence](agent-core-session-conversion.md)
 - [Performance baselines](performance/)
 - [RFCs](rfcs/) — proposals for architectural decisions
 

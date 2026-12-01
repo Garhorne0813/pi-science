@@ -184,8 +184,6 @@
   "apps/server/src/runtime/agent/core-runner-runtime.ts": "eb40b8eaa3569791dce215035f577e80306014e5fc6ddd5f6d8b8faa244cc99a",
   "apps/server/src/runtime/agent/deepseek-sandbox.live.test.ts": "0de7b8298bf4bc5493981c48598303fa2631082aa8ae288f7b1eb2c207861419",
   "apps/server/src/runtime/agent/hidden-agent-task.ts": "a51c5051c657a9c65dc1b6dc7d07b61d7ecca611b805c94938bc14b24cdee08a",
-  "apps/server/src/runtime/agent/migrate-legacy-sessions.test.ts": "b47a181d777c05e43fafd9268166113a9a9cc35536ddda3f594a7094d2b95b71",
-  "apps/server/src/runtime/agent/migrate-legacy-sessions.ts": "fd6e34968960b3145059675f4ed7014ed7e784373bee3d1659f58907d972604e",
   "apps/server/src/runtime/agent/runner-transport.ts": "f4d7bc9f99424288cb1d243d9d074ba7ea6dd7ab04e81f1697c1453a2990fa63",
   "apps/server/src/runtime/agent/runtime-catalog.ts": "fdaccce1a2e4d931c50f3d46f67ebedd8b507a17de92c700d4c4362eb562799b",
   "apps/server/src/runtime/agent/runtime-config.ts": "cea21e5e47385820605316eebc4914af48578d35c625dd22e8893ac88293f554",

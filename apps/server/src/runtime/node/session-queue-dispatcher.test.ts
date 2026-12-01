@@ -396,6 +396,76 @@ describe("SessionQueueDispatcher", () => {
     },
   );
 
+  it("lets an earlier dispatch replace a long reconciliation wakeup", async () => {
+    const dispatcher = new SessionQueueDispatcher({
+      state: async () => ({}),
+      command: async () => ({ success: true }),
+    });
+    const tick = vi.spyOn(dispatcher, "tick").mockResolvedValue("empty");
+    vi.useFakeTimers();
+    try {
+      dispatcher.kick(cwd, sessionId, { delay: 60_000 });
+      dispatcher.kick(cwd, sessionId);
+      dispatcher.kick(cwd, sessionId, { delay: 50_000 });
+      await vi.advanceTimersByTimeAsync(399);
+      expect(tick).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(tick).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(tick).toHaveBeenCalledTimes(1);
+    } finally {
+      dispatcher.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["state", "command"] as const)(
+    "bounds recovery after a timeout when %s stays unavailable",
+    async (failure) => {
+      const queue = new SessionQueueRepository();
+      const next = "4b126607-0f3c-499d-a1a5-c65d11a96037";
+      await queue.enqueue(cwd, sessionId, { id: first, text: "first" });
+      await queue.enqueue(cwd, sessionId, { id: next, text: "next" });
+      const state = vi.fn<QueueDispatchSessions["state"]>().mockResolvedValue({});
+      const command = vi
+        .fn<QueueDispatchSessions["command"]>()
+        .mockResolvedValueOnce({ success: false, code: "timeout" })
+        .mockResolvedValue({ success: false, code: "worker_unavailable" });
+      const initial = new SessionQueueDispatcher({ state, command }, queue);
+      try {
+        expect(await initial.tick(cwd, sessionId)).toBe("requeued");
+        if (failure === "state")
+          state.mockResolvedValue({ failure: "offline", code: "worker_unavailable" });
+        expect(await initial.tick(cwd, sessionId)).toBe("requeued");
+      } finally {
+        await initial.stopAndDrain();
+      }
+      const restarted = new SessionQueueDispatcher(
+        { state, command },
+        new SessionQueueRepository(),
+      );
+      try {
+        expect(await restarted.tick(cwd, sessionId)).toBe("requeued");
+        expect(await restarted.tick(cwd, sessionId)).toBe("indeterminate");
+        expect((await queue.read(cwd, sessionId)).entries[0]).toMatchObject({
+          status: "indeterminate",
+          delivery_mode: "prompt",
+          unconfirmed_retries: 3,
+        });
+        state.mockResolvedValue({});
+        command.mockResolvedValue({ success: true });
+        expect(await restarted.tick(cwd, sessionId)).toBe("dispatched");
+        expect((await queue.read(cwd, sessionId)).entries[1]).toMatchObject({
+          id: next,
+          status: "dispatched",
+        });
+        expect((await queue.cancel(cwd, sessionId, first)).ok).toBe(true);
+      } finally {
+        await restarted.stopAndDrain();
+      }
+    },
+  );
+
   it("reaches unresolved entries beyond the first sixteen", async () => {
     const queue = new SessionQueueRepository();
     const steers = new SteerRequestLedger();

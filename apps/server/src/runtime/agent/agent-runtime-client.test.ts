@@ -77,12 +77,6 @@ describe("AgentCoreRuntimeClient", () => {
       () => expect(events.some((event) => event.type === "operation.settled")).toBe(true),
       { timeout: 5_000 },
     );
-    expect(
-      await client.sendCommand("prompt", {
-        message: "Recover the accepted 0.87.1 prompt",
-        client_message_id: "fixture-087-client",
-      }),
-    ).toMatchObject({ success: true, deduplicated: true });
     const history = (await client.sendCommand("get_messages")).data as {
       messages: Array<{ message: { client_message_id?: string } }>;
     };

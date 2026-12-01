@@ -8,6 +8,7 @@ const METADATA_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_ACTIVE_REQUESTS = 512;
 const MAX_REJECTED_REQUESTS = 128;
 const MAX_TOMBSTONES = 8192;
+const MAX_DISMISSED_STEERS = 32;
 export const DELIVERY_RECOVERY_CHANGED = "pi-science:delivery-recovery-changed";
 export type PromptCacheWrite = "stored" | "already_persisted" | "expired" | "capacity_exceeded" | "storage_unavailable";
 const STATES: PromptDeliveryState[] = ["persisted", "accepted", "rejected", "indeterminate", "pending"];
@@ -20,6 +21,7 @@ interface PromptMetadata {
   createdAt: number;
   status: PromptDeliveryState;
   mode?: "steer";
+  dismissedAt?: number;
 }
 
 export interface LocalPromptRequest extends PromptMetadata {
@@ -41,10 +43,10 @@ function clearDraft(key: string) {
 
 function metadata(value: unknown): PromptMetadata | null {
   if (typeof value !== "object" || !value) return null;
-  const { cwd, sessionId, clientMessageId, contentDigest, createdAt, status, mode } = value as PromptMetadata;
+  const { cwd, sessionId, clientMessageId, contentDigest, createdAt, status, mode, dismissedAt } = value as PromptMetadata;
   if (typeof cwd !== "string" || typeof sessionId !== "string" || typeof clientMessageId !== "string" ||
       typeof contentDigest !== "string" || !Number.isFinite(createdAt) || !STATES.includes(status)) return null;
-  return { cwd, sessionId, clientMessageId, contentDigest, createdAt, status, ...(mode === "steer" ? { mode } : {}) };
+  return { cwd, sessionId, clientMessageId, contentDigest, createdAt, status, ...(mode === "steer" ? { mode, ...(Number.isFinite(dismissedAt) ? { dismissedAt } : {}) } : {}) };
 }
 
 function clearRequestData(id: string) {
@@ -52,7 +54,7 @@ function clearRequestData(id: string) {
   const attempt = localStorage.getItem(generationKey(id));
   localStorage.removeItem(PREFIX + id);
   if (!attempt) {
-    for (const fact of ["session", "workspace", ...STATES.map((state) => `status.initial.${state}`)]) localStorage.removeItem(factKey(id, fact));
+    for (const fact of ["session", ...STATES.map((state) => `status.initial.${state}`)]) localStorage.removeItem(factKey(id, fact));
     try { clearDraft(PREFIX + id); } catch { /* storage unavailable */ }
     return;
   }
@@ -81,7 +83,6 @@ function readRecord(key: string): LocalPromptRequest | null {
     const attempt = localStorage.getItem(generationKey(id));
     const status = STATES.find((state) => localStorage.getItem(factKey(id, `status.${attempt ?? "initial"}.${state}`)) !== null)
       ?? (attempt === null ? record.status : "pending");
-    const cwd = localStorage.getItem(factKey(id, "workspace")) ?? record.cwd;
     const sessionId = localStorage.getItem(factKey(id, "session")) ?? record.sessionId;
     let text = "";
     try {
@@ -96,7 +97,7 @@ function readRecord(key: string): LocalPromptRequest | null {
         }
       }
     } catch { /* status recovery still uses shared metadata */ }
-    return { ...record, cwd, sessionId, status, text, ...(attempt ? { attempt } : {}) };
+    return { ...record, sessionId, status, text, ...(attempt ? { attempt } : {}) };
   } catch { return null; }
 }
 
@@ -115,53 +116,51 @@ function readRecords(): LocalPromptRequest[] {
   return records;
 }
 
-function writeFacts(id: string, update: Partial<Pick<LocalPromptRequest, "cwd" | "sessionId" | "status">>, attempt: string | null) {
-  if (update.cwd !== undefined) localStorage.setItem(factKey(id, "workspace"), update.cwd);
+function writeFacts(id: string, update: Partial<Pick<LocalPromptRequest, "sessionId" | "status">>, attempt: string | null) {
   if (update.sessionId) localStorage.setItem(factKey(id, "session"), update.sessionId);
   if (update.status && update.status !== "pending") localStorage.setItem(factKey(id, `status.${attempt ?? "initial"}.${update.status}`), "1");
 }
 
-function write(record: LocalPromptRequest, retryAttempt: string | undefined): PromptCacheWrite {
+export function saveLocalPromptRequest(record: LocalPromptRequest, retryAttempt?: string): { status: PromptCacheWrite; attempt: string | null } {
+  const result = (status: PromptCacheWrite, attempt: string | null = null) => ({ status, attempt });
   const { clientMessageId: id, text, status } = record;
   const key = PREFIX + id;
   try {
     const existing = readRecord(key);
-    if (existing?.status === "persisted" || localStorage.getItem(tombstoneKey(id)) !== null) return "already_persisted";
+    if (existing?.status === "persisted" || localStorage.getItem(tombstoneKey(id)) !== null) return result("already_persisted");
     if (existing && (existing.cwd !== record.cwd || existing.mode !== record.mode || existing.contentDigest !== record.contentDigest ||
-        (existing.sessionId && record.sessionId && existing.sessionId !== record.sessionId))) return "storage_unavailable";
+        (existing.sessionId && record.sessionId && existing.sessionId !== record.sessionId))) return result("storage_unavailable");
     const createdAt = existing?.createdAt ?? record.createdAt;
-    if (Date.now() - createdAt >= METADATA_TTL_MS) return "expired";
+    if (Date.now() - createdAt >= METADATA_TTL_MS) return result("expired");
     if (status === "persisted") {
       closeRecord(record);
-      return "already_persisted";
+      return result("already_persisted");
     }
-    const retry = retryAttempt && existing?.status === "rejected";
-    const records = !existing || retry ? readRecords() : [];
-    if (records.filter((entry) => entry.status !== "persisted" && entry.status !== "rejected").length >= MAX_ACTIVE_REQUESTS) return "capacity_exceeded";
-    if (retry) {
-      // Publish a caller-owned token, never a counter derived from shared state.
-      localStorage.setItem(generationKey(id), retryAttempt);
-    }
+    const records = !existing || existing.status === "rejected" ? readRecords() : [];
+    if (records.filter((entry) => entry.dismissedAt === undefined && entry.status !== "persisted" && entry.status !== "rejected").length >= MAX_ACTIVE_REQUESTS) return result("capacity_exceeded");
     const attempt = retryAttempt ?? existing?.attempt ?? null;
     if (!existing) {
       const rejected = records.filter((entry) => entry.status === "rejected").sort((a, b) => a.createdAt - b.createdAt);
       for (const entry of rejected.slice(0, Math.max(0, rejected.length - MAX_REJECTED_REQUESTS + 1))) clearRequestData(entry.clientMessageId);
       const initial = metadata(record);
-      if (!initial) return "storage_unavailable";
+      if (!initial) return result("storage_unavailable");
       localStorage.setItem(key, JSON.stringify({ ...initial, sessionId: "", status: "pending" }));
     }
+    // The caller supplies a token only after the server reports rejection. Publish
+    // it regardless of which status (if any) survived in this browser.
+    if (retryAttempt) localStorage.setItem(generationKey(id), retryAttempt);
     writeFacts(id, { sessionId: record.sessionId, status }, attempt);
     if (localStorage.getItem(tombstoneKey(id)) !== null) {
       clearRequestData(id);
-      return "already_persisted";
+      return result("already_persisted");
     }
     const current = readRecord(key);
     if (!record.mode && current?.status === "pending" && text && Date.now() - createdAt < DRAFT_TTL_MS) {
       sessionStorage.setItem(key, text);
       readRecord(key);
     }
-    return "stored";
-  } catch { return "storage_unavailable"; }
+    return result("stored", attempt);
+  } catch { return result("storage_unavailable", retryAttempt ?? null); }
 }
 
 function read(): LocalPromptRequest[] {
@@ -205,10 +204,6 @@ export function pendingPromptRequests(cwd: string): LocalPromptRequest[] {
   return read().filter((record) => record.mode !== "steer" && record.cwd === cwd && record.status !== "persisted" && record.status !== "rejected");
 }
 
-export function saveLocalPromptRequest(record: LocalPromptRequest, retryAttempt?: string): PromptCacheWrite {
-  return write(record, retryAttempt);
-}
-
 export function isPromptRequestClosed(clientMessageId: string): boolean {
   try { return Number(localStorage.getItem(tombstoneKey(clientMessageId))) > Date.now(); }
   catch { return false; }
@@ -220,7 +215,7 @@ export function promptRequestAttempt(clientMessageId: string): string | null {
 
 export function updateLocalPromptRequest(
   clientMessageId: string,
-  update: Partial<Pick<LocalPromptRequest, "cwd" | "sessionId" | "status">>,
+  update: Partial<Pick<LocalPromptRequest, "sessionId" | "status">>,
   expectedAttempt?: string | null,
   scope?: { cwd: string; sessionId: string },
 ): LocalPromptRequest | null {
@@ -273,12 +268,26 @@ export function clearLocalPromptRequests(cwd: string | undefined, sessionId?: st
 }
 
 export function pendingSteerRequests(cwd: string, sessionId: string): LocalPromptRequest[] {
-  return read().filter((record) => record.mode === "steer" && record.cwd === cwd && record.sessionId === sessionId);
+  return read().filter((record) => record.mode === "steer" && record.dismissedAt === undefined && record.cwd === cwd && record.sessionId === sessionId);
+}
+
+export function dismissSteerRequest(cwd: string, sessionId: string, id: string): boolean {
+  try {
+    const key = PREFIX + id;
+    const found = readRecord(key);
+    if (found?.mode !== "steer" || found.cwd !== cwd || found.sessionId !== sessionId) return false;
+    const record = metadata(found);
+    localStorage.setItem(key, JSON.stringify({ ...record, dismissedAt: Date.now() }));
+    const dismissed = readRecords().filter((entry) => entry.dismissedAt !== undefined)
+      .sort((a, b) => b.dismissedAt! - a.dismissedAt!);
+    for (const entry of dismissed.slice(MAX_DISMISSED_STEERS)) clearRequestData(entry.clientMessageId);
+    return true;
+  } catch { return false; }
 }
 
 export function saveSteerRequest(cwd: string, sessionId: string, id: string, message: string): PromptCacheWrite {
-  return write({
+  return saveLocalPromptRequest({
     cwd, sessionId, clientMessageId: id, mode: "steer", contentDigest: promptContentDigest(message),
     createdAt: Date.now(), status: "pending", text: "",
-  }, undefined);
+  }).status;
 }

@@ -296,9 +296,19 @@ describe("native control-plane business routes", () => {
     const install = await app.inject({
       method: "POST",
       url: "/api/environments/workspace/packages",
-      payload: { packages: [" --file=/host/packages.txt"] },
+      payload: {
+        manager: "conda",
+        expected_revision_id: "rev_base",
+        packages: [" --file=/host/packages.txt"],
+      },
     });
 
+    const missingRevision = await app.inject({
+      method: "POST",
+      url: "/api/environments/workspace/packages",
+      payload: { manager: "conda", packages: ["numpy"] },
+    });
+    expect(missingRevision.statusCode).toBe(400);
     expect(create.statusCode).toBe(400);
     expect(install.statusCode).toBe(400);
   });

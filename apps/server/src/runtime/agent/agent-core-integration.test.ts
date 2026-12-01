@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -13,11 +13,8 @@ const roots: string[] = [];
 const services: NodeSessionService[] = [];
 const previousMode = process.env.PI_SCIENCE_AGENT_RUNTIME;
 const previousHome = process.env.PI_SCIENCE_HOME;
-const previousMigration = process.env.PI_SCIENCE_AGENT_CORE_MIGRATE_LEGACY;
 
 afterEach(async () => {
-  if (previousMigration === undefined) delete process.env.PI_SCIENCE_AGENT_CORE_MIGRATE_LEGACY;
-  else process.env.PI_SCIENCE_AGENT_CORE_MIGRATE_LEGACY = previousMigration;
   await Promise.allSettled(services.splice(0).map((service) => service.shutdownAll()));
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   if (previousMode === undefined) delete process.env.PI_SCIENCE_AGENT_RUNTIME;
@@ -101,70 +98,28 @@ describe("agent-core main service integration", () => {
     expect(await second.state(created.id, cwd)).toMatchObject({ id: created.id });
   }, 20_000);
 
-  it("imports a Pi v3 session on resume and keeps the original transcript", async () => {
-    process.env.PI_SCIENCE_AGENT_CORE_MIGRATE_LEGACY = "1";
-    const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-science-core-legacy-")));
+  it("leaves older session files untouched when a legacy ID is opened", async () => {
+    const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-science-retired-session-")));
     roots.push(cwd);
-    const legacyRoot = join(cwd, ".pi-science", "sessions");
-    await mkdir(legacyRoot, { recursive: true });
-    process.env.PI_SCIENCE_HOME = join(cwd, "config");
-    await mkdir(process.env.PI_SCIENCE_HOME, { recursive: true });
-    await writeFile(
-      join(process.env.PI_SCIENCE_HOME, "config.json"),
-      JSON.stringify({ model: "openai/gpt-4.1-mini", thinking: "low" }),
-    );
-    const id = "legacy-session";
+    const directory = join(cwd, ".pi-science", "sessions");
+    await mkdir(directory, { recursive: true });
+    process.env.PI_SCIENCE_HOME = join(cwd, "home");
+    const id = "retired-session";
+    const source = join(directory, `${id}.jsonl`);
     const original =
-      [
-        { type: "session", version: 3, id, cwd, timestamp: "2026-01-01T00:00:00.000Z" },
-        {
-          type: "message",
-          id: "user-1",
-          parentId: null,
-          timestamp: "2026-01-01T00:00:01.000Z",
-          message: {
-            role: "user",
-            content: [{ type: "text", text: "prior question" }],
-            timestamp: Date.parse("2026-01-01T00:00:01.000Z"),
-          },
-        },
-      ]
-        .map((row) => JSON.stringify(row))
-        .join("\n") + "\n";
-    const source = join(legacyRoot, "legacy.jsonl");
+      JSON.stringify({
+        type: "session",
+        version: 3,
+        id,
+        cwd,
+        timestamp: "2026-01-01T00:00:00.000Z",
+      }) + "\n";
     await writeFile(source, original);
-    process.env.PI_SCIENCE_AGENT_RUNTIME = "agent-core";
     const instance = service();
-    expect(await instance.resume(id, cwd)).toMatchObject({ success: true });
-    const repository = new SessionRepository();
-    expect((await repository.list(cwd)).filter((row) => row.id === id)).toHaveLength(1);
-    expect(await repository.messages(cwd, id)).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          role: "user",
-          content: [{ type: "text", text: "prior question" }],
-        }),
-      ]),
-    );
-    expect(await instance.command(id, cwd, "prompt", { message: "continue" })).toMatchObject({
-      success: true,
-    });
-    let messages = await repository.messages(cwd, id);
-    for (
-      let i = 0;
-      i < 30 && !messages.some((row) => row.content.some((part) => part.text === "continue"));
-      i += 1
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      messages = await repository.messages(cwd, id);
-    }
-    expect(messages.map((row) => row.content[0]?.text)).toEqual(
-      expect.arrayContaining(["prior question", "continue"]),
-    );
-    expect(await import("node:fs/promises").then(({ readFile }) => readFile(source, "utf8"))).toBe(
-      original,
-    );
-  }, 20_000);
+    expect(await instance.resume(id, cwd)).toMatchObject({ success: false, code: "not_found" });
+    expect(instance.processCount).toBe(0);
+    expect(await readFile(source, "utf8")).toBe(original);
+  });
 
   it("restarts an idle worker after configuration reload and resumes the same session", async () => {
     const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-science-core-reload-")));

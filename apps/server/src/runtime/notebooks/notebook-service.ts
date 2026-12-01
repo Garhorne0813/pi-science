@@ -382,7 +382,11 @@ export class NotebookService {
           `The ${language} environment must include ${kernelPackage} before a Jupyter kernelspec can be created`,
         );
       }
-      await this.environments.installPackages(workspace, [kernelPackage]);
+      await this.environments.installPackages(workspace, {
+        manager: "conda",
+        packages: [kernelPackage],
+        expectedRevisionId: binding.revision_id,
+      });
       return this.installProjectKernelspec(workspace, false);
     }
     const displayName =

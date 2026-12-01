@@ -9,6 +9,7 @@ import { NodeSessionService } from "../../runtime/node/node-session-service.js";
 import { registerSessionReadRoutes } from "./session-routes.js";
 import { sessionRepository } from "../../runtime/node/session-repository.js";
 import { SessionTitleRepository } from "../../runtime/node/session-titles.js";
+import { AgentSessionRegistry } from "../../runtime/agent/agent-session-registry.js";
 import { AI_TITLE_PROMPT_INSTRUCTION } from "../../runtime/title/title-prompt.js";
 
 const cleanup: string[] = [];
@@ -49,44 +50,88 @@ afterEach(async () => {
   );
 });
 
+function sessionFixturePath(cwd: string, id: string) {
+  return workspaceFile(
+    cwd,
+    join(
+      "agent-sessions",
+      `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`,
+      `2026-07-23_${id}.jsonl`,
+    ),
+  );
+}
+
+async function writeSessionFixture(
+  cwd: string,
+  id: string,
+  messages: Array<{
+    id: string;
+    message: Record<string, unknown>;
+  }>,
+) {
+  const path = sessionFixturePath(cwd, id);
+  await mkdir(join(path, ".."), { recursive: true });
+  const createdAt = Date.parse("2026-07-23T00:00:00.000Z");
+  let seq = 0;
+  const writes: Array<Record<string, unknown>> = [];
+  messages.forEach((item, index) => {
+    const timestamp = createdAt + (index + 1) * 1000;
+    writes.push({
+      kind: "entry",
+      type: "message",
+      id: item.id,
+      parentId: messages[index - 1]?.id ?? null,
+      timestamp,
+      seq: ++seq,
+      message: { timestamp, ...item.message },
+    });
+    if (item.message.usage)
+      writes.push({
+        kind: "usage",
+        id: `usage-${item.id}`,
+        entryId: item.id,
+        adjustment: false,
+        seq: ++seq,
+        usage: item.message.usage,
+      });
+  });
+  writes.push({
+    kind: "value",
+    op: "set",
+    namespace: "pi.branch.tip",
+    key: "main",
+    seq: ++seq,
+    value: messages.at(-1)?.id ?? null,
+  });
+  await writeFile(
+    path,
+    JSON.stringify({ v: 4, kind: "header", id, storageVersion: 1, createdAt, cwd }) +
+      "\n" +
+      JSON.stringify(writes) +
+      "\n",
+  );
+}
+
 async function workspaceWithSessions(...ids: string[]): Promise<string> {
   const cwd = join(
     tmpdir(),
     `pi-science-route-workspace-${Date.now()}-${Math.random().toString(16).slice(2)}`,
   );
   cleanup.push(cwd);
-  const directory = join(cwd, ".pi-science", "sessions");
-  await mkdir(directory, { recursive: true });
-  for (const id of ids) {
-    await writeFile(
-      join(directory, `${id}.jsonl`),
-      [
-        JSON.stringify({
-          type: "session",
-          version: 3,
-          id,
-          cwd,
-          timestamp: "2026-07-23T00:00:00.000Z",
-        }),
-        JSON.stringify({
-          type: "message",
-          id: `${id}-user`,
-          parentId: null,
-          timestamp: "2026-07-23T00:00:01.000Z",
-          message: { role: "user", content: [{ type: "text", text: `<hello ${id}>` }] },
-        }),
-        JSON.stringify({
-          type: "message",
-          id: `${id}-assistant`,
-          parentId: `${id}-user`,
-          timestamp: "2026-07-23T00:00:02.000Z",
-          message: { role: "assistant", content: [{ type: "text", text: `answer ${id}` }] },
-        }),
-      ].join("\n") + "\n",
-      "utf8",
-    );
-  }
-  return realpath(cwd);
+  await mkdir(join(cwd, ".pi-science"), { recursive: true });
+  const canonical = await realpath(cwd);
+  for (const id of ids)
+    await writeSessionFixture(canonical, id, [
+      {
+        id: `${id}-user`,
+        message: { role: "user", content: [{ type: "text", text: `<hello ${id}>` }] },
+      },
+      {
+        id: `${id}-assistant`,
+        message: { role: "assistant", content: [{ type: "text", text: `answer ${id}` }] },
+      },
+    ]);
+  return canonical;
 }
 
 function app() {
@@ -521,7 +566,7 @@ describe("native Node conversation routes", () => {
 
   it("does not resurrect a title when the session is deleted between the existence check and the write", async () => {
     const cwd = await workspaceWithSessions("session-delete-race");
-    const sessionFile = join(cwd, ".pi-science", "sessions", "session-delete-race.jsonl");
+    const sessionFile = sessionFixturePath(cwd, "session-delete-race");
     // A delete that lands after the route's existence check and before the
     // write: the delete route removes the session file, then clears the title
     // store. Both happen here at the exact interleaving under test.
@@ -636,7 +681,7 @@ describe("native Node conversation routes", () => {
     const cwd = await workspaceWithSessions("session-vanished");
     const aiTitleService = {
       async generateTitle() {
-        await rm(join(cwd, ".pi-science", "sessions", "session-vanished.jsonl"));
+        await rm(sessionFixturePath(cwd, "session-vanished"));
         return "AI 标题";
       },
     };
@@ -816,74 +861,51 @@ describe("native Node conversation routes", () => {
 
   it("serves whole-session stats for an idle session by folding its JSONL", async () => {
     const cwd = await workspaceWithSessions("session-a");
-    await writeFile(
-      join(cwd, ".pi-science", "sessions", "session-a.jsonl"),
-      [
-        JSON.stringify({
-          type: "session",
-          version: 3,
-          id: "session-a",
-          cwd,
-          timestamp: "2026-07-23T00:00:00.000Z",
-        }),
-        JSON.stringify({
-          type: "message",
-          id: "u1",
-          parentId: null,
-          timestamp: "2026-07-23T00:00:01.000Z",
-          message: { role: "user", content: [{ type: "text", text: "hello" }] },
-        }),
-        JSON.stringify({
-          type: "message",
-          id: "a1",
-          parentId: "u1",
-          timestamp: "2026-07-23T00:00:02.000Z",
-          message: {
-            role: "assistant",
-            content: [{ type: "toolCall", id: "t1", name: "read" }],
-            usage: {
-              input: 10,
-              output: 2,
-              cacheRead: 0,
-              cacheWrite: 0,
-              totalTokens: 12,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-            },
+    await writeSessionFixture(cwd, "session-a", [
+      {
+        id: "u1",
+        message: { role: "user", content: [{ type: "text", text: "hello" }] },
+      },
+      {
+        id: "a1",
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "t1", name: "read" }],
+          usage: {
+            input: 10,
+            output: 2,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 12,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
           },
-        }),
-        JSON.stringify({
-          type: "message",
-          id: "r1",
-          parentId: "a1",
-          timestamp: "2026-07-23T00:00:03.000Z",
-          message: {
-            role: "toolResult",
-            toolCallId: "t1",
-            toolName: "read",
-            content: [{ type: "text", text: "ok" }],
+        },
+      },
+      {
+        id: "r1",
+        message: {
+          role: "toolResult",
+          toolCallId: "t1",
+          toolName: "read",
+          content: [{ type: "text", text: "ok" }],
+        },
+      },
+      {
+        id: "a2",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "answer" }],
+          usage: {
+            input: 5,
+            output: 3,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 8,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
           },
-        }),
-        JSON.stringify({
-          type: "message",
-          id: "a2",
-          parentId: "r1",
-          timestamp: "2026-07-23T00:00:04.000Z",
-          message: {
-            role: "assistant",
-            content: [{ type: "text", text: "answer" }],
-            usage: {
-              input: 5,
-              output: 3,
-              cacheRead: 0,
-              cacheWrite: 0,
-              totalTokens: 8,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-            },
-          },
-        }),
-      ].join("\n") + "\n",
-      "utf8",
-    );
+        },
+      },
+    ]);
     const server = app();
 
     const res = await server.inject({
@@ -912,35 +934,24 @@ describe("native Node conversation routes", () => {
 
   it("does not re-add a hidden AI-title session merely because it was resumed", async () => {
     const cwd = await workspaceWithSessions();
-    const sessionId = "legacy-title-runtime";
-    await writeFile(
-      join(cwd, ".pi-science", "sessions", `${sessionId}.jsonl`),
-      [
-        JSON.stringify({
-          type: "session",
-          version: 3,
-          id: sessionId,
-          cwd,
-          timestamp: "2026-07-23T00:00:00.000Z",
-        }),
-        JSON.stringify({
-          type: "message",
-          id: "title-prompt",
-          parentId: null,
-          timestamp: "2026-07-23T00:00:01.000Z",
-          message: {
-            role: "user",
-            content: [
-              {
-                type: "text",
-                text: `${AI_TITLE_PROMPT_INSTRUCTION}\n\nConversation:\nuser: hidden`,
-              },
-            ],
-          },
-        }),
-      ].join("\n") + "\n",
-      "utf8",
-    );
+    const sessionId = "hidden-title-runtime";
+    await writeSessionFixture(cwd, sessionId, [
+      {
+        id: "title-prompt",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: `${AI_TITLE_PROMPT_INSTRUCTION}\n\nConversation:\nuser: hidden`,
+            },
+          ],
+        },
+      },
+    ]);
+    await new AgentSessionRegistry().register(cwd, sessionId, sessionFixturePath(cwd, sessionId), {
+      purpose: "subagent",
+    });
     const server = app();
 
     const resumed = await server.inject({
@@ -962,27 +973,13 @@ describe("native Node conversation routes", () => {
 
   it("serves older history pages from an opaque cursor and rejects invalid pagination", async () => {
     const cwd = await workspaceWithSessions("session-page");
-    await writeFile(
-      join(cwd, ".pi-science", "sessions", "session-page.jsonl"),
-      [
-        JSON.stringify({
-          type: "session",
-          version: 3,
-          id: "session-page",
-          cwd,
-          timestamp: "2026-07-23T00:00:00.000Z",
-        }),
-        ...["m1", "m2", "m3"].map((id, index) =>
-          JSON.stringify({
-            type: "message",
-            id,
-            parentId: index ? `m${index}` : null,
-            timestamp: `2026-07-23T00:00:0${index + 1}.000Z`,
-            message: { role: "user", content: id },
-          }),
-        ),
-      ].join("\n") + "\n",
-      "utf8",
+    await writeSessionFixture(
+      cwd,
+      "session-page",
+      ["m1", "m2", "m3"].map((id) => ({
+        id,
+        message: { role: "user", content: id },
+      })),
     );
     const server = app();
 
@@ -1007,13 +1004,9 @@ describe("native Node conversation routes", () => {
       snapshot_version: expect.any(String),
     });
 
-    const { AgentSessionRepository } = await import(
-      "../../runtime/agent/agent-session-repository.js"
-    );
-    const entryIds = await new AgentSessionRepository().migrationEntryIds(cwd, "session-page");
     expect(first.json().messages.map((message: { id: string }) => message.id)).toEqual([
-      entryIds.m2,
-      entryIds.m3,
+      "m2",
+      "m3",
     ]);
     expect(nodeSessionService.processCount).toBe(0);
     const cursor = first.json().next_cursor as string;
@@ -1023,7 +1016,7 @@ describe("native Node conversation routes", () => {
     });
     expect(second.statusCode).toBe(200);
     expect(second.json()).toMatchObject({
-      messages: [{ id: entryIds.m1 }],
+      messages: [{ id: "m1" }],
       has_more: false,
       next_cursor: null,
     });
@@ -1031,9 +1024,9 @@ describe("native Node conversation routes", () => {
     expect(index.statusCode).toBe(200);
     expect(index.json()).toMatchObject({
       messages: [
-        { id: entryIds.m1, text: "m1", before: expect.any(String) },
-        { id: entryIds.m2, text: "m2", before: expect.any(String) },
-        { id: entryIds.m3, text: "m3", before: expect.any(String) },
+        { id: "m1", text: "m1", before: expect.any(String) },
+        { id: "m2", text: "m2", before: expect.any(String) },
+        { id: "m3", text: "m3", before: expect.any(String) },
       ],
       snapshot_version: expect.any(String),
     });
@@ -1059,37 +1052,23 @@ describe("native Node conversation routes", () => {
 
   it("forwards persisted trajectory metadata in history messages", async () => {
     const cwd = await workspaceWithSessions("session-metadata");
-    await writeFile(
-      join(cwd, ".pi-science", "sessions", "session-metadata.jsonl"),
-      [
-        JSON.stringify({
-          type: "session",
-          version: 3,
-          id: "session-metadata",
-          cwd,
-          timestamp: "2026-09-14T00:00:00.000Z",
-        }),
-        JSON.stringify({
-          type: "message",
-          id: "a1",
-          parentId: null,
-          timestamp: "2026-09-14T00:00:00.000Z",
-          message: {
-            role: "assistant",
-            content: [{ type: "text", text: "done" }],
-            details: { rows: 3 },
-            presentationRole: "final",
-            turnId: "turn-1",
-            runId: "run-1",
-            itemId: "item-1",
-            revision: 2,
-            sequence: 7,
-            classificationSource: "explicit",
-          },
-        }),
-      ].join("\n") + "\n",
-      "utf8",
-    );
+    await writeSessionFixture(cwd, "session-metadata", [
+      {
+        id: "a1",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "done" }],
+          details: { rows: 3 },
+          presentationRole: "final",
+          turnId: "turn-1",
+          runId: "run-1",
+          itemId: "item-1",
+          revision: 2,
+          sequence: 7,
+          classificationSource: "explicit",
+        },
+      },
+    ]);
     const server = app();
     const response = await server.inject({
       method: "GET",
@@ -1248,11 +1227,11 @@ describe("native Node conversation routes", () => {
       url: `/api/sessions/session-b?${query}`,
     });
     expect(deleted.statusCode).toBe(200);
-    // Migration retains the original; deletion hides the imported session durably.
+    // Deletion hides the current session durably.
     expect((await sessionRepository.list(cwd)).some((row) => row.id === "session-b")).toBe(false);
-    await expect(
-      readFile(join(cwd, ".pi-science", "sessions", "session-a.jsonl"), "utf8"),
-    ).resolves.toContain('"id":"session-a"');
+    await expect(readFile(sessionFixturePath(cwd, "session-a"), "utf8")).resolves.toContain(
+      '"id":"session-a"',
+    );
     // Deleting a session that never existed is idempotent success (ghost).
     const ghost = await server.inject({
       method: "DELETE",

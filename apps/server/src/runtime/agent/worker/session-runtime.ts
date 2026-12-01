@@ -855,16 +855,9 @@ export class SessionRuntime {
 
   private duplicateDelivery(
     prior: NonNullable<Awaited<ReturnType<SessionRuntime["findUserDelivery"]>>>,
-    message: string,
+    contentHash: string,
   ): RuntimeResult {
-    const content = prior.message.content;
-    const text =
-      typeof content === "string"
-        ? content
-        : content.every((part) => part.type === "text")
-          ? content.map((part) => (part.type === "text" ? part.text : "")).join("")
-          : null;
-    if (text !== message)
+    if (prior.message.prompt_content_sha256 !== contentHash)
       return {
         success: false,
         code: "client_message_id_conflict",
@@ -993,18 +986,21 @@ export class SessionRuntime {
           const rawMessage = params.message;
           if (typeof rawMessage !== "string" || !rawMessage.trim())
             return { success: false, code: "invalid_message", error: "prompt message is required" };
-          const prepared = this.prepareMessage(rawMessage);
-          if (!prepared.ok) return { success: false, code: prepared.code, error: prepared.error };
-          const message = prepared.message;
           const clientMessageId =
             typeof params.client_message_id === "string" ? params.client_message_id : undefined;
           const operationId = clientMessageId
             ? promptOperationId(this.sessionId, clientMessageId)
             : undefined;
-          if (clientMessageId) {
+          const contentHash = clientMessageId
+            ? createHash("sha256").update(rawMessage).digest("hex")
+            : undefined;
+          if (clientMessageId && contentHash) {
             const prior = await this.findUserDelivery(clientMessageId);
-            if (prior) return { ...this.duplicateDelivery(prior, message), operationId };
+            if (prior) return { ...this.duplicateDelivery(prior, contentHash), operationId };
           }
+          const prepared = this.prepareMessage(rawMessage);
+          if (!prepared.ok) return { success: false, code: prepared.code, error: prepared.error };
+          const message = prepared.message;
           if (this.memoryClient) this.memoryClient.query = message;
           const admitted = await this.lane.accept(
             {
@@ -1012,9 +1008,7 @@ export class SessionRuntime {
               operationId,
               prompt: {
                 ...userPrompt(message, clientMessageId),
-                ...(clientMessageId
-                  ? { prompt_content_sha256: createHash("sha256").update(rawMessage).digest("hex") }
-                  : {}),
+                ...(contentHash ? { prompt_content_sha256: contentHash } : {}),
               },
             },
             context,
@@ -1056,14 +1050,17 @@ export class SessionRuntime {
             return { success: false, code: "invalid_message", error: "message is required" };
           if (type === "follow_up")
             return resultValue(await this.lane.followUp(message, undefined, context));
-          const prepared = this.prepareMessage(message);
-          if (!prepared.ok) return { success: false, code: prepared.code, error: prepared.error };
           const id =
             typeof params.client_message_id === "string" ? params.client_message_id : undefined;
+          const contentHash = id ? createHash("sha256").update(message).digest("hex") : undefined;
+          if (id && contentHash) {
+            const prior = await this.findUserDelivery(id);
+            if (prior) return this.duplicateDelivery(prior, contentHash);
+          }
+          const prepared = this.prepareMessage(message);
+          if (!prepared.ok) return { success: false, code: prepared.code, error: prepared.error };
           if (!id) return resultValue(await this.lane.steer(prepared.message, undefined, context));
-          const prior = await this.findUserDelivery(id);
-          if (prior) return this.duplicateDelivery(prior, prepared.message);
-          const input = userPrompt(prepared.message, id);
+          const input = { ...userPrompt(prepared.message, id), prompt_content_sha256: contentHash };
           if (typeof params.delivery_attempt_id === "string")
             input.steer_attempt_id = params.delivery_attempt_id;
           return resultValue(await this.lane.steer(input, undefined, context));

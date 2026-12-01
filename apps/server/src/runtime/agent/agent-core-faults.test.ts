@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerNodeSessionRoutes } from "../../http/routes/node-session-routes.js";
@@ -42,33 +42,6 @@ function service() {
   });
   services.push(instance);
   return { instance, events };
-}
-
-async function legacyWorkspace() {
-  vi.stubEnv("PI_SCIENCE_AGENT_CORE_MIGRATE_LEGACY", "1");
-  const cwd = await workspace();
-  const id = "legacy-delete-regression";
-  const source = workspaceFile(cwd, "sessions/legacy.jsonl");
-  const original =
-    [
-      { type: "session", version: 3, id, cwd, timestamp: "2026-01-01T00:00:00.000Z" },
-      {
-        type: "message",
-        id: "user-1",
-        parentId: null,
-        timestamp: "2026-01-01T00:00:01.000Z",
-        message: {
-          role: "user",
-          content: [{ type: "text", text: "prior question" }],
-          timestamp: 1767225601000,
-        },
-      },
-    ]
-      .map((row) => JSON.stringify(row))
-      .join("\n") + "\n";
-  await mkdir(dirname(source), { recursive: true });
-  await writeFile(source, original);
-  return { cwd, id, source, original };
 }
 
 afterEach(async () => {
@@ -192,19 +165,18 @@ describe("agent-core fault recovery", () => {
     expect(await second.state(created.id, cwd)).toMatchObject(last);
   }, 20_000);
 
-  it("keeps migrated sessions deleted after list, restart, reopen, and another delete", async () => {
-    const { cwd, id, source, original } = await legacyWorkspace();
+  it("keeps current sessions deleted after list, restart, reopen, and another delete", async () => {
+    const cwd = await workspace();
     const first = service().instance;
-    expect(await first.resume(id, cwd)).toMatchObject({ success: true });
+    const created = await first.create({ cwd, config: initialConfig });
+    if (!("id" in created)) throw new Error(String(created.error));
+    const { id } = created;
     const registry = new AgentSessionRegistry();
     expect(await registry.get(cwd, id)).toMatchObject({
       backend: "agent-core",
       state: "active",
-      source,
-      migration: "copied",
     });
     expect(await first.delete(id, cwd)).toMatchObject({ success: true });
-    expect(await readFile(source, "utf8")).toBe(original);
     const repository = new SessionRepository();
     expect((await repository.list(cwd)).map((row) => row.id)).not.toContain(id);
     expect(await repository.findPath(cwd, id)).toBeNull();
@@ -219,9 +191,11 @@ describe("agent-core fault recovery", () => {
   }, 20_000);
 
   it("persists deletion before failed file cleanup and lets a restarted service finish cleanup", async () => {
-    const { cwd, id, source, original } = await legacyWorkspace();
+    const cwd = await workspace();
     const first = service().instance;
-    expect(await first.resume(id, cwd)).toMatchObject({ success: true });
+    const created = await first.create({ cwd, config: initialConfig });
+    if (!("id" in created)) throw new Error(String(created.error));
+    const { id } = created;
     await first.shutdownAll();
     const repository = new SessionRepository();
     const path = (await repository.findPath(cwd, id))!;
@@ -230,7 +204,6 @@ describe("agent-core fault recovery", () => {
     expect(await first.delete(id, cwd)).toMatchObject({ success: false, code: "delete_failed" });
     expect((await new SessionRepository().list(cwd)).map((row) => row.id)).not.toContain(id);
     expect(await new SessionRepository().findPath(cwd, id)).toBeNull();
-    expect(await readFile(source, "utf8")).toBe(original);
     const second = service().instance;
     expect(await second.resume(id, cwd)).toMatchObject({ success: false, code: "not_found" });
     await rm(path, { recursive: true });
