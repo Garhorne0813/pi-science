@@ -12,20 +12,15 @@ import {
   JobRequestError,
   publicJobRecord,
 } from "../../runtime/jobs/job-coordinator.js";
-import { validateWorkspaceCwd } from "../../security/workspace-security.js";
+import { z } from "zod";
+import { parseInput } from "../request-input.js";
+import { requireWorkspace } from "../workspace-context.js";
 
-async function workspace(request: FastifyRequest, reply: FastifyReply): Promise<string | null> {
-  const query = request.query as Record<string, unknown>;
-  if (query.cwd !== undefined && typeof query.cwd !== "string") {
-    sendJobError(request, reply, 400, "invalid_request", "cwd must be a string", ["cwd"]);
-    return null;
-  }
-  try {
-    return await validateWorkspaceCwd(typeof query.cwd === "string" && query.cwd ? query.cwd : ".");
-  } catch (error) {
-    sendJobError(request, reply, 403, "workspace_invalid", String(error));
-    return null;
-  }
+const workspaceQuerySchema = z.object({ cwd: z.string().optional() });
+
+async function workspace(query: unknown): Promise<string> {
+  const { cwd } = parseInput(workspaceQuerySchema, query, "cwd must be a string", ["cwd"]);
+  return requireWorkspace(cwd || ".");
 }
 
 export function registerJobRoutes(app: FastifyInstance, jobs: JobCoordinator): void {
@@ -33,47 +28,32 @@ export function registerJobRoutes(app: FastifyInstance, jobs: JobCoordinator): v
   app.post(
     "/api/jobs/capabilities",
     { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
-    async (request, reply) => {
-      const parsed = jobRequirementSchema.safeParse(request.body ?? {});
-      if (!parsed.success)
-        return sendJobError(
-          request,
-          reply,
-          400,
-          "invalid_request",
-          "Invalid job requirement",
-          parsed.error.issues.map((issue) => issue.path.join(".")),
-        );
+    async (request) => {
+      const requirement = parseInput(
+        jobRequirementSchema,
+        request.body ?? {},
+        "Invalid job requirement",
+      );
       const query = request.query as Record<string, unknown>;
       if (query.cwd !== undefined) {
-        const cwd = await workspace(request, reply);
-        if (!cwd) return;
-        return jobs.capabilitiesForWorkspace(cwd, parsed.data);
+        const cwd = await workspace(request.query);
+        return jobs.capabilitiesForWorkspace(cwd, requirement);
       }
-      return jobs.capabilities(parsed.data);
+      return jobs.capabilities(requirement);
     },
   );
   app.post(
     "/api/jobs",
     { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
     async (request, reply) => {
-      const parsed = jobSubmitRequestSchema.safeParse(request.body);
-      if (!parsed.success)
-        return sendJobError(
-          request,
-          reply,
-          400,
-          "invalid_request",
-          "Invalid job request",
-          parsed.error.issues.map((issue) => issue.path.join(".")),
-        );
+      const input = parseInput(jobSubmitRequestSchema, request.body, "Invalid job request");
       const headerKey = request.headers["idempotency-key"];
       if (
         headerKey !== undefined &&
         (typeof headerKey !== "string" ||
           !headerKey.length ||
           headerKey.length > 200 ||
-          (parsed.data.idempotency_key && parsed.data.idempotency_key !== headerKey))
+          (input.idempotency_key && input.idempotency_key !== headerKey))
       ) {
         return sendJobError(
           request,
@@ -84,11 +64,10 @@ export function registerJobRoutes(app: FastifyInstance, jobs: JobCoordinator): v
           ["idempotency_key"],
         );
       }
-      const cwd = await workspace(request, reply);
-      if (!cwd) return;
+      const cwd = await workspace(request.query);
       try {
         const record = await jobs.submit(cwd, {
-          ...parsed.data,
+          ...input,
           ...(headerKey ? { idempotency_key: headerKey } : {}),
         });
         return reply
@@ -108,29 +87,22 @@ export function registerJobRoutes(app: FastifyInstance, jobs: JobCoordinator): v
       }
     },
   );
-  app.get("/api/jobs", async (request, reply) => {
-    const parsed = jobListQuerySchema.safeParse(request.query);
-    if (!parsed.success)
-      return sendJobError(
-        request,
-        reply,
-        400,
-        "invalid_request",
-        "limit must be an integer from 1 to 1000",
-        ["limit"],
-      );
-    const cwd = await workspace(request, reply);
-    if (cwd) return { jobs: (await jobs.list(cwd, parsed.data.limit)).map(publicJobRecord) };
+  app.get("/api/jobs", async (request) => {
+    const query = parseInput(
+      jobListQuerySchema,
+      request.query,
+      "limit must be an integer from 1 to 1000",
+      ["limit"],
+    );
+    const cwd = await workspace(request.query);
+    return { jobs: (await jobs.list(cwd, query.limit)).map(publicJobRecord) };
   });
   const handle =
     (operation: "get" | "cancel" | "logs") =>
     async (request: FastifyRequest, reply: FastifyReply) => {
-      const parsed = jobParamsSchema.safeParse(request.params);
-      if (!parsed.success)
-        return sendJobError(request, reply, 400, "invalid_request", "Invalid job id", ["job_id"]);
-      const cwd = await workspace(request, reply);
-      if (!cwd) return;
-      const record = await jobs[operation](cwd, parsed.data.job_id);
+      const params = parseInput(jobParamsSchema, request.params, "Invalid job id", ["job_id"]);
+      const cwd = await workspace(request.query);
+      const record = await jobs[operation](cwd, params.job_id);
       if (!record) return sendJobError(request, reply, 404, "not_found", "Job not found");
       return operation === "logs"
         ? record

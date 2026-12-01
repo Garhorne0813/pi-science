@@ -51,6 +51,24 @@ export function sendJobError(
 }
 
 export const jobErrorHandler: HttpErrorHandler = (error, request, reply) => {
+  if (
+    error instanceof ApplicationError &&
+    ((error.code === "workspace_invalid" && error.kind === "forbidden") ||
+      (error.code === "invalid_request" &&
+        error.kind === "invalid_input" &&
+        error.details &&
+        "fields" in Object(error.details)))
+  ) {
+    const fields = (error.details as { fields?: string[] } | undefined)?.fields;
+    return sendJobError(
+      request,
+      reply,
+      applicationErrorStatus(error),
+      error.code,
+      error.message,
+      fields,
+    );
+  }
   const status = typeof error.statusCode === "number" ? error.statusCode : 500;
   request.log.error({ err: error }, "Job request failed");
   return sendJobError(
@@ -76,3 +94,13 @@ export function sendMcpError(reply: FastifyReply, error: ApplicationError) {
     .code(applicationErrorStatus(error))
     .send({ error: error.message, code: error.code, details: error.details });
 }
+
+export const workspaceErrorHandler: HttpErrorHandler = (error, _request, reply) => {
+  if (
+    error instanceof ApplicationError &&
+    error.kind === "forbidden" &&
+    error.code === "workspace_invalid"
+  )
+    return simpleError(reply, applicationErrorStatus(error), error.message);
+  throw error;
+};

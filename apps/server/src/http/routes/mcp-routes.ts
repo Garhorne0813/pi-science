@@ -1,20 +1,10 @@
 import { ApplicationError } from "../../modules/application-error.js";
 import { sendMcpError } from "../error-handler.js";
-import { parseInput } from "../request-input.js";
+import { parseInput, queryString } from "../request-input.js";
 import { mcpRuntimeConnectorSchema, mcpRuntimePolicySchema } from "../../mcp/runtime-policy.js";
 import { mcpToolGrantUpdateSchema } from "@pi-science/contracts";
 import type { FastifyInstance } from "fastify";
 import { McpConnectorService, McpServiceError } from "../../mcp/connector-service.js";
-
-function cwd(request: { query: unknown }): string {
-  const value = (request.query as { cwd?: unknown }).cwd;
-  return typeof value === "string" && value ? value : ".";
-}
-
-function optionalCwd(request: { query: unknown }): string | null {
-  const value = (request.query as { cwd?: unknown }).cwd;
-  return typeof value === "string" && value ? value : null;
-}
 
 export function registerMcpRoutes(
   app: FastifyInstance,
@@ -43,14 +33,14 @@ function registerRoutes(
 ): void {
   app.post("/api/mcp/runtime/authorize", async (request) => {
     return service.authorizeRuntimeTool(
-      cwd(request),
+      queryString(request.query, "cwd", "."),
       parseInput(mcpRuntimePolicySchema, request.body, "Invalid MCP request"),
     );
   });
 
   app.post("/api/mcp/runtime/connect", async (request) => {
     return service.authorizeRuntimeConnector(
-      cwd(request),
+      queryString(request.query, "cwd", "."),
       parseInput(mcpRuntimeConnectorSchema, request.body, "Invalid MCP request"),
     );
   });
@@ -123,7 +113,7 @@ function registerRoutes(
   app.get<{ Params: { connector_id: string } }>(
     "/api/mcp/connectors/:connector_id/tools",
     async (request) => {
-      return service.tools(request.params.connector_id, optionalCwd(request));
+      return service.tools(request.params.connector_id, queryString(request.query, "cwd") || null);
     },
   );
 
@@ -139,7 +129,7 @@ function registerRoutes(
         request.params.connector_id,
         request.params.tool_name,
         decision,
-        optionalCwd(request),
+        queryString(request.query, "cwd") || null,
       );
       return { ok: true };
     },
@@ -151,7 +141,7 @@ function registerRoutes(
       await service.clearToolGrant(
         request.params.connector_id,
         request.params.tool_name,
-        optionalCwd(request),
+        queryString(request.query, "cwd") || null,
       );
       return reply.code(204).send();
     },

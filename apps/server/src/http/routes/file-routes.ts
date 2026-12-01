@@ -1,3 +1,6 @@
+import { workspaceErrorHandler } from "../error-handler.js";
+import { queryString } from "../request-input.js";
+import { requireWorkspace } from "../workspace-context.js";
 import { createReadStream, watch as watchFiles } from "node:fs";
 import { spawn } from "node:child_process";
 import {
@@ -35,11 +38,6 @@ const contentTypes: Record<string, string> = {
   ".txt": "text/plain",
   ".webp": "image/webp",
 };
-
-function queryValue(request: { query: unknown }, key: string, fallback = ""): string {
-  const query = request.query as Record<string, unknown>;
-  return typeof query[key] === "string" ? query[key] : fallback;
-}
 
 function parseMultipartUpload(
   body: Buffer,
@@ -79,7 +77,7 @@ function parseMultipartUpload(
 }
 
 async function safeWorkspace(request: { query: unknown }): Promise<string> {
-  return validateWorkspaceCwd(queryValue(request, "cwd", "."));
+  return validateWorkspaceCwd(queryString(request.query, "cwd", ".", true));
 }
 
 function normalizeApiPath(path: string): string {
@@ -290,14 +288,16 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
     { parseAs: "buffer" },
     (_request, body, done) => done(null, body),
   );
+  void app.register(async (scope) => {
+    scope.setErrorHandler(workspaceErrorHandler);
+    registerFileRoutes(scope);
+  });
+}
+
+function registerFileRoutes(app: FastifyInstance): void {
   app.get("/api/files", async (request, reply) => {
-    let root: string;
-    try {
-      root = await safeWorkspace(request);
-    } catch (error) {
-      return reply.code(403).send({ error: String(error) });
-    }
-    const subdir = queryValue(request, "subdir", ".");
+    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
+    const subdir = queryString(request.query, "subdir", ".", true);
     let target: string;
     try {
       target = await resolveApiFile(root, subdir);
@@ -305,7 +305,7 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
       return reply.code(403).send({ error: String(error) });
     }
     try {
-      const includeMetadata = queryValue(request, "metadata") !== "false";
+      const includeMetadata = queryString(request.query, "metadata") !== "false";
       const entries = await readdir(target, { withFileTypes: true });
       const directoryPath = apiPath(root, target);
       const rows = [];
@@ -333,13 +333,8 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
   });
 
   app.get("/api/files/breadcrumbs", async (request, reply) => {
-    let root: string;
-    try {
-      root = await safeWorkspace(request);
-    } catch (error) {
-      return reply.code(403).send({ error: String(error) });
-    }
-    const subdir = queryValue(request, "subdir", "");
+    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
+    const subdir = queryString(request.query, "subdir");
     if (!subdir) return [];
     try {
       const target = await resolveApiFile(root, subdir);
@@ -351,22 +346,12 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
   });
 
   app.get("/api/files/git-status", async (request, reply) => {
-    let root: string;
-    try {
-      root = await safeWorkspace(request);
-    } catch (error) {
-      return reply.code(403).send({ error: String(error) });
-    }
+    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
     return readGitStatus(root);
   });
 
   app.get("/api/files/events", async (request, reply) => {
-    let root: string;
-    try {
-      root = await safeWorkspace(request);
-    } catch (error) {
-      return reply.code(403).send({ error: String(error) });
-    }
+    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
     reply.hijack();
     reply.raw.writeHead(200, {
       "content-type": "text/event-stream",
@@ -412,13 +397,8 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
   });
 
   app.get("/api/files/search", async (request, reply) => {
-    let root: string;
-    try {
-      root = await safeWorkspace(request);
-    } catch (error) {
-      return reply.code(403).send({ error: String(error) });
-    }
-    const query = queryValue(request, "q").trim().toLocaleLowerCase();
+    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
+    const query = queryString(request.query, "q").trim().toLocaleLowerCase();
     if (!query) return [];
 
     // Search is deliberately bounded and never follows symlinks. The regular
@@ -482,14 +462,9 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
   });
 
   app.post("/api/files/upload", async (request, reply) => {
-    let root: string;
-    try {
-      root = await safeWorkspace(request);
-    } catch (error) {
-      return reply.code(403).send({ error: String(error) });
-    }
+    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
     const body = request.body as Buffer | Record<string, unknown> | undefined;
-    const queryPath = queryValue(request, "path", "");
+    const queryPath = queryString(request.query, "path");
     let filename = "";
     let content: Buffer | undefined;
     if (Buffer.isBuffer(body)) {
@@ -541,12 +516,7 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
   app.post("/api/files/move", async (request, reply) => moveFile(request, reply, "move"));
   app.post("/api/files/rename", async (request, reply) => moveFile(request, reply, "rename"));
   app.post("/api/files/content", async (request, reply) => {
-    let root: string;
-    try {
-      root = await safeWorkspace(request);
-    } catch (error) {
-      return reply.code(403).send({ error: String(error) });
-    }
+    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
     const body = (request.body ?? {}) as { path?: unknown; content?: unknown };
     if (typeof body.path !== "string" || typeof body.content !== "string") {
       return reply.code(400).send({ error: "path and content are required" });
@@ -615,17 +585,12 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
     }
   });
   app.delete<{ Params: { path: string } }>("/api/files/*", async (request, reply) => {
-    let root: string;
-    try {
-      root = await safeWorkspace(request);
-    } catch (error) {
-      return reply.code(403).send({ error: String(error) });
-    }
+    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
     const wildcard =
       (request.params as { path?: string; "*"?: string }).path ??
       (request.params as { "*"?: string })["*"] ??
       "";
-    const recursive = queryValue(request, "recursive") === "true";
+    const recursive = queryString(request.query, "recursive") === "true";
     try {
       const target = await resolveApiFile(root, wildcard);
       const relativePath = apiPath(root, target);
@@ -669,12 +634,7 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
     }
   });
   app.post("/api/files/mkdir", async (request, reply) => {
-    let root: string;
-    try {
-      root = await safeWorkspace(request);
-    } catch (error) {
-      return reply.code(403).send({ error: String(error) });
-    }
+    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
     const body = (request.body ?? {}) as { path?: unknown; exclusive?: unknown };
     const requested = String(body.path ?? "");
     if (!requested.trim() || requested.includes(".."))
@@ -705,12 +665,7 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
     }
   });
   app.post("/api/files/create", async (request, reply) => {
-    let root: string;
-    try {
-      root = await safeWorkspace(request);
-    } catch (error) {
-      return reply.code(403).send({ error: String(error) });
-    }
+    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
     const body = (request.body ?? {}) as { path?: unknown };
     const requested = String(body.path ?? "");
     if (!requested.trim() || requested.includes(".."))
@@ -741,12 +696,7 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
     }
   });
   app.post("/api/files/reveal", async (request, reply) => {
-    let root: string;
-    try {
-      root = await safeWorkspace(request);
-    } catch (error) {
-      return reply.code(403).send({ error: String(error) });
-    }
+    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
     const body = (request.body ?? {}) as { path?: unknown };
     try {
       const target = await resolveApiFile(root, String(body.path ?? ""));
@@ -794,14 +744,9 @@ async function readWorkspaceFile(
   reply: { code: (status: number) => { send: (body: unknown) => unknown } },
   path: string,
 ) {
-  let root: string;
-  try {
-    root = await safeWorkspace(request);
-  } catch (error) {
-    return reply.code(403).send({ error: String(error) });
-  }
+  const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
   let maxBytes: number | null = null;
-  const maxBytesRaw = queryValue(request, "maxBytes", "");
+  const maxBytesRaw = queryString(request.query, "maxBytes");
   if (maxBytesRaw !== "") {
     if (!/^\d+$/.test(maxBytesRaw))
       return reply.code(400).send({ error: "maxBytes must be a positive integer" });
@@ -832,7 +777,7 @@ async function readWorkspaceFile(
     // path cannot become a sensitive symlink between probe and read.
     const truncated = maxBytes !== null && metadata.size > maxBytes;
     const data = maxBytes !== null ? await readFileChunk(target, maxBytes) : await readFile(target);
-    const forceBase64 = queryValue(request, "format", "text") === "base64";
+    const forceBase64 = queryString(request.query, "format", "text", true) === "base64";
     const encoding = !forceBase64 && isUtf8(data) ? "utf8" : "base64";
     return {
       path: apiPath(root, target),
@@ -900,12 +845,7 @@ async function moveFile(
   reply: { code: (status: number) => { send: (body: unknown) => unknown } },
   action: string,
 ) {
-  let root: string;
-  try {
-    root = await safeWorkspace(request);
-  } catch (error) {
-    return reply.code(403).send({ error: String(error) });
-  }
+  const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
   const body = (request.body ?? {}) as { source?: unknown; target?: unknown };
   if (typeof body.source !== "string" || typeof body.target !== "string")
     return reply.code(400).send({ error: "source and target are required" });
