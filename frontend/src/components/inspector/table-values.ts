@@ -4,7 +4,23 @@
 
 const NUMERIC_VALUE_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const NUMERIC_VALUE_PARTS_RE = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/;
-const MISSING_VALUE_TOKENS = new Set(["", "na", "n/a", "nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"]);
+// Explicit missing-value contract: these are the only strings treated as
+// missing. Everything else must parse as a decimal or the column is textual.
+export const MISSING_TABLE_CELL_VALUES = [
+  "",
+  "-",
+  "na",
+  "n/a",
+  "nan",
+  "inf",
+  "+inf",
+  "-inf",
+  "infinity",
+  "+infinity",
+  "-infinity",
+] as const;
+
+const MISSING_VALUE_TOKENS = new Set<string>(MISSING_TABLE_CELL_VALUES);
 
 interface ParsedDecimal {
   // 0 for zero, otherwise the sign of the value.

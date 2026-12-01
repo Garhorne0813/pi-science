@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  MISSING_TABLE_CELL_VALUES,
   compareNumericTableCellValues,
   isMissingTableCellValue,
   isNumericTableColumn,
@@ -69,5 +70,101 @@ describe("isNumericTableColumn", () => {
     expect(isNumericTableColumn(["1", "2", "abc"])).toBe(false);
     expect(isNumericTableColumn(["NA", ""])).toBe(false);
     expect(isNumericTableColumn([])).toBe(false);
+  });
+});
+
+// Deterministic PRNG so a failure is reproducible from the seed in the output.
+function mulberry32(seed: number) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const randomInt = (random: () => number, max: number) => Math.floor(random() * max);
+const randomDigits = (random: () => number, length: number) => {
+  let digits = "";
+  for (let index = 0; index < length; index += 1) digits += String(randomInt(random, 10));
+  return digits;
+};
+
+/** Independent reference: exact value as sign * mantissa * 10^exponent (BigInt only). */
+function referenceParse(raw: string) {
+  const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(raw.trim());
+  if (!match) return null;
+  const [, signPart = "", intPart = "", fracPart = "", expPart = "0"] = match;
+  const rawDigits = `${intPart}${fracPart}`.replace(/^0+/, "");
+  if (!rawDigits) return { sign: 0, mantissa: 0n, exponent: 0 };
+  return {
+    sign: signPart === "-" ? -1 : 1,
+    mantissa: BigInt(rawDigits),
+    exponent: Number.parseInt(expPart, 10) - fracPart.length,
+  };
+}
+
+/** Compare two exact decimals by scaling both mantissas to the smaller exponent. */
+function referenceCompare(leftRaw: string, rightRaw: string) {
+  const left = referenceParse(leftRaw)!;
+  const right = referenceParse(rightRaw)!;
+  const exponent = Math.min(left.exponent, right.exponent);
+  const leftScaled = left.mantissa * 10n ** BigInt(left.exponent - exponent);
+  const rightScaled = right.mantissa * 10n ** BigInt(right.exponent - exponent);
+  const l = left.sign < 0 ? -leftScaled : leftScaled;
+  const r = right.sign < 0 ? -rightScaled : rightScaled;
+  return l < r ? -1 : l > r ? 1 : 0;
+}
+
+describe("TB-01 differential evidence", () => {
+  it("matches BigInt ordering on 750 random integers, including unsafe magnitudes and signed forms", () => {
+    const random = mulberry32(0x29101);
+    for (let index = 0; index < 750; index += 1) {
+      const length = 1 + randomInt(random, 80);
+      const digits = randomDigits(random, length).replace(/^0+/, "") || "0";
+      const withZeros = random() < 0.25 ? `${"0".repeat(randomInt(random, 4))}${digits}` : digits;
+      const sign = random() < 0.5 ? "" : random() < 0.5 ? "-" : "+";
+      const a = `${sign}${withZeros}`;
+      const b = `${random() < 0.5 ? "" : "-"}${randomDigits(random, 1 + randomInt(random, 80)).replace(/^0+/, "") || "0"}`;
+      const expected = BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0;
+      expect(compareNumericTableCellValues(a, b), `${a} vs ${b}`).toBe(expected);
+    }
+  });
+
+  it("matches an exact reference implementation on 750 random decimals and exponents", () => {
+    const random = mulberry32(0x29102);
+    const makeValue = () => {
+      const intDigits = randomDigits(random, 1 + randomInt(random, 6)).replace(/^0+/, "") || "0";
+      const fracDigits = randomDigits(random, 1 + randomInt(random, 5));
+      const sign = random() < 0.4 ? (random() < 0.5 ? "-" : "+") : "";
+      const mantissa =
+        random() < 0.15
+          ? `.${fracDigits}`
+          : random() < 0.2
+            ? `${intDigits}.`
+            : `${intDigits}.${fracDigits}`;
+      const exponent =
+        random() < 0.5 ? "" : `e${["", "+", "-"][randomInt(random, 3)]}${randomInt(random, 340)}`;
+      return `${sign}${mantissa}${exponent}`;
+    };
+    for (let index = 0; index < 750; index += 1) {
+      const a = makeValue();
+      const b = makeValue();
+      expect(compareNumericTableCellValues(a, b), `${a} vs ${b}`).toBe(referenceCompare(a, b));
+    }
+  });
+
+  it("treats the documented missing set as missing and sorts it last in both directions", () => {
+    for (const token of MISSING_TABLE_CELL_VALUES) {
+      expect(isMissingTableCellValue(token)).toBe(true);
+      expect(isMissingTableCellValue(` ${token} `)).toBe(true);
+      expect(isNumericTableColumn(["1", token, "2.5"])).toBe(true);
+    }
+    expect(isMissingTableCellValue("-0")).toBe(false);
+    expect(isMissingTableCellValue("+5")).toBe(false);
+    expect(compareNumericTableCellValues("-", "NA")).toBe(0);
+    expect(compareNumericTableCellValues("-", "-2")).toBe(1);
   });
 });
