@@ -209,7 +209,7 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
       <div className="relative mx-auto max-w-[var(--conversation-composer-width)]">
         <McpDiagnosticsNotice diagnostics={mcpDiagnostics} />
         {promptDeliveryNotice === "storage_unavailable" && <div role="status" className="mb-2 rounded-input border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-muted">{t("conversation.promptDelivery.storageUnavailable")}</div>}
-        {promptDeliveryNotice === "indeterminate" && <div className="mb-2 flex flex-wrap items-center gap-2 rounded-input border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-muted">
+        {(promptRequestToDismiss || promptDeliveryNotice === "indeterminate") && <div className="mb-2 flex flex-wrap items-center gap-2 rounded-input border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-muted">
           <span role="status">{t(promptRequestToDismiss ? "conversation.promptDelivery.waitingForConfirmation" : "conversation.promptDelivery.indeterminate")}</span>
           {promptRequestToDismiss && <button type="button" disabled={dismissingPrompt} className="text-accent hover:underline" onClick={() => { void endPromptWait(); }}>{t("conversation.promptDelivery.endWait")}</button>}
         </div>}

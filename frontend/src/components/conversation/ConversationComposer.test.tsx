@@ -118,7 +118,7 @@ function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbo
           compactionEnabled={false}
           compactionThresholdPercent={null}
           working={working}
-          promptDeliveryNotice={onDismissPrompt ? "indeterminate" : null}
+          promptDeliveryNotice={onDismissPrompt ? "pending" : null}
           interactionPending={false}
           reviewingProject={false}
           reviewNotice={null}

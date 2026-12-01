@@ -1062,7 +1062,9 @@ export class SessionRuntime {
             const prior = await this.findUserDelivery(id);
             if (prior) return this.duplicateDelivery(prior, contentHash);
           }
-          const prepared = this.prepareMessage(message);
+          // Keep the submitted bytes for delivery identity. The public steer
+          // command still trims the message before expanding it for the model.
+          const prepared = this.prepareMessage(id ? message.trim() : message);
           if (!prepared.ok) return { success: false, code: prepared.code, error: prepared.error };
           if (!id) return resultValue(await this.lane.steer(prepared.message, undefined, context));
           const input = { ...userPrompt(prepared.message, id), prompt_content_sha256: contentHash };

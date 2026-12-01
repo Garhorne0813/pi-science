@@ -210,8 +210,8 @@ export function registerSessionMessageRoutes(
     async (request, reply) => {
       return withWorkspace(request, reply, async () => {
         const body = (request.body ?? {}) as { message?: unknown; client_message_id?: unknown };
-        const message = messageText(body.message);
-        if (!message)
+        const message = body.message;
+        if (typeof message !== "string" || !messageText(message))
           return reply
             .code(400)
             .send({ ok: false, code: "invalid_request", error: "message is required" });

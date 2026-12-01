@@ -181,10 +181,12 @@ describe("steer route", () => {
 
   it("delivers a message to the running turn", async () => {
     const { app, command } = harness({ streaming: true });
+    const message = " focus on the data ";
+    const url = `/api/sessions/${sessionId}/steer?cwd=${encodeURIComponent(cwd)}`;
     const response = await app.inject({
       method: "POST",
-      url: `/api/sessions/${sessionId}/steer?cwd=${encodeURIComponent(cwd)}`,
-      payload: { message: "focus on the data", client_message_id: first },
+      url,
+      payload: { message, client_message_id: first },
     });
     expect(response.statusCode).toBe(202);
     expect(response.json()).toMatchObject({
@@ -193,10 +195,18 @@ describe("steer route", () => {
       client_message_id: first,
     });
     expect(command).toHaveBeenCalledWith(sessionId, cwd, "steer", {
-      message: "focus on the data",
+      message,
       client_message_id: first,
       delivery_attempt_id: expect.any(String),
     });
+    const conflict = await app.inject({
+      method: "POST",
+      url,
+      payload: { message: message.trim(), client_message_id: first },
+    });
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json()).toMatchObject({ code: "client_message_id_conflict" });
+    expect(command).toHaveBeenCalledOnce();
   });
 
   it("refuses to steer an idle session instead of turning it into a prompt", async () => {

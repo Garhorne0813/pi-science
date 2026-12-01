@@ -1095,13 +1095,14 @@ describe("agent-core worker mutations", () => {
   it("reconciles only the matching steer attempt from the worker's persisted inbox", async () => {
     const { instance } = await runtime();
     const receipt = { client_message_id: "browser-steer", delivery_attempt_id: "current-attempt" };
+    const message = " review the result ";
     expect(await instance.command("delivery_status", { ...receipt, mode: "steer" })).toMatchObject({
       success: true,
       data: { accepted: false },
     });
-    expect(
-      await instance.command("steer", { message: "review the result", ...receipt }),
-    ).toMatchObject({ success: true });
+    expect(await instance.command("steer", { message, ...receipt })).toMatchObject({
+      success: true,
+    });
     expect(
       await instance.command("delivery_status", {
         ...receipt,
@@ -1118,10 +1119,16 @@ describe("agent-core worker mutations", () => {
     });
     expect(
       await instance.command("prompt", {
-        message: "review the result",
+        message,
         client_message_id: receipt.client_message_id,
       }),
     ).toMatchObject({ success: true, deduplicated: true });
+    expect(
+      await instance.command("prompt", {
+        message: message.trim(),
+        client_message_id: receipt.client_message_id,
+      }),
+    ).toMatchObject({ success: false, code: "client_message_id_conflict" });
   });
 
   it("expands a skill invocation in a steer and rejects an unavailable one", async () => {
