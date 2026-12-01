@@ -18,7 +18,7 @@ import { registerJobRoutes } from "../http/routes/job-routes.js";
 import { registerArtifactRoutes } from "../http/routes/artifact-routes.js";
 import { registerTurnArtifactRoutes } from "../http/routes/turn-artifact-routes.js";
 import { registerSettingsRoutes } from "../http/routes/settings-routes.js";
-import { registerModelResourceRoutes } from "../http/routes/model-resource-routes.js";
+import { registerModelRoutes } from "../http/routes/model-config-routes.js";
 import { registerExecutionRoutes } from "../http/routes/execution-routes.js";
 import { registerKernelExecutionRoutes } from "../http/routes/kernel-execution-routes.js";
 import { registerNotebookRoutes } from "../http/routes/notebook-routes.js";
@@ -257,7 +257,7 @@ export function buildApp(
     registerSettingsRoutes(app, nodeSessionService, settings, runtimeCatalog);
   if (sqliteEnabled) registerMcpRoutes(app, mcp, config.nodeSettings !== false);
   if (config.nodeSettings !== false) {
-    registerModelResourceRoutes(app, nodeSessionService, settings);
+    registerModelRoutes(app, nodeSessionService, settings);
   }
   if (config.nodeExecutions !== false) registerExecutionRoutes(app, jobs, modules.executions);
   if (config.nodeExecutions !== false)

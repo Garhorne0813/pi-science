@@ -4,9 +4,9 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ModelConfigMigration } from "./model-config-migration.js";
+import { ModelConfigMigration } from "./migration/model-config-migration.js";
 import { ModelConfigService } from "./model-config-service.js";
-import { ModelResourceService } from "../model-resources/model-resource-service.js";
+import { LegacyResourceFixture } from "./migration/legacy-fixture.js";
 import { buildApp } from "../app/app.js";
 import { createServerModules } from "../app/server-modules.js";
 import { loadConfig } from "../config/config.js";
@@ -24,7 +24,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 async function sourceProvider(
-  resources: ModelResourceService,
+  resources: LegacyResourceFixture,
   id: string,
   url: string,
   model = "test",
@@ -82,7 +82,7 @@ it.each([
 ])(
   "classifies incompatible native %s before committing a mixed import",
   async (_case, url, model) => {
-    const resources = new ModelResourceService();
+    const resources = new LegacyResourceFixture();
     await sourceProvider(resources, "user-incompatible", url, "test");
     if (model === "duplicate")
       await resources.repository.update((state) => {
@@ -150,7 +150,7 @@ it(
     };
     const modules = createServerModules(cfg, { sqliteEnabled: false }),
       app = buildApp(cfg, modules),
-      legacyResources = new ModelResourceService(),
+      legacyResources = new LegacyResourceFixture(),
       manager = new AgentRuntimeManager();
     try {
       const cwd = join(root, "workspace");
@@ -235,7 +235,7 @@ it(
 it.each(["constructor", `user-${"a".repeat(201)}`])(
   "blocks legacy provider ID %s using the target schema rather than treating inherited names as existing",
   async (id) => {
-    const resources = new ModelResourceService();
+    const resources = new LegacyResourceFixture();
     await sourceProvider(resources, "user-source", "http://127.0.0.1:9000/v1");
     await resources.repository.update((state) => {
       state.providers[0]!.id = id;

@@ -5,7 +5,12 @@ import {
   type CredentialMetadata,
   type CreateCredentialRequest,
 } from "@pi-science/contracts";
-import { configPath, readJson, withFileWriteLock, writeJsonAtomic } from "../storage/persistence.js";
+import {
+  configPath,
+  readJson,
+  withFileWriteLock,
+  writeJsonAtomic,
+} from "../storage/persistence.js";
 
 const CREDENTIAL_FILE = "credentials.json";
 const CREDENTIAL_SCHEMA_VERSION = 1;
@@ -46,16 +51,24 @@ function isEnvironmentName(value: unknown): value is string {
 }
 
 function isCredentialId(value: string): boolean {
-  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value)
-    && value !== "constructor"
-    && value !== "prototype"
-    && value !== "__proto__";
+  return (
+    /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value) &&
+    value !== "constructor" &&
+    value !== "prototype" &&
+    value !== "__proto__"
+  );
 }
 
 function parseState(value: unknown): CredentialState {
-  const source = value && typeof value === "object" ? value as Record<string, unknown> : {};
-  const raw = source.credentials && typeof source.credentials === "object" ? source.credentials as Record<string, unknown> : {};
-  const credentials: Record<string, StoredCredential> = Object.create(null) as Record<string, StoredCredential>;
+  const source = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const raw =
+    source.credentials && typeof source.credentials === "object"
+      ? (source.credentials as Record<string, unknown>)
+      : {};
+  const credentials: Record<string, StoredCredential> = Object.create(null) as Record<
+    string,
+    StoredCredential
+  >;
   for (const [id, candidate] of Object.entries(raw)) {
     if (!isCredentialId(id)) continue;
     if (!candidate || typeof candidate !== "object") continue;
@@ -76,8 +89,12 @@ function statusFor(input: {
   externalRef?: string;
 }): CredentialMetadata["status"] {
   if (input.kind === "none") return "connected";
-  if (input.backend === "managed" || input.backend === "oauth") return input.secret ? "configured" : input.kind === "oauth" ? "needs_login" : "needs_key";
-  if (input.backend === "environment") return input.environmentVariable && process.env[input.environmentVariable] ? "configured" : "needs_key";
+  if (input.backend === "managed" || input.backend === "oauth")
+    return input.secret ? "configured" : input.kind === "oauth" ? "needs_login" : "needs_key";
+  if (input.backend === "environment")
+    return input.environmentVariable && process.env[input.environmentVariable]
+      ? "configured"
+      : "needs_key";
   if (input.backend === "external") return input.externalRef ? "configured" : "needs_key";
   return "invalid";
 }
@@ -130,7 +147,9 @@ export class CredentialStore {
 
   async listMetadata(): Promise<CredentialMetadata[]> {
     const state = parseState(await readJson<unknown>(credentialPath(), emptyState()));
-    return Object.values(state.credentials).map((record) => this.refreshEnvironmentStatus(record.metadata, record.secret)).sort((a, b) => a.id.localeCompare(b.id));
+    return Object.values(state.credentials)
+      .map((record) => this.refreshEnvironmentStatus(record.metadata, record.secret))
+      .sort((a, b) => a.id.localeCompare(b.id));
   }
 
   async metadata(id: string): Promise<CredentialMetadata | null> {
@@ -153,41 +172,73 @@ export class CredentialStore {
   }
 
   readSnapshotSync(): CredentialReadSnapshot {
-    try { return this.snapshot(parseState(JSON.parse(readFileSync(credentialPath(), "utf8")))); }
-    catch { return this.snapshot(emptyState()); }
+    try {
+      return this.snapshot(parseState(JSON.parse(readFileSync(credentialPath(), "utf8"))));
+    } catch {
+      return this.snapshot(emptyState());
+    }
   }
 
   private snapshot(state: CredentialState): CredentialReadSnapshot {
-    const values = new Map(Object.entries(state.credentials).map(([id, record]) => [id, this.runtimeValue(record)]));
-    const value = (id: string) => { const result = values.get(id); return result ? clone(result) : null; };
-    return { getForRuntime: async (id) => value(id), readSync: value, metadata: async (id) => value(id)?.metadata ?? null,
-      listMetadata: async () => [...values.values()].map((value) => clone(value.metadata)).sort((a, b) => a.id.localeCompare(b.id)) };
+    const values = new Map(
+      Object.entries(state.credentials).map(([id, record]) => [id, this.runtimeValue(record)]),
+    );
+    const value = (id: string) => {
+      const result = values.get(id);
+      return result ? clone(result) : null;
+    };
+    return {
+      getForRuntime: async (id) => value(id),
+      readSync: value,
+      metadata: async (id) => value(id)?.metadata ?? null,
+      listMetadata: async () =>
+        [...values.values()]
+          .map((value) => clone(value.metadata))
+          .sort((a, b) => a.id.localeCompare(b.id)),
+    };
   }
 
   private runtimeValue(record: StoredCredential): CredentialRuntimeValue {
     const metadata = this.refreshEnvironmentStatus(record.metadata, record.secret);
     let secret: string | null = null;
     if (metadata.kind !== "none") {
-      if (metadata.backend === "managed" || metadata.backend === "oauth") secret = record.secret || null;
-      else if (metadata.backend === "environment" && metadata.environment_variable) secret = process.env[metadata.environment_variable] || null;
+      if (metadata.backend === "managed" || metadata.backend === "oauth")
+        secret = record.secret || null;
+      else if (metadata.backend === "environment" && metadata.environment_variable)
+        secret = process.env[metadata.environment_variable] || null;
     }
     return { metadata, secret };
   }
 
-  async put(input: Partial<CreateCredentialRequest> & { id?: string }): Promise<CredentialMetadata> {
+  async put(
+    input: Partial<CreateCredentialRequest> & { id?: string },
+  ): Promise<CredentialMetadata> {
     return this.update((state) => {
       const id = input.id || `cred_${randomUUID().replaceAll("-", "")}`;
       if (!isCredentialId(id)) throw new Error("Credential ID must be URL-safe");
       const existing = state.credentials[id];
       const kind = input.kind ?? existing?.metadata.kind ?? "api_key";
       const backend = input.backend ?? existing?.metadata.backend ?? "managed";
-      const requestedSecret = typeof input.secret === "string" ? input.secret : typeof input.api_key === "string" ? input.api_key : undefined;
-      const environmentVariable = input.environment_variable ?? existing?.metadata.environment_variable;
-      if (backend === "environment" && !isEnvironmentName(environmentVariable)) throw new Error("environment_variable must be a valid environment variable name");
-      if (backend === "environment" && requestedSecret) throw new Error("environment credentials store only the declared variable name");
+      const requestedSecret =
+        typeof input.secret === "string"
+          ? input.secret
+          : typeof input.api_key === "string"
+            ? input.api_key
+            : undefined;
+      const environmentVariable =
+        input.environment_variable ?? existing?.metadata.environment_variable;
+      if (backend === "environment" && !isEnvironmentName(environmentVariable))
+        throw new Error("environment_variable must be a valid environment variable name");
+      if (backend === "environment" && requestedSecret)
+        throw new Error("environment credentials store only the declared variable name");
       const storesSecret = kind !== "none" && (backend === "managed" || backend === "oauth");
-      const secret = storesSecret ? requestedSecret !== undefined ? requestedSecret : existing?.secret : undefined;
-      if (backend === "managed" && kind !== "none" && !secret) throw new Error("secret is required for a managed credential");
+      const secret = storesSecret
+        ? requestedSecret !== undefined
+          ? requestedSecret
+          : existing?.secret
+        : undefined;
+      if (backend === "managed" && kind !== "none" && !secret)
+        throw new Error("secret is required for a managed credential");
       const metadata = metadataFrom({
         id,
         kind,
@@ -220,8 +271,15 @@ export class CredentialStore {
   async validate(id: string): Promise<CredentialMetadata> {
     return this.update((state) => {
       const existing = state.credentials[id];
-      if (!existing) throw Object.assign(new Error(`Credential '${id}' was not found`), { code: "resource_not_found" });
-      const metadata = this.refreshEnvironmentStatus(existing.metadata, existing.secret, new Date().toISOString());
+      if (!existing)
+        throw Object.assign(new Error(`Credential '${id}' was not found`), {
+          code: "resource_not_found",
+        });
+      const metadata = this.refreshEnvironmentStatus(
+        existing.metadata,
+        existing.secret,
+        new Date().toISOString(),
+      );
       existing.metadata = metadata;
       return publicMetadata(existing);
     });
@@ -232,17 +290,34 @@ export class CredentialStore {
   async rotateOwnedOAuth(id: string, providerId: string, secret: string): Promise<void> {
     return this.update((state) => {
       const record = state.credentials[id];
-      if (!record || record.metadata.kind !== "oauth" || record.metadata.backend !== "oauth" || record.metadata.owner_kind !== "provider" || record.metadata.owner_id !== providerId || record.metadata.owner_provider_id !== providerId) {
-        throw Object.assign(new Error("OAuth credential ownership changed"), { code: "credential_owner_conflict" });
+      if (
+        !record ||
+        record.metadata.kind !== "oauth" ||
+        record.metadata.backend !== "oauth" ||
+        record.metadata.owner_kind !== "provider" ||
+        record.metadata.owner_id !== providerId ||
+        record.metadata.owner_provider_id !== providerId
+      ) {
+        throw Object.assign(new Error("OAuth credential ownership changed"), {
+          code: "credential_owner_conflict",
+        });
       }
       record.secret = secret;
-      record.metadata = { ...record.metadata, updated_at: new Date().toISOString(), status: "configured" };
+      record.metadata = {
+        ...record.metadata,
+        updated_at: new Date().toISOString(),
+        status: "configured",
+      };
     });
   }
 
   /** Test and migration hook. Writes are still atomic and the raw value is not
    * part of the returned object. */
-  async putRaw(id: string, metadata: Omit<CredentialMetadata, "id" | "status" | "created_at" | "updated_at">, secret?: string): Promise<CredentialMetadata> {
+  async putRaw(
+    id: string,
+    metadata: Omit<CredentialMetadata, "id" | "status" | "created_at" | "updated_at">,
+    secret?: string,
+  ): Promise<CredentialMetadata> {
     if (!isCredentialId(id)) throw new Error("Credential ID must be URL-safe");
     return this.update((state) => {
       const existing = state.credentials[id];
@@ -260,7 +335,10 @@ export class CredentialStore {
         secret,
         createdAt: existing?.metadata.created_at,
       });
-      state.credentials[id] = { metadata: nextMetadata, ...(secret !== undefined ? { secret } : {}) };
+      state.credentials[id] = {
+        metadata: nextMetadata,
+        ...(secret !== undefined ? { secret } : {}),
+      };
       return publicMetadata(state.credentials[id]!);
     });
   }
@@ -271,13 +349,25 @@ export class CredentialStore {
       const record = state.credentials[id];
       if (!record) return null;
       return this.runtimeValue(record);
-    } catch { return null; }
+    } catch {
+      return null;
+    }
   }
 
-  private refreshEnvironmentStatus(metadata: CredentialMetadata, secret?: string, validatedAt?: string): CredentialMetadata {
+  private refreshEnvironmentStatus(
+    metadata: CredentialMetadata,
+    secret?: string,
+    validatedAt?: string,
+  ): CredentialMetadata {
     return credentialMetadataSchema.parse({
       ...metadata,
-      status: statusFor({ kind: metadata.kind, backend: metadata.backend, secret, environmentVariable: metadata.environment_variable, externalRef: metadata.external_ref }),
+      status: statusFor({
+        kind: metadata.kind,
+        backend: metadata.backend,
+        secret,
+        environmentVariable: metadata.environment_variable,
+        externalRef: metadata.external_ref,
+      }),
       updated_at: metadata.updated_at,
       ...(validatedAt ? { last_validated_at: validatedAt } : {}),
     });
@@ -285,14 +375,25 @@ export class CredentialStore {
 
   private async update<T>(operation: (state: CredentialState) => T | Promise<T>): Promise<T> {
     const path = credentialPath();
-    const pending = this.writes.catch(() => undefined).then(() => withFileWriteLock(path, async () => {
-      const state = parseState(await readJson<unknown>(path, emptyState()));
-      const result = await operation(state);
-      await writeJsonAtomic(path, state, { mode: 0o600 });
-      try { chmodSync(path, 0o600); } catch { /* Windows and read-only volumes */ }
-      return result;
-    }));
-    this.writes = pending.then(() => undefined, () => undefined);
+    const pending = this.writes
+      .catch(() => undefined)
+      .then(() =>
+        withFileWriteLock(path, async () => {
+          const state = parseState(await readJson<unknown>(path, emptyState()));
+          const result = await operation(state);
+          await writeJsonAtomic(path, state, { mode: 0o600 });
+          try {
+            chmodSync(path, 0o600);
+          } catch {
+            /* Windows and read-only volumes */
+          }
+          return result;
+        }),
+      );
+    this.writes = pending.then(
+      () => undefined,
+      () => undefined,
+    );
     return pending;
   }
 }

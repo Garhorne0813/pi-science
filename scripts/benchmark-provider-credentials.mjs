@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
 import { buildApp } from "../apps/server/dist/app/app.js";
 import { createServerModules } from "../apps/server/dist/app/server-modules.js";
-import { CredentialStore } from "../apps/server/dist/model-resources/credential-store.js";
+import { CredentialStore } from "../apps/server/dist/credentials/credential-store.js";
 import { ModelConfigService } from "../apps/server/dist/model-config/model-config-service.js";
 import { writeJsonAtomic } from "../apps/server/dist/storage/persistence.js";
 

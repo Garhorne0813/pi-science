@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readJson, workspaceFile, writeJsonAtomic } from "../../storage/persistence.js";
 import { AgentCoreSessionService } from "./agent-core-session-service.js";
 import { workspaceIdentity } from "./workspace-session-identity.js";
-import { CredentialStore } from "../../model-resources/credential-store.js";
+import { CredentialStore } from "../../credentials/credential-store.js";
 import { AgentRuntimeExitedError, AgentRuntimeTimeoutError } from "./agent-runtime-errors.js";
 import { EventEmitter } from "node:events";
 

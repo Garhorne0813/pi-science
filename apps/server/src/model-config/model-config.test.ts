@@ -8,10 +8,10 @@ import { DEFAULT_MODEL_CONTEXT_WINDOW, modelConfigSchema } from "@pi-science/con
 import { ModelConfigService, modelConfigBackend, modelConfigPath } from "./model-config-service.js";
 import { ModelCredentialAdapter } from "./model-credential-adapter.js";
 import { ModelRegistryService } from "./model-registry-service.js";
-import { ModelConfigMigration } from "./model-config-migration.js";
-import { ModelResourceService } from "../model-resources/model-resource-service.js";
+import { ModelConfigMigration } from "./migration/model-config-migration.js";
+import { LegacyResourceFixture } from "./migration/legacy-fixture.js";
 import { agentModels } from "../runtime/agent/worker/agent-models.js";
-import { registerModelResourceRoutes } from "../http/routes/model-resource-routes.js";
+import { registerModelRoutes } from "../http/routes/model-config-routes.js";
 import type { NodeSessionService } from "../runtime/node/node-session-service.js";
 import { SettingsStore } from "../storage/settings-store.js";
 
@@ -207,7 +207,7 @@ describe("native model configuration", () => {
     expect(service.readSync().revision).toBe(1);
   });
   it("retains complex alias routes, backs up old files and does not rewrite legacy state", async () => {
-    const resources = new ModelResourceService();
+    const resources = new LegacyResourceFixture();
     const provider = await resources.createProvider({
       name: "Complex",
       adapter: "openai-compatible",
@@ -253,8 +253,8 @@ describe("native model configuration", () => {
     vi.stubEnv("PI_SCIENCE_MODEL_CONFIG_BACKEND", "pi_ai_v1");
     const app = Fastify();
     const reload = vi.fn().mockResolvedValue([]);
-    const resources = new ModelResourceService();
-    registerModelResourceRoutes(
+    const resources = new LegacyResourceFixture();
+    registerModelRoutes(
       app,
       { reloadConfiguration: reload } as unknown as NodeSessionService,
       new SettingsStore(),
@@ -341,7 +341,7 @@ it("keeps text, thinking and tool stream events equivalent across Worker and con
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
     const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
-    const resources = new ModelResourceService();
+    const resources = new LegacyResourceFixture();
     const provider = await resources.createProvider({
       id: "user-lab",
       name: "Lab",
@@ -489,7 +489,7 @@ it("migrates builtin credentials without Provider rows and keeps the available c
     backend: "managed",
     secret: "builtin-test-secret",
   });
-  const resources = new ModelResourceService();
+  const resources = new LegacyResourceFixture();
   await resources.repository.update((state) => {
     state.credential_refs.openai = "builtin-key";
   });
@@ -533,7 +533,7 @@ it("pins private-network restrictions in Worker settings without expanding the e
 });
 
 it("preserves non-reasoning Thinking maps when converting a simple custom provider", async () => {
-  const resources = new ModelResourceService();
+  const resources = new LegacyResourceFixture();
   const provider = await resources.createProvider({
     id: "user-simple",
     name: "Simple",

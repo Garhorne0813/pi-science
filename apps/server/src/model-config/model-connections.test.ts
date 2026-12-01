@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import Fastify from "fastify";
 import { registerModelConfigRoutes } from "../http/routes/model-config-routes.js";
-import { ModelResourceService } from "../model-resources/model-resource-service.js";
+import { LegacyResourceFixture } from "./migration/legacy-fixture.js";
 import type { NodeSessionService } from "../runtime/node/node-session-service.js";
 import { ModelConfigService } from "./model-config-service.js";
 import { nativeProviderViews } from "./provider-config-view.js";
@@ -12,7 +12,7 @@ import { agentModels } from "../runtime/agent/worker/agent-models.js";
 import { SettingsStore } from "../storage/settings-store.js";
 
 let root: string;
-const app = (resources = new ModelResourceService()) => {
+const app = (resources = new LegacyResourceFixture()) => {
   const server = Fastify();
   registerModelConfigRoutes(
     server,
@@ -202,7 +202,7 @@ it("discovers models with stored credentials on the server without selecting or 
     },
     { source: "managed", secret: "stored-private-key" },
   );
-  const resources = new ModelResourceService();
+  const resources = new LegacyResourceFixture();
   const discovery = vi.spyOn(resources, "testProviderConfiguration").mockResolvedValue({
     models: [
       {
@@ -211,7 +211,7 @@ it("discovers models with stored credentials on the server without selecting or 
         capabilities: { context_window: 200000, max_output_tokens: 32768 },
       },
     ],
-  } as Awaited<ReturnType<ModelResourceService["testProviderConfiguration"]>>);
+  } as Awaited<ReturnType<LegacyResourceFixture["testProviderConfiguration"]>>);
   const server = app(resources);
   try {
     const before = service.readSync();
@@ -250,10 +250,10 @@ it("discovers models with stored credentials on the server without selecting or 
 
 it("discovers draft connections with managed, environment or keyless auth without persisting credentials", async () => {
   vi.stubEnv("LAB_DRAFT_MODEL_KEY", "server-env-key");
-  const resources = new ModelResourceService();
+  const resources = new LegacyResourceFixture();
   const discovery = vi.spyOn(resources, "testProviderConfiguration").mockResolvedValue({
     models: [{ id: "candidate", display_name: "Candidate", capabilities: {} }],
-  } as Awaited<ReturnType<ModelResourceService["testProviderConfiguration"]>>);
+  } as Awaited<ReturnType<LegacyResourceFixture["testProviderConfiguration"]>>);
   const server = app(resources),
     service = new ModelConfigService();
   try {

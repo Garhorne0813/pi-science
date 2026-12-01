@@ -17,6 +17,13 @@ Invalid files fail closed. A nonempty `legacy_providers` list is rejected and mu
 be explicitly reconfigured; the empty field remains in schema version 1 only as
 a format constraint, not a functional compatibility mode.
 
+Source layout: `model-config/` owns native configuration, provider projection,
+discovery and the explicit legacy import; `credentials/credential-store.ts` is
+the shared credential backend for model and MCP credentials. The archived
+`model-resources.json` is read only by `model-config/migration/legacy-resource-reader.ts`
+during an explicit migration preview/import. No current runtime path writes or
+routes through the old Provider/Endpoint/Binding/Model graph.
+
 Example models.json (credentials contain only opaque IDs, never secrets):
 
 ```json
@@ -109,10 +116,10 @@ and OAuth requests retain their configured authentication.
 
 Old `/api/providers`, `/api/models`, `/api/endpoints`, `/api/credentials`,
 `/api/provider-endpoint-bindings`, `/api/custom-providers`, Settings api-key/custom-
-provider routes and `/api/model-config/shadow` return **410 model_config_retired**
-for all methods, including descendant/query/trailing-slash forms. CRUD handlers
-and the old Settings editor are removed. Tombstones perform no discovery or writes.
-MCP connector credential APIs are independent and remain available.
+provider routes and `/api/model-config/shadow` are not registered; requests return
+**404** for all methods, including descendant/query/trailing-slash forms, without
+reaching discovery, credentials or persistence. The old CRUD handlers and Settings
+editor are removed. MCP connector credential APIs are independent and remain available.
 
 Existing `/api/provider-views`, `/api/settings/providers`, `/api/settings/config`
 and model-selection DTOs remain for the current application, sourced only from

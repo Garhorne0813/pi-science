@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ModelConfigService, modelConfigBackend } from "./model-config-service.js";
-import { ModelResourceRepository } from "../model-resources/model-resource-repository.js";
-import { CredentialStore } from "../model-resources/credential-store.js";
+import { LegacyResourceFixture } from "./migration/legacy-fixture.js";
+import { CredentialStore } from "../credentials/credential-store.js";
 import { agentModels } from "../runtime/agent/worker/agent-models.js";
 import { nativeProviderViews } from "./provider-config-view.js";
 import { buildApp } from "../app/app.js";
@@ -29,7 +29,7 @@ async function appWithOldData() {
     backend: "managed",
     secret: "old-secret",
   });
-  await new ModelResourceRepository().update((state) => {
+  await new LegacyResourceFixture().repository.update((state) => {
     state.credential_refs.openai = key.id;
     state.credential_refs.anthropic = key.id;
   });
@@ -189,8 +189,7 @@ it("reports shared builtin refs as blocked and requires exact explicit exclusion
   expect(await agentModels().getAvailable()).toEqual([]);
 });
 it("does not import aliases pointing at excluded resources in a mixed healthy/empty import", async () => {
-  const { ModelResourceService } = await import("../model-resources/model-resource-service.js");
-  const resources = new ModelResourceService();
+  const resources = new LegacyResourceFixture();
   for (const id of ["user-empty", "user-healthy"]) {
     await resources.createProvider({
       id,
@@ -222,7 +221,7 @@ it("does not import aliases pointing at excluded resources in a mixed healthy/em
     state.aliases["old-empty/test"] = "user-empty/test";
     state.aliases["old-healthy/test"] = "user-healthy/test";
   });
-  const { ModelConfigMigration } = await import("./model-config-migration.js");
+  const { ModelConfigMigration } = await import("./migration/model-config-migration.js");
   const service = new ModelConfigService(),
     migration = new ModelConfigMigration(service, resources.repository);
   const before = await bytes();
@@ -246,9 +245,8 @@ it("does not import aliases pointing at excluded resources in a mixed healthy/em
   expect(service.readSync().legacy_providers).toEqual([]);
 });
 it("blocks builtin resource endpoints whose catalog and dispatch cannot be represented by native overrides", async () => {
-  const { ModelResourceService } = await import("../model-resources/model-resource-service.js");
-  const { ModelConfigMigration } = await import("./model-config-migration.js");
-  const resources = new ModelResourceService();
+  const { ModelConfigMigration } = await import("./migration/model-config-migration.js");
+  const resources = new LegacyResourceFixture();
   await resources.repository.update((state) => {
     state.providers.push({
       id: "openai",

@@ -1,6 +1,14 @@
 import type { ModelCapabilities, CapabilitySource } from "@pi-science/contracts";
 
-export const CANONICAL_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export const CANONICAL_THINKING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
 const THINKING_LEVEL_SET = new Set<string>(CANONICAL_THINKING_LEVELS);
 
 export const capabilitySourcePriority: Record<CapabilitySource, number> = {
@@ -57,7 +65,8 @@ function normalizePatch(patch: CapabilityPatch): CapabilityPatch {
     const maxOutputTokens = normalizePositive(patch.max_output_tokens);
     if (maxOutputTokens !== null) normalized.max_output_tokens = maxOutputTokens;
   }
-  for (const key of ["vision", "tools", "structured_output"] as const) if (typeof patch[key] === "boolean") normalized[key] = patch[key];
+  for (const key of ["vision", "tools", "structured_output"] as const)
+    if (typeof patch[key] === "boolean") normalized[key] = patch[key];
   if (patch.source) normalized.source = patch.source;
   if (patch.verified_at !== undefined) normalized.verified_at = patch.verified_at;
   return normalized;
@@ -65,29 +74,51 @@ function normalizePatch(patch: CapabilityPatch): CapabilityPatch {
 
 function fallbackForModel(modelId: string): CapabilityPatch {
   const reasoning = /thinking|reasoning|qwen3|deepseek-r1|deepseek-v4|o[1-9]|gpt-5/i.test(modelId);
-  return { reasoning, thinking_levels: reasoning ? ["off", "minimal", "low", "medium", "high"] : ["off"], source: "fallback" };
+  return {
+    reasoning,
+    thinking_levels: reasoning ? ["off", "minimal", "low", "medium", "high"] : ["off"],
+    source: "fallback",
+  };
 }
 
 /** Merge fields independently. A runtime context window may improve a manual
  * reasoning hint without erasing it, while a later discovery refresh cannot
  * overwrite a manual field. */
-export function resolveCapabilities(modelId: string, patches: CapabilityPatch[] = []): ResolvedCapabilities {
+export function resolveCapabilities(
+  modelId: string,
+  patches: CapabilityPatch[] = [],
+): ResolvedCapabilities {
   const inputs = [fallbackForModel(modelId), ...patches];
-  const selected: Record<string, { value: unknown; source: CapabilitySource; priority: number; verifiedAt?: string | null }> = {};
+  const selected: Record<
+    string,
+    { value: unknown; source: CapabilitySource; priority: number; verifiedAt?: string | null }
+  > = {};
   for (const raw of inputs) {
     const patch = normalizePatch(raw);
     const source = patch.source ?? "fallback";
     const priority = capabilitySourcePriority[source];
-    for (const key of ["reasoning", "thinking_levels", "context_window", "max_output_tokens", "vision", "tools", "structured_output"] as const) {
+    for (const key of [
+      "reasoning",
+      "thinking_levels",
+      "context_window",
+      "max_output_tokens",
+      "vision",
+      "tools",
+      "structured_output",
+    ] as const) {
       const value = patch[key];
       if (value === undefined) continue;
       const previous = selected[key];
-      if (!previous || priority >= previous.priority) selected[key] = { value, source, priority, verifiedAt: patch.verified_at };
+      if (!previous || priority >= previous.priority)
+        selected[key] = { value, source, priority, verifiedAt: patch.verified_at };
     }
   }
   const reasoning = selected.reasoning?.value === true;
-  const levels = reasoning ? normalizeThinkingLevels(selected.thinking_levels?.value) ?? ["off"] : ["off"];
-  const source = [...Object.values(selected)].sort((a, b) => b.priority - a.priority)[0]?.source ?? "fallback";
+  const levels = reasoning
+    ? (normalizeThinkingLevels(selected.thinking_levels?.value) ?? ["off"])
+    : ["off"];
+  const source =
+    [...Object.values(selected)].sort((a, b) => b.priority - a.priority)[0]?.source ?? "fallback";
   const verifiedAt = selected.reasoning?.verifiedAt ?? selected.context_window?.verifiedAt ?? null;
   return {
     capabilities: {
@@ -97,7 +128,9 @@ export function resolveCapabilities(modelId: string, patches: CapabilityPatch[] 
       max_output_tokens: (selected.max_output_tokens?.value as number | null | undefined) ?? null,
       ...(typeof selected.vision?.value === "boolean" ? { vision: selected.vision.value } : {}),
       ...(typeof selected.tools?.value === "boolean" ? { tools: selected.tools.value } : {}),
-      ...(typeof selected.structured_output?.value === "boolean" ? { structured_output: selected.structured_output.value } : {}),
+      ...(typeof selected.structured_output?.value === "boolean"
+        ? { structured_output: selected.structured_output.value }
+        : {}),
     },
     capability_source: source,
     verified_at: verifiedAt,
@@ -109,5 +142,9 @@ export function capabilityPatchFromModel(value: {
   capability_source?: CapabilitySource;
   verified_at?: string | null;
 }): CapabilityPatch {
-  return { ...(value.capabilities ?? {}), source: value.capability_source, verified_at: value.verified_at };
+  return {
+    ...(value.capabilities ?? {}),
+    source: value.capability_source,
+    verified_at: value.verified_at,
+  };
 }

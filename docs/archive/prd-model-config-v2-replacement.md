@@ -18,7 +18,7 @@ models.json + CredentialStore + Pi 0.99.2 registry 成为唯一模型配置权�
 
 ## 3. 旧入口退出
 
-完整 App 对旧 Provider/Model/Endpoint/Binding/Credential CRUD 和旧 Settings API Key/custom-provider 入口所有方法返回 410 model_config_retired，并指向新 API；请求在验证/发现/网络访问和写盘前终止。旧 CRUD 不再在 App 注册为有效资源操作。
+完整 App 对旧 Provider/Model/Endpoint/Binding/Credential CRUD 和旧 Settings API Key/custom-provider 入口所有方法返回 404（实现更新：410 tombstone 已在 `c71f85cd` 移除），请求在验证/发现/网络访问和写盘前终止。旧 CRUD 不再在 App 注册为有效资源操作。
 
 /api/provider-views、/api/settings/config、/api/settings/providers 与模型选择接口继续提供当前前端所需的读取形状，只从新配置构造。新配置中的显式别名在 Settings、模型选择、普通会话及 research/review/title Worker 启动中采用同一解析规则；只投影，不改写保存的默认值。Default Model 与已有 Session Model 的所有权继续独立；旧默认模型不自动替换，不可用时明确显示 unavailable_model。
 

@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { executionBudgetTools } from "./worker/execution-budget.js";
 import { promptOperationId } from "./agent-message.js";
-import { ModelResourceService } from "../../model-resources/model-resource-service.js";
+import { ModelConfigService } from "../../model-config/model-config-service.js";
 import { configPath, metadataRoot, writeJsonAtomic } from "../../storage/persistence.js";
 import { executionRepository } from "../executions/execution-repository.js";
 import { AgentRuntimeManager } from "./agent-runtime-manager.js";
@@ -35,40 +35,22 @@ it.skipIf(process.env.PI_SCIENCE_RESEARCH_LIVE_TEST !== "1")(
     const manager = new AgentRuntimeManager();
     const observations: Array<Record<string, unknown>> = [];
     try {
-      const resources = new ModelResourceService();
-      const provider = await resources.createProvider({
-        name: "DeepSeek research acceptance",
-        adapter: "openai-compatible",
-        catalog_mode: "manual",
-        auth_kind: "api_key",
-        enabled: true,
-      });
-      const credential = await resources.credentials.put({
-        kind: "api_key",
-        backend: "environment",
-        environment_variable: "DEEPSEEK_API_KEY",
-      });
-      const endpoint = await resources.createEndpoint({
-        name: "DeepSeek official",
-        base_url: "https://api.deepseek.com/v1",
-        protocol: "openai",
-        credential_ref: credential.id,
-        enabled: true,
-        data_egress: "remote",
-      });
-      await resources.createBinding({
-        provider_id: provider.id,
-        endpoint_id: endpoint.id,
-        enabled: true,
-        priority: 1,
-      });
+      const service = new ModelConfigService();
+      const providerId = "deepseek-research-live";
       const modelId = "deepseek-flash";
-      await resources.updateModel(provider.id, modelId, {
-        enabled: true,
-        capabilities: { reasoning: false, context_window: 128000 },
-      });
+      await service.createProvider(
+        service.readSync().revision,
+        providerId,
+        {
+          name: "DeepSeek research acceptance",
+          api: "openai-completions",
+          baseUrl: "https://api.deepseek.com/v1",
+          models: [{ id: modelId, contextWindow: 128000 }],
+        },
+        { source: "environment", environment_variable: "DEEPSEEK_API_KEY" },
+      );
       await writeJsonAtomic(configPath("config.json"), {
-        model: `${provider.id}/${modelId}`,
+        model: `${providerId}/${modelId}`,
         thinking: "off",
       });
       for (const task of ["numerical", "literature"] as const)
@@ -111,7 +93,7 @@ it.skipIf(process.env.PI_SCIENCE_RESEARCH_LIVE_TEST !== "1")(
             {
               cwd,
               sessionsRoot: join(metadataRoot(cwd), "agent-sessions"),
-              model: { provider: provider.id, modelId },
+              model: { provider: providerId, modelId },
               env: { DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY },
               thinking: "off",
               allowedTools:

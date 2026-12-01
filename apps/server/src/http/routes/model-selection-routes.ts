@@ -7,7 +7,7 @@ import {
 } from "@pi-science/contracts";
 import type { NodeSessionService } from "../../runtime/node/node-session-service.js";
 import type { SettingsStore } from "../../storage/settings-store.js";
-import { normalizeThinkingLevels } from "../../model-resources/capability-resolver.js";
+import { normalizeThinkingLevels } from "../../model-config/capability-resolver.js";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
 import { sessionRuntimeStatus } from "./node-session-routes.js";
 

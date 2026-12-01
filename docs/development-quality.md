@@ -30,6 +30,6 @@ supplement the real launcher and process-ownership tests.
 
 Test/source line counts are not coverage measurements. Before adding a security
 test, identify a missing boundary or failure case. Credential regressions live
-in `apps/server/src/model-resources/model-resources.test.ts`, the model-config
+in `apps/server/src/credentials/credential-store.test.ts`, the model-config
 suites and HTTP route suites. They exercise secret exposure, POSIX permissions,
 backend switching, ownership, migration and OAuth refresh concurrency.

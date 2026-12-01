@@ -9,28 +9,27 @@ import {
   providerConfigSchema,
 } from "@pi-science/contracts";
 import type { NodeSessionService } from "../../runtime/node/node-session-service.js";
-import { ModelResourceRepository } from "../../model-resources/model-resource-repository.js";
-import { testProviderConfiguration } from "../../model-resources/operations/discovery.js";
 import type { SettingsStore } from "../../storage/settings-store.js";
-import type { Endpoint } from "@pi-science/contracts";
 import {
   ModelConfigService,
   configError,
   isAllowedModelEnvRef,
   modelConfigBackend,
 } from "../../model-config/model-config-service.js";
-import { ModelConfigMigration } from "../../model-config/model-config-migration.js";
+import { discoverModels, type DiscoveryInput } from "../../model-config/discovery/index.js";
+import { nativeProviderViews } from "../../model-config/provider-config-view.js";
+import { validateWorkspaceCwd } from "../../security/workspace-security.js";
+import { ModelConfigMigration } from "../../model-config/migration/model-config-migration.js";
+import {
+  LegacyModelResourceReader,
+  type LegacyResourceReader,
+} from "../../model-config/migration/legacy-resource-reader.js";
 import { ModelRegistryService } from "../../model-config/model-registry-service.js";
 import { ModelOAuthService } from "../../model-config/model-oauth-service.js";
 import { ModelCredentialAdapter } from "../../model-config/model-credential-adapter.js";
 
 const revision = z.number().int().nonnegative();
-export type ProviderProbe = (input: {
-  protocol: Endpoint["protocol"];
-  base_url: string;
-  api?: Endpoint["api"];
-  auth?: { kind: "api_key" | "none"; secret?: string } | null;
-}) => ReturnType<typeof testProviderConfiguration>;
+export type ProviderProbe = (input: DiscoveryInput) => ReturnType<typeof discoverModels>;
 const credentialInput = z.discriminatedUnion("source", [
   z.object({ source: z.literal("managed"), secret: z.string().min(1).max(16000) }).strict(),
   z
@@ -47,11 +46,11 @@ export function registerModelConfigRoutes(
   app: FastifyInstance,
   sessions: NodeSessionService,
   settings: SettingsStore,
-  legacyRepository = new ModelResourceRepository(),
-  probe: ProviderProbe = (input) => testProviderConfiguration({ settings }, input),
+  legacy: LegacyResourceReader = new LegacyModelResourceReader(),
+  probe: ProviderProbe = (input) => discoverModels(settings, input),
 ) {
   const service = new ModelConfigService();
-  const migration = new ModelConfigMigration(service, legacyRepository);
+  const migration = new ModelConfigMigration(service, legacy);
   const fail = (reply: FastifyReply, error: unknown) => {
     const code = (error as { code?: string }).code ?? "invalid_config";
     // Never echo a rejected config/secret or upstream error payload.
@@ -498,4 +497,42 @@ export function registerModelConfigRoutes(
       return fail(reply, error);
     }
   });
+}
+
+/** Existing read DTO, sourced exclusively from the native registry. */
+export function registerProviderViewRoutes(app: FastifyInstance): void {
+  app.get("/api/provider-views", async (request, reply) => {
+    const cwd = (request.query as { cwd?: unknown }).cwd;
+    if (cwd !== undefined) {
+      if (typeof cwd !== "string" || !cwd)
+        return reply
+          .code(400)
+          .send({ code: "invalid_resource", error: "cwd must be a nonempty string" });
+      try {
+        await validateWorkspaceCwd(cwd);
+      } catch {
+        return reply.code(400).send({ code: "invalid_resource", error: "Invalid workspace" });
+      }
+    }
+    try {
+      return { providers: await nativeProviderViews(), catalog_status: "ready" };
+    } catch {
+      return reply
+        .code(400)
+        .send({ code: "invalid_config", error: "Repair native model configuration" });
+    }
+  });
+}
+
+/** Sole model route registration: native configuration, discovery, migration
+ *  and the existing provider-view projection. */
+export function registerModelRoutes(
+  app: FastifyInstance,
+  sessions: NodeSessionService,
+  settings: SettingsStore,
+  legacy: LegacyResourceReader = new LegacyModelResourceReader(),
+  probe?: ProviderProbe,
+): void {
+  registerModelConfigRoutes(app, sessions, settings, legacy, probe);
+  registerProviderViewRoutes(app);
 }

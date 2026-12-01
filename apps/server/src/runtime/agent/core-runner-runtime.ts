@@ -1,5 +1,5 @@
 import { canonicalRuntimeModelRef } from "./model-ref.js";
-import { CredentialStore } from "../../model-resources/credential-store.js";
+import { CredentialStore } from "../../credentials/credential-store.js";
 import { projectedEnvironmentNames } from "../shared/extensions/pi-science-mcp.js";
 import { loadDefaultPiConfig, seedWorkspaceAssets } from "../agent/runtime-config.js";
 import { configPath, readJson } from "../../storage/persistence.js";

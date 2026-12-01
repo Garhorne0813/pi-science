@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import Fastify, { type FastifyInstance } from "fastify";
 import { registerModelConfigRoutes } from "../http/routes/model-config-routes.js";
-import { ModelResourceService } from "../model-resources/model-resource-service.js";
+import { LegacyResourceFixture } from "./migration/legacy-fixture.js";
 import type { NodeSessionService } from "../runtime/node/node-session-service.js";
 import { ModelConfigService } from "./model-config-service.js";
 import { ModelCredentialAdapter } from "./model-credential-adapter.js";
@@ -15,7 +15,7 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "pi-oauth-http-"));
   vi.stubEnv("PI_SCIENCE_HOME", root);
   app = Fastify();
-  const resources = new ModelResourceService();
+  const resources = new LegacyResourceFixture();
   registerModelConfigRoutes(
     app,
     { reloadConfiguration: vi.fn().mockResolvedValue(undefined) } as unknown as NodeSessionService,
