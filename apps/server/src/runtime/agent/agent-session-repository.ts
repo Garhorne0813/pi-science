@@ -72,6 +72,11 @@ export interface SessionUserMessageIndexEntry {
   before: string;
 }
 
+export interface SessionDeliveryEvidence {
+  durableMessageId: string;
+  contentSha256?: string;
+}
+
 const context = BACKGROUND_CONTEXT;
 const PAGE_SIZE = 50;
 /** The newest page must start at a turn boundary (a user message), because the
@@ -320,6 +325,32 @@ export class AgentSessionRepository {
       const session = await repo.open(metadata, context);
       try {
         return await projectMessages(session, await session.findEntries({ order: "asc" }, context));
+      } finally {
+        await session.close(context);
+      }
+    });
+  }
+
+  async deliveryEvidence(
+    cwd: string,
+    sessionId: string,
+    clientMessageIds: ReadonlySet<string>,
+  ): Promise<Map<string, SessionDeliveryEvidence[]>> {
+    return this.withRepo(cwd, async (repo) => {
+      const evidence = new Map<string, SessionDeliveryEvidence[]>();
+      const metadata = await this.metadata(repo, cwd, sessionId);
+      if (!metadata) return evidence;
+      const session = await repo.open(metadata, context);
+      try {
+        for (const entry of await session.findEntries({ type: "message" }, context)) {
+          if (entry.type !== "message" || entry.message.role !== "user") continue;
+          const { client_message_id: id, prompt_content_sha256: contentSha256 } = entry.message;
+          if (!id || !clientMessageIds.has(id)) continue;
+          const matches = evidence.get(id) ?? [];
+          matches.push({ durableMessageId: entry.id, contentSha256 });
+          evidence.set(id, matches);
+        }
+        return evidence;
       } finally {
         await session.close(context);
       }

@@ -110,6 +110,7 @@ export function installRuntimeTestEnvironment(): void {
       historySnapshotVersion: "",
       working: false,
       promptDeliveryNotice: null,
+      promptRequestToDismiss: null,
       turnLifecycle: "settled",
       model: null,
       thinking: null,

@@ -10,13 +10,26 @@ import { registerEventListener } from "../listening/subscription";
 import { applyPromptSessionName } from "../naming";
 import { recoverMissingSession } from "../recovery/missing-session";
 import { reconcilePromptAfterLateStream } from "../recovery/prompt-monitor";
+import { reconcileWorkingState } from "../recovery/runtime-state";
 import type { RuntimeState } from "../types";
 import type { GetState, SetState } from "./types";
 import { monitorPromptRequest, updateOptimisticStatus } from "./prompt-delivery";
 
-export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeState, "sendPrompt" | "abort"> {
+export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeState, "sendPrompt" | "dismissPromptRequest" | "abort"> {
 
   return {
+    dismissPromptRequest: async (clientMessageId) => {
+      const { cwd, activeSessionId, promptRequestToDismiss } = get();
+      if (!activeSessionId || promptRequestToDismiss !== clientMessageId) return null;
+      const client = getClient();
+      const status = await client.dismissPromptRequest(activeSessionId, clientMessageId, cwd);
+      updateOptimisticStatus(get, set, status, { cwd, sessionId: activeSessionId });
+      const current = get();
+      if (status.dismissed_at && current.working && current.cwd === cwd && current.activeSessionId === activeSessionId) {
+        await reconcileWorkingState(client, activeSessionId, cwd, generations.connection, generations.activity);
+      }
+      return status;
+    },
     sendPrompt: async (message: string, requestedClientMessageId?: string): Promise<string | null> => {
       if (!message.trim()) return null;
       const initialState = get();
@@ -44,7 +57,7 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
         }
         const current = get();
         if (current.cwd !== cwd || current.activeSessionId !== activeSessionId) throw new Error("Conversation changed while checking prompt delivery");
-        if (recoveredStatus?.status === "persisted") {
+        if (recoveredStatus?.status === "persisted" || recoveredStatus?.dismissed_at) {
           updateOptimisticStatus(get, set, recoveredStatus, { cwd, sessionId: activeSessionId });
           return activeSessionId;
         }
@@ -151,7 +164,7 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
         );
         return activeSessionId;
       } catch (error) {
-        const metadata = error as Error & { code?: string; status?: number; deliveryState?: PromptRequestStatus["status"] };
+        const metadata = error as Error & { code?: string; status?: number; deliveryState?: PromptRequestStatus["status"]; blockingClientMessageId?: string };
         const failedDelivery: PromptRequestStatus = {
           status: metadata.deliveryState
             ?? (metadata.code === "timeout" || metadata.status === undefined || metadata.status >= 500 ? "indeterminate" : "rejected"),
@@ -161,6 +174,9 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
         updateOptimisticStatus(get, set, failedDelivery, { cwd, sessionId: activeSessionId, attempt: deliveryAttempt });
         const current = get();
         if (current.activeSessionId === activeSessionId && current.cwd === cwd) {
+          if (metadata.code === "prompt_request_in_flight" && metadata.blockingClientMessageId) {
+            set({ promptRequestToDismiss: metadata.blockingClientMessageId, promptDeliveryNotice: "indeterminate" });
+          }
           // A stale URL/session can fail before the SSE terminal event arrives.
           // Clear it here as well so the prompt error cannot leave the UI bound
           // to an ID that will only produce more "session not found" events.

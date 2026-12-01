@@ -135,6 +135,10 @@ export class PiScienceClient {
     return rest.getPromptRequestStatus(this.baseUrl, sessionId, clientMessageId, cwd);
   }
 
+  async dismissPromptRequest(sessionId: string, clientMessageId: string, cwd?: string): Promise<PromptRequestStatus> {
+    return rest.getPromptRequestStatus(this.baseUrl, sessionId, clientMessageId, cwd, true);
+  }
+
   async sendSteer(sessionId: string, message: string, clientMessageId: string, cwd?: string): Promise<SteerDeliveryStatus> {
     return rest.sendSteer(this.baseUrl, sessionId, message, clientMessageId, cwd);
   }

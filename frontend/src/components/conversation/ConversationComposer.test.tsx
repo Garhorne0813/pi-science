@@ -48,11 +48,12 @@ interface HarnessProps {
   queued?: ReturnType<typeof queuedMessage>[];
   onSend?: () => Promise<void>;
   onAbort?: () => Promise<unknown>;
+  onDismissPrompt?: (id: string) => Promise<unknown>;
   cancel?: (entryId: string) => Promise<void>;
   toast?: (message: string, tone?: string) => void;
 }
 
-function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbort = noop, cancel = noop, toast = vi.fn() }: HarnessProps) {
+function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbort = noop, onDismissPrompt, cancel = noop, toast = vi.fn() }: HarnessProps) {
   const [input, setInput] = useState(initialInput);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   runtime.state = {
@@ -64,6 +65,7 @@ function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbo
     queuePaused: false,
     thread: { blocks: [] },
     sendPrompt: noop,
+    ...(onDismissPrompt ? { promptRequestToDismiss: queuedMessage().id, dismissPromptRequest: onDismissPrompt } : {}),
     loadQueue: noop,
     resumeQueue: noop,
     cancelQueuedMessage: cancel,
@@ -116,7 +118,7 @@ function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbo
           compactionEnabled={false}
           compactionThresholdPercent={null}
           working={working}
-          promptDeliveryNotice={null}
+          promptDeliveryNotice={onDismissPrompt ? "indeterminate" : null}
           interactionPending={false}
           reviewingProject={false}
           reviewNotice={null}
@@ -161,6 +163,16 @@ describe("ConversationComposer primary action", () => {
     fireEvent.change(textarea, { target: { value: "" } });
     expect(screen.getByRole("button", { name: "Stop generation" }).className).toContain("bg-accent-fill");
   });
+});
+
+it("lets the user end an unconfirmed prompt wait without changing the draft", async () => {
+  const dismiss = vi.fn(async () => ({ status: "indeterminate", dismissed_at: "2026-12-01T00:00:00.000Z" }));
+  const toast = vi.fn();
+  render(<Harness working={false} initialInput="next question" onDismissPrompt={dismiss} toast={toast} />);
+  fireEvent.click(screen.getByRole("button", { name: "End wait" }));
+  await waitFor(() => expect(dismiss).toHaveBeenCalledWith(queuedMessage().id));
+  await waitFor(() => expect(toast).toHaveBeenCalledWith("Wait ended. The original message may still have been delivered.", "info"));
+  expect(screen.getByRole("textbox")).toHaveValue("next question");
 });
 
 describe("editing a queued message in the composer", () => {

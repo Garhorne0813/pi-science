@@ -16,14 +16,13 @@ import {
   createSessionRequestSchema,
   promptSubmissionRequestSchema,
 } from "@pi-science/contracts";
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { NodeSessionService } from "../../runtime/node/node-session-service.js";
 import type { AgentSessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import type { SessionTitleRepository } from "../../runtime/node/session-titles.js";
 import { sessionTitleRepository } from "../../runtime/node/session-titles.js";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
 import type { AiTitleService } from "../../runtime/title/ai-title-service.js";
-import { PromptRequestRepository } from "../../runtime/node/prompt-request-repository.js";
 import { SessionCreateRepository } from "../../modules/sessions/session-create-repository.js";
 import { type McpConnectorService } from "../../mcp/connector-service.js";
 import type { ConversationEventHub } from "../../runtime/events/conversation-event-hub.js";
@@ -91,11 +90,10 @@ export function registerNodeSessionRoutes(
   titles: SessionTitleRepository = sessionTitleRepository,
   approvals?: { mcp: McpConnectorService; events: ConversationEventHub },
   useCases?: {
-    promptSubmissions: PromptSubmissionService;
-    approvalInteractions: ApprovalInteractionService;
+    promptSubmissions?: PromptSubmissionService;
+    approvalInteractions?: ApprovalInteractionService;
   },
 ): void {
-  const promptRequests = new PromptRequestRepository(sessionRepository);
   // A session created moments ago may not have a transcript file yet, so the
   // runtime is part of the existence check.
   const hasSession = async (workspace: string, sessionId: string) =>
@@ -104,7 +102,7 @@ export function registerNodeSessionRoutes(
   const sessionCreates = new SessionCreateRepository();
   const promptSubmissions =
     useCases?.promptSubmissions ??
-    new PromptSubmissionService(nodeSessionService, sessionRepository, promptRequests);
+    new PromptSubmissionService(nodeSessionService, sessionRepository);
   const approvalInteractions =
     useCases?.approvalInteractions ??
     new ApprovalInteractionService(nodeSessionService, approvals, (message, code) =>
@@ -171,37 +169,45 @@ export function registerNodeSessionRoutes(
     },
   );
 
-  app.get<{ Params: { session_id: string; client_message_id: string } }>(
-    "/api/sessions/:session_id/prompt-requests/:client_message_id",
-    async (request, reply) => {
-      const { session_id: sessionId, client_message_id: clientMessageId } = request.params;
-      if (
-        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-          clientMessageId,
-        )
-      ) {
-        return reply.code(400).send({
-          ok: false,
-          code: "invalid_request",
-          error: "client_message_id must be a UUID v4",
-        });
-      }
-      let workspace: string;
-      try {
-        workspace = await validateWorkspaceCwd(cwd(request));
-      } catch (error) {
-        return reply.code(403).send({ ok: false, code: "workspace_invalid", error: String(error) });
-      }
-      if (!(await hasSession(workspace, sessionId))) {
-        return reply
-          .code(404)
-          .send({ ok: false, code: "not_found", error: "session not found in this workspace" });
-      }
-      const status = await promptRequests.getStatus(workspace, sessionId, clientMessageId);
-      return status
-        ? { ok: true, ...status }
-        : reply.code(404).send({ ok: false, code: "not_found", error: "prompt request not found" });
-    },
+  type PromptRequestRoute = { Params: { session_id: string; client_message_id: string } };
+  const promptStatus = async (
+    request: FastifyRequest<PromptRequestRoute>,
+    reply: FastifyReply,
+    dismiss = false,
+  ) => {
+    const { session_id: sessionId, client_message_id: clientMessageId } = request.params;
+    if (!promptSubmissionRequestSchema.shape.client_message_id.safeParse(clientMessageId).success) {
+      return reply.code(400).send({
+        ok: false,
+        code: "invalid_request",
+        error: "client_message_id must be a UUID v4",
+      });
+    }
+    let workspace: string;
+    try {
+      workspace = await validateWorkspaceCwd(cwd(request));
+    } catch (error) {
+      return reply.code(403).send({ ok: false, code: "workspace_invalid", error: String(error) });
+    }
+    if (!(await hasSession(workspace, sessionId))) {
+      return reply
+        .code(404)
+        .send({ ok: false, code: "not_found", error: "session not found in this workspace" });
+    }
+    const status = await promptSubmissions.deliveryStatus(
+      workspace,
+      sessionId,
+      clientMessageId,
+      dismiss,
+    );
+    return status
+      ? { ok: true, ...status }
+      : reply.code(404).send({ ok: false, code: "not_found", error: "prompt request not found" });
+  };
+  const promptStatusUrl = "/api/sessions/:session_id/prompt-requests/:client_message_id";
+  app.get<PromptRequestRoute>(promptStatusUrl, (request, reply) => promptStatus(request, reply));
+  app.post<PromptRequestRoute>(`${promptStatusUrl}/dismiss`, (request, reply) =>
+    admitSessionRequest(request, reply, () => promptStatus(request, reply, true)),
   );
 
   app.post<{ Params: { session_id: string } }>(

@@ -823,6 +823,48 @@ describe("runtime session actions", () => {
     expect(useRuntimeStore.getState().turnLifecycle).toBe("aborted");
   });
 
+  it.each([false, true])("ends an uncertain prompt wait and reconciles actual Worker activity (busy=%s)", async (busy) => {
+    const sessionId = "end-prompt-wait";
+    const cwd = "/workspace";
+    const sentIds: string[] = [];
+    let dismissed = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/prompts?") && init?.method === "POST") {
+        const { client_message_id: id } = JSON.parse(String(init.body));
+        sentIds.push(id);
+        return sentIds.length === 1
+          ? jsonResponse({ ok: false, code: "timeout", error: "request timeout" }, 504)
+          : jsonResponse({ ok: true, status: "persisted", client_message_id: id, durable_message_id: "new-entry" }, 202);
+      }
+      if (url.includes("/prompt-requests/")) {
+        if (init?.method === "POST" && url.includes("/dismiss?")) dismissed = true;
+        return jsonResponse({
+          ok: true, status: "indeterminate", client_message_id: sentIds[0],
+          ...(dismissed ? { dismissed_at: "2026-12-01T00:00:00.000Z" } : {}),
+        });
+      }
+      if (url.includes("/state")) return jsonResponse({ ...state(sessionId), is_streaming: dismissed && busy });
+      if (url.includes("/messages")) return jsonResponse({ messages: [] });
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    useRuntimeStore.setState({ activeSessionId: sessionId, cwd, status: "ready" });
+    await expect(useRuntimeStore.getState().sendPrompt("original")).rejects.toThrow("request timeout");
+    expect(useRuntimeStore.getState()).toMatchObject({ working: true, promptRequestToDismiss: sentIds[0] });
+
+    await expect(useRuntimeStore.getState().dismissPromptRequest(sentIds[0]!)).resolves.toMatchObject({ dismissed_at: expect.any(String) });
+    expect(useRuntimeStore.getState()).toMatchObject({ working: busy, promptRequestToDismiss: null });
+    expect(useRuntimeStore.getState().thread.blocks.filter((block) => block.kind === "user")).toEqual([]);
+    if (!busy) {
+      await expect(useRuntimeStore.getState().sendPrompt("original", sentIds[0])).resolves.toBe(sessionId);
+      expect(sentIds).toHaveLength(1);
+      await expect(useRuntimeStore.getState().sendPrompt("new")).resolves.toBe(sessionId);
+      expect(sentIds).toHaveLength(2);
+      expect(sentIds[0]).not.toBe(sentIds[1]);
+    }
+    useRuntimeStore.getState().disconnect();
+  });
+
   it("settles the local turn when abort reports a structured runtime eviction", async () => {
     useRuntimeStore.setState({
       cwd: "/workspace",

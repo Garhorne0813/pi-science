@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { PromptRequestRepository } from "../../runtime/node/prompt-request-repository.js";
+import { PromptSubmissionService } from "../../runtime/node/session-use-cases.js";
 import { sessionFixturePath, writeSessionFixture } from "../../support/session-test-fixture.js";
 import Fastify from "fastify";
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -310,6 +313,95 @@ describe("native Node conversation routes", () => {
     });
     expect(command).toHaveBeenCalledTimes(1);
     await server.close();
+  });
+
+  it("ends an unconfirmed wait after restart and only dispatches the new ID", async () => {
+    const sessionId = "prompt-after-crash";
+    const cwd = await workspaceWithSessions(sessionId);
+    const oldId = "8fd824aa-51d3-4f63-839c-09e021b7970b";
+    const newId = "91d824aa-51d3-4f63-839c-09e021b7970b";
+    const beforeCrash = new PromptRequestRepository(sessionRepository, "server-before-crash");
+    await beforeCrash.withSessionMutationLock(cwd, sessionId, () =>
+      beforeCrash.prepare(cwd, sessionId, oldId, "original"),
+    );
+    const command = vi
+      .fn<NodeSessionService["command"]>()
+      .mockResolvedValueOnce({ success: false, code: "busy", error: "Worker still busy" })
+      .mockResolvedValueOnce({ success: true });
+    const service = { command, liveSessions: () => [] } as unknown as NodeSessionService;
+    const restarted = new PromptRequestRepository(sessionRepository, "server-after-crash");
+    const server = Fastify({ logger: false });
+    registerNodeSessionRoutes(server, service, sessionRepository, undefined, undefined, undefined, {
+      promptSubmissions: new PromptSubmissionService(service, sessionRepository, restarted),
+    });
+    const base = `/api/sessions/${sessionId}`;
+    const query = `?cwd=${encodeURIComponent(cwd)}`;
+    const submit = (id: string, message: string) =>
+      server.inject({
+        method: "POST",
+        url: `${base}/prompts${query}`,
+        payload: { client_message_id: id, message },
+      });
+    const statusUrl = `${base}/prompt-requests/${oldId}`;
+    const status = () => server.inject({ method: "GET", url: statusUrl + query });
+    const dismiss = () => server.inject({ method: "POST", url: statusUrl + "/dismiss" + query });
+
+    try {
+      expect((await submit(newId, "new")).json()).toMatchObject({
+        code: "prompt_request_in_flight",
+        blocking_client_message_id: oldId,
+      });
+      expect((await status()).json()).toMatchObject({
+        status: "indeterminate",
+        error_code: "server_restarted_before_confirmation",
+      });
+      expect(command).not.toHaveBeenCalled();
+
+      const dismissed = await dismiss();
+      expect(dismissed.statusCode).toBe(200);
+      expect(dismissed.json()).toMatchObject({
+        status: "indeterminate",
+        client_message_id: oldId,
+        dismissed_at: expect.any(String),
+      });
+      expect((await dismiss()).json()).toEqual(dismissed.json());
+      expect((await status()).json()).toEqual(dismissed.json());
+      expect((await submit(oldId, "original")).json()).toMatchObject({
+        status: "indeterminate",
+        dismissed_at: dismissed.json().dismissed_at,
+      });
+      expect((await submit(oldId, "changed")).statusCode).toBe(409);
+
+      // The Worker still owns admission; dismissing a ledger record cannot override a busy lane.
+      expect((await submit(newId, "new")).json()).toMatchObject({
+        code: "busy",
+        status: "rejected",
+      });
+      expect((await submit(newId, "new")).statusCode).toBe(202);
+      expect(command.mock.calls).toEqual([
+        [sessionId, cwd, "prompt", { client_message_id: newId, message: "new" }],
+        [sessionId, cwd, "prompt", { client_message_id: newId, message: "new" }],
+      ]);
+
+      // A late durable write can still confirm the original ID.
+      await writeSessionFixture(cwd, sessionId, [
+        {
+          id: "late-entry",
+          message: {
+            role: "user",
+            client_message_id: oldId,
+            prompt_content_sha256: createHash("sha256").update("original").digest("hex"),
+          },
+        },
+      ]);
+      expect((await status()).json()).toMatchObject({
+        status: "persisted",
+        durable_message_id: "late-entry",
+      });
+      expect(command).toHaveBeenCalledTimes(2);
+    } finally {
+      await server.close();
+    }
   });
 
   it("generates an AI title for an existing session and 404s unknown sessions", async () => {

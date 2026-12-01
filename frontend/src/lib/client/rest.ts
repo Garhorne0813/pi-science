@@ -211,9 +211,11 @@ export async function sendPrompt(baseUrl: string, sessionId: string, message: st
       code?: string;
       status?: number;
       deliveryState?: PromptRequestStatus["status"];
+      blockingClientMessageId?: string;
     };
     error.code = typeof data.code === "string" ? data.code : undefined;
     error.status = res.status;
+    if (typeof data.blocking_client_message_id === "string") error.blockingClientMessageId = data.blocking_client_message_id;
     if (["pending", "accepted", "persisted", "rejected", "indeterminate"].includes(data.status)) {
       error.deliveryState = data.status as PromptRequestStatus["status"];
     }
@@ -225,28 +227,31 @@ export async function sendPrompt(baseUrl: string, sessionId: string, message: st
     client_message_id: typeof data.client_message_id === "string" ? data.client_message_id : clientMessageId,
     ...(typeof data.durable_message_id === "string" ? { durable_message_id: data.durable_message_id } : {}),
     ...(typeof data.error_code === "string" ? { error_code: data.error_code } : {}),
+    ...(typeof data.dismissed_at === "string" ? { dismissed_at: data.dismissed_at } : {}),
   };
 }
 
-export async function getPromptRequestStatus(baseUrl: string, sessionId: string, clientMessageId: string, cwd?: string): Promise<PromptRequestStatus> {
+export async function getPromptRequestStatus(baseUrl: string, sessionId: string, clientMessageId: string, cwd?: string, dismiss = false): Promise<PromptRequestStatus> {
   const params = cwd ? `?${new URLSearchParams({ cwd })}` : "";
-  const res = await request(`${baseUrl}/api/sessions/${sessionId}/prompt-requests/${clientMessageId}${params}`);
+  const res = await request(`${baseUrl}/api/sessions/${sessionId}/prompt-requests/${clientMessageId}${dismiss ? "/dismiss" : ""}${params}`, dismiss ? { method: "POST" } : undefined);
+  const action = dismiss ? "End prompt wait" : "Read prompt status";
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.ok === false) {
-    const error = new Error(responseError(data, `Read prompt status failed: ${res.statusText}`)) as Error & { code?: string; status?: number };
+    const error = new Error(responseError(data, `${action} failed: ${res.statusText}`)) as Error & { code?: string; status?: number };
     error.code = typeof data.code === "string" ? data.code : undefined;
     error.status = res.status;
     throw error;
   }
   const states = new Set(["pending", "accepted", "persisted", "rejected", "indeterminate"]);
   if (!states.has(data.status) || data.client_message_id !== clientMessageId) {
-    throw new Error("Read prompt status failed: invalid response payload");
+    throw new Error(`${action} failed: invalid response payload`);
   }
   return {
     status: data.status as PromptRequestStatus["status"],
     client_message_id: clientMessageId,
     ...(typeof data.durable_message_id === "string" ? { durable_message_id: data.durable_message_id } : {}),
     ...(typeof data.error_code === "string" ? { error_code: data.error_code } : {}),
+    ...(typeof data.dismissed_at === "string" ? { dismissed_at: data.dismissed_at } : {}),
   };
 }
 

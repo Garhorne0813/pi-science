@@ -48,6 +48,7 @@ export function createConnectionActions(set: SetState, get: GetState): Pick<Runt
         activeSessionId: sessionId ?? null,
         working: false,
         promptDeliveryNotice: null,
+        promptRequestToDismiss: null,
         turnLifecycle: "settled",
         model: null,
         thinking: null,

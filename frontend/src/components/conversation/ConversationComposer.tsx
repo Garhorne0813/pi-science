@@ -70,6 +70,22 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
   const { input, setInput, files, setFiles, workspaceReferences } = composer;
   const mcpDiagnostics = useRuntimeStore((state) => state.cwd === workspaceCwd && state.activeSessionId === activeSessionId ? state.mcpDiagnostics : undefined);
   const sendPrompt = useRuntimeStore((state) => state.sendPrompt);
+  const promptRequestToDismiss = useRuntimeStore((state) =>
+    state.cwd === workspaceCwd && state.activeSessionId === activeSessionId ? state.promptRequestToDismiss : null);
+  const dismissPromptRequest = useRuntimeStore((state) => state.dismissPromptRequest);
+  const [dismissingPrompt, setDismissingPrompt] = useState(false);
+  const endPromptWait = async () => {
+    if (!activeSessionId || !promptRequestToDismiss || dismissingPrompt) return;
+    setDismissingPrompt(true);
+    try {
+      const status = await dismissPromptRequest(promptRequestToDismiss);
+      if (status?.dismissed_at && status.status !== "persisted") toast(t("conversation.promptDelivery.waitEnded"), "info");
+    } catch {
+      toast(t("conversation.promptDelivery.endWaitFailed"), "error");
+    } finally {
+      setDismissingPrompt(false);
+    }
+  };
   const [composing, setComposing] = useState(false);
   const quote = composer.quote;
   const clearQuote = useMessageQuoteStore((state) => state.clearQuote);
@@ -193,7 +209,10 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
       <div className="relative mx-auto max-w-[var(--conversation-composer-width)]">
         <McpDiagnosticsNotice diagnostics={mcpDiagnostics} />
         {promptDeliveryNotice === "storage_unavailable" && <div role="status" className="mb-2 rounded-input border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-muted">{t("conversation.promptDelivery.storageUnavailable")}</div>}
-        {promptDeliveryNotice === "indeterminate" && <div role="status" className="mb-2 rounded-input border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-muted">{t("conversation.promptDelivery.indeterminate")}</div>}
+        {promptDeliveryNotice === "indeterminate" && <div className="mb-2 flex flex-wrap items-center gap-2 rounded-input border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-muted">
+          <span role="status">{t(promptRequestToDismiss ? "conversation.promptDelivery.waitingForConfirmation" : "conversation.promptDelivery.indeterminate")}</span>
+          {promptRequestToDismiss && <button type="button" disabled={dismissingPrompt} className="text-accent hover:underline" onClick={() => { void endPromptWait(); }}>{t("conversation.promptDelivery.endWait")}</button>}
+        </div>}
         {retryRequest && <button type="button" onClick={() => { void sendPrompt(composedDraft, retryRequest.clientMessageId).catch(() => undefined); }} className="mb-2 text-xs text-accent hover:underline">{t("conversation.promptDelivery.retrySameRequest")}</button>}
         {steerRecoveries.filter((record) => record.cwd === workspaceCwd && record.sessionId === activeSessionId).map((record) => (
           <div key={record.clientMessageId} className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted">

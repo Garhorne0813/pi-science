@@ -1,6 +1,6 @@
 /** Public state shape of the agent runtime store. */
 
-import type { PiScienceClient, SessionInfo, SessionStats } from "../client/pi-science-client";
+import type { PiScienceClient, PromptRequestStatus, SessionInfo, SessionStats } from "../client/pi-science-client";
 import type { ModelSelection, CreateSessionRequest, QueuedMessage } from "@pi-science/contracts";
 import type { TransportStatus } from "./transport-status";
 import type { Thread } from "./folding/types";
@@ -103,6 +103,7 @@ export interface RuntimeState {
   historyLoading: boolean;
   historySnapshotVersion: string;
   working: boolean;
+  promptRequestToDismiss: string | null;
   promptDeliveryNotice: "pending" | "indeterminate" | "storage_unavailable" | null;
   /** Explicit lifecycle for the newest turn. `working=false` alone cannot
    *  distinguish a settled answer from an abort or terminal failure. */
@@ -138,6 +139,7 @@ export interface RuntimeState {
   // Actions
   connect: (cwd: string, sessionId?: string) => Promise<void>;
   disconnect: () => void;
+  dismissPromptRequest: (clientMessageId: string) => Promise<PromptRequestStatus | null>;
   sendPrompt: (message: string, clientMessageId?: string) => Promise<string | null>;
   /** Deliver extra instructions to the running turn. */
   sendSteer: (message: string, clientMessageId?: string) => Promise<void>;

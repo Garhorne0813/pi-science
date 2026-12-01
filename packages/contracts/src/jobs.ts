@@ -36,13 +36,9 @@ export const jobListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(1000).default(100),
 });
 export const jobParamsSchema = z.object({ job_id: z.string().regex(/^job_[A-Za-z0-9]{16}$/) });
-// The unversioned prompt route retains its no-ID compatibility branch.
 export const promptSubmissionRequestSchema = z.object({
   message: z.string().min(1),
   client_message_id: z.uuidv4(),
-});
-export const legacyPromptSubmissionRequestSchema = promptSubmissionRequestSchema.partial({
-  client_message_id: true,
 });
 export const approvalInteractionRequestSchema = z.object({
   cancelled: z.boolean().optional(),

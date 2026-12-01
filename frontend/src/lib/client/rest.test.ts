@@ -22,6 +22,25 @@ describe("PiScienceClient REST calls", () => {
     expect(String(fetchMock.mock.calls[1]?.[0])).toBe(`/api/sessions/session-a/prompt-requests/${id}?cwd=%2Fworkspace`);
   });
 
+  it("exposes the blocking prompt ID and ends its wait through the recovery endpoint", async () => {
+    const id = "8fd824aa-51d3-4f63-839c-09e021b7970b";
+    const blockingId = "91d824aa-51d3-4f63-839c-09e021b7970b";
+    const dismissedAt = "2026-12-01T00:00:00.000Z";
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, code: "prompt_request_in_flight", blocking_client_message_id: blockingId }), { status: 409 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, status: "indeterminate", client_message_id: blockingId, dismissed_at: dismissedAt })));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new PiScienceClient();
+    await expect(client.sendPrompt("session-a", "new", id, "/workspace")).rejects.toMatchObject({
+      code: "prompt_request_in_flight", blockingClientMessageId: blockingId,
+    });
+    await expect(client.dismissPromptRequest("session-a", blockingId, "/workspace")).resolves.toEqual({
+      status: "indeterminate", client_message_id: blockingId, dismissed_at: dismissedAt,
+    });
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe(`/api/sessions/session-a/prompt-requests/${blockingId}/dismiss?cwd=%2Fworkspace`);
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe("POST");
+  });
+
   it("checks the original steer receipt after losing the POST reply without resending", async () => {
     const id = "8fd824aa-51d3-4f63-839c-09e021b7970b";
     const fetchMock = vi.fn()

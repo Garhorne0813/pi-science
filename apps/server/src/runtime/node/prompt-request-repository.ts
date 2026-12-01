@@ -1,11 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  appendJsonLineUnlocked,
+  appendJsonLine,
   readJsonLines,
   withFileWriteLock,
   workspaceFile,
 } from "../../storage/persistence.js";
-import type { AgentSessionRepository } from "../agent/agent-session-repository.js";
+import type {
+  AgentSessionRepository,
+  SessionDeliveryEvidence,
+} from "../agent/agent-session-repository.js";
 
 export type PromptRequestState =
   | "pending"
@@ -19,6 +22,7 @@ export interface PromptRequestStatus {
   client_message_id: string;
   durable_message_id?: string;
   error_code?: string;
+  dismissed_at?: string;
 }
 
 interface PromptRequestRecord {
@@ -28,8 +32,11 @@ interface PromptRequestRecord {
   status: PromptRequestState;
   updated_at: string;
   server_instance_id: string;
+  /** Confirmation was derived from original Worker payload metadata. */
+  hash_verified?: true;
   durable_message_id?: string;
   error_code?: string;
+  dismissed_at?: string;
 }
 
 export type PreparePromptResult =
@@ -81,6 +88,7 @@ function asStatus(record: PromptRequestRecord): PromptRequestStatus {
     client_message_id: record.client_message_id,
     ...(record.durable_message_id ? { durable_message_id: record.durable_message_id } : {}),
     ...(record.error_code ? { error_code: record.error_code } : {}),
+    ...(record.dismissed_at ? { dismissed_at: record.dismissed_at } : {}),
   };
 }
 
@@ -88,7 +96,7 @@ function asStatus(record: PromptRequestRecord): PromptRequestStatus {
  *  digest and delivery metadata; prompt text stays in the agent transcript. */
 export class PromptRequestRepository {
   constructor(
-    private readonly sessions: Pick<AgentSessionRepository, "messages">,
+    private readonly sessions: Pick<AgentSessionRepository, "deliveryEvidence">,
     private readonly serverInstanceId: string = SERVER_INSTANCE_ID,
   ) {}
 
@@ -103,6 +111,8 @@ export class PromptRequestRepository {
     return withFileWriteLock(workspaceFile(cwd, `prompt-mutations/${sessionKey}`), operation);
   }
 
+  // Call these operations under withSessionMutationLock. Only ledger appends
+  // need the shared workspace file lock, so different sessions can read evidence concurrently.
   async prepare(
     cwd: string,
     sessionId: string,
@@ -111,155 +121,138 @@ export class PromptRequestRepository {
   ): Promise<PreparePromptResult> {
     const file = requestFile(cwd);
     const contentSha256 = digestMessage(message);
-    return withFileWriteLock(file, async () => {
-      const records = await readJsonLines<PromptRequestRecord>(file);
-      let prior = latestRecord(records, sessionId, clientMessageId);
-      if (prior && prior.content_sha256 !== contentSha256) return { conflict: true };
+    const latest = new Map<string, PromptRequestRecord>();
+    for (const row of await readJsonLines<PromptRequestRecord>(file)) {
+      if (row.session_id === sessionId) latest.set(row.client_message_id, row);
+    }
+    let prior = latest.get(clientMessageId);
+    if (prior && prior.content_sha256 !== contentSha256) return { conflict: true };
+    if (prior?.status === "persisted" && prior.hash_verified)
+      return { dispatch: false, status: asStatus(prior) };
 
-      if (prior?.status === "persisted") return { dispatch: false, status: asStatus(prior) };
-      if (prior) {
-        // A lost acknowledgement can leave even a rejected ledger record next
-        // to an already-durable message. Reconcile this ID before any dispatch.
-        const matches = (await this.sessions.messages(cwd, sessionId)).filter(
-          (message) => message.role === "user" && message.client_message_id === clientMessageId,
-        );
-        if (matches.length === 1) {
-          prior = await this.appendState(file, prior, "persisted", {
-            durable_message_id: matches[0]!.id,
-          });
-          return { dispatch: false, status: asStatus(prior) };
-        }
-        if (
-          matches.length > 1 ||
-          (prior.status === "rejected" && isPromptDeliveryIndeterminate(prior.error_code ?? ""))
-        ) {
-          prior = await this.appendState(file, prior, "indeterminate", {
-            error_code: matches.length > 1 ? "multiple_durable_messages" : prior.error_code,
-          });
-        }
-      }
-      if (prior && prior.status !== "rejected") {
-        if (
-          prior.server_instance_id !== this.serverInstanceId &&
-          prior.status !== "indeterminate"
-        ) {
-          prior = await this.appendState(file, prior, "indeterminate", {
-            error_code: "server_restarted_before_confirmation",
-          });
-        }
-        return { dispatch: false, status: asStatus(prior) };
-      }
+    const blockers =
+      !prior || prior.status === "rejected"
+        ? [...latest.values()].filter(
+            (record) =>
+              record.client_message_id !== clientMessageId && this.blocksAdmission(record),
+          )
+        : [];
+    const ids = new Set(blockers.map((record) => record.client_message_id));
+    if (prior) ids.add(clientMessageId);
+    const evidence = ids.size ? await this.sessions.deliveryEvidence(cwd, sessionId, ids) : null;
 
-      // A different unresolved ID may still have a prompt in flight. Never
-      // dispatch around it. First reconcile against authoritative message
-      // metadata so a completed write does not unnecessarily block the next
-      // prompt.
-      const latestForSession = new Map<string, PromptRequestRecord>();
-      for (const row of records) {
-        if (row.session_id === sessionId) latestForSession.set(row.client_message_id, row);
-      }
-      for (const other of latestForSession.values()) {
-        if (
-          other.client_message_id === clientMessageId ||
-          !["pending", "accepted", "indeterminate"].includes(other.status)
-        )
-          continue;
-        const matches = (await this.sessions.messages(cwd, sessionId)).filter(
-          (message) =>
-            message.role === "user" && message.client_message_id === other.client_message_id,
-        );
-        if (matches.length === 1) {
-          await this.appendState(file, other, "persisted", { durable_message_id: matches[0]!.id });
-          continue;
-        }
-        if (matches.length > 1 && other.status !== "indeterminate") {
-          await this.appendState(file, other, "indeterminate", {
-            error_code: "multiple_durable_messages",
-          });
-        } else if (
-          other.server_instance_id !== this.serverInstanceId &&
-          other.status !== "indeterminate"
-        ) {
-          await this.appendState(file, other, "indeterminate", {
-            error_code: "server_restarted_before_confirmation",
-          });
-        }
-        return { busy: true, blocking_client_message_id: other.client_message_id };
-      }
+    if (prior) {
+      prior = await this.reconcile(file, prior, evidence?.get(clientMessageId));
+      if (prior.error_code === "client_message_id_conflict") return { conflict: true };
+      if (prior.status !== "rejected") return { dispatch: false, status: asStatus(prior) };
+    }
+    for (const blocker of blockers) {
+      const reconciled = await this.reconcile(
+        file,
+        blocker,
+        evidence?.get(blocker.client_message_id),
+      );
+      if (this.blocksAdmission(reconciled))
+        return { busy: true, blocking_client_message_id: blocker.client_message_id };
+    }
 
-      const pending = this.newRecord(sessionId, clientMessageId, contentSha256, "pending");
-      // Write intent first. If the process dies before the worker accepts the
-      // operation, a retry sees an unresolved ID and will not issue a duplicate
-      // prompt.
-      await appendJsonLineUnlocked(file, pending);
-      return { dispatch: true, status: asStatus(pending) };
-    });
+    const pending = this.newRecord(sessionId, clientMessageId, contentSha256, "pending");
+    // Persist intent before IPC. An interrupted delivery keeps its original ID
+    // and ambiguity, even when the user later ends the wait.
+    await appendJsonLine(file, pending);
+    return { dispatch: true, status: asStatus(pending) };
   }
 
   async update(
     cwd: string,
     sessionId: string,
     clientMessageId: string,
-    status: PromptRequestState,
-    details: { durable_message_id?: string; error_code?: string } = {},
+    status: Exclude<PromptRequestState, "persisted">,
+    details: { error_code?: string } = {},
   ): Promise<PromptRequestStatus | null> {
     const file = requestFile(cwd);
-    return withFileWriteLock(file, async () => {
-      const records = await readJsonLines<PromptRequestRecord>(file);
-      const prior = latestRecord(records, sessionId, clientMessageId);
-      if (!prior) return null;
-      if (prior.status === "persisted") return asStatus(prior);
-      const updated = await this.appendState(file, prior, status, details);
-      return asStatus(updated);
-    });
+    const prior = latestRecord(
+      await readJsonLines<PromptRequestRecord>(file),
+      sessionId,
+      clientMessageId,
+    );
+    if (!prior) return null;
+    if (prior.status === "persisted") return asStatus(prior);
+    return asStatus(await this.appendState(file, prior, status, details));
   }
 
   async getStatus(
     cwd: string,
     sessionId: string,
     clientMessageId: string,
+    dismiss = false,
   ): Promise<PromptRequestStatus | null> {
     const file = requestFile(cwd);
-    const records = await readJsonLines<PromptRequestRecord>(file);
-    let record = latestRecord(records, sessionId, clientMessageId);
-    if (!record) return null;
-
-    // The durable message is the authority. Recover the mapping even if Pi
-    // wrote the message and either process died before recording confirmation.
-    const matches = (await this.sessions.messages(cwd, sessionId)).filter(
-      (message) => message.role === "user" && message.client_message_id === clientMessageId,
+    const prior = latestRecord(
+      await readJsonLines<PromptRequestRecord>(file),
+      sessionId,
+      clientMessageId,
     );
-    if (matches.length === 1) {
-      const persisted = await this.update(cwd, sessionId, clientMessageId, "persisted", {
-        durable_message_id: matches[0]!.id,
-      });
-      return persisted;
-    }
-    if (matches.length > 1) {
-      const indeterminate = await this.update(cwd, sessionId, clientMessageId, "indeterminate", {
-        error_code: "multiple_durable_messages",
-      });
-      return indeterminate;
-    }
+    if (!prior) return null;
+    if (prior.status === "persisted" && prior.hash_verified) return asStatus(prior);
+    const evidence = await this.sessions.deliveryEvidence(
+      cwd,
+      sessionId,
+      new Set([clientMessageId]),
+    );
+    const current = await this.reconcile(file, prior, evidence.get(clientMessageId));
+    if (!dismiss || !this.blocksAdmission(current)) return asStatus(current);
+    return asStatus(
+      await this.appendState(file, current, "indeterminate", {
+        error_code: current.error_code ?? "confirmation_dismissed",
+        dismissed_at: new Date().toISOString(),
+      }),
+    );
+  }
 
-    if (record.status === "rejected" && isPromptDeliveryIndeterminate(record.error_code ?? "")) {
-      return this.update(cwd, sessionId, clientMessageId, "indeterminate", {
-        error_code: record.error_code,
+  private blocksAdmission(record: PromptRequestRecord): boolean {
+    return (
+      !record.dismissed_at &&
+      (record.status === "pending" ||
+        record.status === "accepted" ||
+        record.status === "indeterminate")
+    );
+  }
+
+  private async reconcile(
+    file: string,
+    record: PromptRequestRecord,
+    evidence: SessionDeliveryEvidence[] = [],
+  ): Promise<PromptRequestRecord> {
+    const [match] = evidence;
+    if (match && evidence.length === 1 && match.contentSha256 === record.content_sha256) {
+      return this.appendState(file, record, "persisted", {
+        durable_message_id: match.durableMessageId,
+        hash_verified: true,
       });
     }
-
-    if (
-      record.server_instance_id !== this.serverInstanceId &&
-      record.status !== "persisted" &&
-      record.status !== "rejected" &&
-      record.status !== "indeterminate"
+    let errorCode: string | undefined;
+    if (evidence.length > 1) {
+      errorCode = "multiple_durable_messages";
+    } else if (match) {
+      errorCode = "client_message_id_conflict";
+    } else if (record.status === "persisted") {
+      errorCode = "durable_delivery_unverified";
+    } else if (
+      record.status === "rejected" &&
+      isPromptDeliveryIndeterminate(record.error_code ?? "")
     ) {
-      const indeterminate = await this.update(cwd, sessionId, clientMessageId, "indeterminate", {
-        error_code: "server_restarted_before_confirmation",
-      });
-      return indeterminate;
+      errorCode = record.error_code;
+    } else if (
+      record.server_instance_id !== this.serverInstanceId &&
+      (record.status === "pending" || record.status === "accepted")
+    ) {
+      errorCode = "server_restarted_before_confirmation";
     }
-    return asStatus(record);
+    if (errorCode && (record.status !== "indeterminate" || record.error_code !== errorCode)) {
+      return this.appendState(file, record, "indeterminate", { error_code: errorCode });
+    }
+    return record;
   }
 
   private newRecord(
@@ -282,7 +275,10 @@ export class PromptRequestRepository {
     file: string,
     prior: PromptRequestRecord,
     status: PromptRequestState,
-    details: { durable_message_id?: string; error_code?: string },
+    details: Pick<
+      PromptRequestRecord,
+      "durable_message_id" | "error_code" | "dismissed_at" | "hash_verified"
+    >,
   ): Promise<PromptRequestRecord> {
     const next: PromptRequestRecord = {
       ...prior,
@@ -293,7 +289,7 @@ export class PromptRequestRepository {
     };
     if (!details.durable_message_id) delete next.durable_message_id;
     if (!details.error_code) delete next.error_code;
-    await appendJsonLineUnlocked(file, next);
+    await appendJsonLine(file, next);
     return next;
   }
 }

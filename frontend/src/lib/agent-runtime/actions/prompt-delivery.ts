@@ -1,7 +1,7 @@
 /** Persisted request identity and optimistic delivery reconciliation. */
 import type { ThreadBlock } from "../../../types/thread";
 import { getClient, type PromptRequestStatus } from "../../client/pi-science-client";
-import { isPromptRequestClosed, localPromptRequests, promptRequestAttempt, updateLocalPromptRequest } from "../../client/prompt-request-cache";
+import { isPromptRequestClosed, localPromptRequests, promptRequestAttempt, removeLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
 import type { GetState, SetState } from "./types";
 
 function applyPromptDeliveryStatus(
@@ -11,28 +11,34 @@ function applyPromptDeliveryStatus(
   status: PromptRequestStatus,
 ): void {
   const current = get();
-  const userBlocks = current.thread.blocks.filter((block): block is Extract<ThreadBlock, { kind: "user" }> => block.kind === "user");
-  const target = userBlocks.find((block) => block.client_message_id === clientMessageId);
-  const blocks = current.thread.blocks.map((block) => {
-    if (block.kind !== "user" || block.client_message_id !== clientMessageId) return block;
+  let changed = false;
+  const blocks: ThreadBlock[] = current.thread.blocks.flatMap((block) => {
+    if (block.kind !== "user" || block.client_message_id !== clientMessageId || !block.deliveryStatus) return [block];
+    changed = true;
     if (status.status === "persisted") {
-      return { ...block, id: status.durable_message_id ?? block.id, deliveryStatus: undefined };
+      if (status.durable_message_id && current.thread.blocks.some((candidate) => candidate !== block && candidate.id === status.durable_message_id)) return [];
+      return [{ ...block, id: status.durable_message_id ?? block.id, deliveryStatus: undefined }];
     }
-    return {
+    if (status.dismissed_at) return [];
+    return [{
       ...block,
       deliveryStatus: status.status === "rejected" ? "rejected" as const
         : status.status === "indeterminate" ? "indeterminate" as const
           : "pending" as const,
-    };
+    }];
   });
   const index: Record<string, number> = {};
   blocks.forEach((block, position) => { index[block.id] = position; });
-  const notice = status.status === "indeterminate" ? "indeterminate"
+  const needsDismissal = status.status === "indeterminate" && !status.dismissed_at;
+  const isCurrentDismissal = current.promptRequestToDismiss === clientMessageId;
+  const notice = needsDismissal ? "indeterminate"
     : status.status === "pending" || status.status === "accepted" ? "pending"
       : null;
   set({
-    ...(target ? { thread: { ...current.thread, blocks, index } } : {}),
-    ...(current.promptDeliveryNotice === null || current.promptDeliveryNotice !== notice
+    ...(changed ? { thread: { ...current.thread, blocks, index } } : {}),
+    ...(needsDismissal ? { promptRequestToDismiss: clientMessageId }
+      : isCurrentDismissal && notice === null ? { promptRequestToDismiss: null } : {}),
+    ...(!current.promptRequestToDismiss || needsDismissal || isCurrentDismissal
       ? { promptDeliveryNotice: notice }
       : {}),
   });
@@ -45,6 +51,13 @@ export function updateOptimisticStatus(
 ): void {
   const { cwd, sessionId, attempt } = scope;
   const id = status.client_message_id;
+  if (status.dismissed_at && status.status !== "persisted") {
+    removeLocalPromptRequest(id);
+    if (get().cwd === cwd && get().activeSessionId === sessionId) {
+      applyPromptDeliveryStatus(get, set, id, status);
+    }
+    return;
+  }
   const isStale = () => status.status !== "persisted" &&
     (isPromptRequestClosed(id) || (attempt !== undefined && attempt !== promptRequestAttempt(id)));
   if (isStale()) return;
