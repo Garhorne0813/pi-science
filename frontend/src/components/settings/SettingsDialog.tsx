@@ -22,7 +22,6 @@ const SettingsContent = lazy(() => loadSettingsContent().then((m) => ({ default:
 export function SettingsDialog() {
   const { t } = useTranslation();
   const settingsOpen = useUiStore((s) => s.settingsOpen);
-  const settingsSection = useUiStore((s) => s.settingsSection);
   const settingsScope = useUiStore((s) => s.settingsScope);
   const closeSettings = useUiStore((s) => s.closeSettings);
   const pendingInteraction = useRuntimeStore((s) => s.pendingInteraction);
@@ -63,7 +62,7 @@ export function SettingsDialog() {
 
   const body = settingsOpen ? (
     <Suspense fallback={fallback}>
-      <SettingsContent scope={settingsScope} onClose={closeSettings} section={settingsSection} />
+      <SettingsContent scope={settingsScope} onClose={closeSettings} />
     </Suspense>
   ) : null;
   // The section is navigation, not identity: an external jump while the dialog is
@@ -71,7 +70,7 @@ export function SettingsDialog() {
   const draftKey = `${settingsScope === null ? "global" : `workspace:${settingsScope}`}:${settingsOpen ? "open" : "closed"}`;
 
   return (
-    <SettingsDraftProvider key={draftKey} initialTab={settingsSection}>
+    <SettingsDraftProvider key={draftKey}>
       <Dialog
         isOpen={settingsOpen}
         onOpenChange={handleOpenChange}

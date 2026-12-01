@@ -232,6 +232,30 @@ describe("ComposerDictationControl", () => {
     expect(instances[0]?.abort).toHaveBeenCalled();
   });
 
+  it("ignores queued callbacks from a cancelled operation after a new one starts", () => {
+    const instances = stubSpeechRecognition();
+    const onTranscript = vi.fn();
+    renderControl(onTranscript);
+    const button = dictationButton();
+
+    fireEvent.click(button);
+    const cancelled = instances[0];
+    fireEvent.click(button);
+    expect(cancelled?.abort).toHaveBeenCalledOnce();
+    fireEvent.click(button);
+    const current = instances[1];
+    expect(current?.start).toHaveBeenCalledOnce();
+    emitStart(current);
+    emitResult(cancelled, "queued old transcript");
+    emitEnd(cancelled);
+    expect(onTranscript).not.toHaveBeenCalled();
+
+    fireEvent.click(button);
+    expect(current?.stop).toHaveBeenCalledOnce();
+    emitResult(current, "current transcript");
+    expect(onTranscript.mock.calls).toEqual([["current transcript"]]);
+  });
+
   it("starts a fresh operation after a normal stop and keeps its transcript", () => {
     const instances = stubSpeechRecognition();
     const onTranscript = vi.fn();

@@ -25,7 +25,7 @@ beforeEach(async () => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 it("saves switches without resending or exposing a configured key", async () => {
-  render(<SettingsDraftProvider initialTab="web-search"><WebSearchTab /></SettingsDraftProvider>);
+  render(<SettingsDraftProvider><WebSearchTab /></SettingsDraftProvider>);
   const checkbox = await screen.findByRole("switch", { name: "Enable web search" });
   expect(screen.getByLabelText("API key")).toHaveAttribute("type", "password");
   expect(screen.getByLabelText("API key")).toHaveValue("");
@@ -34,7 +34,7 @@ it("saves switches without resending or exposing a configured key", async () => 
   expect(writes).toEqual([{ search_enabled: false, fetch_enabled: true, provider: "brave" }]);
 });
 it("replaces and removes the selected provider key", async () => {
-  render(<SettingsDraftProvider initialTab="web-search"><WebSearchTab /></SettingsDraftProvider>);
+  render(<SettingsDraftProvider><WebSearchTab /></SettingsDraftProvider>);
   const key = await screen.findByLabelText("API key");
   fireEvent.change(key, { target: { value: "replacement-key" } });
   fireEvent.click(screen.getByRole("button", { name: "Update API key" }));
@@ -47,7 +47,7 @@ it("replaces and removes the selected provider key", async () => {
   await waitFor(() => expect(screen.queryByRole("button", { name: "Remove saved key" })).not.toBeInTheDocument());
 });
 it("trims a padded API key and clears the draft it submitted", async () => {
-  render(<SettingsDraftProvider initialTab="web-search"><WebSearchTab /></SettingsDraftProvider>);
+  render(<SettingsDraftProvider><WebSearchTab /></SettingsDraftProvider>);
   const key = await screen.findByLabelText("API key");
   fireEvent.change(key, { target: { value: "  padded-key  " } });
   fireEvent.click(screen.getByRole("button", { name: "Update API key" }));
@@ -56,7 +56,7 @@ it("trims a padded API key and clears the draft it submitted", async () => {
   expect(key).toHaveValue("");
 });
 it("keeps edits available after save errors and keeps an unsaved key per provider", async () => {
-  render(<SettingsDraftProvider initialTab="web-search"><WebSearchTab /></SettingsDraftProvider>);
+  render(<SettingsDraftProvider><WebSearchTab /></SettingsDraftProvider>);
   const key = await screen.findByLabelText("API key");
   fireEvent.change(key, { target: { value: "brave-only-key" } });
   const provider = screen.getByRole("button", { name: /^Search provider:/ });
@@ -74,7 +74,7 @@ it("keeps edits available after save errors and keeps an unsaved key per provide
 });
 
 it("clears only the credential draft that was submitted", async () => {
-  render(<SettingsDraftProvider initialTab="web-search"><WebSearchTab /></SettingsDraftProvider>);
+  render(<SettingsDraftProvider><WebSearchTab /></SettingsDraftProvider>);
   const key = await screen.findByLabelText("API key");
   fireEvent.change(key, { target: { value: "first-key" } });
   holdKeySaves();
@@ -88,7 +88,7 @@ it("clears only the credential draft that was submitted", async () => {
 });
 
 it("offers DeepSeek with Search/Fetch guidance and saves its own API key", async () => {
-  render(<SettingsDraftProvider initialTab="web-search"><WebSearchTab /></SettingsDraftProvider>);
+  render(<SettingsDraftProvider><WebSearchTab /></SettingsDraftProvider>);
   const provider = await screen.findByRole("button", { name: /^Search provider:/ });
   fireEvent.pointerDown(provider); fireEvent.click(provider);
   fireEvent.click(await screen.findByRole("menuitemradio", { name: "DeepSeek" }));
@@ -101,7 +101,7 @@ it("offers DeepSeek with Search/Fetch guidance and saves its own API key", async
 });
 
 it("collapses shared provider settings only when both tools are off and keeps values", async () => {
-  render(<SettingsDraftProvider initialTab="web-search"><WebSearchTab /></SettingsDraftProvider>);
+  render(<SettingsDraftProvider><WebSearchTab /></SettingsDraftProvider>);
   fireEvent.click(await screen.findByRole("switch", { name: "Enable web search" }));
   expect(screen.getByLabelText("API key")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("switch", { name: "Enable webpage and PDF reading" }));
@@ -111,7 +111,7 @@ it("collapses shared provider settings only when both tools are off and keeps va
   expect(screen.getByLabelText("API key")).toBeInTheDocument();
 });
 it("removes only a credential without committing unrelated switch drafts", async () => {
-  render(<SettingsDraftProvider initialTab="web-search"><WebSearchTab /></SettingsDraftProvider>);
+  render(<SettingsDraftProvider><WebSearchTab /></SettingsDraftProvider>);
   fireEvent.click(await screen.findByRole("switch", { name: "Enable web search" }));
   fireEvent.click(screen.getByRole("button", { name: "Remove saved key" }));
   await waitFor(() => expect(writes).toEqual([{ api_keys: { brave: "" } }, { search_enabled: false, fetch_enabled: true, provider: "brave" }]));

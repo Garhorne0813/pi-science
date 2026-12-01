@@ -25,7 +25,7 @@ const blank: FormState = {
   expose_resources: true, auth: "auto", oauth_client_id: "", oauth_scope: "", terms_url: "", privacy_url: "", environment: "", headers: "",
 };
 
-export function MCPTab({ workspaceCwd }: { workspaceCwd: string | null }) {
+export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string | null; active?: boolean }) {
   const { t } = useTranslation();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [tools, setTools] = useState<McpToolSummary[]>([]);
@@ -40,6 +40,7 @@ export function MCPTab({ workspaceCwd }: { workspaceCwd: string | null }) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const toolRequest = useRef(0);
+  const actionsEnabled = active && busy === null;
 
   const connectorRead = useQuery(mcpConnectorsQuery(t("settings.mcpPage.loadError")));
   const connectors = connectorRead.data?.connectors ?? [];
@@ -99,7 +100,10 @@ export function MCPTab({ workspaceCwd }: { workspaceCwd: string | null }) {
       const probe = await settingsApi.probeMcp(saved.connector_id);
       if (probe.error) setError(t("settings.mcpPage.probeAfterSaveFailed", { error: probe.error }));
     } catch (cause) { setError(t("settings.mcpPage.probeAfterSaveFailed", { error: message(cause) })); }
-    finally { setBusy(null); }
+    finally {
+      await connectorRead.refetch();
+      setBusy(null);
+    }
   };
 
   const select = useCallback(async (connector: McpConnector) => {
@@ -122,9 +126,10 @@ export function MCPTab({ workspaceCwd }: { workspaceCwd: string | null }) {
   return <div className="space-y-card pt-card">
     <div><p className="text-ui-body text-muted">{t("settings.mcpPage.canonicalDescription")}</p><p className="mt-1 text-ui-caption text-muted">{t("settings.mcpPage.stateHint")}</p></div>
     <div className="flex flex-wrap items-center gap-2">
-      <label className="relative min-w-52 flex-1"><span className="sr-only">{t("settings.mcpPage.search")}</span><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("settings.mcpPage.searchPlaceholder")} className="h-10 w-full rounded-input bg-surface-raised pl-9 pr-3 text-ui-label text-text shadow-sm outline-none transition-shadow focus:ring-2 focus:ring-accent/25" /></label>
+      <label className="relative min-w-52 flex-1"><span className="sr-only">{t("settings.mcpPage.search")}</span><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input type="search" disabled={!actionsEnabled} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("settings.mcpPage.searchPlaceholder")} className="h-10 w-full rounded-input bg-surface-raised pl-9 pr-3 text-ui-label text-text shadow-sm outline-none transition-shadow focus:ring-2 focus:ring-accent/25" /></label>
       <SettingsSelectMenu
         variant="compact"
+        disabled={!actionsEnabled}
         ariaLabel={t("settings.mcpPage.filter")}
         value={filter}
         options={(["all", "enabled", "ready", "needs-auth", "local", "remote", "imported"] as Filter[]).map((value) => ({ value, label: t(`settings.mcpPage.filter.${value}`) }))}
@@ -134,8 +139,8 @@ export function MCPTab({ workspaceCwd }: { workspaceCwd: string | null }) {
       <button type="button" disabled={busy !== null} onClick={() => { if (adding) closeForm(); else { setEditing(null); setAdding(true); setForm(blank); setError(null); } }} className="inline-flex min-h-10 items-center gap-1.5 rounded-input bg-accent-fill px-3.5 text-ui-caption font-medium text-accent-fg shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"><Plus size={14} />{t("settings.mcpPage.addConnector")}</button>
     </div>
     {error && <p role="alert" className="rounded-input bg-error/10 px-3 py-2 text-ui-caption text-error-text">{error}</p>}
-    {(adding || editing) && <ConnectorForm form={form} advanced={advanced} editing={Boolean(editing)} busy={busy !== null} error={fieldError} onChange={updateForm} onAdvanced={() => setAdvanced((value) => !value)} onCancel={() => { if (!formDirty || window.confirm(t("settings.mcpPage.discardConfirm"))) closeForm(); }} onSave={() => void saveConnector()} />}
-    <section className="settings-studio-card overflow-hidden rounded-card"><table className="w-full table-fixed text-left"><thead className="border-b border-faint bg-surface"><tr><th className="w-[30%] px-4 py-3 text-ui-caption font-medium text-muted">{t("settings.mcpPage.tableName")}</th><th className="hidden w-[30%] px-4 py-3 text-ui-caption font-medium text-muted md:table-cell">{t("settings.mcpPage.tableDescription")}</th><th className="w-[24%] px-4 py-3 text-ui-caption font-medium text-muted">{t("settings.mcpPage.tableStatus")}</th><th className="w-[16%] px-4 py-3 text-ui-caption font-medium text-muted">{t("settings.mcpPage.tableActions")}</th></tr></thead><tbody className="divide-y divide-faint">{filtered.length ? filtered.map((connector) => <Fragment key={connector.connector_id}><McpRow connector={connector} selected={selectedId === connector.connector_id} busy={busy === connector.connector_id} actionsEnabled={busy === null} onSelect={() => toggleDetails(connector)} onProbe={() => void mutate(connector.connector_id, async () => { const result = await settingsApi.probeMcp(connector.connector_id); if (result.error) throw new Error(result.error); if (selectedId === connector.connector_id) await select(connector); })} onToggle={(enabled) => void toggle(connector, enabled)} />{selectedId === connector.connector_id && <McpConnectorDetails connector={connector} tools={tools} toolsCachedAt={toolsCachedAt} workspaceCwd={workspaceCwd} actionsEnabled={busy === null} onRefresh={() => void select(connector)} onProbe={() => void mutate(connector.connector_id, async () => { const result = await settingsApi.probeMcp(connector.connector_id); if (result.error) throw new Error(result.error); await select(connector); })} onEdit={() => beginEdit(connector)} onCredentialChanged={async () => { await connectorRead.refetch(); }} onDelete={() => { if (window.confirm(t("settings.mcpPage.deleteConfirm", { name: connector.display_name }))) void mutate(connector.connector_id, async () => { await settingsApi.deleteMcp(connector.connector_id); setSelectedId(null); }); }} onSetDecision={(tool, decision) => void mutate(connector.connector_id, async () => { if (workspaceCwd && decision === "inherit") await settingsApi.clearMcpToolDecision(connector.connector_id, tool.name, workspaceCwd); else await settingsApi.setMcpToolDecision(connector.connector_id, tool.name, decision as "allow" | "ask" | "deny", workspaceCwd); await select(connector); })} />}</Fragment>) : <tr><td colSpan={4} className="px-4 py-8 text-center text-sm text-muted">{connectors.length ? t("settings.mcpPage.noMatches") : t("settings.mcpPage.empty")}</td></tr>}</tbody></table></section>
+    {(adding || editing) && <ConnectorForm form={form} advanced={advanced} editing={Boolean(editing)} busy={!actionsEnabled} error={fieldError} onChange={updateForm} onAdvanced={() => setAdvanced((value) => !value)} onCancel={() => { if (!formDirty || window.confirm(t("settings.mcpPage.discardConfirm"))) closeForm(); }} onSave={() => void saveConnector()} />}
+    <section className="settings-studio-card overflow-hidden rounded-card"><table className="w-full table-fixed text-left"><thead className="border-b border-faint bg-surface"><tr><th className="w-[30%] px-4 py-3 text-ui-caption font-medium text-muted">{t("settings.mcpPage.tableName")}</th><th className="hidden w-[30%] px-4 py-3 text-ui-caption font-medium text-muted md:table-cell">{t("settings.mcpPage.tableDescription")}</th><th className="w-[24%] px-4 py-3 text-ui-caption font-medium text-muted">{t("settings.mcpPage.tableStatus")}</th><th className="w-[16%] px-4 py-3 text-ui-caption font-medium text-muted">{t("settings.mcpPage.tableActions")}</th></tr></thead><tbody className="divide-y divide-faint">{filtered.length ? filtered.map((connector) => <Fragment key={connector.connector_id}><McpRow connector={connector} selected={selectedId === connector.connector_id} busy={busy === connector.connector_id} actionsEnabled={actionsEnabled} onSelect={() => toggleDetails(connector)} onProbe={() => void mutate(connector.connector_id, async () => { const result = await settingsApi.probeMcp(connector.connector_id); if (result.error) throw new Error(result.error); if (selectedId === connector.connector_id) await select(connector); })} onToggle={(enabled) => void toggle(connector, enabled)} />{selectedId === connector.connector_id && <McpConnectorDetails connector={connector} tools={tools} toolsCachedAt={toolsCachedAt} workspaceCwd={workspaceCwd} actionsEnabled={actionsEnabled} onRefresh={() => void select(connector)} onProbe={() => void mutate(connector.connector_id, async () => { const result = await settingsApi.probeMcp(connector.connector_id); if (result.error) throw new Error(result.error); await select(connector); })} onEdit={() => beginEdit(connector)} onCredentialMutation={(action) => mutate(connector.connector_id, action)} onDelete={() => { if (window.confirm(t("settings.mcpPage.deleteConfirm", { name: connector.display_name }))) void mutate(connector.connector_id, async () => { await settingsApi.deleteMcp(connector.connector_id); setSelectedId(null); }); }} onSetDecision={(tool, decision) => void mutate(connector.connector_id, async () => { if (workspaceCwd && decision === "inherit") await settingsApi.clearMcpToolDecision(connector.connector_id, tool.name, workspaceCwd); else await settingsApi.setMcpToolDecision(connector.connector_id, tool.name, decision as "allow" | "ask" | "deny", workspaceCwd); await select(connector); })} />}</Fragment>) : <tr><td colSpan={4} className="px-4 py-8 text-center text-sm text-muted">{connectors.length ? t("settings.mcpPage.noMatches") : t("settings.mcpPage.empty")}</td></tr>}</tbody></table></section>
   </div>;
 }
 

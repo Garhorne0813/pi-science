@@ -9,7 +9,7 @@ import { SettingsSelectMenu } from "./SettingsSelectMenu";
 type Backend = "managed" | "environment";
 type Delivery = "environment" | "header" | "bearer";
 
-export function McpConnectorDetails({ connector, tools, toolsCachedAt, workspaceCwd, actionsEnabled = true, onRefresh, onProbe, onEdit, onDelete, onCredentialChanged, onSetDecision }: {
+export function McpConnectorDetails({ connector, tools, toolsCachedAt, workspaceCwd, actionsEnabled = true, onRefresh, onProbe, onEdit, onDelete, onCredentialMutation, onSetDecision }: {
   connector: McpConnector;
   tools: McpToolSummary[];
   toolsCachedAt: number | null;
@@ -19,7 +19,7 @@ export function McpConnectorDetails({ connector, tools, toolsCachedAt, workspace
   onProbe: () => void;
   onEdit: () => void;
   onDelete: () => void;
-  onCredentialChanged: () => Promise<void> | void;
+  onCredentialMutation: (action: () => Promise<void>) => Promise<void>;
   onSetDecision: (tool: McpToolSummary, decision: "inherit" | "allow" | "ask" | "deny") => void;
 }) {
   const { t } = useTranslation();
@@ -29,7 +29,6 @@ export function McpConnectorDetails({ connector, tools, toolsCachedAt, workspace
   const [targetName, setTargetName] = useState(connector.transport === "stdio" ? "API_KEY" : "Authorization");
   const [environmentVariable, setEnvironmentVariable] = useState(connector.transport === "stdio" ? "API_KEY" : "MCP_API_KEY");
   const [secret, setSecret] = useState("");
-  const [credentialBusy, setCredentialBusy] = useState(false);
   const [credentialError, setCredentialError] = useState<string | null>(null);
   const location = connector.endpoint_url || [connector.command, ...connector.args].filter(Boolean).join(" ") || connector.socket_path;
 
@@ -54,25 +53,23 @@ export function McpConnectorDetails({ connector, tools, toolsCachedAt, workspace
     else if (next === "environment" && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(targetName)) setTargetName(credential?.suggested_target_name ?? "API_KEY");
     else if (next === "header" && targetName === "Authorization") setTargetName("X-API-Key");
   };
-  const saveCredential = async () => {
-    setCredentialBusy(true); setCredentialError(null);
-    try {
+  const saveCredential = () => onCredentialMutation(async () => {
+    setCredentialError(null);
       const status = await settingsApi.setMcpCredential(connector.connector_id, {
         backend, delivery, target_name: delivery === "bearer" ? "Authorization" : targetName,
         ...(backend === "managed" && secret ? { secret } : {}),
         ...(backend === "environment" ? { environment_variable: environmentVariable } : {}),
         revision: connector.revision,
       });
-      setCredential(status); setSecret(""); await onCredentialChanged();
-    } catch (error) { setCredentialError(message(error)); }
-    finally { setCredentialBusy(false); }
-  };
-  const removeCredential = async () => {
-    setCredentialBusy(true); setCredentialError(null);
-    try { const status = await settingsApi.deleteMcpCredential(connector.connector_id); setCredential(status); setSecret(""); await onCredentialChanged(); }
-    catch (error) { setCredentialError(message(error)); }
-    finally { setCredentialBusy(false); }
-  };
+      setCredential(status);
+    setSecret("");
+  });
+  const removeCredential = () => onCredentialMutation(async () => {
+    setCredentialError(null);
+    const status = await settingsApi.deleteMcpCredential(connector.connector_id);
+    setCredential(status);
+    setSecret("");
+  });
 
   return <tr id={`mcp-connector-details-${connector.connector_id}`}>
     <td colSpan={4} className="bg-surface-2/20 px-3 pb-3 pt-0">
@@ -91,13 +88,13 @@ export function McpConnectorDetails({ connector, tools, toolsCachedAt, workspace
 
         <section className="mt-4 rounded-input border border-border bg-surface-2/30 p-3">
           <div className="flex items-start justify-between gap-3"><div><h4 className="flex items-center gap-1.5 text-xs font-semibold text-text"><KeyRound size={13} />{t("settings.mcpPage.credentials")}</h4><p className="mt-1 text-[10px] text-muted">{t(credential?.capability === "unsupported" ? "settings.mcpPage.credentialUnsupported" : "settings.mcpPage.credentialsHint")}</p></div>{credential && <span className={`text-[10px] ${credential.configured && credential.capability !== "unsupported" ? "text-ok-text" : "text-muted"}`}>{t(credential.capability === "unsupported" ? credential.credential_ref ? "settings.mcpPage.credentialUnused" : "settings.mcpPage.credentialNotSupported" : credential.configured ? "settings.mcpPage.credentialConfigured" : credential.capability === "required" ? "settings.mcpPage.credentialRequired" : "settings.mcpPage.credentialOptional")}</span>}</div>
-          {credential?.capability === "unsupported" ? credential.credential_ref && <div className="mt-3 flex justify-end"><button type="button" disabled={credentialBusy} onClick={() => void removeCredential()} className="px-3 py-2 text-xs text-error-text disabled:text-muted">{t("settings.mcpPage.removeUnusedCredential")}</button></div> : credential ? <div className="mt-3 grid gap-3 md:grid-cols-2">
-            <div className="text-xs text-muted"><span className="mb-1 block">{t("settings.mcpPage.credentialBackend")}</span><SettingsSelectMenu variant="field" ariaLabel={t("settings.mcpPage.credentialBackend")} value={backend} options={[{ value: "managed", label: t("settings.mcpPage.backendManaged") }, { value: "environment", label: t("settings.mcpPage.backendEnvironment") }]} onSelect={(next) => setBackend(next as Backend)} /></div>
-            <div className="text-xs text-muted"><span className="mb-1 block">{t("settings.mcpPage.credentialDelivery")}</span><SettingsSelectMenu variant="field" ariaLabel={t("settings.mcpPage.credentialDelivery")} value={delivery} options={[{ value: "environment", label: t("settings.mcpPage.deliveryEnvironment") }, { value: "header", label: t("settings.mcpPage.deliveryHeader") }, { value: "bearer", label: t("settings.mcpPage.deliveryBearer") }]} onSelect={(next) => changeDelivery(next as Delivery)} /></div>
-            <label className="text-xs text-muted">{t("settings.mcpPage.credentialTarget")}<input value={delivery === "bearer" ? "Authorization" : targetName} disabled={delivery === "bearer"} onChange={(event) => setTargetName(event.target.value)} className="mt-1 w-full h-10 rounded-input border border-border bg-surface px-3 font-mono text-ui-label text-text disabled:text-muted" /></label>
-            {backend === "managed" ? <label className="text-xs text-muted">{t("settings.mcpPage.credentialSecret")}<input type="password" autoComplete="off" value={secret} placeholder={credential.configured ? t("settings.mcpPage.credentialKeepPlaceholder") : t("settings.mcpPage.credentialEnterPlaceholder")} onChange={(event) => setSecret(event.target.value)} className="mt-1 w-full h-10 rounded-input border border-border bg-surface px-3 text-ui-label text-text" /></label> : <label className="text-xs text-muted">{t("settings.mcpPage.credentialSourceEnv")}<input value={environmentVariable} onChange={(event) => setEnvironmentVariable(event.target.value)} className="mt-1 w-full h-10 rounded-input border border-border bg-surface px-3 font-mono text-ui-label text-text" /></label>}
+          {credential?.capability === "unsupported" ? credential.credential_ref && <div className="mt-3 flex justify-end"><button type="button" disabled={!actionsEnabled} onClick={() => void removeCredential()} className="px-3 py-2 text-xs text-error-text disabled:text-muted">{t("settings.mcpPage.removeUnusedCredential")}</button></div> : credential ? <div className="mt-3 grid gap-3 md:grid-cols-2">
+            <div className="text-xs text-muted"><span className="mb-1 block">{t("settings.mcpPage.credentialBackend")}</span><SettingsSelectMenu variant="field" disabled={!actionsEnabled} ariaLabel={t("settings.mcpPage.credentialBackend")} value={backend} options={[{ value: "managed", label: t("settings.mcpPage.backendManaged") }, { value: "environment", label: t("settings.mcpPage.backendEnvironment") }]} onSelect={(next) => setBackend(next as Backend)} /></div>
+            <div className="text-xs text-muted"><span className="mb-1 block">{t("settings.mcpPage.credentialDelivery")}</span><SettingsSelectMenu variant="field" disabled={!actionsEnabled} ariaLabel={t("settings.mcpPage.credentialDelivery")} value={delivery} options={[{ value: "environment", label: t("settings.mcpPage.deliveryEnvironment") }, { value: "header", label: t("settings.mcpPage.deliveryHeader") }, { value: "bearer", label: t("settings.mcpPage.deliveryBearer") }]} onSelect={(next) => changeDelivery(next as Delivery)} /></div>
+            <label className="text-xs text-muted">{t("settings.mcpPage.credentialTarget")}<input value={delivery === "bearer" ? "Authorization" : targetName} disabled={!actionsEnabled || delivery === "bearer"} onChange={(event) => setTargetName(event.target.value)} className="mt-1 w-full h-10 rounded-input border border-border bg-surface px-3 font-mono text-ui-label text-text disabled:text-muted" /></label>
+            {backend === "managed" ? <label className="text-xs text-muted">{t("settings.mcpPage.credentialSecret")}<input type="password" autoComplete="off" disabled={!actionsEnabled} value={secret} placeholder={credential.configured ? t("settings.mcpPage.credentialKeepPlaceholder") : t("settings.mcpPage.credentialEnterPlaceholder")} onChange={(event) => setSecret(event.target.value)} className="mt-1 w-full h-10 rounded-input border border-border bg-surface px-3 text-ui-label text-text" /></label> : <label className="text-xs text-muted">{t("settings.mcpPage.credentialSourceEnv")}<input disabled={!actionsEnabled} value={environmentVariable} onChange={(event) => setEnvironmentVariable(event.target.value)} className="mt-1 w-full h-10 rounded-input border border-border bg-surface px-3 font-mono text-ui-label text-text" /></label>}
             {credentialError && <p role="alert" className="text-xs text-error-text md:col-span-2">{credentialError}</p>}
-            <div className="flex justify-end gap-3 md:col-span-2">{credential.credential_ref && <button type="button" disabled={credentialBusy} onClick={() => void removeCredential()} className="px-3 py-2 text-xs text-error-text disabled:text-muted">{t("settings.mcpPage.removeCredential")}</button>}<button type="button" disabled={credentialBusy || !targetName || (backend === "environment" && !environmentVariable) || (backend === "managed" && !secret && !credential.configured)} onClick={() => void saveCredential()} className="inline-flex items-center gap-1 min-h-10 rounded-input bg-accent px-3 text-ui-caption text-white disabled:opacity-50">{credentialBusy && <Loader2 size={12} className="animate-spin" />}{t("settings.mcpPage.saveCredential")}</button></div>
+            <div className="flex justify-end gap-3 md:col-span-2">{credential.credential_ref && <button type="button" disabled={!actionsEnabled} onClick={() => void removeCredential()} className="px-3 py-2 text-xs text-error-text disabled:text-muted">{t("settings.mcpPage.removeCredential")}</button>}<button type="button" disabled={!actionsEnabled || !targetName || (backend === "environment" && !environmentVariable) || (backend === "managed" && !secret && !credential.configured)} onClick={() => void saveCredential()} className="inline-flex items-center gap-1 min-h-10 rounded-input bg-accent px-3 text-ui-caption text-white disabled:opacity-50">{t("settings.mcpPage.saveCredential")}</button></div>
           </div> : credentialError ? <p role="alert" className="mt-3 rounded-input bg-error/10 px-3 py-2 text-xs text-error-text">{credentialError}</p> : <div className="mt-3 flex items-center text-xs text-muted"><Loader2 size={12} className="mr-1.5 animate-spin" />{t("settings.mcpPage.loading")}</div>}
         </section>
 

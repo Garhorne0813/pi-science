@@ -8,11 +8,30 @@ import { useFeedback } from "../feedback/feedback-context";
 import type { FileListEntry } from "./FileContextMenu";
 import { FileBrowser } from "./FileBrowser";
 
-vi.mock("react-virtuoso", () => ({
-  Virtuoso: <T,>({ data, itemContent }: { data: T[]; itemContent: (index: number, item: T) => React.ReactNode }) => (
-    <>{data.map((item, index) => <div key={index}>{itemContent(index, item)}</div>)}</>
-  ),
-}));
+const virtualTree = vi.hoisted(() => ({ windowed: false, scroll: vi.fn() }));
+vi.mock("react-virtuoso", async () => {
+  const { useImperativeHandle, useState } = await import("react");
+  return {
+    Virtuoso: <T,>({ data, itemContent, ref }: {
+      data: T[];
+      itemContent: (index: number, item: T) => React.ReactNode;
+      ref: React.Ref<{ scrollToIndex: (location: { index: number }) => void }>;
+    }) => {
+      const [start, setStart] = useState(0);
+      useImperativeHandle(ref, () => ({
+        scrollToIndex(location) {
+          virtualTree.scroll(location);
+          if (virtualTree.windowed) setStart(location.index);
+        },
+      }), []);
+      const visible = virtualTree.windowed ? data.slice(start, start + 1) : data;
+      return <>{visible.map((item, index) => {
+        const rowIndex = start + index;
+        return <div key={rowIndex}>{itemContent(rowIndex, item)}</div>;
+      })}</>;
+    },
+  };
+});
 
 vi.mock("../../lib/client/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../lib/client/api")>(),
@@ -246,8 +265,39 @@ describe("FileBrowser", () => {
 
     const target = await screen.findByRole("button", { name: "report.csv" });
     expect(target).toHaveClass("ring-accent/40");
-    expect(files.directory).toHaveBeenCalledWith("proj", "results");
-    expect(files.directory).toHaveBeenCalledWith("proj", "results/final");
+    expect(files.directory).toHaveBeenCalledWith("proj", "results", expect.any(AbortSignal));
+    expect(files.directory).toHaveBeenCalledWith("proj", "results/final", expect.any(AbortSignal));
+  });
+
+  it("scrolls to an offscreen reveal after async loading commits the target row", async () => {
+    virtualTree.windowed = true;
+    virtualTree.scroll.mockClear();
+    try {
+      const entry = (path: string, isDir = false): FileListEntry => ({ path, name: path.split("/").at(-1)!, isDir, size: 1, modified: 1 });
+      const folder = entry("results", true);
+      const target = entry("results/final/report.csv");
+      let finishDirectory!: (result: { entries: FileListEntry[]; breadcrumbs: [] }) => void;
+      const pendingDirectory = new Promise<{ entries: FileListEntry[]; breadcrumbs: [] }>((resolve) => { finishDirectory = resolve; });
+      files.directory.mockImplementation(async (_cwd: string, path: string) => {
+        if (path === "") return { entries: [folder], breadcrumbs: [] };
+        if (path === "results") return { entries: [entry("results/final", true)], breadcrumbs: [] };
+        return pendingDirectory;
+      });
+      render(<FileBrowser cwd="proj" embedded mode="page" />);
+      await screen.findByRole("button", { name: "results" });
+
+      act(() => useUiStore.getState().revealInFileTree("proj", target.path));
+      expect(virtualTree.scroll).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "report.csv" })).not.toBeInTheDocument();
+      await act(async () => finishDirectory({ entries: [target], breadcrumbs: [] }));
+
+      const row = await screen.findByRole("button", { name: "report.csv" });
+      expect(virtualTree.scroll).toHaveBeenCalledExactlyOnceWith({ index: expect.any(Number), align: "center" });
+      expect(virtualTree.scroll.mock.calls[0]?.[0].index).toBe(1);
+      expect(row).toHaveFocus();
+    } finally {
+      virtualTree.windowed = false;
+    }
   });
 
   it("supports arrow-key movement and serializes rows as composer references", async () => {

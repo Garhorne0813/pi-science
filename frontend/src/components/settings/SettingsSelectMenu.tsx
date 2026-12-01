@@ -138,6 +138,13 @@ export function SettingsSelectMenu({
     if (!next) setQuery("");
   };
 
+  useEffect(() => {
+    if (disabled) {
+      setOpen(false);
+      setQuery("");
+    }
+  }, [disabled]);
+
   const alignment = align ?? (variant === "row" ? "end" : "start");
 
   const menuContent = (
@@ -219,6 +226,7 @@ export function SettingsSelectMenu({
 
   const { triggerProps, triggerRef: anchorTriggerRef, renderOverlay } = useAnchoredOverlay({
     open,
+    enabled: !disabled,
     onOpenChange: handleOpenChange,
     anchorRef: triggerRef,
     placement: "below",

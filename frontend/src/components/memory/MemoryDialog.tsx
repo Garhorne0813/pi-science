@@ -90,7 +90,7 @@ export function MemoryDialog({
           : undefined
       }
       padding={0}
-      purpose="info"
+      purpose={busy ? "required" : "info"}
       className={cn("ui-dialog overflow-hidden", !scrollBody && "flex flex-col")}
     >
       <Layout
@@ -98,7 +98,7 @@ export function MemoryDialog({
           <DialogHeaderInset
             title={title}
             hasDivider
-            onOpenChange={handleOpenChange}
+            onOpenChange={busy ? undefined : handleOpenChange}
           />
         }
         content={

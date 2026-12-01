@@ -66,6 +66,9 @@ interface UiState {
    *  must not follow route changes while it is open (e.g. browser back). */
   settingsScope: string | null;
   settingsSection: SettingsSection;
+  settingsMobileMenuOpen: boolean;
+  setSettingsMobileMenuOpen: (open: boolean) => void;
+  setSettingsSection: (section: SettingsSection) => void;
   openSettings: (scope: string | null, section?: SettingsSection) => void;
   closeSettings: () => void;
   /** True while the preview divider is being dragged. Never persisted — it is
@@ -344,7 +347,15 @@ export const useUiStore = create<UiState>((set) => ({
   settingsOpen: false,
   settingsScope: null,
   settingsSection: "general",
-  openSettings: (scope, section = "general") => set({ settingsOpen: true, settingsScope: scope, settingsSection: section }),
+  settingsMobileMenuOpen: true,
+  setSettingsMobileMenuOpen: (settingsMobileMenuOpen) => set({ settingsMobileMenuOpen }),
+  setSettingsSection: (settingsSection) => set({ settingsSection, settingsMobileMenuOpen: false }),
+  openSettings: (scope, section = "general") => set((state) => ({
+    settingsOpen: true,
+    settingsScope: scope,
+    settingsSection: section,
+    settingsMobileMenuOpen: (!state.settingsOpen || state.settingsScope !== scope) && section === "general",
+  })),
   closeSettings: () => set({ settingsOpen: false }),
 
   inspectorResizing: false,

@@ -737,15 +737,15 @@ it.each([
     expect(
       within(dialog).getByRole("button", { name: "Saving…" }),
     ).toBeDisabled();
-    // The dialog announces unsaved changes once; Astryx's close button carries
-    // its own empty live region, which is not an announcement.
+    // Count actual announcements. Astryx buttons can include empty live regions.
     const announcements = within(dialog)
       .getAllByRole("status", { hidden: true })
       .map((node) => node.textContent?.trim())
       .filter(Boolean);
     expect(announcements).toEqual(["Unsaved changes"]);
-    // Busy still exposes exactly one close affordance.
-    expect(within(dialog).getAllByRole("button", { name: "Close" })).toHaveLength(1);
+    expect(within(dialog).queryByRole("button", { name: "Close" })).not.toBeInTheDocument();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(dialog).toBeVisible();
     expect(
       screen.queryByRole("alert", { hidden: true }),
     ).not.toBeInTheDocument();

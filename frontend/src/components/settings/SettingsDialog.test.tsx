@@ -340,7 +340,7 @@ describe("settings host across the drawer/dialog breakpoint", () => {
     expect(configCalls).toBe(1);
   });
 
-  it("keeps an MCP connector form draft across the shell swap", async () => {
+  it("keeps an MCP connector form draft across resize and section changes", async () => {
     const setCompact = installCompactMatchMedia(false);
     renderDialog();
     openSettings(null);
@@ -356,6 +356,12 @@ describe("settings host across the drawer/dialog breakpoint", () => {
     setCompact(false);
     expect(await screen.findByLabelText("Name")).toHaveValue("Lab connector");
     expect(screen.getByLabelText("ID")).toHaveValue("lab-connector");
+
+    act(() => useUiStore.getState().openSettings(null, "network"));
+    expect(await screen.findByRole("heading", { name: "Network access rules" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Name")).not.toBeVisible();
+    act(() => useUiStore.getState().openSettings(null, "mcp"));
+    expect(await screen.findByLabelText("Name")).toHaveValue("Lab connector");
   });
 
   it("moves to an externally requested section in place without remounting the open dialog", async () => {
@@ -376,8 +382,20 @@ describe("settings host across the drawer/dialog breakpoint", () => {
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     await screen.findByRole("heading", { name: "Context Management" });
 
-    act(() => useUiStore.getState().openSettings(null, "web-search"));
+    fireEvent.click(screen.getByRole("tab", { name: "Network access rules" }));
+    const hostname = await screen.findByLabelText("Hostname or private IPv4 address");
+    fireEvent.change(hostname, { target: { value: "draft.example.org" } });
+    expect(useUiStore.getState().settingsSection).toBe("network");
 
+    act(() => useUiStore.getState().openSettings(null, "agent"));
+    await screen.findByRole("heading", { name: "Context Management" });
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
+    expect(fetchMock.mock.calls.some(([input, init]) => String(input) === "/api/settings/network" && init?.method === "POST")).toBe(false);
+
+    fireEvent.click(screen.getByRole("tab", { name: "Network access rules" }));
+    expect(await screen.findByLabelText("Hostname or private IPv4 address")).toHaveValue("");
+
+    act(() => useUiStore.getState().openSettings(null, "web-search"));
     expect(await screen.findByRole("heading", { name: "Web access" })).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
     expect(configCalls).toBe(1);

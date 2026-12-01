@@ -57,7 +57,7 @@ function renderContent(scope: string | null) {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <SettingsDraftProvider initialTab="general">
+        <SettingsDraftProvider>
           <SettingsContent scope={scope} />
         </SettingsDraftProvider>
       </QueryClientProvider>
@@ -76,7 +76,7 @@ beforeEach(() => {
   putCalls.length = 0;
   vi.stubGlobal("fetch", fetchMock);
   queryClient.clear();
-  useUiStore.setState({ settingsOpen: false, settingsScope: null });
+  useUiStore.setState({ settingsOpen: false, settingsScope: null, settingsSection: "general", settingsMobileMenuOpen: true });
   useUiStore.getState().setPreviewPaneSide("right");
   useUiStore.getState().setPreviewFileTreeSide("left");
 });

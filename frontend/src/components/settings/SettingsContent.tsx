@@ -2,7 +2,7 @@ import type { SettingsSection } from "../../lib/settings/settings-sections";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Activity, Blocks, BookOpen, Boxes, BrainCircuit, ChevronLeft, ChevronRight, ServerCog, Settings2, ShieldCheck, FolderOpen, Globe2, Laptop, Unplug, UserRound, WandSparkles, X, type LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { cn } from "../../lib/ui";
+import { cn, useUiStore } from "../../lib/ui";
 import { useSettingsDraft } from "./settings-draft";
 import { settingsApi } from "../../lib/settings";
 import type { SettingsConfig } from "../../lib/settings";
@@ -46,14 +46,23 @@ const TABS: { id: Tab; labelKey: string; titleKey: string; icon: LucideIcon; sco
 /** Settings page content: vertical navigation on the left, active tab on the
  *  right. `scope` is the workspace cwd snapshot taken when the dialog opened
  *  (`null` = global settings); it must never read the live route context. */
-export function SettingsContent({ scope, onClose, section }: { scope: string | null; onClose?: () => void; section?: Tab }) {
+export function SettingsContent({ scope, onClose }: { scope: string | null; onClose?: () => void }) {
   const { t } = useTranslation();
-  const { tab, setTab, mobileMenuOpen, setMobileMenuOpen, apiKeyInput, setApiKeyInput, showKey, setShowKey } = useSettingsDraft();
+  const tab = useUiStore((state) => state.settingsSection);
+  const changeTab = useUiStore((state) => state.setSettingsSection);
+  const mobileMenuOpen = useUiStore((state) => state.settingsMobileMenuOpen);
+  const setMobileMenuOpen = useUiStore((state) => state.setSettingsMobileMenuOpen);
+  const { apiKeyInput, setApiKeyInput, showKey, setShowKey } = useSettingsDraft();
   const [config, setConfig] = useState<SettingsConfig | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Keep MCP mounted once opened so leaving the tab cannot drop its mutation lock.
+  const [openedMcp, setOpenedMcp] = useState(tab === "mcp");
+  useEffect(() => {
+    if (tab === "mcp") setOpenedMcp(true);
+  }, [tab]);
   const needsModelConfig = tab === "agent";
   const requestId = useRef(0);
   useEffect(() => () => { requestId.current++; }, [scope]);
@@ -62,28 +71,15 @@ export function SettingsContent({ scope, onClose, section }: { scope: string | n
   const scopeIcon = effectiveScope === "device" ? Laptop : effectiveScope === "workspace" || effectiveScope === "mixed" ? FolderOpen : Globe2;
   const scopeLabel = effectiveScope === "device" ? t("settings.scope.device") : effectiveScope === "workspace" ? t("settings.scope.currentProject") : effectiveScope === "mixed" ? t("settings.scope.sharedAndProject") : t("settings.scope.allProjects");
 
-  const changeTab = useCallback((next: Tab) => {
-    setTab(next);
-    setMobileMenuOpen(false);
+  useEffect(() => {
     if (/\/settings\/?$/.test(window.location.pathname)) {
       const url = new URL(window.location.href);
-      url.searchParams.set("section", next);
+      url.searchParams.set("section", tab);
       window.history.replaceState(window.history.state, "", url);
     }
     // jsdom does not implement scrollTo; guard for tests and old browsers.
     scrollRef.current?.scrollTo?.({ top: 0 });
-  }, [setTab, setMobileMenuOpen]);
-
-  // An external navigation (command palette, capability shortcut) moves the
-  // active tab in place instead of remounting this content and losing its draft.
-  // Only a change of the requested section counts: user tab clicks must not be
-  // pulled back to the section the dialog was opened with.
-  const appliedSection = useRef(section);
-  useEffect(() => {
-    if (!section || section === appliedSection.current) return;
-    appliedSection.current = section;
-    changeTab(section);
-  }, [section, changeTab]);
+  }, [tab]);
 
   // Focus the newly activated tab after keyboard navigation; mouse clicks keep
   // the current focus point.
@@ -228,6 +224,8 @@ export function SettingsContent({ scope, onClose, section }: { scope: string | n
           </header>
           <div className="min-h-0 flex-1 px-card py-5 md:px-0 md:py-6">
             <Suspense fallback={<div role="status" className="py-4 text-sm text-muted">{t("common.loading")}</div>}>
+                {/* Network and Web Search own tab-local edits. Leaving either tab
+                    discards unsubmitted form values; queued autosaves still flush. */}
                 {tab === "web-search" && <WebSearchTab />}
                 {tab === "network" && <NetworkTab />}
                 {tab === "general" && <GeneralTab />}
@@ -237,7 +235,7 @@ export function SettingsContent({ scope, onClose, section }: { scope: string | n
                 {tab === "progress" && <ProgressTab />}
                 {tab === "skills" && <SkillsTab workspaceCwd={scope} />}
                 {tab === "capabilities" && <CapabilitiesTab workspaceCwd={scope} onOpenWeb={() => { changeTab("web-search"); focusTab("web-search"); }} onOpenMcp={() => { changeTab("mcp"); focusTab("mcp"); }} />}
-                {tab === "mcp" && <MCPTab workspaceCwd={scope} />}
+                {(openedMcp || tab === "mcp") && <div hidden={tab !== "mcp"}><MCPTab workspaceCwd={scope} active={tab === "mcp" && !mobileMenuOpen} /></div>}
                 {tab === "compute" && <ComputeSettings workspaceCwd={scope} />}
                 {tab === "environments" && <EnvironmentSettings workspaceCwd={scope} />}
             </Suspense>

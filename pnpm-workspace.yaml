@@ -13,3 +13,4 @@ allowBuilds:
 
 patchedDependencies:
   '@anthropic-ai/sandbox-runtime@0.0.79': patches/@anthropic-ai__sandbox-runtime@0.0.79.patch
+  '@astryxdesign/core@0.7.17': patches/@astryxdesign__core@0.7.17.patch

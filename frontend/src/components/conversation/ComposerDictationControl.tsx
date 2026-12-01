@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import { ChatDictationButton, useChatDictation } from "@astryxdesign/core/Chat";
 
 export interface ComposerDictationControlProps {
@@ -8,16 +8,8 @@ export interface ComposerDictationControlProps {
   workspaceCwd?: string | null;
   /** Session the composer belongs to, or null for the unsaved (blank) draft. */
   sessionId?: string | null;
+  draftKey?: string;
   onTranscript: (text: string) => void;
-}
-
-/**
- * Identity of the draft the microphone belongs to. Two blank drafts in
- * different workspaces are distinct, and the blank draft is distinct from
- * every session draft.
- */
-function dictationIdentity(workspaceCwd: string | null, sessionId: string | null): string {
-  return JSON.stringify([workspaceCwd ?? null, sessionId ?? null]);
 }
 
 /**
@@ -30,31 +22,26 @@ function dictationIdentity(workspaceCwd: string | null, sessionId: string | null
  * the draft (identity change), disabling the composer, cancelling the press or
  * unmounting aborts recognition and invalidates its results.
  *
- * Astryx starts every operation with `recognitionRef.current?.abort()` and a
- * fresh SpeechRecognition instance, so results from a previous operation are
- * already discarded by the browser; no generation counter is needed here.
+ * The patched Astryx hook filters events by their originating recognition
+ * instance, including events queued before abort.
  */
 export function ComposerDictationControl({
   disabled = false,
   lang,
   workspaceCwd = null,
   sessionId = null,
+  draftKey,
   onTranscript,
 }: ComposerDictationControlProps) {
-  const identity = dictationIdentity(workspaceCwd, sessionId);
-  const wrapperRef = useRef<HTMLSpanElement | null>(null);
   const disabledRef = useRef(disabled);
   disabledRef.current = disabled;
-  // True once the current operation has been abandoned; its final transcript is
-  // dropped. A normal stop leaves it false until the operation ends.
-  const cancelledRef = useRef(false);
   // True from the press that starts an operation until its `end` event, so a
   // context change cancels even before the permission prompt resolves.
   const inFlightRef = useRef(false);
 
   const handleResult = useCallback(
     (transcript: string) => {
-      if (disabledRef.current || cancelledRef.current) return;
+      if (disabledRef.current) return;
       const trimmed = transcript.trim();
       if (trimmed) onTranscript(trimmed);
     },
@@ -64,9 +51,6 @@ export function ComposerDictationControl({
   const dictation = useChatDictation({
     lang,
     onResult: handleResult,
-    onStart: () => {
-      inFlightRef.current = true;
-    },
     onEnd: () => {
       inFlightRef.current = false;
     },
@@ -74,32 +58,17 @@ export function ComposerDictationControl({
   const { abort, isListening, start, stop } = dictation;
 
   const cancelRecognition = useCallback(() => {
-    cancelledRef.current = true;
     inFlightRef.current = false;
     abort();
   }, [abort]);
 
-  // Changing draft invalidates whatever is in flight and releases the
-  // microphone, so the previous conversation never keeps listening.
-  const previousIdentityRef = useRef(identity);
-  useEffect(() => {
-    if (previousIdentityRef.current === identity) return;
-    previousIdentityRef.current = identity;
-    if (inFlightRef.current || isListening) cancelRecognition();
-    else cancelledRef.current = true;
-  }, [cancelRecognition, identity, isListening]);
+  // Invalidate the operation at the commit that changes its owner, including
+  // navigation between unsaved drafts in the same workspace.
+  useLayoutEffect(() => cancelRecognition, [cancelRecognition, draftKey, sessionId, workspaceCwd]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (disabled) cancelRecognition();
   }, [cancelRecognition, disabled]);
-
-  useEffect(() => {
-    return () => {
-      cancelledRef.current = true;
-      inFlightRef.current = false;
-      abort();
-    };
-  }, [abort]);
 
   // The first press starts, a press while listening stops and keeps the final
   // result, and a press while the permission prompt is still pending cancels.
@@ -113,7 +82,6 @@ export function ComposerDictationControl({
       cancelRecognition();
       return;
     }
-    cancelledRef.current = false;
     inFlightRef.current = true;
     start();
   }, [cancelRecognition, isListening, start, stop]);
@@ -121,20 +89,13 @@ export function ComposerDictationControl({
   // Native `inert` removes the wrapper and the button inside it from the tab
   // order and blocks pointer/keyboard activation without simulating disabled
   // behaviour with capture handlers.
-  useEffect(() => {
-    const node = wrapperRef.current;
-    if (!node) return;
-    if (disabled) node.setAttribute("inert", "");
-    else node.removeAttribute("inert");
-  }, [disabled]);
-
   if (!dictation.isSupported) return null;
 
   const buttonDictation = disabled ? { ...dictation, toggle: () => {} } : { ...dictation, toggle };
 
   return (
     <span
-      ref={wrapperRef}
+      inert={disabled}
       data-testid="dictation-control"
       aria-disabled={disabled || undefined}
       data-disabled={disabled ? "true" : undefined}

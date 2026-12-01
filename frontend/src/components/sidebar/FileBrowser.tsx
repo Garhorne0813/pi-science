@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTreeFocus } from "@astryxdesign/core/hooks";
 import { AtSign, Folder, FolderOpen, ChevronRight, ChevronDown, RefreshCw, FolderPlus, FilePlus, Loader2, Search, X, ListFilter, Link2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -176,8 +176,6 @@ export function FileBrowser({
   const [gitRepository, setGitRepository] = useState(false);
   const [changedOnly, setChangedOnly] = useState(false);
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
-  const focusedPathRef = useRef<string | null>(focusedPath);
-  focusedPathRef.current = focusedPath;
   // A row can be outside the Virtuoso window when Home/End or reveal asks for
   // it. Remember the request; the row's ref callback focuses it the moment it
   // mounts. No frame polling: mounting is the event.
@@ -199,7 +197,7 @@ export function FileBrowser({
       return;
     }
     rowRefs.current.set(path, node);
-    if (pendingRowFocusPathRef.current === path && focusedPathRef.current === path) {
+    if (pendingRowFocusPathRef.current === path) {
       pendingRowFocusPathRef.current = null;
       node.focus();
     }
@@ -217,6 +215,13 @@ export function FileBrowser({
     document.addEventListener("focusin", handleFocusIn);
     return () => document.removeEventListener("focusin", handleFocusIn);
   }, []);
+  const revealRequestRef = useRef<AbortController | null>(null);
+  const [revealPath, setRevealPath] = useState<string | null>(null);
+  useLayoutEffect(() => () => {
+    revealRequestRef.current?.abort();
+    pendingRowFocusPathRef.current = null;
+  }, [cwd]);
+
   const [locatedPath, setLocatedPath] = useState<string | null>(null);
   const gitStatusIndex = useMemo(() => buildGitStatusIndex(gitStatuses), [gitStatuses]);
   const gitStatsIndex = useMemo(() => buildGitStatsIndex(gitStats), [gitStats]);
@@ -234,6 +239,7 @@ export function FileBrowser({
     setChangedOnly(false);
     setFocusedPath(null);
     setLocatedPath(null);
+    setRevealPath(null);
     pendingRowFocusPathRef.current = null;
     recentRootPathsRef.current = [];
     return () => {
@@ -487,6 +493,11 @@ export function FileBrowser({
   };
 
   const revealTreePath = useCallback(async (targetPath: string, targetIsDirectory = false) => {
+    revealRequestRef.current?.abort();
+    const request = new AbortController();
+    revealRequestRef.current = request;
+    setRevealPath(null);
+    pendingRowFocusPathRef.current = null;
     const parts = targetPath.split("/").filter(Boolean);
     const directoryParts = targetIsDirectory ? parts : parts.slice(0, -1);
     const ancestors = directoryParts.map((_, index) => directoryParts.slice(0, index + 1).join("/"));
@@ -494,15 +505,11 @@ export function FileBrowser({
     setChangedOnly(false);
     openFoldersRef.current = new Set([...openFoldersRef.current, ...ancestors]);
     setOpenFolders(new Set(openFoldersRef.current));
-    setFolderStates((previous) => {
-      const next = new Map(previous);
-      for (const path of ancestors) next.set(path, { entries: previous.get(path)?.entries ?? [], loading: true, error: null });
-      return next;
-    });
     const results = await Promise.all(ancestors.map(async (path) => {
-      try { return { path, result: await workspaceFiles.directory(cwd, path) }; }
+      try { return { path, result: await workspaceFiles.directory(cwd, path, request.signal) }; }
       catch (error) { return { path, error: error instanceof Error ? error.message : String(error) }; }
     }));
+    if (request.signal.aborted) return;
     setFolderStates((previous) => {
       const next = new Map(previous);
       for (const item of results) {
@@ -511,13 +518,8 @@ export function FileBrowser({
       }
       return next;
     });
-    setFocusedPath(targetPath);
-    setLocatedPath(targetPath);
-    const index = rowsRef.current.findIndex((row) => row.kind === "entry" && row.row.path === targetPath);
-    if (index >= 0) virtuosoRef.current?.scrollToIndex({ index, align: "center" });
-    requestTreeRowFocus(targetPath);
-    window.setTimeout(() => setLocatedPath((current) => current === targetPath ? null : current), 2_000);
-  }, [cwd, requestTreeRowFocus, t]);
+    setRevealPath(targetPath);
+  }, [cwd, t]);
 
   const revealFolder = (dirPath: string) => revealTreePath(dirPath, true);
 
@@ -641,6 +643,18 @@ export function FileBrowser({
     }
     if (!focusedPath || !displayedEntries.some((entry) => entry.path === focusedPath)) setFocusedPath(displayedEntries[0]!.path);
   }, [displayedEntries, focusedPath]);
+
+  useLayoutEffect(() => {
+    if (!revealPath || readyCwd !== cwd || normalizedSearch) return;
+    const index = rows.findIndex((row) => row.kind === "entry" && row.row.path === revealPath);
+    if (index < 0) return;
+    setRevealPath(null);
+    setFocusedPath(revealPath);
+    setLocatedPath(revealPath);
+    requestTreeRowFocus(revealPath);
+    virtuosoRef.current?.scrollToIndex({ index, align: "center" });
+    window.setTimeout(() => setLocatedPath((current) => current === revealPath ? null : current), 2_000);
+  }, [cwd, normalizedSearch, readyCwd, requestTreeRowFocus, revealPath, rows]);
 
   const focusTreeEntry = useCallback((index: number) => {
     const entriesList = displayedEntriesRef.current;

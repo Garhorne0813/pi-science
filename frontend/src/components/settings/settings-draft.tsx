@@ -7,16 +7,9 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import type { SettingsSection } from "../../lib/settings/settings-sections";
 
-/** Unsaved settings state that is shared by every tab: the active tab, the
- *  mobile menu branch, and the API-key draft. The settings dialog hosts this
- *  once, above the content, so switching tabs keeps it. */
+/** Settings dialog state shared across tabs and responsive layouts. */
 export interface SettingsDraft {
-  tab: SettingsSection;
-  setTab: Dispatch<SetStateAction<SettingsSection>>;
-  mobileMenuOpen: boolean;
-  setMobileMenuOpen: Dispatch<SetStateAction<boolean>>;
   apiKeyInput: Record<string, string>;
   setApiKeyInput: Dispatch<SetStateAction<Record<string, string>>>;
   showKey: Record<string, boolean>;
@@ -25,29 +18,17 @@ export interface SettingsDraft {
 
 const SettingsDraftContext = createContext<SettingsDraft | null>(null);
 
-export function SettingsDraftProvider({
-  initialTab,
-  children,
-}: {
-  initialTab: SettingsSection;
-  children: ReactNode;
-}) {
-  const [tab, setTab] = useState<SettingsSection>(initialTab);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(initialTab === "general");
+export function SettingsDraftProvider({ children }: { children: ReactNode }) {
   const [apiKeyInput, setApiKeyInput] = useState<Record<string, string>>({});
   const [showKey, setShowKey] = useState<Record<string, boolean>>({});
   const value = useMemo<SettingsDraft>(
     () => ({
-      tab,
-      setTab,
-      mobileMenuOpen,
-      setMobileMenuOpen,
       apiKeyInput,
       setApiKeyInput,
       showKey,
       setShowKey,
     }),
-    [tab, mobileMenuOpen, apiKeyInput, showKey],
+    [apiKeyInput, showKey],
   );
   return <SettingsDraftContext.Provider value={value}>{children}</SettingsDraftContext.Provider>;
 }
