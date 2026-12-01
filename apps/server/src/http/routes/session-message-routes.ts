@@ -1,5 +1,6 @@
 import {
   withSessionWorkspaceAdmission,
+  sessionWorkspace,
   hasKnownSession,
   hasLiveSession,
 } from "../session-context.js";
@@ -204,14 +205,8 @@ export function registerSessionMessageRoutes(
             error: "client_message_id must be a UUID v4",
           });
         }
-        let workspace: string;
-        try {
-          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
-        } catch (error) {
-          return reply
-            .code(403)
-            .send({ ok: false, code: "workspace_invalid", error: String(error) });
-        }
+        const workspace = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
+        if (!workspace) return reply;
         const sessionId = request.params.session_id;
         if (!(await knownSession(workspace, sessionId))) {
           return reply
@@ -345,14 +340,8 @@ export function registerSessionMessageRoutes(
             error: "client_message_id must be a UUID v4",
           });
         }
-        let workspace: string;
-        try {
-          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
-        } catch (error) {
-          return reply
-            .code(403)
-            .send({ ok: false, code: "workspace_invalid", error: String(error) });
-        }
+        const workspace = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
+        if (!workspace) return reply;
         const sessionId = request.params.session_id;
         if (!(await knownSession(workspace, sessionId))) {
           return reply
@@ -389,14 +378,8 @@ export function registerSessionMessageRoutes(
           return reply
             .code(400)
             .send({ ok: false, code: "invalid_request", error: "message is required" });
-        let workspace: string;
-        try {
-          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
-        } catch (error) {
-          return reply
-            .code(403)
-            .send({ ok: false, code: "workspace_invalid", error: String(error) });
-        }
+        const workspace = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
+        if (!workspace) return reply;
         const result = await queue.edit(
           workspace,
           request.params.session_id,
@@ -423,14 +406,8 @@ export function registerSessionMessageRoutes(
     "/api/sessions/:session_id/queue/:entry_id",
     async (request, reply) => {
       return withSessionWorkspaceAdmission(request, reply, async () => {
-        let workspace: string;
-        try {
-          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
-        } catch (error) {
-          return reply
-            .code(403)
-            .send({ ok: false, code: "workspace_invalid", error: String(error) });
-        }
+        const workspace = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
+        if (!workspace) return reply;
         const result = await queue.cancel(
           workspace,
           request.params.session_id,
@@ -453,14 +430,8 @@ export function registerSessionMessageRoutes(
     "/api/sessions/:session_id/queue/:entry_id/retry",
     async (request, reply) => {
       return withSessionWorkspaceAdmission(request, reply, async () => {
-        let workspace: string;
-        try {
-          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
-        } catch (error) {
-          return reply
-            .code(403)
-            .send({ ok: false, code: "workspace_invalid", error: String(error) });
-        }
+        const workspace = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
+        if (!workspace) return reply;
         const sessionId = request.params.session_id;
         if (!(await knownSession(workspace, sessionId))) {
           return reply
@@ -488,14 +459,8 @@ export function registerSessionMessageRoutes(
     "/api/sessions/:session_id/queue/:entry_id/dispatch",
     async (request, reply) => {
       return withSessionWorkspaceAdmission(request, reply, async () => {
-        let workspace: string;
-        try {
-          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
-        } catch (error) {
-          return reply
-            .code(403)
-            .send({ ok: false, code: "workspace_invalid", error: String(error) });
-        }
+        const workspace = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
+        if (!workspace) return reply;
         const sessionId = request.params.session_id;
         if (!(await knownSession(workspace, sessionId))) {
           return reply
@@ -670,14 +635,8 @@ export function registerSessionMessageRoutes(
     "/api/sessions/:session_id/queue/resume",
     async (request, reply) => {
       return withSessionWorkspaceAdmission(request, reply, async () => {
-        let workspace: string;
-        try {
-          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
-        } catch (error) {
-          return reply
-            .code(403)
-            .send({ ok: false, code: "workspace_invalid", error: String(error) });
-        }
+        const workspace = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
+        if (!workspace) return reply;
         const snapshot = await queue.resume(workspace, request.params.session_id);
         if (
           snapshot.entries.some((entry) =>

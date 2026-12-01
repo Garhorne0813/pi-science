@@ -13,8 +13,7 @@ import {
 } from "../../runtime/workspace/workspace-catalog.js";
 export { expandUserPath } from "../../runtime/workspace/workspace-catalog.js";
 import { workspaceErrorHandler } from "../error-handler.js";
-import { queryString } from "../request-input.js";
-import { requireWorkspace } from "../workspace-context.js";
+import { requireQueryWorkspace } from "../workspace-context.js";
 import { cp, mkdir, readFile, realpath, stat, rm, writeFile } from "node:fs/promises";
 import {
   probeComputeMachine,
@@ -102,18 +101,18 @@ function registerRoutes(
   });
   // ── Skills (delegated to skill-catalog service) ──
   app.get("/api/skills", async (request) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", "."));
+    const root = await requireQueryWorkspace(request.query);
     return skillCatalog(root);
   });
   app.get<{ Params: { skill_id: string } }>("/api/skills/:skill_id", async (request, reply) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", "."));
+    const root = await requireQueryWorkspace(request.query);
     const item = await getSkillInfo(request.params.skill_id, root);
     return item ?? reply.code(404).send({ error: "Skill not found" });
   });
   app.get<{ Params: { skill_id: string } }>(
     "/api/skills/:skill_id/readiness",
     async (request, reply) => {
-      const root = await requireWorkspace(queryString(request.query, "cwd", "."));
+      const root = await requireQueryWorkspace(request.query);
       const item = await getSkillInfo(request.params.skill_id, root);
       if (!item) return reply.code(404).send({ error: "Skill not found" });
       return probeRequirements(item.skill_id, item.requirements);
@@ -125,7 +124,7 @@ function registerRoutes(
   app.get<{ Params: { skill_id: string } }>(
     "/api/skills/:skill_id/content",
     async (request, reply) => {
-      const root = await requireWorkspace(queryString(request.query, "cwd", "."));
+      const root = await requireQueryWorkspace(request.query);
       const result = await getSkillContent(request.params.skill_id, root);
       if (!result.ok) {
         if (result.error === "not-found") return reply.code(404).send({ error: "Skill not found" });
@@ -144,7 +143,7 @@ function registerRoutes(
     );
   });
   app.post("/api/skills/validate", async (request, reply) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", "."));
+    const root = await requireQueryWorkspace(request.query);
     const pathValue = (request.query as { path?: string }).path;
     let target = pathValue
       ? isAbsolute(pathValue) || pathValue.startsWith("~/") || pathValue.startsWith("~\\")
@@ -267,12 +266,12 @@ function registerRoutes(
 
   // ── Compute machine registry ──
   app.get("/api/compute/machines", async (request) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", "."));
+    const root = await requireQueryWorkspace(request.query);
     const value = await readJson<{ machines?: unknown[] }>(workspaceFile(root, "compute.json"), {});
     return { machines: Array.isArray(value.machines) ? value.machines : [] };
   });
   app.post("/api/compute/machines", async (request, reply) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", "."));
+    const root = await requireQueryWorkspace(request.query);
     const machine = (request.body ?? {}) as Record<string, unknown>;
     if (!machine.host) return reply.code(400).send({ error: "host is required" });
     const port = Number(machine.port ?? 22);
@@ -294,7 +293,7 @@ function registerRoutes(
     return { ok: true, machines: next };
   });
   app.delete<{ Params: { label: string } }>("/api/compute/machines/:label", async (request) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", "."));
+    const root = await requireQueryWorkspace(request.query);
     const path = workspaceFile(root, "compute.json");
     const current = await readJson<{ machines?: Record<string, unknown>[] }>(path, {});
     await writeJsonAtomic(path, {
@@ -303,7 +302,7 @@ function registerRoutes(
     return { ok: true };
   });
   app.post("/api/compute/probe", async (request) => {
-    await requireWorkspace(queryString(request.query, "cwd", "."));
+    await requireQueryWorkspace(request.query);
     return probeComputeMachine((request.body ?? {}) as ComputeProbeInput);
   });
   app.post("/api/compute/run", async () => ({
@@ -364,7 +363,7 @@ function registerRoutes(
     ],
   }));
   app.get("/api/result-reviews", async (request) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", "."));
+    const root = await requireQueryWorkspace(request.query);
     const { readJsonLines, workspaceFile } = await import("../../storage/persistence.js");
     return {
       reviews: await readJsonLines<Record<string, unknown>>(
@@ -373,7 +372,7 @@ function registerRoutes(
     };
   });
   app.post("/api/result-reviews", async (request, reply) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", "."));
+    const root = await requireQueryWorkspace(request.query);
     const sessionId = String((request.query as { session_id?: unknown }).session_id ?? "");
     if (!sessionId) return reply.code(400).send({ error: "session_id is required" });
     const messages = await sessionRepository.messages(root, sessionId);
@@ -408,7 +407,7 @@ function registerRoutes(
     return result;
   });
   app.post("/api/bookmarks", async (request, reply) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", "."));
+    const root = await requireQueryWorkspace(request.query);
     const sessionId = String((request.query as { session_id?: unknown }).session_id ?? "");
     if (!sessionId) return reply.code(400).send({ error: "session_id is required" });
     const messages = await sessionRepository.messages(root, sessionId);

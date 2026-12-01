@@ -1,7 +1,6 @@
 import { workspaceErrorHandler } from "../error-handler.js";
-import { queryString } from "../request-input.js";
 import { hasLiveSession } from "../session-context.js";
-import { requireWorkspace } from "../workspace-context.js";
+import { requireQueryWorkspace } from "../workspace-context.js";
 import { BoundedSseStream } from "../sse-stream.js";
 export { SseBackpressureBuffer } from "../sse-stream.js";
 import type { FastifyInstance } from "fastify";
@@ -41,7 +40,7 @@ function registerRoutes(
   app.get<{ Params: { session_id: string } }>(
     "/api/sessions/:session_id/events/cursor",
     async (request, reply) => {
-      const cwd = await requireWorkspace(queryString(request.query, "cwd", "."));
+      const cwd = await requireQueryWorkspace(request.query);
       const sessionId = request.params.session_id;
       if (!(await sessionExists(cwd, sessionId)))
         return reply.code(404).send({ error: "session not found in this workspace" });
@@ -53,7 +52,7 @@ function registerRoutes(
     "/api/sessions/:session_id/events",
     async (request, reply) => {
       const query = request.query as { lastEventId?: unknown };
-      const cwd = await requireWorkspace(queryString(request.query, "cwd", "."));
+      const cwd = await requireQueryWorkspace(request.query);
 
       const sessionId = request.params.session_id;
       if (!(await sessionExists(cwd, sessionId))) {

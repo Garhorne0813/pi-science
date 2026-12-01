@@ -12,7 +12,7 @@ import {
 import { isUtf8 } from "node:buffer";
 import { simpleError, workspaceErrorHandler } from "../error-handler.js";
 import { queryString } from "../request-input.js";
-import { requireWorkspace } from "../workspace-context.js";
+import { requireQueryWorkspace } from "../workspace-context.js";
 import { createReadStream, watch as watchFiles } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative } from "node:path";
@@ -97,7 +97,7 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
 
 function registerFileRoutes(app: FastifyInstance): void {
   app.get("/api/files", async (request, reply) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
     const subdir = queryString(request.query, "subdir", ".", true);
     let target: string;
     try {
@@ -134,7 +134,7 @@ function registerFileRoutes(app: FastifyInstance): void {
   });
 
   app.get("/api/files/breadcrumbs", async (request, reply) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
     const subdir = queryString(request.query, "subdir");
     if (!subdir) return [];
     try {
@@ -147,12 +147,12 @@ function registerFileRoutes(app: FastifyInstance): void {
   });
 
   app.get("/api/files/git-status", async (request) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
     return readGitStatus(root);
   });
 
   app.get("/api/files/events", async (request, reply) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
     reply.hijack();
     reply.raw.writeHead(200, {
       "content-type": "text/event-stream",
@@ -198,7 +198,7 @@ function registerFileRoutes(app: FastifyInstance): void {
   });
 
   app.get("/api/files/search", async (request) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
     const query = queryString(request.query, "q").trim().toLocaleLowerCase();
     if (!query) return [];
 
@@ -263,7 +263,7 @@ function registerFileRoutes(app: FastifyInstance): void {
   });
 
   app.post("/api/files/upload", async (request, reply) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
     const body = request.body as Buffer | Record<string, unknown> | undefined;
     const queryPath = queryString(request.query, "path");
     let filename = "";
@@ -317,7 +317,7 @@ function registerFileRoutes(app: FastifyInstance): void {
   app.post("/api/files/move", async (request, reply) => moveFile(request, reply, "move"));
   app.post("/api/files/rename", async (request, reply) => moveFile(request, reply, "rename"));
   app.post("/api/files/content", async (request, reply) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
     const body = (request.body ?? {}) as { path?: unknown; content?: unknown };
     if (typeof body.path !== "string" || typeof body.content !== "string") {
       return reply.code(400).send({ error: "path and content are required" });
@@ -386,7 +386,7 @@ function registerFileRoutes(app: FastifyInstance): void {
     }
   });
   app.delete<{ Params: { path: string } }>("/api/files/*", async (request, reply) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
     const wildcard =
       (request.params as { path?: string; "*"?: string }).path ??
       (request.params as { "*"?: string })["*"] ??
@@ -437,7 +437,7 @@ function registerFileRoutes(app: FastifyInstance): void {
   app.post("/api/files/mkdir", (request, reply) => createEntry(request, reply, "folder"));
   app.post("/api/files/create", (request, reply) => createEntry(request, reply, "file"));
   app.post("/api/files/reveal", async (request, reply) => {
-    const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
     const body = (request.body ?? {}) as { path?: unknown };
     try {
       const target = await resolveApiFile(root, String(body.path ?? ""));
@@ -481,7 +481,7 @@ function registerFileRoutes(app: FastifyInstance): void {
 }
 
 async function createEntry(request: FastifyRequest, reply: FastifyReply, kind: "file" | "folder") {
-  const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
+  const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
   const body = (request.body ?? {}) as { path?: unknown; exclusive?: unknown };
   const requested = String(body.path ?? "");
   if (!requested.trim() || requested.includes(".."))
@@ -503,7 +503,7 @@ async function readWorkspaceFile(
   reply: { code: (status: number) => { send: (body: unknown) => unknown } },
   path: string,
 ) {
-  const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
+  const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
   let maxBytes: number | null = null;
   const maxBytesRaw = queryString(request.query, "maxBytes");
   if (maxBytesRaw !== "") {
@@ -604,7 +604,7 @@ async function moveFile(
   reply: { code: (status: number) => { send: (body: unknown) => unknown } },
   action: string,
 ) {
-  const root = await requireWorkspace(queryString(request.query, "cwd", ".", true));
+  const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
   const body = (request.body ?? {}) as { source?: unknown; target?: unknown };
   if (typeof body.source !== "string" || typeof body.target !== "string")
     return reply.code(400).send({ error: "source and target are required" });

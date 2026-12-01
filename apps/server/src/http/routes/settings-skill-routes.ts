@@ -1,3 +1,5 @@
+import { workspaceErrorHandler } from "../error-handler.js";
+import { requireQueryWorkspace } from "../workspace-context.js";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { NodeSessionService } from "../../runtime/node/node-session-service.js";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
@@ -40,11 +42,53 @@ function runtimeSkillFailure(reply: FastifyReply, error: unknown): FastifyReply 
     .send({ ok: false, code, error: error instanceof Error ? error.message : String(error) });
 }
 
+function skillInput(body: Record<string, unknown>, name: string) {
+  return {
+    name,
+    description: String(body.description ?? ""),
+    body: typeof body.body === "string" ? body.body : "",
+    ...(typeof body.version === "string" ? { version: body.version } : {}),
+    ...(typeof body.license === "string" ? { license: body.license } : {}),
+    ...(typeof body.category === "string" ? { category: body.category } : {}),
+    ...(Array.isArray(body.requirements)
+      ? {
+          requirements: body.requirements as Array<{
+            name: string;
+            kind?: string;
+            optional?: boolean;
+            version?: string | null;
+          }>,
+        }
+      : {}),
+  };
+}
+
 export function registerSettingsSkillRoutes(
   app: FastifyInstance,
   nodeSessionService: NodeSessionService,
   settingsStore: SettingsStore,
 ): void {
+  void app.register(async (scope) => {
+    scope.setErrorHandler(workspaceErrorHandler);
+    registerRoutes(scope, nodeSessionService, settingsStore);
+  });
+}
+
+function registerRoutes(
+  app: FastifyInstance,
+  nodeSessionService: NodeSessionService,
+  settingsStore: SettingsStore,
+): void {
+  async function refreshSkills(reply: FastifyReply, policy?: RuntimeSkillPolicy): Promise<boolean> {
+    try {
+      await nodeSessionService.refreshAllRuntimeSkills();
+      if (policy) await nodeSessionService.setGlobalSkillPolicy(policy);
+      return true;
+    } catch (error) {
+      runtimeSkillFailure(reply, error);
+      return false;
+    }
+  }
   const load = () => settingsStore.read();
   const mutate = <T>(operation: (config: Settings) => T | Promise<T>) =>
     settingsStore.update(operation, { skipUnchanged: true });
@@ -82,12 +126,7 @@ export function registerSettingsSkillRoutes(
       new Set(discovered.map((skill) => skill.name)),
     );
     const policy = toggledSkillPolicy(current, name, body.enabled === true);
-    try {
-      await nodeSessionService.refreshAllRuntimeSkills();
-      await nodeSessionService.setGlobalSkillPolicy(policy);
-    } catch (error) {
-      return runtimeSkillFailure(reply, error);
-    }
+    if (!(await refreshSkills(reply, policy))) return reply;
     await mutate((config) => {
       config.skill_policy = policy;
       delete config.skill_policies;
@@ -102,12 +141,7 @@ export function registerSettingsSkillRoutes(
       storedSkillPolicy(await load()),
       new Set(discovered.map((skill) => skill.name)),
     );
-    try {
-      await nodeSessionService.refreshAllRuntimeSkills();
-      await nodeSessionService.setGlobalSkillPolicy(policy);
-    } catch (error) {
-      return runtimeSkillFailure(reply, error);
-    }
+    if (!(await refreshSkills(reply, policy))) return reply;
     await mutate((config) => {
       if (policy.mode === "inherit") {
         delete config.skill_policy;
@@ -118,12 +152,7 @@ export function registerSettingsSkillRoutes(
   });
   app.delete("/api/settings/skills", async (_request, reply) => {
     const policy: RuntimeSkillPolicy = { mode: "inherit" };
-    try {
-      await nodeSessionService.refreshAllRuntimeSkills();
-      await nodeSessionService.setGlobalSkillPolicy(policy);
-    } catch (error) {
-      return runtimeSkillFailure(reply, error);
-    }
+    if (!(await refreshSkills(reply, policy))) return reply;
     await mutate((config) => {
       delete config.skill_policy;
       delete config.skill_policies;
@@ -133,38 +162,12 @@ export function registerSettingsSkillRoutes(
     return { ok: true, policy, configured: false, message: "Skills reset to auto-discover mode" };
   });
   app.post("/api/settings/skills", async (request, reply) => {
-    let cwd: string;
-    try {
-      cwd = await validateWorkspaceCwd(query(request, "cwd"));
-    } catch (error) {
-      return reply.code(403).send({ error: String(error) });
-    }
+    const cwd = await requireQueryWorkspace(request.query);
     const body = (request.body ?? {}) as Record<string, unknown>;
-    const input = {
-      name: String(body.name ?? ""),
-      description: String(body.description ?? ""),
-      body: typeof body.body === "string" ? body.body : "",
-      ...(typeof body.version === "string" ? { version: body.version } : {}),
-      ...(typeof body.license === "string" ? { license: body.license } : {}),
-      ...(typeof body.category === "string" ? { category: body.category } : {}),
-      ...(Array.isArray(body.requirements)
-        ? {
-            requirements: body.requirements as Array<{
-              name: string;
-              kind?: string;
-              optional?: boolean;
-              version?: string | null;
-            }>,
-          }
-        : {}),
-    };
+    const input = skillInput(body, String(body.name ?? ""));
     try {
       const skill = await createProjectSkill(cwd, input.name, input);
-      try {
-        await nodeSessionService.refreshAllRuntimeSkills();
-      } catch (error) {
-        return runtimeSkillFailure(reply, error);
-      }
+      if (!(await refreshSkills(reply))) return reply;
       return { ok: true, skill };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -177,38 +180,12 @@ export function registerSettingsSkillRoutes(
   app.put<{ Params: { skill_id: string } }>(
     "/api/settings/skills/:skill_id",
     async (request, reply) => {
-      let cwd: string;
-      try {
-        cwd = await validateWorkspaceCwd(query(request, "cwd"));
-      } catch (error) {
-        return reply.code(403).send({ error: String(error) });
-      }
+      const cwd = await requireQueryWorkspace(request.query);
       const body = (request.body ?? {}) as Record<string, unknown>;
-      const input = {
-        name: request.params.skill_id,
-        description: String(body.description ?? ""),
-        body: typeof body.body === "string" ? body.body : "",
-        ...(typeof body.version === "string" ? { version: body.version } : {}),
-        ...(typeof body.license === "string" ? { license: body.license } : {}),
-        ...(typeof body.category === "string" ? { category: body.category } : {}),
-        ...(Array.isArray(body.requirements)
-          ? {
-              requirements: body.requirements as Array<{
-                name: string;
-                kind?: string;
-                optional?: boolean;
-                version?: string | null;
-              }>,
-            }
-          : {}),
-      };
+      const input = skillInput(body, request.params.skill_id);
       try {
         const skill = await updateProjectSkill(cwd, request.params.skill_id, input);
-        try {
-          await nodeSessionService.refreshAllRuntimeSkills();
-        } catch (error) {
-          return runtimeSkillFailure(reply, error);
-        }
+        if (!(await refreshSkills(reply))) return reply;
         return { ok: true, skill };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -220,19 +197,10 @@ export function registerSettingsSkillRoutes(
   app.delete<{ Params: { skill_id: string } }>(
     "/api/settings/skills/:skill_id",
     async (request, reply) => {
-      let cwd: string;
-      try {
-        cwd = await validateWorkspaceCwd(query(request, "cwd"));
-      } catch (error) {
-        return reply.code(403).send({ error: String(error) });
-      }
+      const cwd = await requireQueryWorkspace(request.query);
       try {
         const result = await deleteProjectSkill(cwd, request.params.skill_id);
-        try {
-          await nodeSessionService.refreshAllRuntimeSkills();
-        } catch (error) {
-          return runtimeSkillFailure(reply, error);
-        }
+        if (!(await refreshSkills(reply))) return reply;
         return { ok: true, ...result };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -242,11 +210,7 @@ export function registerSettingsSkillRoutes(
     },
   );
   app.post("/api/settings/skills/upload/preview", async (request, reply) => {
-    try {
-      await validateWorkspaceCwd(query(request, "cwd"));
-    } catch (error) {
-      return reply.code(403).send({ error: String(error) });
-    }
+    await requireQueryWorkspace(request.query);
     const body = (request.body ?? {}) as { filename?: unknown; content_base64?: unknown };
     const filename = String(body.filename ?? "");
     const content = Buffer.from(String(body.content_base64 ?? ""), "base64");
@@ -264,12 +228,7 @@ export function registerSettingsSkillRoutes(
     }
   });
   app.post("/api/settings/skills/upload/import", async (request, reply) => {
-    let cwd: string;
-    try {
-      cwd = await validateWorkspaceCwd(query(request, "cwd"));
-    } catch (error) {
-      return reply.code(403).send({ error: String(error) });
-    }
+    const cwd = await requireQueryWorkspace(request.query);
     const body = (request.body ?? {}) as {
       filename?: unknown;
       content_base64?: unknown;
@@ -284,11 +243,7 @@ export function registerSettingsSkillRoutes(
       return reply.code(413).send({ ok: false, error: "Skill upload exceeds the size limit" });
     try {
       const skill = await importSkillBundle(cwd, filename, content, rootPath);
-      try {
-        await nodeSessionService.refreshAllRuntimeSkills();
-      } catch (error) {
-        return runtimeSkillFailure(reply, error);
-      }
+      if (!(await refreshSkills(reply))) return reply;
       return { ok: true, skill };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -311,12 +266,7 @@ export function registerSettingsSkillRoutes(
     }
   });
   app.post("/api/settings/skills/import-github/import", async (request, reply) => {
-    let cwd: string;
-    try {
-      cwd = await validateWorkspaceCwd(query(request, "cwd"));
-    } catch (error) {
-      return reply.code(403).send({ error: String(error) });
-    }
+    const cwd = await requireQueryWorkspace(request.query);
     const body = (request.body ?? {}) as { repo?: unknown; selected?: unknown };
     const repo = String(body.repo ?? "");
     const selected = Array.isArray(body.selected) ? body.selected.map(String).filter(Boolean) : [];
@@ -324,11 +274,7 @@ export function registerSettingsSkillRoutes(
       return reply.code(400).send({ ok: false, error: "repo and selected skills are required" });
     try {
       const result = await importGithubSkills(cwd, repo, selected);
-      try {
-        await nodeSessionService.refreshAllRuntimeSkills();
-      } catch (error) {
-        return runtimeSkillFailure(reply, error);
-      }
+      if (!(await refreshSkills(reply))) return reply;
       return { ok: true, ...result };
     } catch (error) {
       return reply

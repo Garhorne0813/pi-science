@@ -1,3 +1,5 @@
+import { ApplicationError } from "../modules/application-error.js";
+import { requireWorkspace } from "./workspace-context.js";
 import type { FastifyReply } from "fastify";
 import {
   withWorkspaceAdmission,
@@ -38,5 +40,18 @@ export async function withSessionWorkspaceAdmission<T>(
     if (error instanceof WorkspaceLifecycleBusyError)
       return reply.code(409).send({ ok: false, code: "busy", error: error.message });
     throw error;
+  }
+}
+
+export async function sessionWorkspace(
+  cwd: string,
+  reply: FastifyReply,
+): Promise<string | undefined> {
+  try {
+    return await requireWorkspace(cwd);
+  } catch (error) {
+    if (!(error instanceof ApplicationError)) throw error;
+    reply.code(403).send({ ok: false, code: error.code, error: error.message });
+    return undefined;
   }
 }

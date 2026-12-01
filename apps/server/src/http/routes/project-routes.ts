@@ -4,7 +4,7 @@ import { applicationErrorStatus } from "../application-error.js";
 import { legacyArchives, exportLegacyArchive } from "../../project-review/legacy-archives.js";
 
 import type { FastifyInstance } from "fastify";
-import { requireWorkspace } from "../workspace-context.js";
+import { validateWorkspaceCwd } from "../../security/workspace-security.js";
 import type { MemoryService } from "../../memory/service.js";
 import type { MemoryBackground } from "../../memory/background.js";
 export function registerProjectRoutes(
@@ -40,12 +40,21 @@ export function registerProjectRoutes(
     }
   });
   app.get("/api/project/archives", async (req) => {
-    const cwd = await requireWorkspace((req.query as { cwd?: string }).cwd ?? ".");
+    const cwd = await projectWorkspace((req.query as { cwd?: string }).cwd ?? ".");
     return { archives: await legacyArchives(cwd) };
   });
   app.post<{ Params: { id: string } }>("/api/project/archives/:id/export", async (req, reply) => {
-    const cwd = await requireWorkspace((req.query as { cwd?: string }).cwd ?? ".");
+    const cwd = await projectWorkspace((req.query as { cwd?: string }).cwd ?? ".");
     const archive = await exportLegacyArchive(cwd, req.params.id);
     return archive ? { archive } : reply.code(404).send({ error: "Archive not found" });
   });
+}
+
+// Preserve Fastify's native 403 response when the project routes are used standalone.
+async function projectWorkspace(value: string) {
+  try {
+    return await validateWorkspaceCwd(value);
+  } catch (error) {
+    throw Object.assign(new Error(String(error)), { statusCode: 403 });
+  }
 }

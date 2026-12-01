@@ -1,4 +1,8 @@
-import { withSessionWorkspaceAdmission, hasKnownSession } from "../session-context.js";
+import {
+  sessionWorkspace,
+  withSessionWorkspaceAdmission,
+  hasKnownSession,
+} from "../session-context.js";
 import { queryString } from "../request-input.js";
 import { ApplicationError } from "../../modules/application-error.js";
 import { applicationErrorStatus } from "../application-error.js";
@@ -99,12 +103,8 @@ export function registerNodeSessionRoutes(
         .send(result);
     };
     if (!idempotencyKey) return create();
-    let workspace: string;
-    try {
-      workspace = await validateWorkspaceCwd(createRequest.cwd);
-    } catch (error) {
-      return reply.code(403).send({ ok: false, code: "workspace_invalid", error: String(error) });
-    }
+    const workspace = await sessionWorkspace(createRequest.cwd, reply);
+    if (!workspace) return reply;
     return sessionCreates.withKeyLock(workspace, idempotencyKey, async () => {
       const existing = await sessionCreates.find(workspace, idempotencyKey);
       if (existing && (await hasSession(workspace, existing)))
@@ -163,12 +163,8 @@ export function registerNodeSessionRoutes(
         error: "client_message_id must be a UUID v4",
       });
     }
-    let workspace: string;
-    try {
-      workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
-    } catch (error) {
-      return reply.code(403).send({ ok: false, code: "workspace_invalid", error: String(error) });
-    }
+    const workspace = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
+    if (!workspace) return reply;
     if (!(await hasSession(workspace, sessionId))) {
       return reply
         .code(404)
@@ -201,14 +197,8 @@ export function registerNodeSessionRoutes(
             .code(404)
             .send({ ok: false, code: "not_found", error: "ai titles are not available" });
         const sessionId = request.params.session_id;
-        let workspace: string;
-        try {
-          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
-        } catch (error) {
-          return reply
-            .code(403)
-            .send({ ok: false, code: "workspace_invalid", error: String(error) });
-        }
+        const workspace = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
+        if (!workspace) return reply;
         const exists = await sessionRepository.findPath(workspace, sessionId);
         if (!exists)
           return reply.code(404).send({ ok: false, code: "not_found", error: "session not found" });
@@ -270,14 +260,8 @@ export function registerNodeSessionRoutes(
         // first message. It may only fill an empty slot; the user's typed rename
         // sends `override` and always wins.
         const initialize = body.mode === "initialize";
-        let workspace: string;
-        try {
-          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
-        } catch (error) {
-          return reply
-            .code(403)
-            .send({ ok: false, code: "workspace_invalid", error: String(error) });
-        }
+        const workspace = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
+        if (!workspace) return reply;
         // A brand-new session is live before its JSONL lands on disk (the file is
         // written when the first message arrives), so accept the derived-name PUT
         // for live sessions too; unknown sessions still 404, scoped per workspace.
@@ -493,12 +477,8 @@ export function registerNodeSessionRoutes(
       const format = typeof query.format === "string" ? query.format : "html";
       if (format !== "html" && format !== "jsonl")
         return reply.code(400).send({ ok: false, error: "format must be html or jsonl" });
-      let root: string;
-      try {
-        root = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
-      } catch (error) {
-        return reply.code(403).send({ ok: false, code: "workspace_invalid", error: String(error) });
-      }
+      const root = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
+      if (!root) return reply;
       const messages = await sessionRepository.messages(root, request.params.session_id);
       if (!messages.length)
         return reply
@@ -529,14 +509,8 @@ export function registerNodeSessionRoutes(
     async (request, reply) => {
       return withSessionWorkspaceAdmission(request, reply, async () => {
         const sessionId = request.params.session_id;
-        let workspace: string;
-        try {
-          workspace = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
-        } catch (error) {
-          return reply
-            .code(403)
-            .send({ ok: false, code: "workspace_invalid", error: String(error) });
-        }
+        const workspace = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
+        if (!workspace) return reply;
         const result = await nodeSessionService.delete(
           request.params.session_id,
           queryString(request.query, "cwd", "."),
