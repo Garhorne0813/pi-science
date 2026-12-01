@@ -21,7 +21,8 @@ import { registerModelRoutes } from "../http/routes/model-config-routes.js";
 import { registerExecutionRoutes } from "../http/routes/execution-routes.js";
 import { registerKernelExecutionRoutes } from "../http/routes/kernel-execution-routes.js";
 import { registerNotebookRoutes } from "../http/routes/notebook-routes.js";
-import { registerCatalogRoutes, knownWorkspacePaths } from "../http/routes/catalog-routes.js";
+import { knownWorkspacePaths } from "../runtime/workspace/workspace-catalog.js";
+import { registerCatalogRoutes } from "../http/routes/catalog-routes.js";
 import { registerCitationRoutes } from "../http/routes/citation-routes.js";
 
 import { registerProjectRoutes } from "../http/routes/project-routes.js";

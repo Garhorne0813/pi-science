@@ -1,3 +1,4 @@
+import { recordProvenance } from "../../runtime/artifacts/provenance.js";
 import { workspaceErrorHandler } from "../error-handler.js";
 import { queryString } from "../request-input.js";
 import { requireWorkspace } from "../workspace-context.js";
@@ -6,7 +7,7 @@ import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { provenanceRecordSchema, type ProvenanceRecord } from "@pi-science/contracts";
+import { provenanceRecordSchema } from "@pi-science/contracts";
 import {
   appendJsonLine,
   appendJsonLineUnlocked,
@@ -75,40 +76,6 @@ function kind(path: string, contentType: string): string {
   return "file";
 }
 
-export async function recordProvenance(
-  cwd: string,
-  body: Record<string, unknown>,
-): Promise<ProvenanceRecord> {
-  const path = String(body.path ?? "");
-  return withFileWriteLock(workspaceFile(cwd, "provenance.jsonl"), async () => {
-    const records = await readJsonLines<ProvenanceRecord>(workspaceFile(cwd, "provenance.jsonl"));
-    const version =
-      records
-        .filter((record) => record.path === path)
-        .reduce((max, record) => Math.max(max, record.version), 0) + 1;
-    const content = typeof body.content === "string" ? body.content : undefined;
-    const record = provenanceRecordSchema.parse({
-      path,
-      version,
-      ts: Date.now() / 1000,
-      tool: String(body.tool ?? "unknown"),
-      sessionId: String(body.session_id ?? body.sessionId ?? ""),
-      ...(body.tool_call_id ? { toolCallId: String(body.tool_call_id) } : {}),
-      ...(body.model ? { model: String(body.model) } : {}),
-      ...(content !== undefined
-        ? {
-            contentHash: createHash("sha256").update(content).digest("hex").slice(0, 16),
-            content: content.slice(0, 100_000),
-          }
-        : {}),
-      ...(body.diff ? { diff: String(body.diff) } : {}),
-      ...(body.execution_id ? { executionId: String(body.execution_id) } : {}),
-    });
-    await appendJsonLineUnlocked(workspaceFile(cwd, "provenance.jsonl"), record);
-    return record;
-  });
-}
-
 export function registerArtifactRoutes(app: FastifyInstance): void {
   registerArtifactContentRoutes(app);
   void app.register(async (scope) => {
@@ -118,7 +85,7 @@ export function registerArtifactRoutes(app: FastifyInstance): void {
 }
 
 function registerRoutes(app: FastifyInstance): void {
-  app.get("/api/artifacts", async (request, reply) => {
+  app.get("/api/artifacts", async (request) => {
     const cwd = await requireWorkspace(queryString(request.query, "cwd", "."));
     const query = request.query as { artifact_id?: string; limit?: string };
     const all = await readJsonLines<Artifact>(workspaceFile(cwd, "artifacts.jsonl"));
@@ -346,7 +313,7 @@ function registerRoutes(app: FastifyInstance): void {
     };
   });
 
-  app.get("/api/provenance", async (request, reply) => {
+  app.get("/api/provenance", async (request) => {
     const cwd = await requireWorkspace(queryString(request.query, "cwd", "."));
     const query = request.query as { path?: string; session_id?: string; limit?: string };
     let records = (await readJsonLines<unknown>(workspaceFile(cwd, "provenance.jsonl"))).flatMap(
@@ -364,7 +331,7 @@ function registerRoutes(app: FastifyInstance): void {
       total: records.length,
     };
   });
-  app.get<{ Params: { path: string } }>("/api/provenance/versions/*", async (request, reply) => {
+  app.get<{ Params: { path: string } }>("/api/provenance/versions/*", async (request) => {
     const cwd = await requireWorkspace(queryString(request.query, "cwd", "."));
     const path = (
       (request.params as { path?: string; "*"?: string }).path ??
@@ -379,13 +346,13 @@ function registerRoutes(app: FastifyInstance): void {
     );
     return { path, versions: records };
   });
-  app.post("/api/provenance/record", async (request, reply) => {
+  app.post("/api/provenance/record", async (request) => {
     const cwd = await requireWorkspace(queryString(request.query, "cwd", "."));
     const query = request.query as Record<string, unknown>;
     const body = (request.body ?? {}) as Record<string, unknown>;
     return recordProvenance(cwd, { ...query, ...body });
   });
-  app.post("/api/provenance/capture", async (request, reply) => {
+  app.post("/api/provenance/capture", async (request) => {
     const cwd = await requireWorkspace(queryString(request.query, "cwd", "."));
     const hash = createHash("sha256")
       .update(`${process.version}:${process.platform}`)
