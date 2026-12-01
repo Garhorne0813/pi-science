@@ -2,6 +2,7 @@ import { decodeHistoricalProductEvent } from "./historical-product-event.js";
 import {
   appendFile,
   mkdir,
+  open,
   readFile,
   rename,
   stat,
@@ -63,13 +64,35 @@ function cacheParsedEvents(path: string, entry: EventCacheEntry): void {
   eventFileCacheBytes += entry.size;
 }
 
-async function readParsedEvents(path: string): Promise<SseEventRecord[]> {
+class ReplayLimitError extends Error {}
+
+/** Read at most the reserved bytes, even if an append races the read. */
+async function readReplaySource(path: string, limit: number): Promise<string> {
+  const handle = await open(path, "r");
+  try {
+    const size = (await handle.stat()).size;
+    if (size > limit) throw new ReplayLimitError();
+    const buffer = Buffer.alloc(size);
+    let offset = 0;
+    while (offset < size) {
+      const { bytesRead } = await handle.read(buffer, offset, size - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    return buffer.subarray(0, offset).toString("utf8");
+  } finally {
+    await handle.close();
+  }
+}
+
+async function readParsedEvents(path: string, replayLimit?: number): Promise<SseEventRecord[]> {
   let meta;
   try {
     meta = await stat(path);
   } catch {
     return [];
   }
+  if (replayLimit !== undefined && meta.size > replayLimit) throw new ReplayLimitError();
   const cached = eventFileCache.get(path);
   if (cached && cached.mtimeMs === meta.mtimeMs && cached.size === meta.size) {
     // Map insertion order is the LRU order.
@@ -77,7 +100,11 @@ async function readParsedEvents(path: string): Promise<SseEventRecord[]> {
     eventFileCache.set(path, cached);
     return cached.records;
   }
-  const records = parseRecords(await readFile(path, "utf8"));
+  const records = parseRecords(
+    replayLimit === undefined
+      ? await readFile(path, "utf8")
+      : await readReplaySource(path, replayLimit),
+  );
   cacheParsedEvents(path, { mtimeMs: meta.mtimeMs, size: meta.size, records });
   return records;
 }
@@ -244,9 +271,20 @@ export class DurableEventStore {
     cwd: string,
     sessionId: string,
     lastEventId?: string | null,
+    replayLimit?: number,
   ): Promise<SseEventRecord[]> {
     const paths = [eventPath(cwd, sessionId), fallbackEventPath(cwd, sessionId)];
-    const batches = await Promise.all(paths.map((path) => readParsedEvents(path)));
+    // Finish both reads before relinquishing the admission slot.
+    const settled = await Promise.allSettled(
+      paths.map((path) => readParsedEvents(path, replayLimit)),
+    );
+    const batches: SseEventRecord[][] = [];
+    for (const result of settled) {
+      if (result.status === "fulfilled") batches.push(result.value);
+      else if (result.reason instanceof ReplayLimitError)
+        return [replayLimitGap(sessionId, lastEventId)];
+      else throw result.reason;
+    }
     const unique = new Map<string, SseEventRecord>();
     for (const record of batches.flat()) {
       const key = record.id ?? `${record.created_at}:${record.event}:${record.data}`;
@@ -467,9 +505,13 @@ function serializedRecordBytes(record: SseEventRecord): number {
   return Buffer.byteLength(JSON.stringify(record), "utf8") + 1;
 }
 
+export function replayLimitGap(sessionId: string, cursor?: string | null): SseEventRecord {
+  return streamGap(sessionId, "replay_limit", { requestedCursor: cursor ?? undefined });
+}
+
 function streamGap(
   sessionId: string,
-  reason: "cursor_missing" | "sequence_hole" | "epoch_changed" | "invalid_cursor",
+  reason: "cursor_missing" | "sequence_hole" | "epoch_changed" | "invalid_cursor" | "replay_limit",
   details: {
     requestedCursor?: string;
     expectedSeq?: number;

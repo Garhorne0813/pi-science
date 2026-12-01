@@ -64,8 +64,13 @@ export function registerSessionMessageRoutes(
           const state = await nodeSessionService.state(sessionId, cwd, signal);
           return "error" in state ? { failure: state.error, code: state.code } : state;
         },
+        hasLiveSession(sessionId, cwd) {
+          return nodeSessionService.liveSessions(cwd).some((session) => session.id === sessionId);
+        },
         command(sessionId, cwd, type, params, signal) {
-          return nodeSessionService.command(sessionId, cwd, type, params, signal);
+          return type === "steer_status"
+            ? nodeSessionService.checkLiveSteer(sessionId, cwd, params, signal)
+            : nodeSessionService.command(sessionId, cwd, type, params, signal);
         },
       },
       queue,
@@ -127,6 +132,19 @@ export function registerSessionMessageRoutes(
             delivery_attempt_id: receipt.attemptId,
           }),
       );
+      if (resolved.status === "accepted") {
+        const snapshot = await queue.read(workspace, session_id);
+        const entry = snapshot.entries.find(
+          (item) =>
+            (item.delivery_id ?? item.id) === client_message_id && item.status === "indeterminate",
+        );
+        if (entry) {
+          const proof = await steers.lookup(workspace, session_id, client_message_id, entry.text);
+          if (proof && !("conflict" in proof) && proof.status === "accepted") {
+            await queue.confirmSteer(workspace, session_id, entry);
+          }
+        }
+      }
       return {
         ok: true,
         client_message_id,
@@ -268,7 +286,7 @@ export function registerSessionMessageRoutes(
       if (
         snapshot.entries.some(
           (entry) =>
-            entry.status === "indeterminate" ||
+            (entry.status === "indeterminate" && !entry.dismissed_at) ||
             (!snapshot.paused && (entry.status === "queued" || entry.status === "dispatching")),
         )
       )
@@ -320,7 +338,8 @@ export function registerSessionMessageRoutes(
             error: "client_message_id was already used with different content",
           });
         }
-        if (enqueued.created) dispatcher.kick(workspace, sessionId, { immediate: true });
+        if (enqueued.entry.status === "queued" || enqueued.entry.status === "dispatching")
+          dispatcher.kick(workspace, sessionId, { immediate: true });
         return reply
           .code(enqueued.created ? 201 : 200)
           .send({ ok: true, entry: enqueued.entry, created: enqueued.created });
@@ -352,7 +371,10 @@ export function registerSessionMessageRoutes(
           request.params.entry_id,
           message,
         );
-        if (result.ok) return { ok: true, entry: result.entry };
+        if (result.ok) {
+          dispatcher.kick(workspace, request.params.session_id, { immediate: true });
+          return { ok: true, entry: result.entry };
+        }
         return reply.code(result.code === "not_found" ? 404 : 409).send({
           ok: false,
           code: result.code,
@@ -456,10 +478,13 @@ export function registerSessionMessageRoutes(
             error:
               claimed.code === "not_found"
                 ? "queued message not found"
-                : "only a queued message can be dispatched",
+                : claimed.code === "prompt_delivery_pending"
+                  ? "The previous prompt delivery is still being recovered"
+                  : "only a queued message can be dispatched",
           });
         }
         const entry = claimed.entry;
+        const deliveryId = entry.delivery_id ?? entry.id;
         // Only definitive failures can return to the queue.
         const requeue = async (errorCode: string) => {
           await queue
@@ -473,7 +498,7 @@ export function registerSessionMessageRoutes(
         let receipt: Awaited<ReturnType<typeof steers.claim>> | null;
         try {
           receipt = await queue.withClaim(workspace, sessionId, entry, () =>
-            steers.claim(workspace, sessionId, entry.id, entry.text, true),
+            steers.claim(workspace, sessionId, deliveryId, entry.text, true),
           );
         } catch (error) {
           await requeue("ledger_failed");
@@ -527,12 +552,12 @@ export function registerSessionMessageRoutes(
         try {
           state = await nodeSessionService.state(sessionId, workspace);
         } catch (error) {
-          await steers.release(workspace, sessionId, entry.id, receipt.attemptId);
+          await steers.release(workspace, sessionId, deliveryId, receipt.attemptId);
           await requeue("state_failed");
           return reply.code(500).send({ ok: false, code: "state_failed", error: String(error) });
         }
         if ("error" in state) {
-          await steers.release(workspace, sessionId, entry.id, receipt.attemptId);
+          await steers.release(workspace, sessionId, deliveryId, receipt.attemptId);
           await requeue(String(state.code ?? "state_failed"));
           return reply.code(sessionRuntimeStatus(state.code)).send({
             ok: false,
@@ -541,7 +566,7 @@ export function registerSessionMessageRoutes(
           });
         }
         if (!state.is_streaming && state.pending_message_count === 0) {
-          await steers.release(workspace, sessionId, entry.id, receipt.attemptId);
+          await steers.release(workspace, sessionId, deliveryId, receipt.attemptId);
           await requeue("not_running");
           return reply.code(409).send({
             ok: false,
@@ -558,13 +583,13 @@ export function registerSessionMessageRoutes(
             entry,
             async () => {
               const began = await queue.withClaim(workspace, sessionId, entry, () =>
-                steers.begin(workspace, sessionId, entry.id, receipt.attemptId),
+                steers.begin(workspace, sessionId, deliveryId, receipt.attemptId),
               );
               if (!began) return null;
               return nodeSessionService
                 .command(sessionId, workspace, "steer", {
                   message: entry.text,
-                  client_message_id: entry.id,
+                  client_message_id: deliveryId,
                   delivery_attempt_id: receipt.attemptId,
                 })
                 .catch(() => ({ success: false, code: "steer_unconfirmed" }));
@@ -581,7 +606,7 @@ export function registerSessionMessageRoutes(
           return reply.code(409).send({ ok: false, status: "indeterminate", code: "stale_claim" });
         }
         if (result.success) {
-          await steers.settle(workspace, sessionId, entry.id, receipt.attemptId, "accepted");
+          await steers.settle(workspace, sessionId, deliveryId, receipt.attemptId, "accepted");
           const settled = await queue.settle(workspace, sessionId, entry.id, entry.claim_id, {
             status: "dispatched",
           });
@@ -597,7 +622,7 @@ export function registerSessionMessageRoutes(
             entry: settled ?? entry,
           });
         }
-        await steers.settle(workspace, sessionId, entry.id, receipt.attemptId, "rejected", code);
+        await steers.settle(workspace, sessionId, deliveryId, receipt.attemptId, "rejected", code);
         await requeue(code);
         return reply.code(sessionRuntimeStatus(result.code)).send({
           ok: false,

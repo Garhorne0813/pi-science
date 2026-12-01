@@ -43,7 +43,7 @@ export const useRuntimeStore = create<RuntimeState>((set, get) => ({
   queuedMessages: [],
   queueSessionId: null,
   queuePaused: false,
-  queuePausedReason: null,
+
   draft: "",
 
   ...createRuntimeActions(set, get),

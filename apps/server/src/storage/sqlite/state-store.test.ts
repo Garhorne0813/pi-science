@@ -4,7 +4,6 @@ import {
   resolveArtifactContent,
 } from "../../runtime/artifacts/artifact-content-store.js";
 import { appendJsonLine, workspaceFile } from "../persistence.js";
-import { EnvironmentRepository } from "./repositories/environment-repository.js";
 import { ExecutionRepository } from "../../runtime/executions/execution-repository.js";
 import { copyFile, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,8 +11,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { JobRecord } from "../../runtime/jobs/job-coordinator.js";
 import { JobRepository } from "./repositories/job-repository.js";
-import { fingerprintPaths, WorkspaceRepository } from "./repositories/workspace-repository.js";
-import { checksum, loadMigrations } from "./migrations.js";
+import { WorkspaceRepository } from "./repositories/workspace-repository.js";
+import { loadMigrations } from "./migrations.js";
 import { InMemorySqliteStateStore, SqliteStateStore } from "./state-store.js";
 
 const stores: SqliteStateStore[] = [];
@@ -93,99 +92,56 @@ describe("SQLite state store", () => {
     });
   });
 
-  it("upgrades the main v7 schema, rolls back interrupted DDL and backfills existing jobs", async () => {
-    const cwd = await mkdtemp(join(tmpdir(), "pi-science-main-v7-"));
+  it("atomically persists a current Job with its Execution and published Artifact across restart", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "pi-science-current-state-"));
     directories.push(cwd);
-    const path = join(cwd, "state.sqlite");
-    const migrations = await loadMigrations();
-    const mainSchema = migrations.slice(0, 7);
-    const legacy = new SqliteStateStore({ path, migrations: mainSchema });
-    stores.push(legacy);
-    await legacy.start();
     const job = completedJob(await realpath(cwd));
-    job.artifact_ids = ["legacy-table"];
+    job.execution_id = "execution-current-job";
+    job.artifact_ids = ["current-table"];
     const contents = Buffer.from("value\n42\n");
     const sha256 = createHash("sha256").update(contents).digest("hex");
     await persistArtifactBytes(job.cwd, sha256, contents);
-    const artifacts = workspaceFile(job.cwd, "artifacts.jsonl");
-    await appendJsonLine(artifacts, {
-      artifact_id: "legacy-table",
+    await appendJsonLine(workspaceFile(job.cwd, "artifacts.jsonl"), {
+      artifact_id: "current-table",
       version: 1,
-      published_at: job.ended_at,
-      path: "legacy-table.csv",
+      path: "current-table.csv",
       sha256,
     });
-    await appendJsonLine(artifacts, {
-      artifact_id: "legacy-table",
-      version: 2,
-      published_at: "2026-01-01T00:00:00.000Z",
+    const state = new SqliteStateStore({ path: join(cwd, "state.sqlite") });
+    stores.push(state);
+    await state.start();
+    const jobs = new JobRepository(state);
+    const execution = {
+      kind: "job",
+      surface: "local",
+      producer: "fixture",
+      correlation: { job_id: job.job_id },
+      artifacts: [{ artifact_id: "current-table", version: 1, relation: "output" }],
+    } as const;
+    const input = { ...execution, artifacts: [...execution.artifacts] };
+    await state.run(`CREATE TRIGGER reject_fixture BEFORE INSERT ON execution_records
+      BEGIN SELECT RAISE(ABORT, 'fixture execution failure'); END`);
+    await expect(jobs.save(job, input)).rejects.toThrow();
+    expect(await jobs.get(job.cwd, job.job_id)).toBeNull();
+    await state.run("DROP TRIGGER reject_fixture");
+    await jobs.save(job, input);
+    await state.close();
+    await state.start();
+    expect(await jobs.get(job.cwd, job.job_id)).toMatchObject({
+      execution_id: job.execution_id,
+      artifact_ids: job.artifact_ids,
     });
-    await new JobRepository(legacy).save(job);
-    const prefix = join(cwd, "main-environment");
-    await legacy.run(
-      `INSERT INTO environment_revisions (revision_id, environment_id, name, display_name, language, status, prefix, packages_json, platform, created_at, updated_at)
-         VALUES ('rev-old', 'env-old', 'science', 'Science', 'python', 'ready', ?, '["numpy=1.26"]', ?, 1000, 1000)`,
-      [prefix, process.platform],
-    );
-    await legacy.run(
-      "INSERT INTO memory_settings (owner_id, revision, data) VALUES ('owner', 3, ?)",
-      ['{"enabled":false}'],
-    );
-    await legacy.close();
-
-    const brokenSql = migrations[7]!.sql + "\nSELECT * FROM missing_migration_table;";
-    const broken = new SqliteStateStore({
-      path,
-      migrations: [
-        ...mainSchema,
-        { ...migrations[7]!, sql: brokenSql, checksum: checksum(brokenSql) },
-      ],
+    expect(await new ExecutionRepository(state).get(job.cwd, job.execution_id)).toMatchObject({
+      status: "succeeded",
+      correlation: execution.correlation,
+      artifacts: execution.artifacts,
     });
-    stores.push(broken);
-    await expect(broken.start()).rejects.toThrow();
-    await broken.close();
-
-    const upgraded = new SqliteStateStore({ path });
-    stores.push(upgraded);
-    await upgraded.start();
-    const jobs = new JobRepository(upgraded);
-    const executions = new ExecutionRepository(upgraded);
-    await jobs.backfillExecutions();
-    await jobs.backfillExecutions();
-    const saved = await jobs.get(job.cwd, job.job_id);
-    expect(saved).toMatchObject({
-      status: job.status,
-      created_at: job.created_at,
-      artifact_ids: ["legacy-table"],
-      execution_id: expect.any(String),
-    });
-    expect(await executions.list(job.cwd)).toMatchObject([
-      {
-        execution_id: saved!.execution_id,
-        status: "succeeded",
-        correlation: { job_id: job.job_id },
-        ended_at: job.ended_at,
-        result: { exit_code: 0 },
-        artifacts: [{ artifact_id: "legacy-table", version: 1, relation: "output" }],
-      },
-    ]);
-    const artifact = await resolveArtifactContent(job.cwd, "legacy-table.csv", sha256);
+    const artifact = await resolveArtifactContent(job.cwd, "current-table.csv", sha256);
     try {
       expect(await artifact.handle.readFile()).toEqual(contents);
     } finally {
       await artifact.handle.close();
     }
-    expect(await new EnvironmentRepository(upgraded).findReady("rev-old")).toMatchObject({
-      status: "ready",
-      prefix,
-      packages: ["numpy=1.26"],
-    });
-    expect(
-      await upgraded.get("SELECT revision, data FROM memory_settings WHERE owner_id = 'owner'"),
-    ).toEqual({ revision: 3, data: '{"enabled":false}' });
-    await upgraded.close();
-
-    await expect(legacy.start()).rejects.toThrow();
   }, 15_000);
 
   it("accepts checksums from the previously shipped compatible MCP migrations", async () => {
@@ -444,38 +400,5 @@ describe("SQLite state store", () => {
     expect(await jobs.get(copy, saved.job_id)).toBeNull();
     expect(await jobs.cancel(copy, saved.job_id, Date.now())).toBeNull();
     expect((await jobs.get(source, saved.job_id))?.status).toBe("running");
-  });
-
-  it("reconciles pins removed from a changed legacy source", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pi-science-sqlite-pins-"));
-    directories.push(root);
-    const workspace = join(root, "workspace");
-    await mkdir(join(workspace, ".pi-science"), { recursive: true });
-    const canonicalWorkspace = await realpath(workspace);
-    const state = await store();
-    const workspaces = new WorkspaceRepository(state);
-    const managedFingerprint = fingerprintPaths([]);
-
-    await workspaces.importLegacy({
-      registered_paths: [canonicalWorkspace],
-      pinned_paths: [canonicalWorkspace],
-      managed_paths: [],
-      registered_fingerprint: "registered-v1",
-      pinned_fingerprint: "pinned-v1",
-      managed_fingerprint: managedFingerprint,
-    });
-    expect((await workspaces.listPinned()).map((location) => location.path)).toEqual([
-      canonicalWorkspace,
-    ]);
-
-    await workspaces.importLegacy({
-      registered_paths: [canonicalWorkspace],
-      pinned_paths: [],
-      managed_paths: [],
-      registered_fingerprint: "registered-v1",
-      pinned_fingerprint: "pinned-v2",
-      managed_fingerprint: managedFingerprint,
-    });
-    expect(await workspaces.listPinned()).toEqual([]);
   });
 });

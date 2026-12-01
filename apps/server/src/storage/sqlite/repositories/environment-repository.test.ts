@@ -19,21 +19,16 @@ function revision(integritySnapshot: string[]): EnvironmentRevision {
   };
 }
 
-describe("EnvironmentRepository legacy import", () => {
-  it("does not overwrite an existing revision with a stale legacy snapshot", async () => {
+describe("EnvironmentRepository current environment state", () => {
+  it("returns the persisted integrity snapshot for a current revision", async () => {
     const store = new SqliteStateStore({ path: ":memory:" });
     await store.start();
     try {
       const repository = new EnvironmentRepository(store);
-      expect(await repository.importLegacy([revision(["v2:first"])], "fingerprint-1")).toEqual({
-        rows: 1,
-        skipped: false,
+      await repository.upsert(revision(["v2:first"]));
+      expect(await repository.get(revision([""]).revision_id)).toMatchObject({
+        integrity_snapshot: ["v2:first"],
       });
-      expect(await repository.importLegacy([revision(["v2:stale"])], "fingerprint-2")).toEqual({
-        rows: 0,
-        skipped: false,
-      });
-      expect((await repository.get("rev_test"))?.integrity_snapshot).toEqual(["v2:first"]);
     } finally {
       await store.close();
     }

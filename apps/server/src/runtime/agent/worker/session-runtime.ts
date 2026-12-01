@@ -124,12 +124,6 @@ function applySkillPolicy(skills: Skill[], policy: RuntimeSkillPolicy): Skill[] 
   );
 }
 
-function steerDeliveryId(clientMessageId: string, attemptId: unknown): string {
-  return typeof attemptId === "string"
-    ? `steer:${clientMessageId}:${attemptId}`
-    : `steer:${clientMessageId}`;
-}
-
 export class SessionRuntime {
   readonly sessionId: string;
   private memoryClient?: AgentMemoryClient;
@@ -822,13 +816,57 @@ export class SessionRuntime {
     };
   }
 
+  private async findUserDelivery(id: string) {
+    const snapshot = await this.watch.resnapshot(context);
+    for (const entry of snapshot.queues) {
+      if (
+        entry.type === "message" &&
+        entry.message.role === "user" &&
+        entry.message.client_message_id === id
+      ) {
+        return { id: undefined, message: entry.message };
+      }
+    }
+    // An inbox entry may move to the transcript while checking for a receipt.
+    for (const entry of await this.session.findEntries(undefined, context)) {
+      if (
+        entry.type === "message" &&
+        entry.message.role === "user" &&
+        entry.message.client_message_id === id
+      ) {
+        return { id: entry.id, message: entry.message };
+      }
+    }
+    return null;
+  }
+
+  private duplicateDelivery(
+    prior: NonNullable<Awaited<ReturnType<SessionRuntime["findUserDelivery"]>>>,
+    message: string,
+  ): RuntimeResult {
+    const content = prior.message.content;
+    const text =
+      typeof content === "string"
+        ? content
+        : content.every((part) => part.type === "text")
+          ? content.map((part) => (part.type === "text" ? part.text : "")).join("")
+          : null;
+    if (text !== message)
+      return {
+        success: false,
+        code: "client_message_id_conflict",
+        error: "client_message_id was already used with different content",
+      };
+    return { success: true, durableMessageId: prior.id, deduplicated: true };
+  }
+
   async command(type: string, params: Record<string, unknown>): Promise<RuntimeResult> {
     const decoded = decodeCommand(type, params);
     if (!decoded.ok) return decoded.result;
     params = decoded.value.params;
     // Drive/resume run in the background; abort and interaction responses must
     // remain reachable while short admission/configuration mutations serialize.
-    if (["abort", "steer", "follow_up"].includes(type)) return this.execute(type, params);
+    if (["abort", "follow_up"].includes(type)) return this.execute(type, params);
     const command = this.mutationTail.then(() => this.execute(type, params));
     this.mutationTail = command.catch(() => undefined);
     return command;
@@ -951,30 +989,8 @@ export class SessionRuntime {
             ? promptOperationId(this.sessionId, clientMessageId)
             : undefined;
           if (clientMessageId) {
-            // Admission commits the user message and operation together. Read
-            // the complete session, including branches no longer at the tip.
-            const prior = (await this.session.findEntries(undefined, context)).find(
-              (entry) =>
-                entry.type === "message" &&
-                entry.message.role === "user" &&
-                entry.message.client_message_id === clientMessageId,
-            );
-            if (prior?.type === "message" && prior.message.role === "user") {
-              const content = prior.message.content;
-              const text =
-                typeof content === "string"
-                  ? content
-                  : content.every((part) => part.type === "text")
-                    ? content.map((part) => (part.type === "text" ? part.text : "")).join("")
-                    : null;
-              if (text !== message)
-                return {
-                  success: false,
-                  code: "client_message_id_conflict",
-                  error: "client_message_id was already used with different prompt content",
-                };
-              return { success: true, operationId, durableMessageId: prior.id, deduplicated: true };
-            }
+            const prior = await this.findUserDelivery(clientMessageId);
+            if (prior) return { ...this.duplicateDelivery(prior, message), operationId };
           }
           if (this.memoryClient) this.memoryClient.query = message;
           const admitted = await this.lane.accept(
@@ -995,24 +1011,17 @@ export class SessionRuntime {
               error: "client_message_id is required",
             };
           }
-          const deliveryId = steerDeliveryId(params.client_message_id, params.delivery_attempt_id);
-          const snapshot = await this.watch.resnapshot(context);
-          const queued = snapshot.queues.some(
-            (entry) =>
-              entry.kind === "steer" &&
-              entry.type === "message" &&
-              entry.message.role === "user" &&
-              entry.message.client_message_id === deliveryId,
-          );
-          const accepted =
-            queued ||
-            (await this.session.findEntries(undefined, context)).some(
-              (entry) =>
-                entry.type === "message" &&
-                entry.message.role === "user" &&
-                entry.message.client_message_id === deliveryId,
-            );
-          return { success: true, data: { accepted } };
+          const prior = await this.findUserDelivery(params.client_message_id);
+          return {
+            success: true,
+            data: {
+              accepted: Boolean(
+                typeof params.delivery_attempt_id === "string" &&
+                  prior &&
+                  prior.message.steer_attempt_id === params.delivery_attempt_id,
+              ),
+            },
+          };
         }
         case "steer":
         case "follow_up": {
@@ -1023,13 +1032,14 @@ export class SessionRuntime {
             return resultValue(await this.lane.followUp(message, undefined, context));
           const prepared = this.prepareMessage(message);
           if (!prepared.ok) return { success: false, code: prepared.code, error: prepared.error };
-          const input =
-            typeof params.client_message_id === "string"
-              ? userPrompt(
-                  prepared.message,
-                  steerDeliveryId(params.client_message_id, params.delivery_attempt_id),
-                )
-              : prepared.message;
+          const id =
+            typeof params.client_message_id === "string" ? params.client_message_id : undefined;
+          if (!id) return resultValue(await this.lane.steer(prepared.message, undefined, context));
+          const prior = await this.findUserDelivery(id);
+          if (prior) return this.duplicateDelivery(prior, prepared.message);
+          const input = userPrompt(prepared.message, id);
+          if (typeof params.delivery_attempt_id === "string")
+            input.steer_attempt_id = params.delivery_attempt_id;
           return resultValue(await this.lane.steer(input, undefined, context));
         }
         case "abort": {

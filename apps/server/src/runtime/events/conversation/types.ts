@@ -27,7 +27,12 @@ export type EventStore = {
     event: SseEventRecord,
     guard: EventPublishGuard,
   ) => Promise<boolean>;
-  readAfter(cwd: string, sessionId: string, lastEventId?: string | null): Promise<SseEventRecord[]>;
+  readAfter(
+    cwd: string,
+    sessionId: string,
+    lastEventId?: string | null,
+    replayLimit?: number,
+  ): Promise<SseEventRecord[]>;
   nextSequence?: (cwd: string, sessionId: string) => Promise<number>;
 };
 

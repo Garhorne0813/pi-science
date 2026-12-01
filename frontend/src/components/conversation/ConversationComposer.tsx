@@ -1,3 +1,4 @@
+import { getClient } from "../../lib/client/pi-science-client";
 import { previewUrl } from "../../lib/files";
 import { McpDiagnosticsNotice } from "./McpDiagnosticsNotice";
 import { ApprovalModeMenu } from "./ApprovalModeMenu";
@@ -90,7 +91,7 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
   const cancelQueuedMessage = useRuntimeStore((state) => state.cancelQueuedMessage);
   const dispatchQueuedMessage = useRuntimeStore((state) => state.dispatchQueuedMessage);
   const retryQueuedMessage = useRuntimeStore((state) => state.retryQueuedMessage);
-  const hasUnconfirmedQueueEntries = queuedMessages.some((entry) => entry.status === "indeterminate");
+  const hasUnconfirmedQueueEntries = queuedMessages.some((entry) => entry.status === "indeterminate" && !entry.dismissed_at);
   const pendingQueueCount = queuedMessages.filter((entry) => entry.status === "queued" || entry.status === "dispatching").length;
 
   useEffect(() => {
@@ -156,6 +157,12 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
           onCancel={cancelQueuedMessage}
           onRetry={retryQueuedMessage}
           onDispatch={dispatchQueuedMessage}
+          onCheckDelivery={async (entry) => {
+            if (!activeSessionId) return;
+            const status = await getClient().getSteerStatus(activeSessionId, entry.delivery_id ?? entry.id, workspaceCwd);
+            await loadQueue();
+            if (status !== "accepted") toast(t("conversation.queue.indeterminate"), "info");
+          }}
         />
         {/* Fixed 36px fade band above the composer card (reference:
             ConversationRoot composer seat gradient). The card sits at the

@@ -429,6 +429,19 @@ export class NodeSessionService {
   hasActiveOperations(cwdValue: string): Promise<boolean> {
     return this.agentCore.hasActiveOperations(cwdValue);
   }
+  async checkLiveSteer(
+    sessionId: string,
+    cwd: string,
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<RuntimeResult> {
+    return this.admitted(
+      cwd,
+      () => this.agentCore.checkLiveSteer(cwd, sessionId, params, signal),
+      () => ({ success: false, code: "busy" }),
+    );
+  }
+
   liveSessions(cwdValue: string): Array<{ id: string; cwd: string }> {
     try {
       return this.agentCore.liveSessions(resolve(cwdValue));

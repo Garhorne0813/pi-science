@@ -1012,6 +1012,12 @@ describe("agent-core worker mutations", () => {
       success: true,
       data: { accepted: true },
     });
+    expect(
+      await instance.command("prompt", {
+        message: "review the result",
+        client_message_id: receipt.client_message_id,
+      }),
+    ).toMatchObject({ success: true, deduplicated: true });
   });
 
   it("expands a skill invocation in a steer and rejects an unavailable one", async () => {

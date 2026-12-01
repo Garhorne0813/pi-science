@@ -1,9 +1,12 @@
 import { SteerRequestLedger } from "./steer-request-ledger.js";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SessionQueueRepository } from "../../modules/session/session-queue-repository.js";
+import {
+  SessionQueueRepository,
+  STALE_CLAIM_MS,
+} from "../../modules/session/session-queue-repository.js";
 import {
   SessionQueueDispatcher,
   type QueueDispatchSessions,
@@ -97,20 +100,6 @@ describe("SessionQueueDispatcher", () => {
     dispatcher.stop();
   });
 
-  it("dispatches after a stop instead of waiting for a manual resume", async () => {
-    const queue = new SessionQueueRepository();
-    await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
-    // A document paused by the old Stop behaviour must not block the queue.
-    const file = queue.file(cwd, sessionId);
-    const snapshot = await queue.read(cwd, sessionId);
-    await writeFile(file, JSON.stringify({ ...snapshot, paused: true, paused_reason: "stop" }));
-    const fake = sessions({ is_streaming: false });
-    const dispatcher = new SessionQueueDispatcher(fake.sessions, queue, 5);
-    expect(await dispatcher.tick(cwd, sessionId)).toBe("dispatched");
-    expect(fake.command).toHaveBeenCalledTimes(1);
-    dispatcher.stop();
-  });
-
   it("links a dispatched entry to the worker durable message id", async () => {
     const queue = new SessionQueueRepository();
     await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
@@ -127,21 +116,6 @@ describe("SessionQueueDispatcher", () => {
     dispatcher.stop();
   });
 
-  it("falls back to the legacy durable_message_id field", async () => {
-    const queue = new SessionQueueRepository();
-    await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
-    const fake = sessions(
-      { is_streaming: false },
-      { success: true, data: { durable_message_id: "legacy-1" } },
-    );
-    const dispatcher = new SessionQueueDispatcher(fake.sessions, queue, 5);
-    expect(await dispatcher.tick(cwd, sessionId)).toBe("dispatched");
-    expect((await queue.read(cwd, sessionId)).entries[0]).toMatchObject({
-      status: "dispatched",
-      delivered_message_id: "legacy-1",
-    });
-    dispatcher.stop();
-  });
   it("retries a transient state failure and resumes delivery", async () => {
     const queue = new SessionQueueRepository();
     await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
@@ -188,17 +162,23 @@ describe("SessionQueueDispatcher", () => {
     expect(readState).toHaveBeenCalledTimes(1);
     expect(command).not.toHaveBeenCalled();
   });
-  it("reports an undrained command at the deadline and preserves its claim for recovery", async () => {
+  it("reports an undrained command and recovers a prompt the worker accepted after shutdown", async () => {
     const queue = new SessionQueueRepository();
     await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
     let finishCommand!: (result: { success: boolean }) => void;
     let signal: AbortSignal | undefined;
-    const command = vi.fn((_id, _cwd, _type, _params, abort?: AbortSignal) => {
-      signal = abort;
-      return new Promise<{ success: boolean }>((resolve) => {
-        finishCommand = resolve;
-      });
-    });
+    const receipts = new Map<unknown, string>();
+    const command = vi.fn(
+      (_id, _cwd, _type, params: Record<string, unknown>, abort?: AbortSignal) => {
+        signal = abort;
+        return new Promise<{ success: boolean }>((resolve) => {
+          finishCommand = (result) => {
+            receipts.set(params.client_message_id, "accepted-after-shutdown");
+            resolve(result);
+          };
+        });
+      },
+    );
     const dispatcher = new SessionQueueDispatcher({ state: async () => ({}), command }, queue);
     const pending = dispatcher.tick(cwd, sessionId);
     await vi.waitFor(() => expect(command).toHaveBeenCalledTimes(1));
@@ -211,6 +191,29 @@ describe("SessionQueueDispatcher", () => {
     expect(await pending).toBe("paused");
     expect((await queue.read(cwd, sessionId)).entries[0]?.status).toBe("dispatching");
     expect(await dispatcher.stopAndDrain()).toEqual({ drained: true, pending: [] });
+
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + STALE_CLAIM_MS + 1);
+    const replay = vi.fn(async (_id, _cwd, _type, params: Record<string, unknown>) => {
+      const messageId = receipts.get(params.client_message_id);
+      return messageId
+        ? { success: true, data: { durableMessageId: messageId } }
+        : { success: false, code: "unexpected_new_delivery_id" };
+    });
+    const restarted = new SessionQueueDispatcher(
+      { state: async () => ({}), command: replay },
+      new SessionQueueRepository(),
+    );
+    try {
+      expect(await restarted.tick(cwd, sessionId)).toBe("dispatched");
+      expect(replay).toHaveBeenCalledTimes(1);
+      expect((await queue.read(cwd, sessionId)).entries[0]).toMatchObject({
+        status: "dispatched",
+        delivered_message_id: "accepted-after-shutdown",
+      });
+    } finally {
+      await restarted.stopAndDrain();
+      now.mockRestore();
+    }
   });
 
   it("keeps unknown delivery visible until the worker proves acceptance", async () => {
@@ -237,6 +240,117 @@ describe("SessionQueueDispatcher", () => {
       await dispatcher.tick(cwd, sessionId);
       expect((await queue.read(cwd, sessionId)).entries[0]?.status).toBe("dispatched");
       expect(command.mock.calls.map((call) => call[2])).toEqual(["steer_status", "steer_status"]);
+    } finally {
+      await dispatcher.stopAndDrain();
+    }
+  });
+
+  it("limits concurrent reconciliation and leaves cold sessions untouched", async () => {
+    const queue = new SessionQueueRepository();
+    const steers = new SteerRequestLedger();
+    const live = ["a", "b", "c", "d", "e"];
+    for (const session of [...live, "cold"]) {
+      for (const id of [first, "4b126607-0f3c-499d-a1a5-c65d11a96037"]) {
+        await queue.enqueue(cwd, session, { id, text: id });
+        const queueClaim = await queue.claimForSteer(cwd, session, id);
+        const steerClaim = await steers.claim(cwd, session, id, id);
+        if (!queueClaim.ok || !("attemptId" in steerClaim)) throw new Error("missing claim");
+        await steers.begin(cwd, session, id, steerClaim.attemptId);
+        await queue.settle(cwd, session, id, queueClaim.entry.claim_id, {
+          status: "indeterminate",
+        });
+      }
+    }
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const command = vi.fn(async (_sessionId: string) => {
+      await barrier;
+      return { success: true, data: { accepted: false } };
+    });
+    const dispatcher = new SessionQueueDispatcher(
+      { state: async () => ({}), hasLiveSession: (session) => session !== "cold", command },
+      queue,
+      400,
+      undefined,
+      steers,
+    );
+    const active = live.slice(0, 4).map((session) => dispatcher.tick(cwd, session));
+    try {
+      await vi.waitFor(() => expect(command).toHaveBeenCalledTimes(4));
+      await dispatcher.tick(cwd, "e");
+      await dispatcher.tick(cwd, "cold");
+      expect(command).toHaveBeenCalledTimes(4);
+      release();
+      await Promise.all(active);
+      await dispatcher.tick(cwd, "e");
+      expect(command.mock.calls.map(([session]) => session).sort()).toEqual(live);
+    } finally {
+      release();
+      await dispatcher.stopAndDrain();
+    }
+  });
+
+  it.each([false, true])(
+    "keeps an immediate kick after an old snapshot (paused=%s)",
+    async (paused) => {
+      const queue = new SessionQueueRepository();
+      const read = queue.read.bind(queue);
+      let release!: () => void;
+      let entered!: () => void;
+      const barrier = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      vi.spyOn(queue, "read").mockImplementationOnce(async (...args) => {
+        const snapshot = await read(...args);
+        entered();
+        await barrier;
+        return { ...snapshot, paused };
+      });
+      const fake = sessions({});
+      const dispatcher = new SessionQueueDispatcher(fake.sessions, queue, 10);
+      try {
+        const firstTick = dispatcher.tick(cwd, sessionId);
+        await started;
+        await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
+        if (paused) await queue.resume(cwd, sessionId);
+        dispatcher.kick(cwd, sessionId, { immediate: true });
+        release();
+        expect(await firstTick).toBe(paused ? "paused" : "empty");
+        await vi.waitFor(() => expect(fake.command).toHaveBeenCalledTimes(1));
+      } finally {
+        await dispatcher.stopAndDrain();
+      }
+    },
+  );
+
+  it("pins a prompt after an ACK loss so a manual steer cannot send it a second way", async () => {
+    const queue = new SessionQueueRepository();
+    await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
+    const command = vi
+      .fn()
+      .mockResolvedValueOnce({ success: false, code: "timeout" })
+      .mockResolvedValue({ success: true, data: { durableMessageId: "worker-receipt" } });
+    const dispatcher = new SessionQueueDispatcher({ state: async () => ({}), command }, queue);
+    try {
+      expect(await dispatcher.tick(cwd, sessionId)).toBe("requeued");
+      expect(await queue.claimForSteer(cwd, sessionId, first)).toEqual({
+        ok: false,
+        code: "prompt_delivery_pending",
+      });
+      expect(await queue.edit(cwd, sessionId, first, "changed")).toEqual({
+        ok: false,
+        code: "not_editable",
+      });
+      expect(await dispatcher.tick(cwd, sessionId)).toBe("dispatched");
+      expect(command.mock.calls.map((call) => [call[2], call[3].client_message_id])).toEqual([
+        ["prompt", first],
+        ["prompt", first],
+      ]);
     } finally {
       await dispatcher.stopAndDrain();
     }

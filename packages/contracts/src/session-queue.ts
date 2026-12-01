@@ -19,6 +19,9 @@ export const queuedMessageSchema = z.object({
   created_at: z.string().min(1),
   updated_at: z.string().min(1),
   error_code: z.string().optional(),
+  delivery_id: z.string().optional(),
+  dismissed_at: z.string().optional(),
+  delivery_mode: z.enum(["prompt", "steer"]).optional(),
   claim_id: z.string().optional(),
   attempt: z.number().int().positive().optional(),
   lease_until: z.number().optional(),
@@ -26,13 +29,10 @@ export const queuedMessageSchema = z.object({
 });
 export type QueuedMessage = z.infer<typeof queuedMessageSchema>;
 
-/** Authoritative per-session follow-up queue. `paused` records a manual pause;
- *  a stop no longer pauses the queue, and rows left by that old behaviour carry
- *  `paused_reason: "stop"`, which readers treat as unpaused and migrate. */
+/** Authoritative per-session follow-up queue. */
 export const sessionQueueSchema = z.object({
   session_id: z.string().min(1),
   paused: z.boolean(),
-  paused_reason: z.enum(["stop"]).optional(),
   entries: z.array(queuedMessageSchema),
   updated_at: z.string().min(1),
 });
@@ -43,6 +43,7 @@ export type SessionQueue = z.infer<typeof sessionQueueSchema>;
  *  observable and is never claimed. */
 export const steerDeliveryStatusSchema = z.enum([
   "pending",
+  "retryable",
   "accepted",
   "rejected",
   "indeterminate",

@@ -139,6 +139,10 @@ export class PiScienceClient {
     return rest.sendSteer(this.baseUrl, sessionId, message, clientMessageId, cwd);
   }
 
+  async getSteerStatus(sessionId: string, id: string, cwd?: string): Promise<SteerDeliveryStatus> {
+    return rest.getSteerStatus(this.baseUrl, sessionId, id, cwd);
+  }
+
   async getSessionQueue(sessionId: string, cwd?: string): Promise<SessionQueue> {
     return rest.getSessionQueue(this.baseUrl, sessionId, cwd);
   }

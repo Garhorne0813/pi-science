@@ -1,3 +1,4 @@
+import { pendingSteerId } from "../lib/client/steer-request-cache";
 import { v4 as uuidv4 } from "uuid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -45,7 +46,6 @@ export function useComposer(params: {
   const input = useRuntimeStore((s) => s.draft);
   const setDraft = useRuntimeStore((s) => s.setDraft);
   const quote = useActiveMessageQuote();
-  const steerAttempt = useRef<{ cwd: string; sessionId: string | null; message: string; id: string } | null>(null);
   const composerRevisionRef = useRef(0);
   const setInput = useCallback((value: string) => { composerRevisionRef.current += 1; setDraft(value); }, [setDraft]);
   const [files, updateFiles] = useState<File[]>([]);
@@ -176,7 +176,8 @@ export function useComposer(params: {
       return mode ? `/skill:auto-research [Workflow: ${mode}]\n${message}` : message;
     };
 
-    if (working) {
+    const priorSteer = activeSessionId ? pendingSteerId(cwd, activeSessionId, composeMessage(text)) : null;
+    if (working || priorSteer) {
       // The queue is the default while a turn runs: ordinary Enter (or the send
       // button) appends to the queue so an accidental keystroke never reshapes
       // the running turn. Cmd/Ctrl+Enter is the explicit immediate delivery.
@@ -184,27 +185,14 @@ export function useComposer(params: {
       // send, so the user can retry without retyping.
       const message = composeMessage(text);
       const sendRevision = composerRevisionRef.current;
-      let submittedSteer = null as typeof steerAttempt.current;
       try {
-        if (options.immediate) {
-          const sessionId = useRuntimeStore.getState().activeSessionId;
-          const same = steerAttempt.current;
-          const attempt = same?.cwd === cwd && same.sessionId === sessionId && same.message === message
-            ? same : { cwd, sessionId, message, id: uuidv4() };
-          steerAttempt.current = attempt;
-          submittedSteer = attempt;
-          await sendSteer(message, attempt.id);
-          if (steerAttempt.current === attempt) steerAttempt.current = null;
-        } else await enqueueMessage(message);
+        if (options.immediate || priorSteer) await sendSteer(message, priorSteer ?? uuidv4()); else await enqueueMessage(message);
       } catch (error) {
         const code = (error as { code?: string }).code;
-        if (submittedSteer && steerAttempt.current === submittedSteer && code !== "steer_unconfirmed") {
-          steerAttempt.current = null;
-        }
         // A finished turn is not a prompt: say so instead of silently changing
         // what the user asked for. Queued sends do not need a running turn.
-        if (options.immediate && code === "steer_unconfirmed") toast(t("conversation.steerUnconfirmed"), "error");
-        else if (options.immediate && code === "not_running") toast(t("conversation.steerNotRunning"), "error");
+        if ((options.immediate || priorSteer) && code === "steer_unconfirmed") toast(t("conversation.steerUnconfirmed"), "error");
+        else if ((options.immediate || priorSteer) && code === "not_running") toast(t("conversation.steerNotRunning"), "error");
         else toast(error instanceof Error ? error.message : t("conversation.runningSendFailed"), "error");
         return;
       }

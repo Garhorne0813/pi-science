@@ -1,7 +1,7 @@
 /** Persisted request identity and optimistic delivery reconciliation. */
 import type { ThreadBlock } from "../../../types/thread";
 import { getClient, type PromptRequestStatus } from "../../client/pi-science-client";
-import { localPromptRequests, promptRecoveryMigrationFailed, removeLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
+import { localPromptRequests, promptRequestAttempt, removeLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
 import type { GetState, SetState } from "./types";
 
 function applyPromptDeliveryStatus(
@@ -37,9 +37,10 @@ function applyPromptDeliveryStatus(
       : {}),
   });
 }
-export function updateOptimisticStatus(get: GetState, set: SetState, status: PromptRequestStatus): void {
+export function updateOptimisticStatus(get: GetState, set: SetState, status: PromptRequestStatus, attempt?: number): void {
+  if (attempt !== undefined && attempt !== promptRequestAttempt(status.client_message_id)) return;
   if (status.status === "persisted") removeLocalPromptRequest(status.client_message_id);
-  else updateLocalPromptRequest(status.client_message_id, { status: status.status });
+  else updateLocalPromptRequest(status.client_message_id, { status: status.status }, attempt);
   applyPromptDeliveryStatus(get, set, status.client_message_id, status);
 }
 export async function restorePendingPromptRequests(
@@ -50,13 +51,12 @@ export async function restorePendingPromptRequests(
   setState: SetState,
 ): Promise<void> {
   const records = localPromptRequests(cwd, sessionId);
-  if (promptRecoveryMigrationFailed()) setState({ promptDeliveryNotice: "storage_unavailable" });
   for (const record of records) {
     if (getState().cwd !== cwd || getState().activeSessionId !== sessionId) return;
     try {
       const status = await client.getPromptRequestStatus(sessionId, record.clientMessageId, cwd);
       if (getState().cwd !== cwd || getState().activeSessionId !== sessionId) return;
-      updateOptimisticStatus(getState, setState, status);
+      updateOptimisticStatus(getState, setState, status, record.attempt ?? 0);
       if (status.status === "pending" || status.status === "accepted") {
         void monitorPromptRequest(client, cwd, sessionId, record.clientMessageId, getState, setState);
       }
@@ -78,13 +78,14 @@ export async function monitorPromptRequest(
   get: GetState,
   set: SetState,
 ): Promise<void> {
+  const generation = promptRequestAttempt(clientMessageId);
   for (let attempt = 0; attempt < 30; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 300));
     const current = get();
-    if (current.cwd !== cwd || current.activeSessionId !== sessionId) return;
+    if (current.cwd !== cwd || current.activeSessionId !== sessionId || generation !== promptRequestAttempt(clientMessageId)) return;
     try {
       const status = await client.getPromptRequestStatus(sessionId, clientMessageId, cwd);
-      updateOptimisticStatus(get, set, status);
+      updateOptimisticStatus(get, set, status, generation);
       if (status.status === "persisted" || status.status === "rejected" || status.status === "indeterminate") return;
     } catch {
       // Keep the stored ID and current visual state; a later connect can

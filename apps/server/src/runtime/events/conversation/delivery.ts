@@ -1,3 +1,4 @@
+import { MAX_EVENT_FILE_BYTES, MAX_EVENT_RECORD_BYTES, replayLimitGap } from "../event-store.js";
 import type { SseEventRecord } from "../event-store.js";
 import type { Subscriber, EventStore, SubscribeOptions, SubscriberAbandonReason } from "./types.js";
 import { MAX_SUBSCRIBER_REPLAY_PENDING } from "./limits.js";
@@ -6,6 +7,10 @@ import { streamKey, recordKey, recordPayload } from "./records.js";
 const MAX_REPLAY_BACKLOG_BYTES = 6 * 1024 * 1024;
 const MAX_GLOBAL_REPLAY_BACKLOG_BYTES = 64 * 1024 * 1024;
 let globalReplayBacklogBytes = 0;
+// Reserve two bounded sources per read, including one concurrent append before compaction.
+const REPLAY_SOURCE_BYTES = MAX_EVENT_FILE_BYTES + MAX_EVENT_RECORD_BYTES + 4096;
+const MAX_ACTIVE_REPLAYS = 2;
+let activeReplays = 0;
 
 export class ConversationDelivery {
   private readonly subscribers = new Map<string, Set<Subscriber>>();
@@ -121,10 +126,26 @@ export class ConversationDelivery {
       }
       return true;
     };
+    let releaseReplay: (() => void) | undefined;
     try {
       let records: SseEventRecord[] | undefined = [];
-      if (replay) {
-        const read = this.eventStore.readAfter(cwd, sessionId, lastEventId);
+      if (replay && activeReplays >= MAX_ACTIVE_REPLAYS) {
+        records = [replayLimitGap(sessionId, lastEventId)];
+      } else if (replay) {
+        activeReplays++;
+        let reading = true;
+        let finished = false;
+        releaseReplay = () => {
+          if (finished || reading) return;
+          finished = true;
+          activeReplays--;
+        };
+        const read = Promise.resolve()
+          .then(() => this.eventStore.readAfter(cwd, sessionId, lastEventId, REPLAY_SOURCE_BYTES))
+          .finally(() => {
+            reading = false;
+            if (subscriber.cancelled) releaseReplay?.();
+          });
         const cancelled = new Promise<undefined>((resolve) => {
           cancelReplay = () => resolve(undefined);
         });
@@ -146,6 +167,8 @@ export class ConversationDelivery {
           replayBytes = 0;
         }
       }
+      records = undefined;
+      releaseReplay?.();
       // A page refresh has no in-memory SSE cursor. Re-deliver interactions that
       // are still waiting for a browser response so the UI can reconstruct the
       // prompt without replaying the whole durable conversation.
@@ -169,6 +192,8 @@ export class ConversationDelivery {
     } catch (error) {
       unsubscribe();
       throw error;
+    } finally {
+      releaseReplay?.();
     }
   }
   deliver(

@@ -12,7 +12,6 @@ import { installClientTestEnvironment } from "./test-helpers";
 
 installClientTestEnvironment();
 
-const V2_KEY = "pi-science.pending-prompt-requests.v2";
 
 function record(overrides: Partial<Parameters<typeof saveLocalPromptRequest>[0]> = {}) {
   const text = overrides.text ?? "draw the curve";
@@ -43,31 +42,7 @@ describe("pending prompt request cache", () => {
     expect(sessionStorage.getItem(key)).toBeNull();
   });
 
-  it("migrates pending, accepted and indeterminate v2 requests without retaining shared text", () => {
-    const rows = (["pending", "accepted", "indeterminate"] as const).map((status) => ({
-      ...record({ clientMessageId: status, status, text: `private ${status}` }),
-      schemaVersion: 2,
-    }));
-    localStorage.setItem(V2_KEY, JSON.stringify(rows));
-    expect(localPromptRequests("/workspace-a", "session-a").map(({ status, text }) => ({ status, text }))).toEqual([
-      { status: "pending", text: "private pending" },
-      { status: "accepted", text: "" },
-      { status: "indeterminate", text: "" },
-    ]);
-    expect(localStorage.getItem(V2_KEY)).toBeNull();
-    expect(localPromptRequests("/workspace-a", "session-a")).toHaveLength(3);
-  });
 
-  it("keeps the v2 source on storage failure and can retry the upgrade", () => {
-    const original = JSON.stringify([{ ...record(), schemaVersion: 2 }]);
-    localStorage.setItem(V2_KEY, original);
-    const failure = vi.spyOn(sessionStorage, "setItem").mockImplementation(() => { throw new Error("quota"); });
-    localPromptRequests("/workspace-a", "session-a");
-    expect(localStorage.getItem(V2_KEY)).toBe(original);
-    failure.mockRestore();
-    expect(localPromptRequests("/workspace-a", "session-a")[0]?.text).toBe("draw the curve");
-    expect(localStorage.getItem(V2_KEY)).toBeNull();
-  });
 
   it("merges late tab writes without regressing status or resurrecting a persisted request", () => {
     const saved = record({ sessionId: "" });
@@ -78,6 +53,27 @@ describe("pending prompt request cache", () => {
     removeLocalPromptRequest(saved.clientMessageId);
     saveLocalPromptRequest({ ...saved, sessionId: "session-a" });
     expect(pendingPromptRequests(saved.cwd)).toEqual([]);
+  });
+
+  it("keeps a retried attempt recoverable after a timeout and ignores older facts", () => {
+    const saved = record({ status: "rejected" });
+    saveLocalPromptRequest(saved);
+    saveLocalPromptRequest({ ...saved, status: "pending" }, true);
+    expect(updateLocalPromptRequest(saved.clientMessageId, { status: "rejected" }, 0)).toBeNull();
+    updateLocalPromptRequest(saved.clientMessageId, { status: "indeterminate" }, 1);
+    expect(pendingPromptRequests(saved.cwd)).toMatchObject([{ clientMessageId: saved.clientMessageId, attempt: 1, status: "indeterminate" }]);
+  });
+
+  it("does not treat an expired request as successfully stored", () => {
+    expect(saveLocalPromptRequest(record({ createdAt: Date.now() - 31 * 24 * 60 * 60 * 1000 }))).toBe("expired");
+  });
+
+  it("allows active writes after more than 2048 successful requests", () => {
+    for (let index = 0; index < 2050; index++) {
+      expect(saveLocalPromptRequest(record({ clientMessageId: `complete-${index}`, status: "persisted" }))).toBe("already_persisted");
+    }
+    expect(saveLocalPromptRequest(record())).toBe("stored");
+    expect(pendingPromptRequests("/workspace-a")).toHaveLength(1);
   });
 
   it("removes metadata and receipt facts at the 30-day retention limit", () => {
@@ -94,7 +90,7 @@ describe("pending prompt request cache", () => {
   it("retains pending IDs beyond the old record limit and expires draft text", () => {
     for (let index = 0; index < 40; index += 1) {
       const saved = record({ clientMessageId: String(index), createdAt: Date.now() - 8 * 60 * 60 * 1000 });
-      expect(saveLocalPromptRequest(saved)).toBe(true);
+      expect(saveLocalPromptRequest(saved)).toBe("stored");
     }
     const pending = pendingPromptRequests("/workspace-a");
     expect(pending).toHaveLength(40);

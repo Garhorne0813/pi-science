@@ -2,7 +2,7 @@
 import { v4 as uuidv4 } from "uuid";
 import type { ThreadBlock } from "../../../types/thread";
 import { getClient, type PromptRequestStatus } from "../../client/pi-science-client";
-import { promptContentDigest, saveLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
+import { promptContentDigest, promptRequestAttempt, saveLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
 import { appendRuntimeError, isMissingSessionError } from "../errors";
 import { resetTurnBuffer } from "../folding/state";
 import { generations, turnState } from "../generations";
@@ -78,8 +78,9 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
         // that window can replay what the user typed instead of losing it.
         text: message,
         createdAt: Date.now(),
-        status: recoveredStatus?.status ?? "pending",
-      });
+        status: recoveredStatus?.status === "rejected" ? "pending" : recoveredStatus?.status ?? "pending",
+      }, recoveredStatus?.status === "rejected");
+      const deliveryAttempt = promptRequestAttempt(requestId);
 
       if (alreadyPending && activeSessionId) {
         updateOptimisticStatus(get, set, recoveredStatus!);
@@ -94,7 +95,7 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
       }
       const index: Record<string, number> = {};
       blocks.forEach((block, position) => { index[block.id] = position; });
-      set({ thread: { blocks, index, loaded: true }, working: true, turnLifecycle: "active", promptDeliveryNotice: recoveryStored ? null : "storage_unavailable" });
+      set({ thread: { blocks, index, loaded: true }, working: true, turnLifecycle: "active", promptDeliveryNotice: (recoveryStored === "stored" || recoveryStored === "already_persisted") ? null : "storage_unavailable" });
       if (!activeSessionId) {
         try {
           // The first prompt of a conversation owns the create: replaying it after a
@@ -129,7 +130,7 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
       const promptTimestamp = Date.now();
       try {
         const delivery = await client.sendPrompt(activeSessionId, message, requestId, cwd);
-        updateOptimisticStatus(get, set, delivery);
+        updateOptimisticStatus(get, set, delivery, deliveryAttempt);
         if (delivery.status !== "persisted" && delivery.status !== "rejected" && delivery.status !== "indeterminate") {
           void monitorPromptRequest(client, cwd, activeSessionId, requestId, get, set);
         }
@@ -157,7 +158,7 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
           client_message_id: requestId,
           ...(metadata.code ? { error_code: metadata.code } : {}),
         };
-        updateOptimisticStatus(get, set, failedDelivery);
+        updateOptimisticStatus(get, set, failedDelivery, deliveryAttempt);
         const current = get();
         if (current.activeSessionId === activeSessionId && current.cwd === cwd) {
           // A stale URL/session can fail before the SSE terminal event arrives.

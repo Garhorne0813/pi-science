@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SessionQueueRepository } from "./session-queue-repository.js";
 
@@ -113,30 +113,6 @@ describe("SessionQueueRepository", () => {
     expect(snapshot.entries[0]).toMatchObject({ status: "queued", error_code: "session_busy" });
   });
 
-  it("clears a queue paused by the old stop behaviour on the next read", async () => {
-    const queue = new SessionQueueRepository();
-    const file = queue.file(cwd, sessionId);
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(
-      file,
-      JSON.stringify({
-        session_id: sessionId,
-        paused: true,
-        paused_reason: "stop",
-        entries: [{ id: first, text: "first", status: "queued", created_at: "t", updated_at: "t" }],
-        updated_at: "t",
-      }),
-    );
-    const snapshot = await queue.read(cwd, sessionId);
-    expect(snapshot).toMatchObject({ paused: false });
-    expect(snapshot.paused_reason).toBeUndefined();
-    // The migration is persisted, so a later read does not see the old pause.
-    expect(await new SessionQueueRepository().read(cwd, sessionId)).toMatchObject({
-      paused: false,
-    });
-    expect(await queue.claimNext(cwd, sessionId)).toMatchObject({ id: first });
-  });
-
   it("still honours a manual pause and resumes on request", async () => {
     const queue = new SessionQueueRepository();
     await queue.enqueue(cwd, sessionId, { id: first, text: "first" });
@@ -200,5 +176,25 @@ describe("SessionQueueRepository", () => {
     expect(
       await queue.settle(cwd, sessionId, first, current.claim_id, { status: "dispatched" }),
     ).toMatchObject({ status: "dispatched" });
+  });
+  it("dismisses an uncertain receipt without losing its status or preventing later confirmation", async () => {
+    const queue = new SessionQueueRepository();
+    await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
+    const claim = await queue.claimForSteer(cwd, sessionId, first);
+    if (!claim.ok) throw new Error("missing claim");
+    await queue.settle(cwd, sessionId, first, claim.entry.claim_id, {
+      status: "indeterminate",
+      error_code: "timeout",
+    });
+    const dismissed = await queue.cancel(cwd, sessionId, first);
+    expect(dismissed).toMatchObject({
+      ok: true,
+      entry: { status: "indeterminate", error_code: "timeout", dismissed_at: expect.any(String) },
+    });
+    if (dismissed.ok) await queue.confirmSteer(cwd, sessionId, dismissed.entry);
+    expect((await queue.read(cwd, sessionId)).entries[0]).toMatchObject({
+      status: "dispatched",
+      dismissed_at: expect.any(String),
+    });
   });
 });

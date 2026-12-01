@@ -95,36 +95,6 @@ export class EnvironmentRepository {
     ]);
     return Number(result.changes) > 0;
   }
-
-  async importLegacy(
-    revisions: EnvironmentRevision[],
-    fingerprint: string,
-  ): Promise<{ rows: number; skipped: boolean }> {
-    if (await importAlreadyApplied(this.store, "environment-registry", fingerprint))
-      return { rows: 0, skipped: true };
-    const sorted = revisions.slice().sort((a, b) => a.created_at.localeCompare(b.created_at));
-    let rows = 0;
-    for (const revision of sorted) {
-      // SQLite is authoritative after the one-time import. A stale legacy JSON
-      // snapshot must not overwrite newer state (for example a repaired or
-      // directly adopted package fingerprint).
-      if (await this.get(revision.revision_id)) continue;
-      try {
-        await this.upsert(revision);
-        rows += 1;
-      } catch (error) {
-        // A malformed legacy chain should not prevent valid revisions from
-        // being imported. The caller can diagnose the rejected row from logs.
-        if (String(error).toLowerCase().includes("foreign key")) {
-          const detached = { ...revision, supersedes_revision_id: undefined };
-          await this.upsert(detached);
-          rows += 1;
-        } else throw error;
-      }
-    }
-    await markImport(this.store, "environment-registry", fingerprint, rows);
-    return { rows, skipped: false };
-  }
 }
 
 interface EnvironmentRow {
@@ -195,29 +165,4 @@ function parseJson<T>(value: string | null, fallback: T): T {
 function timestamp(value: string): number | null {
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : null;
-}
-
-async function importAlreadyApplied(
-  store: SqliteStateStore,
-  source: string,
-  fingerprint: string,
-): Promise<boolean> {
-  const row = await store.get<{ source_fingerprint: string }>(
-    "SELECT source_fingerprint FROM legacy_imports WHERE source = ?",
-    [source],
-  );
-  return row?.source_fingerprint === fingerprint;
-}
-
-async function markImport(
-  store: SqliteStateStore,
-  source: string,
-  fingerprint: string,
-  rowCount: number,
-): Promise<void> {
-  await store.run(
-    `INSERT INTO legacy_imports (source, source_fingerprint, imported_at, row_count) VALUES (?, ?, ?, ?)
-     ON CONFLICT(source) DO UPDATE SET source_fingerprint = excluded.source_fingerprint, imported_at = excluded.imported_at, row_count = excluded.row_count`,
-    [source, fingerprint, Date.now(), rowCount],
-  );
 }

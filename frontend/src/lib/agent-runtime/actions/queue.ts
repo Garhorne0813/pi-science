@@ -1,3 +1,4 @@
+import { clearSteerId, reserveSteerId } from "../../client/steer-request-cache";
 /** Steer delivery and the durable follow-up queue. Both are session-scoped
  *  requests: a late reply is dropped when the user has moved elsewhere. */
 import { v4 as uuidv4 } from "uuid";
@@ -9,7 +10,6 @@ import type { GetState, SetState } from "./types";
 interface QueueSnapshot {
   entries: QueuedMessage[];
   paused: boolean;
-  paused_reason?: string;
 }
 
 export function createQueueActions(set: SetState, get: GetState): Pick<RuntimeState, "sendSteer" | "enqueueMessage" | "loadQueue" | "editQueuedMessage" | "cancelQueuedMessage" | "retryQueuedMessage" | "resumeQueue" | "dispatchQueuedMessage"> {
@@ -20,7 +20,7 @@ export function createQueueActions(set: SetState, get: GetState): Pick<RuntimeSt
       queueSessionId: sessionId,
       queuedMessages: snapshot.entries,
       queuePaused: snapshot.paused,
-      queuePausedReason: snapshot.paused ? "stop" : null,
+
     });
   };
 
@@ -33,7 +33,14 @@ export function createQueueActions(set: SetState, get: GetState): Pick<RuntimeSt
   return {
     sendSteer: async (message: string, clientMessageId?: string) => {
       const { sessionId, cwd } = session();
-      await getClient().sendSteer(sessionId, message, clientMessageId ?? uuidv4(), cwd);
+      const id = reserveSteerId(cwd, sessionId, message, clientMessageId ?? uuidv4());
+      try {
+        await getClient().sendSteer(sessionId, message, id, cwd);
+        clearSteerId(cwd, sessionId, message, id);
+      } catch (error) {
+        if ((error as { code?: string }).code !== "steer_unconfirmed") clearSteerId(cwd, sessionId, message, id);
+        throw error;
+      }
     },
     enqueueMessage: async (message: string, clientMessageId?: string) => {
       const { sessionId, cwd } = session();
@@ -43,7 +50,7 @@ export function createQueueActions(set: SetState, get: GetState): Pick<RuntimeSt
     loadQueue: async () => {
       const { activeSessionId, cwd } = get();
       if (!activeSessionId) {
-        set({ queuedMessages: [], queueSessionId: null, queuePaused: false, queuePausedReason: null });
+        set({ queuedMessages: [], queueSessionId: null, queuePaused: false });
         return;
       }
       // The queue is advisory for rendering; a failed read must not break the

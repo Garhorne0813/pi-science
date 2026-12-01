@@ -125,6 +125,7 @@ describe("steer route", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(now + 31_000);
     try {
       const reopened = new SteerRequestLedger();
+      expect(await reopened.status(cwd, sessionId, first)).toMatchObject({ status: "retryable" });
       const next = await reopened.claim(cwd, sessionId, first, "reserved");
       if (!("attemptId" in next)) throw new Error("expired reservation could not be reclaimed");
       expect(await ledger.begin(cwd, sessionId, first, attempt.attemptId)).toBe(false);
@@ -165,6 +166,11 @@ describe("steer route", () => {
     const failed = await app.inject({ method: "POST", url, payload });
     expect(failed.statusCode).toBeGreaterThanOrEqual(500);
     expect(command).not.toHaveBeenCalled();
+    const status = await app.inject({
+      method: "GET",
+      url: url.replace("/steer?", `/steer/${first}?`),
+    });
+    expect(status.json()).toMatchObject({ status: "retryable" });
     options.stateError = undefined;
     expect((await app.inject({ method: "POST", url, payload })).statusCode).toBe(202);
     expect(command).toHaveBeenCalledTimes(1);

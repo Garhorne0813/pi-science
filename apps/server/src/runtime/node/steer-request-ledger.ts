@@ -7,7 +7,7 @@ interface SteerRecord {
   session_id: string;
   client_message_id: string;
   content_sha256: string;
-  status: Exclude<SteerDeliveryStatus, "pending"> | "reserved" | "dispatching";
+  status: Exclude<SteerDeliveryStatus, "pending" | "retryable"> | "reserved" | "dispatching";
   attempt_id?: string;
   reserved_until?: number;
   error_code?: string;
@@ -46,24 +46,16 @@ export class SteerRequestLedger {
     clientMessageId: string,
   ): Promise<SteerRecord | undefined> {
     const current = await readOptional(this.file(cwd, sessionId, clientMessageId));
-    if (current !== null) return JSON.parse(current) as SteerRecord;
-    // Receipts written by earlier releases remain authoritative.
-    const legacy = await readOptional(workspaceFile(cwd, "steer-requests.jsonl"));
-    return (legacy ?? "")
-      .split(/\r?\n/)
-      .filter((line) => line.trim())
-      .reverse()
-      .map((line) => JSON.parse(line) as SteerRecord)
-      .find((row) => row.session_id === sessionId && row.client_message_id === clientMessageId);
+    return current === null ? undefined : (JSON.parse(current) as SteerRecord);
   }
 
-  async status(cwd: string, sessionId: string, clientMessageId: string): Promise<Receipt | null> {
-    const record = await this.read(cwd, sessionId, clientMessageId);
-    if (!record) return null;
+  private project(record: SteerRecord): Receipt {
     return {
       status:
         record.status === "reserved"
-          ? "pending"
+          ? (record.reserved_until ?? 0) > Date.now()
+            ? "pending"
+            : "retryable"
           : record.status === "dispatching"
             ? "indeterminate"
             : record.status,
@@ -72,18 +64,16 @@ export class SteerRequestLedger {
     };
   }
 
+  async status(cwd: string, sessionId: string, clientMessageId: string): Promise<Receipt | null> {
+    const record = await this.read(cwd, sessionId, clientMessageId);
+    return record ? this.project(record) : null;
+  }
+
   async lookup(cwd: string, sessionId: string, clientMessageId: string, message: string) {
     const record = await this.read(cwd, sessionId, clientMessageId);
     if (!record) return null;
     if (record.content_sha256 !== digest(message)) return { conflict: true } as const;
-    if (record.status === "reserved") {
-      return (record.reserved_until ?? 0) > Date.now() ? ({ status: "pending" } as const) : null;
-    }
-    return {
-      status: record.status === "dispatching" ? ("indeterminate" as const) : record.status,
-      attemptId: record.attempt_id,
-      error_code: record.error_code,
-    };
+    return this.project(record);
   }
 
   async reconcile(
@@ -135,12 +125,7 @@ export class SteerRequestLedger {
       ) {
         return {
           dispatch: false,
-          status:
-            prior.status === "reserved"
-              ? "pending"
-              : prior.status === "dispatching"
-                ? "indeterminate"
-                : prior.status,
+          status: this.project(prior).status,
           error_code: prior.error_code,
         };
       }

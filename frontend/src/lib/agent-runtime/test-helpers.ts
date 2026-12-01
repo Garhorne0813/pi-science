@@ -127,7 +127,7 @@ export function installRuntimeTestEnvironment(): void {
       queuedMessages: [],
       queueSessionId: null,
       queuePaused: false,
-      queuePausedReason: null,
+
       draft: "",
     });
   });

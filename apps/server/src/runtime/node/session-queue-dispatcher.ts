@@ -19,7 +19,12 @@ export interface QueueSessionFailure {
   code?: string;
 }
 
+const RECONCILE_DELAY = [1_000, 5_000, 20_000, 60_000] as const;
+const MAX_RECONCILE_IN_FLIGHT = 4;
+const MAX_RECONCILE_PER_SESSION = 16;
+
 export interface QueueDispatchSessions {
+  hasLiveSession?(sessionId: string, cwd: string): boolean;
   state(
     sessionId: string,
     cwd: string,
@@ -68,6 +73,9 @@ export class SessionQueueDispatcher {
   private stopped = false;
   private readonly shutdown = new AbortController();
   private readonly failures = new Map<string, number>();
+  private readonly wakeups = new Set<string>();
+  private readonly reconciliation = new Map<string, Map<string, { count: number; next: number }>>();
+  private reconciling = 0;
   private readonly ticking = new Map<string, { sessionId: string; entryId?: string }>();
 
   constructor(
@@ -85,10 +93,23 @@ export class SessionQueueDispatcher {
     options: { immediate?: boolean; delay?: number } = {},
   ): void {
     const key = `${cwd}\u0000${sessionId}`;
-    if (this.stopped || this.timers.has(key)) return;
+    if (this.stopped) return;
+    if (options.immediate && this.ticking.has(key)) {
+      this.wakeups.add(key);
+      return;
+    }
+    const scheduled = this.timers.get(key);
+    if (scheduled) {
+      if (!options.immediate) return;
+      clearTimeout(scheduled);
+    }
     const timer = setTimeout(
       () => {
         this.timers.delete(key);
+        if (this.ticking.has(key)) {
+          this.wakeups.add(key);
+          return;
+        }
         void this.tick(cwd, sessionId).catch((error: unknown) => {
           const code =
             error instanceof SyntaxError
@@ -108,6 +129,8 @@ export class SessionQueueDispatcher {
     this.stopped = true;
     this.shutdown.abort();
     this.failures.clear();
+    this.wakeups.clear();
+    this.reconciliation.clear();
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
   }
@@ -141,24 +164,12 @@ export class SessionQueueDispatcher {
     try {
       const queue = await this.queue.read(cwd, sessionId, this.shutdown.signal);
       if (this.stopped) return "paused";
-      const unconfirmed = queue.entries.filter((entry) => entry.status === "indeterminate");
-      for (const entry of unconfirmed) {
-        if (this.stopped) return "paused";
-        active.entryId = entry.id;
-        const receipt = await this.reconcileSteer(cwd, sessionId, entry);
-        if (receipt && !("conflict" in receipt) && receipt.status === "accepted" && !this.stopped) {
-          await this.queue.confirmSteer(cwd, sessionId, entry, this.shutdown.signal);
-        }
-      }
-      if (queue.paused) {
-        if (unconfirmed.length) this.kick(cwd, sessionId, { delay: 5_000 });
-        return "paused";
-      }
+      await this.reconcileQueue(cwd, sessionId, key, queue.entries, active);
+      if (this.stopped || queue.paused) return "paused";
       const head = queue.entries.find(
         (entry) => entry.status === "queued" || entry.status === "dispatching",
       );
       if (!head) {
-        if (unconfirmed.length) this.kick(cwd, sessionId, { delay: 5_000 });
         this.failures.delete(key);
         return "empty";
       }
@@ -227,23 +238,82 @@ export class SessionQueueDispatcher {
       return outcome;
     } finally {
       this.ticking.delete(key);
+      if (this.wakeups.delete(key)) {
+        clearTimeout(this.timers.get(key));
+        this.timers.delete(key);
+        this.kick(cwd, sessionId, { immediate: true });
+      }
     }
   }
 
+  private async reconcileQueue(
+    cwd: string,
+    sessionId: string,
+    key: string,
+    entries: QueuedMessage[],
+    active: { entryId?: string },
+  ) {
+    const entriesToCheck = entries.filter(
+      (entry) => entry.status === "indeterminate" && !entry.dismissed_at,
+    );
+    if (!entriesToCheck.length) {
+      this.reconciliation.delete(key);
+      return;
+    }
+    if (this.sessions.hasLiveSession?.(sessionId, cwd) === false) return;
+    const attempts =
+      this.reconciliation.get(key) ?? new Map<string, { count: number; next: number }>();
+    // Bound each pass, and rotate through pending IDs before retrying one.
+    const candidates = entriesToCheck.slice(0, MAX_RECONCILE_PER_SESSION);
+    for (const id of attempts.keys())
+      if (!candidates.some((entry) => entry.id === id)) attempts.delete(id);
+    if (!this.reconciliation.has(key) && this.reconciliation.size >= 256) {
+      const oldest = this.reconciliation.keys().next().value;
+      if (oldest !== undefined) this.reconciliation.delete(oldest);
+    }
+    this.reconciliation.set(key, attempts);
+    const now = Date.now();
+    const entry = candidates.find((item) => (attempts.get(item.id)?.next ?? 0) <= now);
+    if (entry && this.reconciling < MAX_RECONCILE_IN_FLIGHT) {
+      active.entryId = entry.id;
+      this.reconciling++;
+      try {
+        const receipt = await this.reconcileSteer(cwd, sessionId, entry);
+        const count = (attempts.get(entry.id)?.count ?? 0) + 1;
+        const delay = RECONCILE_DELAY[count - 1];
+        attempts.set(entry.id, {
+          count,
+          next: delay === undefined ? Infinity : Date.now() + delay,
+        });
+        if (receipt && !("conflict" in receipt) && receipt.status === "accepted" && !this.stopped) {
+          await this.queue.confirmSteer(cwd, sessionId, entry, this.shutdown.signal);
+          attempts.set(entry.id, { count, next: Infinity });
+        }
+      } finally {
+        this.reconciling--;
+      }
+    }
+    const next = Math.min(...candidates.map((item) => attempts.get(item.id)?.next ?? 0));
+    if (Number.isFinite(next))
+      this.kick(cwd, sessionId, { delay: Math.max(500, next - Date.now()) });
+  }
+
   private async reconcileSteer(cwd: string, sessionId: string, entry: QueuedMessage) {
-    const receipt = await this.steers.lookup(cwd, sessionId, entry.id, entry.text);
+    const deliveryId = entry.delivery_id ?? entry.id;
+    const receipt = await this.steers.lookup(cwd, sessionId, deliveryId, entry.text);
     if (!receipt || "conflict" in receipt) return receipt;
+    if (this.sessions.hasLiveSession?.(sessionId, cwd) === false) return receipt;
     return this.steers.reconcile(
       cwd,
       sessionId,
-      entry.id,
+      deliveryId,
       receipt,
       () =>
         this.sessions.command(
           sessionId,
           cwd,
           "steer_status",
-          { client_message_id: entry.id, delivery_attempt_id: receipt.attemptId },
+          { client_message_id: deliveryId, delivery_attempt_id: receipt.attemptId },
           this.shutdown.signal,
         ),
       this.shutdown.signal,
@@ -264,7 +334,7 @@ export class SessionQueueDispatcher {
       return "failed";
     }
     if (receipt?.status === "pending") {
-      await settle({ status: "queued" });
+      await settle({ status: "queued", keepDeliveryMode: true });
       return "requeued";
     }
     if (receipt?.status === "indeterminate") {
@@ -275,6 +345,11 @@ export class SessionQueueDispatcher {
       await settle({ status: "dispatched" });
       return "dispatched";
     }
+    if (
+      !(await this.queue.beginPrompt(cwd, sessionId, entry, this.shutdown.signal)) ||
+      this.stopped
+    )
+      return "paused";
     let result: { success: boolean; code?: string; data?: unknown };
     try {
       // The entry id doubles as the prompt's client message id, so the existing
@@ -285,7 +360,7 @@ export class SessionQueueDispatcher {
         "prompt",
         {
           message: entry.text,
-          client_message_id: entry.id,
+          client_message_id: entry.delivery_id ?? entry.id,
         },
         this.shutdown.signal,
       );
@@ -298,23 +373,14 @@ export class SessionQueueDispatcher {
       await settle({
         status: "queued",
         error_code: "dispatch_threw",
+        keepDeliveryMode: true,
       });
       return "requeued";
     }
     if (this.stopped) return "paused";
     if (result.success) {
-      // The worker reports the persisted message id as `durableMessageId`;
-      // older command results used the snake_case field. Prefer the current
-      // name so a dispatched entry links to the message the thread shows.
-      const data = result.data as
-        | { durableMessageId?: string; durable_message_id?: string }
-        | undefined;
-      const deliveredId =
-        typeof data?.durableMessageId === "string"
-          ? data.durableMessageId
-          : typeof data?.durable_message_id === "string"
-            ? data.durable_message_id
-            : undefined;
+      const data = result.data as { durableMessageId?: string } | undefined;
+      const deliveredId = data?.durableMessageId;
       await settle({
         status: "dispatched",
         ...(deliveredId ? { delivered_message_id: deliveredId } : {}),
@@ -327,10 +393,15 @@ export class SessionQueueDispatcher {
       { sessionId, entryId: entry.id, attempt: entry.attempt, code },
       "Queue delivery failed",
     );
-    if (RETRYABLE.has(code) || isPromptDeliveryIndeterminate(code)) {
+    if (
+      RETRYABLE.has(code) ||
+      isPromptDeliveryIndeterminate(code) ||
+      entry.delivery_mode === "prompt"
+    ) {
       await settle({
         status: "queued",
         error_code: code,
+        keepDeliveryMode: entry.delivery_mode === "prompt" || isPromptDeliveryIndeterminate(code),
       });
       return "requeued";
     }

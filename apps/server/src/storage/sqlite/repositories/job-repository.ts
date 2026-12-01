@@ -1,12 +1,8 @@
-import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import type { JobOwnership, JobRecord, JobStatus } from "../../../runtime/jobs/job-types.js";
-import { metadataRoot, readJsonLines, workspaceFile } from "../../persistence.js";
 import type { SqliteStateStore } from "../state-store.js";
 import { WorkspaceRepository } from "./workspace-repository.js";
 import {
-  executionIdFor,
   executionRecordFromStart,
   executionRecordInsert,
   type StartExecutionInput,
@@ -33,45 +29,6 @@ export class JobRepository {
         : []),
     ]);
     return (await this.get(record.cwd, record.job_id))!;
-  }
-
-  /** Existing main databases already contain job rows, so file import alone
-   *  cannot backfill their execution records. Preserve richer imported records. */
-  async backfillExecutions(): Promise<void> {
-    const manifestsByWorkspace = new Map<string, ArtifactManifest[]>();
-    for (;;) {
-      const rows = await this.store.all<JobRow>(
-        `SELECT jobs.* FROM jobs LEFT JOIN execution_records USING (execution_id)
-          WHERE jobs.execution_id IS NULL OR execution_records.execution_id IS NULL LIMIT 100`,
-      );
-      if (!rows.length) return;
-      for (const row of rows) {
-        const record = toRecord(row);
-        if (!record.artifact_ids.length || manifestsByWorkspace.has(record.cwd)) continue;
-        manifestsByWorkspace.set(
-          record.cwd,
-          await readJsonLines<ArtifactManifest>(workspaceFile(record.cwd, "artifacts.jsonl")),
-        );
-      }
-      await this.store.batch(
-        rows.flatMap((row) => {
-          const record = toRecord(row);
-          const id = record.execution_id ?? executionIdFor("legacy-job", record.job_id);
-          const input = jobExecutionInput(record);
-          input.artifacts = historicalJobArtifacts(
-            record,
-            manifestsByWorkspace.get(record.cwd) ?? [],
-          );
-          return [
-            executionRecordInsert(jobExecutionRecord(record, id, input)),
-            {
-              sql: "UPDATE jobs SET execution_id = ? WHERE job_id = ? AND execution_id IS NULL",
-              params: [id, record.job_id],
-            },
-          ];
-        }),
-      );
-    }
   }
 
   async get(cwd: string, jobId: string): Promise<JobRecord | null> {
@@ -261,61 +218,6 @@ export class JobRepository {
     );
     return this.getById(record.job_id);
   }
-
-  async importLegacy(
-    workspaces: readonly string[],
-  ): Promise<{ rows: number; skipped: number; errors: string[] }> {
-    let rows = 0;
-    let skipped = 0;
-    const errors: string[] = [];
-    for (const workspace of workspaces) {
-      const dir = join(metadataRoot(workspace), "jobs");
-      let names: string[];
-      try {
-        names = await readdir(dir);
-      } catch {
-        continue;
-      }
-      for (const name of names.filter((item) => item.endsWith(".json"))) {
-        const path = join(dir, name);
-        let text: string;
-        try {
-          text = await readFile(path, "utf8");
-        } catch (error) {
-          errors.push(`${path}: ${String(error)}`);
-          continue;
-        }
-        const fingerprint = createHash("sha256").update(text).digest("hex");
-        const source = `job:${resolve(path)}`;
-        if (await importAlreadyApplied(this.store, source, fingerprint)) {
-          skipped += 1;
-          continue;
-        }
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(text);
-        } catch {
-          errors.push(`${path}: invalid JSON`);
-          await markImport(this.store, source, fingerprint, 0);
-          continue;
-        }
-        const record = normalizeLegacyRecord(parsed, workspace);
-        if (!record) {
-          errors.push(`${path}: invalid job record`);
-          await markImport(this.store, source, fingerprint, 0);
-          continue;
-        }
-        try {
-          await this.save(record);
-          rows += 1;
-          await markImport(this.store, source, fingerprint, 1);
-        } catch (error) {
-          errors.push(`${path}: ${String(error)}`);
-        }
-      }
-    }
-    return { rows, skipped, errors };
-  }
 }
 
 interface JobRow {
@@ -453,34 +355,6 @@ function jobExecutionRecord(record: JobRecord, id: string, input: StartExecution
   };
 }
 
-interface ArtifactManifest {
-  artifact_id: string;
-  version: number;
-  published_at?: string;
-  producer?: { job_id?: string };
-}
-
-function historicalJobArtifacts(
-  record: JobRecord,
-  manifests: ArtifactManifest[],
-): NonNullable<StartExecutionInput["artifacts"]> {
-  const finished = Date.parse(record.ended_at ?? record.started_at ?? record.created_at);
-  return [...new Set(record.artifact_ids)].flatMap((id) => {
-    const versions = manifests
-      .filter(
-        (item) => item.artifact_id === id && Number.isInteger(item.version) && item.version > 0,
-      )
-      .sort((left, right) => right.version - left.version);
-    const historical =
-      versions.find((item) => item.producer?.job_id === record.job_id) ??
-      versions.find((item) => Date.parse(item.published_at ?? "") <= finished) ??
-      (versions.length === 1 ? versions[0] : undefined);
-    return historical
-      ? [{ artifact_id: id, version: historical.version, relation: "output" as const }]
-      : [];
-  });
-}
-
 function jobExecutionInput(record: JobRecord): StartExecutionInput {
   const surface =
     record.surface === "ssh" || record.surface.startsWith("ssh:")
@@ -506,48 +380,6 @@ function jobExecutionInput(record: JobRecord): StartExecutionInput {
   };
 }
 
-function normalizeLegacyRecord(value: unknown, workspace: string): JobRecord | null {
-  if (!value || typeof value !== "object") return null;
-  const row = value as Record<string, unknown>;
-  if (typeof row.job_id !== "string" || !/^job_[A-Za-z0-9]{16}$/.test(row.job_id)) return null;
-  const status = row.status;
-  if (
-    !["pending", "running", "succeeded", "failed", "cancelled", "timed_out"].includes(
-      String(status),
-    )
-  )
-    return null;
-  return {
-    job_id: row.job_id,
-    ...(typeof row.execution_id === "string" ? { execution_id: row.execution_id } : {}),
-    command: Array.isArray(row.command) ? row.command.map(String) : [],
-    cwd: resolve(workspace),
-    ...(typeof row.execution_cwd === "string" ? { execution_cwd: resolve(row.execution_cwd) } : {}),
-    surface: typeof row.surface === "string" ? row.surface : "local",
-    status: status as JobStatus,
-    created_at: typeof row.created_at === "string" ? row.created_at : new Date().toISOString(),
-    ...(typeof row.started_at === "string" ? { started_at: row.started_at } : {}),
-    ...(typeof row.ended_at === "string" ? { ended_at: row.ended_at } : {}),
-    return_code: typeof row.return_code === "number" ? row.return_code : null,
-    stdout: typeof row.stdout === "string" ? row.stdout : "",
-    stderr: typeof row.stderr === "string" ? row.stderr : "",
-    stdout_truncated: row.stdout_truncated === true,
-    stderr_truncated: row.stderr_truncated === true,
-    artifact_ids: Array.isArray(row.artifact_ids) ? row.artifact_ids.map(String) : [],
-    environment:
-      row.environment && typeof row.environment === "object"
-        ? (row.environment as Record<string, unknown>)
-        : {},
-    requirement:
-      row.requirement && typeof row.requirement === "object"
-        ? (row.requirement as JobRecord["requirement"])
-        : {},
-    ...(row.ownership && typeof row.ownership === "object"
-      ? { ownership: row.ownership as JobOwnership }
-      : {}),
-  };
-}
-
 function parseJson<T>(value: string | null, fallback: T): T {
   if (!value) return fallback;
   try {
@@ -561,31 +393,6 @@ function timestamp(value: string | undefined | null): number | null {
   if (!value) return null;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : null;
-}
-
-async function importAlreadyApplied(
-  store: SqliteStateStore,
-  source: string,
-  fingerprint: string,
-): Promise<boolean> {
-  const row = await store.get<{ source_fingerprint: string }>(
-    "SELECT source_fingerprint FROM legacy_imports WHERE source = ?",
-    [source],
-  );
-  return row?.source_fingerprint === fingerprint;
-}
-
-async function markImport(
-  store: SqliteStateStore,
-  source: string,
-  fingerprint: string,
-  rowCount: number,
-): Promise<void> {
-  await store.run(
-    `INSERT INTO legacy_imports (source, source_fingerprint, imported_at, row_count) VALUES (?, ?, ?, ?)
-     ON CONFLICT(source) DO UPDATE SET source_fingerprint = excluded.source_fingerprint, imported_at = excluded.imported_at, row_count = excluded.row_count`,
-    [source, fingerprint, Date.now(), rowCount],
-  );
 }
 
 function mergeDiagnosticText(runner: string, durable: string): string {

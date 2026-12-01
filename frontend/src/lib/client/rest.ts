@@ -1,4 +1,5 @@
 import { clearLocalPromptRequests } from "./prompt-request-cache";
+import { clearPendingSteers } from "./steer-request-cache";
 /** REST calls against the pi-science control plane. Each function takes the
  *  client's base URL (empty string = relative URLs through the Vite proxy). */
 
@@ -299,6 +300,7 @@ export async function deleteSession(baseUrl: string, sessionId: string, cwd?: st
     throw new Error(responseError(data, `Delete session failed: ${res.statusText}`));
   }
   clearLocalPromptRequests(cwd, sessionId);
+  clearPendingSteers(cwd, sessionId);
 }
 
 /** How a title write treats a title that is already stored. `initialize` is the
@@ -423,11 +425,12 @@ export async function sendSteer(
   const params = cwd ? `?${new URLSearchParams({ cwd })}` : "";
   const url = `${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/steer`;
   const { steerResponseSchema } = await import("@pi-science/contracts");
-  const response = await request(url + params, {
+  const submit = () => request(url + params, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message, client_message_id: clientMessageId }),
   }).catch(() => null);
+  const response = await submit();
   if (response) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok || data.ok === false) {
@@ -439,6 +442,7 @@ export async function sendSteer(
     }
   }
   const statusUrl = `${url}/${encodeURIComponent(clientMessageId)}${params}`;
+  let retried = false;
   for (const delay of [0, 250, 750, 1_500, 3_000]) {
     if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
     const status = await request(statusUrl, { timeoutMs: 2_000 }).catch(() => null);
@@ -446,11 +450,30 @@ export async function sendSteer(
     const receipt = steerResponseSchema.safeParse(await status.json().catch(() => null));
     if (!receipt.success || receipt.data.client_message_id !== clientMessageId) continue;
     if (receipt.data.status === "accepted") return "accepted";
+    if (receipt.data.status === "retryable" && !retried) {
+      retried = true;
+      const retry = await submit();
+      const result = retry ? await retry.json().catch(() => null) : null;
+      const confirmed = steerResponseSchema.safeParse(result);
+      if (confirmed.success && confirmed.data.status === "accepted") return "accepted";
+      if (confirmed.success && confirmed.data.status === "rejected" && retry) {
+        throw queueError(result, "Steer failed", retry.status);
+      }
+    }
     if (receipt.data.status === "rejected") {
       throw queueError({ code: receipt.data.error_code, error: "The worker rejected the message" }, "Steer failed", 409);
     }
   }
   throw queueError({ code: "steer_unconfirmed" }, "Steer delivery could not be confirmed", 409);
+}
+
+export async function getSteerStatus(baseUrl: string, sessionId: string, id: string, cwd?: string): Promise<SteerDeliveryStatus> {
+  const query = cwd ? `?${new URLSearchParams({ cwd })}` : "";
+  const res = await request(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/steer/${encodeURIComponent(id)}${query}`);
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw queueError(data ?? {}, "Could not check steer delivery", res.status);
+  const { steerResponseSchema } = await import("@pi-science/contracts");
+  return parseWirePayload(data, steerResponseSchema, "Could not check steer delivery").status;
 }
 
 export async function getSessionQueue(

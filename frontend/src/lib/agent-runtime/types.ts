@@ -130,7 +130,7 @@ export interface RuntimeState {
   queuedMessages: QueuedMessage[];
   queueSessionId: string | null;
   queuePaused: boolean;
-  queuePausedReason: "stop" | null;
+
 
   // Draft (unsent message)
   draft: string;

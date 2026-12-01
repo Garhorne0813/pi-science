@@ -8,6 +8,7 @@ export const streamGapReasonSchema = z.enum([
   "sequence_hole",
   "epoch_changed",
   "invalid_cursor",
+  "replay_limit",
   "client_detected_gap",
 ]);
 export type StreamGapReason = z.infer<typeof streamGapReasonSchema>;

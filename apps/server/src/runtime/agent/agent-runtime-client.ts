@@ -364,6 +364,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
         signal?.removeEventListener("abort", abort);
         callback();
       };
+      // Abort stops the local wait. Once sent, the Worker can still accept the command.
       const abort = () => finish(() => reject(signal?.reason));
       const timer = setTimeout(
         () => finish(() => reject(new AgentRuntimeTimeoutError(label, timeoutMs))),

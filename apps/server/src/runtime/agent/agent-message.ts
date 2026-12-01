@@ -9,6 +9,7 @@ declare module "@earendil-works/pi-ai" {
   interface UserMessage {
     /** Browser send identity persisted with the original user message. */
     client_message_id?: string;
+    steer_attempt_id?: string;
   }
 }
 
