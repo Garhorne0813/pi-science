@@ -8,7 +8,9 @@ import { ExecutionRepository } from "../../runtime/executions/execution-reposito
 import { copyFile, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { setImmediate } from "node:timers/promises";
+import { Worker } from "node:worker_threads";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JobRecord } from "../../runtime/jobs/job-coordinator.js";
 import { JobRepository } from "./repositories/job-repository.js";
 import { WorkspaceRepository } from "./repositories/workspace-repository.js";
@@ -167,6 +169,59 @@ describe("SQLite state store", () => {
     } finally {
       await reopened?.close();
       await initial.close();
+    }
+  }, 15_000);
+
+  it("waits for a failed worker across concurrent closes and can restart afterward", async () => {
+    const state = new InMemorySqliteStateStore();
+    let allowWorkerExit!: () => void;
+    const workerExitGate = new Promise<void>((resolve) => {
+      allowWorkerExit = resolve;
+    });
+    const terminateWorker = Worker.prototype.terminate;
+    const terminate = vi
+      .spyOn(Worker.prototype, "terminate")
+      .mockImplementationOnce(async function (this: Worker) {
+        await workerExitGate;
+        return terminateWorker.call(this);
+      });
+    const postMessage = vi.spyOn(Worker.prototype, "postMessage").mockImplementationOnce(() => {
+      throw new Error("injected migration request failure");
+    });
+
+    try {
+      await expect(state.start()).rejects.toThrow("injected migration request failure");
+      expect(state.diagnostics().status).toBe("failed");
+      expect(terminate).toHaveBeenCalledTimes(1);
+
+      let completedCloses = 0;
+      const firstClose = state.close().then(() => {
+        completedCloses++;
+      });
+      const secondClose = state.close().then(() => {
+        completedCloses++;
+      });
+      try {
+        await setImmediate();
+        expect(completedCloses).toBe(0);
+        expect(state.diagnostics().status).toBe("closing");
+      } finally {
+        allowWorkerExit();
+        await Promise.all([firstClose, secondClose]);
+      }
+
+      expect(completedCloses).toBe(2);
+      expect(terminate).toHaveBeenCalledTimes(1);
+      expect(state.diagnostics().status).toBe("closed");
+
+      await state.start();
+      expect(state.diagnostics().status).toBe("ready");
+      expect(await state.get("SELECT 1 AS value")).toEqual({ value: 1 });
+    } finally {
+      allowWorkerExit();
+      postMessage.mockRestore();
+      terminate.mockRestore();
+      await state.close();
     }
   }, 15_000);
 
