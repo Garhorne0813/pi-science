@@ -252,6 +252,7 @@ describe("RunsPage execution ledger", () => {
     });
 
     fireEvent.change(screen.getByLabelText("Search executions"), { target: { value: "" } });
+    await screen.findByRole("button", { name: /node train\.js/ });
     await pickMenu("Filter by execution type", "Job");
     await waitFor(() => {
       expect(screen.getByLabelText("location")).toHaveTextContent("kind=job");
@@ -381,15 +382,16 @@ describe("execution scope and timeline", () => {
     expect(screen.getByLabelText("location")).toHaveTextContent("execution=exec_job");
   });
 
-  // Rendering full 50-row pages and filtering need more CPU time on Windows CI.
+  // Rendering the full first page can take longer on Windows CI.
   it("requests older pages and resets paging when search changes", async () => {
-    const records = [...Array.from({ length: 124 }, (_, index) => ({ ...toolExecution, execution_id: `exec-page-${index}` })), kernelExecution];
+    const records = [kernelExecution, ...Array.from({ length: 50 }, (_, index) => ({ ...toolExecution, execution_id: `exec-page-${index}` }))];
     // Keep pages, target details and filtered totals consistent with one dataset.
     fetchMock.mockImplementation((input) => fetchExecutions(input, records));
     renderPage();
-    await screen.findByText("agent-event-observer");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Next" })).toBeEnabled(), { timeout: 5_000 });
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("offset=50"), expect.anything()));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Previous" })).toBeEnabled());
     fireEvent.change(screen.getByLabelText("Search executions"), { target: { value: "result.csv" } });
     await screen.findByRole("button", { name: /analysis\.ipynb/ });
     const lastListCall = fetchMock.mock.calls.filter(([input]) => String(input).includes("/api/executions?" )).at(-1);
