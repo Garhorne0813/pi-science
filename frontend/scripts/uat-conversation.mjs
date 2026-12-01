@@ -136,7 +136,19 @@ async function run() {
       // The activity row renders its label and the elapsed time as separate
       // nodes, so anchor on the label prefix instead of the full text.
       await page.getByText(/^Working/).first().waitFor({ timeout: 10_000 });
-      await page.getByText("CHAT_BROWSER_UAT_OK", { exact: true }).waitFor({ timeout: 120_000 });
+      const answer = page.getByText("CHAT_BROWSER_UAT_OK", { exact: true });
+      const approval = page.getByRole("alertdialog", { name: "Approval required", exact: true });
+      await answer.or(approval).first().waitFor({ timeout: 120_000 });
+      if (await approval.isVisible()) {
+        await approval.getByText("Run bash?", { exact: true }).waitFor();
+        await approval.getByText("Request details", { exact: true }).click();
+        const command = await approval.locator("pre").innerText();
+        if (command.trim() !== "sleep 2") throw new Error("Unexpected Bash command in conversation UAT");
+        await approval.getByRole("combobox", { name: "Approval scope", exact: true }).selectOption("once");
+        await approval.getByRole("button", { name: "Allow", exact: true }).click();
+        console.log("PASS approved the expected Bash command once");
+      }
+      await answer.waitFor({ timeout: 120_000 });
       await page.getByRole("button", { name: "Send message" }).waitFor({ timeout: 20_000 });
       const turnWatch = await page.evaluate(() => {
         window.clearInterval(window.__uatActivityTimer);
@@ -211,7 +223,7 @@ async function run() {
       if (!observedSessions.some((item) => item.method === "POST" && item.path === "/api/sessions")) {
         throw new Error("Browser did not create a session through the Node API");
       }
-      if (!observedSessions.some((item) => item.method === "POST" && item.path.endsWith("/prompt"))) {
+      if (!observedSessions.some((item) => item.method === "POST" && item.path.endsWith("/prompts"))) {
         throw new Error("Browser did not send its prompt through the Node API");
       }
       const eventStream = observedSessions.find((item) => item.path.endsWith("/events"));
