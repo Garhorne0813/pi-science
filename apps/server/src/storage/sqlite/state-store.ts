@@ -53,6 +53,7 @@ export class SqliteStateStore {
   private readonly migrations?: Migration[];
   private readonly workerPath?: URL | string;
   private worker?: Worker;
+  private failedWorkerExit?: Promise<number>;
   private nextRequestId = 1;
   private pending = new Map<number, PendingRequest>();
   private readonly keyedOperations = new Map<string, Promise<void>>();
@@ -79,6 +80,7 @@ export class SqliteStateStore {
   }
 
   async start(): Promise<void> {
+    if (this.closePromise) await this.closePromise;
     if (this.state === "ready") return;
     if (this.startPromise) return this.startPromise;
     if (this.state === "failed") throw this.failure;
@@ -116,11 +118,11 @@ export class SqliteStateStore {
   }
 
   async close(): Promise<void> {
-    if (!this.worker || this.state === "closed") {
+    if (this.closePromise) return this.closePromise;
+    if (!this.worker && !this.failedWorkerExit) {
       this.state = "closed";
       return;
     }
-    if (this.closePromise) return this.closePromise;
     this.closePromise = this.closeWorker().finally(() => {
       this.closePromise = undefined;
     });
@@ -172,9 +174,11 @@ export class SqliteStateStore {
     });
     this.worker = worker;
     worker.on("message", (message: SqliteWorkerMessage) => this.handleMessage(message));
-    worker.on("error", (error) => this.handleWorkerFailure(error));
+    worker.on("error", (error) => {
+      if (this.worker === worker) this.handleWorkerFailure(error);
+    });
     worker.on("exit", (code) => {
-      if (this.state === "closing" || this.state === "closed") return;
+      if (this.worker !== worker || this.state === "closing" || this.state === "closed") return;
       if (code !== 0 || this.state === "ready" || this.state === "starting")
         this.handleWorkerFailure(new Error(`SQLite worker exited with code ${code}`));
     });
@@ -221,8 +225,10 @@ export class SqliteStateStore {
   private async closeWorker(): Promise<void> {
     this.state = "closing";
     try {
-      await this.request({ type: "checkpoint" });
-      await this.request({ type: "close" });
+      if (this.worker) {
+        await this.request({ type: "checkpoint" });
+        await this.request({ type: "close" });
+      }
     } catch (error) {
       this.logger?.("warn", "SQLite worker close failed", { error: String(error) });
     } finally {
@@ -234,6 +240,8 @@ export class SqliteStateStore {
       }
       this.pending.clear();
       if (worker) await worker.terminate();
+      await this.failedWorkerExit;
+      this.failedWorkerExit = undefined;
       this.state = "closed";
     }
   }
@@ -309,7 +317,9 @@ export class SqliteStateStore {
       pending.reject(classified);
     }
     this.pending.clear();
-    void worker?.terminate();
+    // A failed migration can leave the worker holding the database on Windows.
+    // Keep its exit promise so close() can wait before the caller removes it.
+    if (worker) this.failedWorkerExit = worker.terminate();
   }
 
   private resolveWorkerPath(): URL | string {
