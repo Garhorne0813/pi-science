@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DurableEventStore, parseSseBlock, type SseEventRecord } from "./event-store.js";
 import { configRoot } from "../../storage/persistence.js";
@@ -81,6 +81,24 @@ describe("durable conversation event replay", () => {
       observedEpoch: "epoch-b",
     });
     expect(replay[0]?.data).not.toContain("newer");
+  });
+
+  it("replays a guarded event from the fallback when the workspace journal cannot be opened", async () => {
+    const cwd = await workspace();
+    const sessionId = "session-write-fallback";
+    const store = new DurableEventStore();
+    const journal = paths(cwd, sessionId);
+    const directory = dirname(journal.primary);
+    await rm(directory, { recursive: true });
+    await writeFile(directory, "workspace journal unavailable");
+    const first = record("epoch:1", "2026-07-23T00:00:01.000Z", "fallback");
+    expect(await store.appendConditional(cwd, sessionId, first, () => true)).toBe(true);
+    expect(await store.readAfter(cwd, sessionId)).toEqual([first]);
+    await rm(directory);
+    await store.append(cwd, sessionId, record("epoch:2", "2026-07-23T00:00:02.000Z", "primary"));
+    expect((await store.readAfter(cwd, sessionId, "epoch:1")).map((event) => event.id)).toEqual([
+      "epoch:2",
+    ]);
   });
 
   it("merges primary and fallback logs in order and deduplicates identical event IDs", async () => {

@@ -19,8 +19,6 @@ import { AgentSessionRepository } from "./agent-session-repository.js";
 import { ModelConfigService } from "../../model-config/model-config-service.js";
 import { AgentRuntimeManager } from "./agent-runtime-manager.js";
 import { openHiddenTask, runHiddenPrompt } from "./hidden-agent-task.js";
-import { AgentCoreSessionService } from "./agent-core-session-service.js";
-import { ConversationEventHub } from "../events/conversation-event-hub.js";
 import { readFile, realpath } from "node:fs/promises";
 
 const cleanup: Array<() => Promise<unknown>> = [];
