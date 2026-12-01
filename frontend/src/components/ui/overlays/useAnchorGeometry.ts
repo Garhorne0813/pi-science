@@ -41,10 +41,13 @@ export function useAnchorGeometry(
 
   const measure = useCallback(() => {
     const anchor = anchorRef.current;
+    const visualViewport = typeof window === "undefined" ? null : window.visualViewport;
     setGeometry({
       ...overlayGeometry({
         anchor,
-        viewport: { width: window.innerWidth, height: window.innerHeight },
+        viewport: visualViewport
+          ? { width: visualViewport.width, height: visualViewport.height, offsetLeft: visualViewport.offsetLeft, offsetTop: visualViewport.offsetTop }
+          : { width: window.innerWidth, height: window.innerHeight },
         offset,
         maxBlock,
         matchAnchorWidth,
@@ -63,6 +66,7 @@ export function useAnchorGeometry(
     document.addEventListener("scroll", measure, true);
     const visualViewport = window.visualViewport;
     visualViewport?.addEventListener("resize", measure);
+    visualViewport?.addEventListener("scroll", measure);
     let observer: ResizeObserver | undefined;
     if (typeof ResizeObserver !== "undefined" && anchorRef.current) {
       observer = new ResizeObserver(measure);
@@ -73,6 +77,7 @@ export function useAnchorGeometry(
       window.removeEventListener("resize", measure);
       document.removeEventListener("scroll", measure, true);
       visualViewport?.removeEventListener("resize", measure);
+      visualViewport?.removeEventListener("scroll", measure);
       observer?.disconnect();
     };
   }, [open, measure, anchorRef, offsetFrom]);

@@ -44,6 +44,8 @@ const emitResult = (instance: MockSpeechRecognition | undefined, transcript: str
   });
 };
 
+const dictationButton = () => screen.getByRole("button", { name: /voice input|dictation|microphone/i });
+
 describe("ComposerDictationControl", () => {
   afterEach(() => {
     cleanup();
@@ -70,24 +72,23 @@ describe("ComposerDictationControl", () => {
 
     render(
       <AstryxTestWrapper>
-        <ComposerDictationControl lang="en-US" onTranscript={onTranscript} />
+        <ComposerDictationControl workspaceCwd="/proj-a" sessionId="session-1" lang="en-US" onTranscript={onTranscript} />
       </AstryxTestWrapper>,
     );
 
-    const button = screen.getByRole("button", { name: /voice input|dictation|microphone/i });
-    fireEvent.click(button);
+    fireEvent.click(dictationButton());
     expect(instances[0]?.start).toHaveBeenCalledOnce();
 
     emitResult(instances[0], " plot residuals ");
     expect(onTranscript).toHaveBeenCalledWith("plot residuals");
   });
 
-  it("blocks pointer and keyboard activation while disabled", () => {
+  it("blocks activation while disabled without simulating it through DOM capture", () => {
     const instances = stubSpeechRecognition();
     const onTranscript = vi.fn();
     render(
       <AstryxTestWrapper>
-        <ComposerDictationControl disabled onTranscript={onTranscript} />
+        <ComposerDictationControl disabled workspaceCwd="/proj-a" sessionId="session-1" onTranscript={onTranscript} />
       </AstryxTestWrapper>,
     );
 
@@ -96,11 +97,13 @@ describe("ComposerDictationControl", () => {
     expect(wrapper).toHaveAttribute("data-disabled", "true");
     expect(wrapper).toHaveAttribute("inert");
 
-    const button = screen.getByRole("button", { name: /voice input|dictation|microphone/i });
+    const button = dictationButton();
     fireEvent.click(button);
-    fireEvent.keyDown(button, { key: "Enter" });
     fireEvent.pointerDown(button);
+    fireEvent.keyDown(button, { key: "Enter" });
+    fireEvent.keyDown(button, { key: " " });
     expect(instances).toHaveLength(0);
+    expect(onTranscript).not.toHaveBeenCalled();
   });
 
   it("stops listening when it becomes disabled and drops the late transcript", () => {
@@ -108,15 +111,15 @@ describe("ComposerDictationControl", () => {
     const onTranscript = vi.fn();
     const view = render(
       <AstryxTestWrapper>
-        <ComposerDictationControl sessionId="session-1" onTranscript={onTranscript} />
+        <ComposerDictationControl workspaceCwd="/proj-a" sessionId="session-1" onTranscript={onTranscript} />
       </AstryxTestWrapper>,
     );
-    fireEvent.click(screen.getByRole("button", { name: /voice input|dictation|microphone/i }));
+    fireEvent.click(dictationButton());
     expect(instances[0]?.start).toHaveBeenCalledOnce();
 
     view.rerender(
       <AstryxTestWrapper>
-        <ComposerDictationControl disabled sessionId="session-1" onTranscript={onTranscript} />
+        <ComposerDictationControl disabled workspaceCwd="/proj-a" sessionId="session-1" onTranscript={onTranscript} />
       </AstryxTestWrapper>,
     );
     expect(instances[0]?.stop).toHaveBeenCalled();
@@ -130,33 +133,112 @@ describe("ComposerDictationControl", () => {
     const onTranscript = vi.fn();
     const view = render(
       <AstryxTestWrapper>
-        <ComposerDictationControl sessionId="session-1" onTranscript={onTranscript} />
+        <ComposerDictationControl workspaceCwd="/proj-a" sessionId="session-1" onTranscript={onTranscript} />
       </AstryxTestWrapper>,
     );
-    fireEvent.click(screen.getByRole("button", { name: /voice input|dictation|microphone/i }));
+    fireEvent.click(dictationButton());
 
     view.rerender(
       <AstryxTestWrapper>
-        <ComposerDictationControl sessionId="session-2" onTranscript={onTranscript} />
+        <ComposerDictationControl workspaceCwd="/proj-a" sessionId="session-2" onTranscript={onTranscript} />
       </AstryxTestWrapper>,
     );
     emitResult(instances[0], "wrong session");
     expect(onTranscript).not.toHaveBeenCalled();
   });
 
-  it("still forwards a late transcript for the session that was listening", () => {
+  it("drops a late transcript after switching between two blank drafts in different workspaces", () => {
+    const instances = stubSpeechRecognition();
+    const onTranscript = vi.fn();
+    const view = render(
+      <AstryxTestWrapper>
+        <ComposerDictationControl workspaceCwd="/proj-a" sessionId={null} onTranscript={onTranscript} />
+      </AstryxTestWrapper>,
+    );
+    fireEvent.click(dictationButton());
+
+    view.rerender(
+      <AstryxTestWrapper>
+        <ComposerDictationControl workspaceCwd="/proj-b" sessionId={null} onTranscript={onTranscript} />
+      </AstryxTestWrapper>,
+    );
+    emitResult(instances[0], "blank draft of project a");
+    expect(onTranscript).not.toHaveBeenCalled();
+  });
+
+  it("aborts recognition when the draft changes while listening", () => {
+    const instances = stubSpeechRecognition();
+    const onTranscript = vi.fn();
+    const view = render(
+      <AstryxTestWrapper>
+        <ComposerDictationControl workspaceCwd="/proj-a" sessionId="session-1" onTranscript={onTranscript} />
+      </AstryxTestWrapper>,
+    );
+    fireEvent.click(dictationButton());
+
+    view.rerender(
+      <AstryxTestWrapper>
+        <ComposerDictationControl workspaceCwd="/proj-b" sessionId="session-2" onTranscript={onTranscript} />
+      </AstryxTestWrapper>,
+    );
+    expect(instances[0]?.abort).toHaveBeenCalledOnce();
+  });
+
+  it("drops a transcript after returning to the same draft (A → B → A)", () => {
+    const instances = stubSpeechRecognition();
+    const onTranscript = vi.fn();
+    const view = render(
+      <AstryxTestWrapper>
+        <ComposerDictationControl workspaceCwd="/proj-a" sessionId="session-1" onTranscript={onTranscript} />
+      </AstryxTestWrapper>,
+    );
+    fireEvent.click(dictationButton());
+
+    view.rerender(
+      <AstryxTestWrapper>
+        <ComposerDictationControl workspaceCwd="/proj-b" sessionId="session-2" onTranscript={onTranscript} />
+      </AstryxTestWrapper>,
+    );
+    view.rerender(
+      <AstryxTestWrapper>
+        <ComposerDictationControl workspaceCwd="/proj-a" sessionId="session-1" onTranscript={onTranscript} />
+      </AstryxTestWrapper>,
+    );
+    emitResult(instances[0], "transcript from the abandoned project");
+    expect(onTranscript).not.toHaveBeenCalled();
+  });
+
+  it("drops a transcript that arrives after dictation stopped", () => {
     const instances = stubSpeechRecognition();
     const onTranscript = vi.fn();
     render(
       <AstryxTestWrapper>
-        <ComposerDictationControl sessionId="session-1" onTranscript={onTranscript} />
+        <ComposerDictationControl workspaceCwd="/proj-a" sessionId="session-1" onTranscript={onTranscript} />
       </AstryxTestWrapper>,
     );
-    const button = screen.getByRole("button", { name: /voice input|dictation|microphone/i });
+    const button = dictationButton();
     fireEvent.click(button);
     fireEvent.click(button);
 
     emitResult(instances[0], "late but same session");
-    expect(onTranscript).toHaveBeenCalledWith("late but same session");
+    expect(onTranscript).not.toHaveBeenCalled();
+  });
+
+  it("forwards transcripts for a new recognition operation in the same draft", () => {
+    const instances = stubSpeechRecognition();
+    const onTranscript = vi.fn();
+    render(
+      <AstryxTestWrapper>
+        <ComposerDictationControl workspaceCwd="/proj-a" sessionId="session-1" onTranscript={onTranscript} />
+      </AstryxTestWrapper>,
+    );
+    const button = dictationButton();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(instances).toHaveLength(2);
+
+    emitResult(instances[1], "second attempt");
+    expect(onTranscript).toHaveBeenCalledWith("second attempt");
   });
 });

@@ -77,7 +77,9 @@ export function WorkspaceCommandPalette({
   const searchAbortRef = useRef<AbortController | null>(null);
   const cwdRef = useRef(cwd);
   cwdRef.current = cwd;
-  const staleToastCwdRef = useRef<string | null>(null);
+  // Every workspace transition is a new visit: returning to a previous cwd
+  // (A → B → A) must still invalidate work started in the earlier visit.
+  const workspaceVisitRef = useRef(0);
 
   // Root directory entries are cached by the file browser; observe that cache
   // instead of reading it once inside useMemo, so add/remove/rename refreshes
@@ -91,8 +93,15 @@ export function WorkspaceCommandPalette({
     searchAbortRef.current = null;
   }, []);
 
-  useEffect(() => () => cancelSearch(), [cancelSearch]);
   useEffect(() => {
+    return () => {
+      workspaceVisitRef.current += 1;
+      openRequestRef.current += 1;
+      cancelSearch();
+    };
+  }, [cancelSearch]);
+  useEffect(() => {
+    workspaceVisitRef.current += 1;
     cancelSearch();
   }, [cwd, cancelSearch]);
   useEffect(() => {
@@ -112,23 +121,16 @@ export function WorkspaceCommandPalette({
     const requestId = openRequestRef.current + 1;
     openRequestRef.current = requestId;
     const requestCwd = cwd;
-    const isCurrentCwd = () => cwdRef.current === requestCwd;
+    const requestVisit = workspaceVisitRef.current;
+    const isCurrentRequest = () => cwdRef.current === requestCwd && workspaceVisitRef.current === requestVisit;
     void pinnedFileInspector(entry.path, entry.name, undefined, requestCwd)
       .then((inspector) => {
-        if (!isCurrentCwd()) {
-          // One notice per batch of requests that outlived the same workspace,
-          // instead of one toast for every file that resolved late.
-          if (staleToastCwdRef.current !== requestCwd) {
-            staleToastCwdRef.current = requestCwd;
-            toast(t("commandPalette.staleFileOpen"), "error");
-          }
-          return;
-        }
+        if (!isCurrentRequest()) return;
         if (openRequestRef.current !== requestId) return;
         useUiStore.getState().openInspector(inspector);
       })
       .catch(() => {
-        if (!isCurrentCwd() || openRequestRef.current !== requestId) return;
+        if (!isCurrentRequest() || openRequestRef.current !== requestId) return;
         toast(t("commandPalette.openFileFailed"), "error");
       });
   }, [cwd, t, toast]);

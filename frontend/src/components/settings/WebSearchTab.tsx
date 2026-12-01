@@ -10,7 +10,6 @@ import { SettingsSelectMenu } from "./SettingsSelectMenu";
 import { SettingsSaveBar } from "./SettingsSaveBar";
 import { Section } from "./Section";
 import { useSettingsAutosave } from "./useSettingsAutosave";
-import { useSettingsSessionState } from "./settings-draft";
 
 type WebSettings = { search_enabled: boolean; fetch_enabled: boolean; provider: string; api_keys: Record<string, boolean> };
 const providers = ["auto", "exa", "brave", "tavily", "perplexity", "jina", "deepseek"];
@@ -19,7 +18,7 @@ export function WebSearchTab() {
   const { t } = useTranslation();
   const [data, setData] = useState<WebSettings | null>(null);
   const [base, setBase] = useState<WebSettings | null>(null);
-  const [key, setKey] = useSettingsSessionState("webSearch.key", "");
+  const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -32,19 +31,28 @@ export function WebSearchTab() {
     return () => { active = false; };
   }, []);
   const dirty = Boolean(data && base && (data.search_enabled !== base.search_enabled || data.fetch_enabled !== base.fetch_enabled || data.provider !== base.provider));
-  useSettingsDraftStatus("web-search", dirty || Boolean(key.trim()));
+  // The credential draft belongs to the provider it was typed for: switching
+  // providers shows that provider's own draft instead of carrying one key
+  // across providers or discarding the unsaved text.
+  const key = data ? keyDrafts[data.provider] ?? "" : "";
+  useSettingsDraftStatus("web-search", dirty || Object.values(keyDrafts).some((value) => value.trim().length > 0));
   async function save(credential?: string) {
     if (!data || busy) return;
     const updatingKey = credential !== undefined;
+    const provider = data.provider;
     setBusy(true); setError(null); setSaved(false);
     if (!updatingKey) setFailed(false);
     try {
-      const result = await settingsApi.saveWebAccess<{ web_access: WebSettings }>(updatingKey ? { api_keys: { [data.provider]: credential } } : {
+      const result = await settingsApi.saveWebAccess<{ web_access: WebSettings }>(updatingKey ? { api_keys: { [provider]: credential } } : {
         search_enabled: data.search_enabled, fetch_enabled: data.fetch_enabled, provider: data.provider,
       });
       setBase(result.web_access);
-      if (updatingKey) { setData({ ...data, api_keys: result.web_access.api_keys }); setKey(""); }
-      else setData(result.web_access);
+      if (updatingKey) {
+        setData((previous) => previous ? { ...previous, api_keys: result.web_access.api_keys } : result.web_access);
+        // Clear only the draft that was submitted; a newer key typed for the
+        // same provider while the request was in flight is a different draft.
+        setKeyDrafts((previous) => (previous[provider] === credential ? { ...previous, [provider]: "" } : previous));
+      } else setData(result.web_access);
       setSaved(true);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -69,11 +77,11 @@ export function WebSearchTab() {
       </Section>
       {(data.search_enabled || data.fetch_enabled) && <Section title={t("settings.webSearch.provider")}>
         <SettingsRow label={t("settings.webSearch.provider")}>
-          <SettingsSelectMenu variant="field" ariaLabel={t("settings.webSearch.provider")} value={data.provider} disabled={busy} onSelect={(provider) => { change({ provider }); setKey(""); }} options={providers.map((provider) => ({ value: provider, label: provider === "auto" ? t("settings.webSearch.auto") : provider === "deepseek" ? "DeepSeek" : provider === "exa" ? "Exa" : provider === "jina" ? "Jina" : provider[0]!.toUpperCase() + provider.slice(1) }))} />
+          <SettingsSelectMenu variant="field" ariaLabel={t("settings.webSearch.provider")} value={data.provider} disabled={busy} onSelect={(provider) => change({ provider })} options={providers.map((provider) => ({ value: provider, label: provider === "auto" ? t("settings.webSearch.auto") : provider === "deepseek" ? "DeepSeek" : provider === "exa" ? "Exa" : provider === "jina" ? "Jina" : provider[0]!.toUpperCase() + provider.slice(1) }))} />
         </SettingsRow>
         <p className="mt-2 text-ui-caption leading-relaxed text-muted">{t(data.provider === "deepseek" ? "settings.webSearch.deepseekHelp" : "settings.webSearch.providerHelp")}</p>
         {data.provider !== "auto" && <div className="mt-4 space-y-2">
-          <label className="block text-ui-label">{t("settings.webSearch.apiKey")}<input type="password" autoComplete="new-password" value={key} disabled={busy} onChange={(event) => { setKey(event.target.value); setSaved(false); }} placeholder={t(data.api_keys[data.provider] ? "settings.webSearch.keyConfigured" : "settings.webSearch.keyEmpty")} className="mt-2 block w-full h-10 rounded-input border border-border bg-surface px-3 text-ui-label text-text" /></label>
+          <label className="block text-ui-label">{t("settings.webSearch.apiKey")}<input type="password" autoComplete="new-password" value={key} disabled={busy} onChange={(event) => { const value = event.target.value; setKeyDrafts((previous) => ({ ...previous, [data.provider]: value })); setSaved(false); }} placeholder={t(data.api_keys[data.provider] ? "settings.webSearch.keyConfigured" : "settings.webSearch.keyEmpty")} className="mt-2 block w-full h-10 rounded-input border border-border bg-surface px-3 text-ui-label text-text" /></label>
           <div className="mt-2 flex flex-wrap gap-3">
             <button type="button" disabled={busy || !key.trim()} onClick={() => void save(key.trim())} className="text-ui-label text-link disabled:opacity-50">{t("settings.webSearch.updateKey")}</button>
             {data.api_keys[data.provider] && <button type="button" disabled={busy} onClick={() => void save("")} className="text-ui-label text-error-text disabled:opacity-50">{t("settings.webSearch.removeKey")}</button>}

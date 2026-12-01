@@ -288,6 +288,7 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
                   <LazyComposerDictationControl
                     disabled={model.configuringModel || reviewingProject}
                     lang={i18n.language}
+                    workspaceCwd={workspaceCwd}
                     sessionId={activeSessionId}
                     onTranscript={(text) => setInput((previous) => (previous ? `${previous} ${text}` : text))}
                   />

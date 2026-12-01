@@ -7,12 +7,16 @@ import { SettingsDraftProvider } from "./settings-draft";
 let state = { search_enabled: true, fetch_enabled: true, provider: "brave", api_keys: { brave: true } };
 let writes: Record<string, unknown>[] = [];
 let failSave = false;
+let keySaveGate: Promise<void> | null = null;
+let releaseKeySave: (() => void) | null = null;
+const holdKeySaves = () => { keySaveGate = new Promise<void>((resolve) => { releaseKeySave = resolve; }); };
 beforeEach(async () => {
   await i18n.changeLanguage("en");
-  state = { search_enabled: true, fetch_enabled: true, provider: "brave", api_keys: { brave: true } }; writes = []; failSave = false;
+  state = { search_enabled: true, fetch_enabled: true, provider: "brave", api_keys: { brave: true } }; writes = []; failSave = false; keySaveGate = null; releaseKeySave = null;
   vi.stubGlobal("fetch", vi.fn(async (_url, init) => {
     if (init?.method === "PUT") {
       const patch = JSON.parse(init.body); writes.push(patch);
+      if (patch.api_keys && keySaveGate) await keySaveGate;
       if (failSave) return Response.json({ ok: false, error: "Reload failed" });
       state = { ...state, ...patch, api_keys: { ...state.api_keys, ...Object.fromEntries(Object.entries(patch.api_keys ?? {}).map(([name, value]) => [name, Boolean(value)])) } };
     }
@@ -42,7 +46,7 @@ it("replaces and removes the selected provider key", async () => {
   expect(writes[1].api_keys).toEqual({ brave: "" });
   await waitFor(() => expect(screen.queryByRole("button", { name: "Remove saved key" })).not.toBeInTheDocument());
 });
-it("keeps edits available after save errors and clears unsaved keys when switching providers", async () => {
+it("keeps edits available after save errors and keeps an unsaved key per provider", async () => {
   render(<SettingsDraftProvider initialTab="web-search"><WebSearchTab /></SettingsDraftProvider>);
   const key = await screen.findByLabelText("API key");
   fireEvent.change(key, { target: { value: "brave-only-key" } });
@@ -54,6 +58,24 @@ it("keeps edits available after save errors and clears unsaved keys when switchi
   expect(await screen.findByRole("alert")).toHaveTextContent("Reload failed");
   expect(screen.getByRole("button", { name: /^Search provider:/ })).toHaveTextContent("Exa");
   expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+  failSave = false;
+  fireEvent.pointerDown(provider); fireEvent.click(provider);
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: "Brave" }));
+  expect(key).toHaveValue("brave-only-key");
+});
+
+it("clears only the credential draft that was submitted", async () => {
+  render(<SettingsDraftProvider initialTab="web-search"><WebSearchTab /></SettingsDraftProvider>);
+  const key = await screen.findByLabelText("API key");
+  fireEvent.change(key, { target: { value: "first-key" } });
+  holdKeySaves();
+  fireEvent.click(screen.getByRole("button", { name: "Update API key" }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  fireEvent.change(key, { target: { value: "newer-key" } });
+  releaseKeySave?.();
+  await screen.findByText("Settings saved");
+  expect(writes[0].api_keys).toEqual({ brave: "first-key" });
+  expect(key).toHaveValue("newer-key");
 });
 
 it("offers DeepSeek with Search/Fetch guidance and saves its own API key", async () => {

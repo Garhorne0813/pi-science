@@ -70,6 +70,13 @@ export function durationMs(run: ExecutionRecord, now: number = Date.now()): numb
   return 0;
 }
 
+/** Compares durations from one clock snapshot: a single comparison pair must
+ *  never observe two different `now` values, which makes ordering racy for
+ *  in-flight runs whose elapsed time changes between the two calls. */
+export function compareDuration(a: ExecutionRecord, b: ExecutionRecord, now: number): number {
+  return durationMs(a, now) - durationMs(b, now);
+}
+
 function LedgerTable({
   runs,
   columns,
@@ -229,6 +236,10 @@ export function ExecutionLedger({
   const isStatusColumnVisible = effectiveActiveKeys.includes("status");
   const isStartedColumnVisible = effectiveActiveKeys.includes("started");
 
+  // One snapshot per sort input: in-flight durations are measured against the
+  // same instant instead of a fresh Date.now() per comparison.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- one clock snapshot per sort input; the body deliberately reads no value
+  const durationSortNow = useMemo(() => Date.now(), [typedRuns, sort]);
   const { sortedData, sortConfig } = useTableSortableState<LedgerRowRecord, LedgerColumnKey>({
     data: typedRuns,
     sort,
@@ -238,7 +249,7 @@ export function ExecutionLedger({
       kind: (a, b) => t(`runs.kind.${a.kind}`).localeCompare(t(`runs.kind.${b.kind}`)),
       status: (a, b) => t(`runs.status.${a.status}`).localeCompare(t(`runs.status.${b.status}`)),
       started: (a, b) => Date.parse(a.started_at ?? a.created_at) - Date.parse(b.started_at ?? b.created_at),
-      duration: (a, b) => durationMs(a) - durationMs(b),
+      duration: (a, b) => compareDuration(a, b, durationSortNow),
     },
   });
 

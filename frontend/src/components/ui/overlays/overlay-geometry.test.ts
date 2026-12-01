@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OVERLAY_GUTTER_PX, OVERLAY_MIN_BLOCK_PX, OVERLAY_OFFSET, overlayGeometry } from "./overlay-geometry";
+import { OVERLAY_GUTTER_PX, OVERLAY_OFFSET, overlayGeometry } from "./overlay-geometry";
 
 function anchorAt(top: number, bottom: number, width = 200): HTMLElement {
   return {
@@ -36,13 +36,22 @@ describe("overlayGeometry", () => {
     expect(geometry.maxBlock).toBe(700 - OVERLAY_GUTTER_PX - OVERLAY_OFFSET.menu);
   });
 
-  it("never collapses below the minimum block", () => {
+  it("never rounds the cap up past the visible space", () => {
     const geometry = overlayGeometry({
-      anchor: anchorAt(10, 60),
-      viewport: { width: 375, height: 80 },
+      anchor: anchorAt(0, 0),
+      viewport: { width: 375, height: 62 },
       offset: OVERLAY_OFFSET.menu,
     });
-    expect(geometry.maxBlock).toBe(OVERLAY_MIN_BLOCK_PX);
+    expect(geometry.maxBlock).toBe(40);
+  });
+
+  it("measures against the visual viewport, not the layout viewport", () => {
+    const geometry = overlayGeometry({
+      anchor: anchorAt(150, 190),
+      viewport: { width: 375, height: 400, offsetTop: 100, offsetLeft: 0 },
+      offset: OVERLAY_OFFSET.menu,
+    });
+    expect(geometry.maxBlock).toBe(100 + 400 - 190 - OVERLAY_GUTTER_PX - OVERLAY_OFFSET.menu);
   });
 
   it("copies the anchor width only when asked", () => {

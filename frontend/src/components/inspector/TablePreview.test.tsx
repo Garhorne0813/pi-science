@@ -169,8 +169,6 @@ describe("TablePreview", () => {
       ["C", "1e-325"],
       ["N4", "NaN"],
       ["D", "1e309"],
-      ["N5", "Inf"],
-      ["N6", "Infinity"],
     ];
     render(
       <AstryxTestWrapper>
@@ -185,9 +183,34 @@ describe("TablePreview", () => {
       screen.getAllByRole("cell").filter((_, index) => index % 2 === 0).map((cell) => cell.textContent);
 
     fireEvent.click(screen.getByRole("button", { name: "value" }));
-    expect(samplesInOrder()).toEqual(["A", "C", "B", "D", "N1", "N2", "N3", "N4", "N5", "N6"]);
+    expect(samplesInOrder()).toEqual(["A", "C", "B", "D", "N1", "N2", "N3", "N4"]);
 
     fireEvent.click(screen.getByRole("button", { name: "value" }));
-    expect(samplesInOrder()).toEqual(["D", "B", "C", "A", "N1", "N2", "N3", "N4", "N5", "N6"]);
+    expect(samplesInOrder()).toEqual(["D", "B", "C", "A", "N1", "N2", "N3", "N4"]);
+  });
+
+  it("sorts signed infinities as numeric extremes instead of missing cells", () => {
+    const rows = [
+      ["NEG", "-Infinity"],
+      ["B", "2"],
+      ["NAN", "NaN"],
+      ["A", "-2"],
+      ["POS", "Inf"],
+    ];
+    render(
+      <AstryxTestWrapper>
+        <TablePreview table={{ columns: ["sample", "value"], rows, truncated: false }} />
+      </AstryxTestWrapper>,
+    );
+
+    expect(screen.getByRole("columnheader", { name: "value" })).toHaveClass("text-right");
+    const samplesInOrder = () =>
+      screen.getAllByRole("cell").filter((_, index) => index % 2 === 0).map((cell) => cell.textContent);
+
+    fireEvent.click(screen.getByRole("button", { name: "value" }));
+    expect(samplesInOrder()).toEqual(["NEG", "A", "B", "POS", "NAN"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "value" }));
+    expect(samplesInOrder()).toEqual(["POS", "B", "A", "NEG", "NAN"]);
   });
 });

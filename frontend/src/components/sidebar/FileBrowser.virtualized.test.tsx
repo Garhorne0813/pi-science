@@ -8,6 +8,10 @@ import { FileBrowser } from "./FileBrowser";
 
 // A windowing Virtuoso: only a couple of rows exist in the DOM at a time and
 // scrollToIndex moves the window, so Home/End must wait for the row to mount.
+// `scrollGate.defer` lets a test hold the window move and prove what happens to
+// a focus request when the user takes over first.
+const scrollGate = vi.hoisted(() => ({ defer: false, pending: null as (() => void) | null }));
+
 vi.mock("react-virtuoso", async () => {
   const React = await import("react");
   const Virtuoso = React.forwardRef(function Virtuoso(
@@ -17,7 +21,9 @@ vi.mock("react-virtuoso", async () => {
     const [window, setWindow] = React.useState({ start: 0, size: 2 });
     React.useImperativeHandle(ref, () => ({
       scrollToIndex: ({ index }: { index: number }) => {
-        setWindow({ start: Math.max(0, index - 1), size: 3 });
+        const apply = () => setWindow({ start: Math.max(0, index - 1), size: 3 });
+        if (scrollGate.defer) scrollGate.pending = apply;
+        else apply();
       },
     }), []);
     return (
@@ -78,6 +84,8 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  scrollGate.defer = false;
+  scrollGate.pending = null;
   useRuntimeStore.setState({ fileRevision: 0, cwd: "proj", activeSessionId: "s1" });
   useUiStore.setState({ inspectorOpen: false, inspectorData: null, sidebarFileBrowserHeight: 288, fileTreeReveal: null, workspaceReferences: [] });
   Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
@@ -109,6 +117,74 @@ describe("FileBrowser virtualized keyboard focus", () => {
     fireEvent.keyDown(screen.getByRole("tree"), { key: "Home" });
     await vi.waitFor(() => {
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "file-1.txt" }));
+    });
+  });
+});
+
+describe("FileBrowser focus ownership", () => {
+  it("keeps focus in an input the user clicked while a row focus was pending", async () => {
+    render(<FileBrowser cwd="proj" embedded mode="page" />);
+    await screen.findByRole("button", { name: "file-1.txt" });
+
+    scrollGate.defer = true;
+    act(() => screen.getByRole("button", { name: "file-1.txt" }).focus());
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "End" });
+
+    // The user takes over before the requested row mounts: click into the
+    // search field.
+    const search = screen.getByRole("searchbox");
+    fireEvent.pointerDown(search);
+    search.focus();
+    expect(search).toHaveFocus();
+
+    // Let the pending row mount; it must not take focus back.
+    act(() => {
+      scrollGate.pending?.();
+      scrollGate.pending = null;
+    });
+    await screen.findByRole("button", { name: "file-6.txt" });
+    expect(search).toHaveFocus();
+  });
+
+  it("keeps focus in a field reached by keyboard while a row focus was pending", async () => {
+    render(<FileBrowser cwd="proj" embedded mode="page" />);
+    await screen.findByRole("button", { name: "file-1.txt" });
+
+    scrollGate.defer = true;
+    act(() => screen.getByRole("button", { name: "file-1.txt" }).focus());
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "End" });
+
+    // Keyboard navigation only: no pointerdown cancels the pending request.
+    const search = screen.getByRole("searchbox");
+    act(() => search.focus());
+    expect(search).toHaveFocus();
+
+    act(() => {
+      scrollGate.pending?.();
+      scrollGate.pending = null;
+    });
+    await screen.findByRole("button", { name: "file-6.txt" });
+    expect(search).toHaveFocus();
+  });
+
+  it("keeps a pending reveal alive when virtualization parks focus on body", async () => {
+    render(<FileBrowser cwd="proj" embedded mode="page" />);
+    await screen.findByRole("button", { name: "file-1.txt" });
+
+    scrollGate.defer = true;
+    act(() => screen.getByRole("button", { name: "file-1.txt" }).focus());
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "End" });
+
+    act(() => {
+      document.body.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    });
+
+    act(() => {
+      scrollGate.pending?.();
+      scrollGate.pending = null;
+    });
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "file-6.txt" }));
     });
   });
 });

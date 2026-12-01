@@ -292,6 +292,41 @@ describe("MCPTab", () => {
     expect(screen.getByText(/2 个工具/)).toBeInTheDocument();
   });
 
+  it("does not close a newer form when an earlier save finishes late", async () => {
+    let releaseCreate!: () => void;
+    const createGate = new Promise<void>((resolve) => { releaseCreate = resolve; });
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input); const method = (init.method || "GET").toUpperCase();
+      if (url === "/api/mcp/connectors" && method === "POST") {
+        await createGate;
+        return jsonResponse({
+          connector_id: "mcp-new", name: "new", display_name: "New", description: "", source: "custom", transport: "streamable_http", endpoint_url: "https://example.com/mcp", command: null, args: [], socket_path: null,
+          runtime_config: { lifecycle: "lazy", expose_resources: true, include_tools: [], exclude_tools: [], environment: {}, headers: {}, auth: "auto", allow_private: false }, credential_ref: null, revision: 1, created_at: 1, updated_at: 1,
+          settings: { connector_id: "mcp-new", enabled: true, include_tools: [], exclude_tools: [], approval_mode: "ask", revision: 1, created_at: 1, updated_at: 1 }, config_state: "valid", auth_state: "not-required", runtime_state: "unknown", tool_count: 0, error: null,
+        }, 201);
+      }
+      if (url === "/api/mcp/connectors/mcp-new/probe" && method === "POST") return jsonResponse({ runtime_state: "ready", auth_state: "not-required", error: null, tools: [] });
+      return defaultFetch(input, init);
+    });
+    renderTab("/tmp/ws");
+    fireEvent.click(await screen.findByRole("button", { name: "Add connector" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "New" } });
+    fireEvent.change(screen.getByLabelText("ID"), { target: { value: "new" } });
+    fireEvent.change(screen.getByLabelText("Endpoint URL"), { target: { value: "https://example.com/mcp" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create and enable" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/mcp/connectors", expect.objectContaining({ method: "POST" })));
+    expect(screen.getByRole("button", { name: "Add connector" })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show details for Paper Search" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    expect(screen.getByRole("heading", { name: "Edit connector" })).toBeInTheDocument();
+
+    releaseCreate();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/mcp/connectors/mcp-new/probe", expect.objectContaining({ method: "POST" })));
+    await waitFor(() => expect(screen.getByLabelText("Name")).toHaveValue("Paper Search"));
+    expect(screen.getByRole("heading", { name: "Edit connector" })).toBeInTheDocument();
+  });
+
   it("hides the raw launch command for built-in connectors in the detail panel", async () => {
     fetchMock.mockImplementation(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = String(input);

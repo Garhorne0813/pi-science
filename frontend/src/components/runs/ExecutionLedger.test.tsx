@@ -3,7 +3,7 @@ import type { ExecutionRecord } from "@pi-science/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../../i18n";
 import { AstryxTestWrapper } from "../../test-utils/AstryxTestWrapper";
-import { ExecutionLedger, durationMs } from "./ExecutionLedger";
+import { ExecutionLedger, compareDuration, durationMs } from "./ExecutionLedger";
 
 function run(patch: Partial<ExecutionRecord> & { correlation?: { session_id?: string } }): ExecutionRecord {
   return {
@@ -52,6 +52,23 @@ describe("durationMs", () => {
     });
     expect(durationMs(running, now)).toBe(15_000);
     expect(Number.isFinite(durationMs(running, now))).toBe(true);
+  });
+
+  it("compares from the passed snapshot instead of a per-call wall clock", () => {
+    const a = run({ status: "running", started_at: "2026-11-13T00:00:00.000Z", ended_at: undefined });
+    const b = run({ status: "running", started_at: "2026-11-13T00:00:05.000Z", ended_at: undefined });
+    const snapshot = Date.parse("2026-11-13T00:00:20.000Z");
+    let tick = 0;
+    const advancing = vi.spyOn(Date, "now").mockImplementation(() => (tick += 1_000));
+    try {
+      for (let index = 0; index < 50; index += 1) {
+        expect(compareDuration(a, a, snapshot)).toBe(0);
+        expect(compareDuration(a, b, snapshot)).toBe(5_000);
+        expect(compareDuration(a, b, snapshot) + compareDuration(b, a, snapshot)).toBe(0);
+      }
+    } finally {
+      advancing.mockRestore();
+    }
   });
 
   it("returns finite durations for ended, invalid and unfinished runs", () => {

@@ -252,7 +252,7 @@ it('opens the requested Memory section directly and resets ordinary Settings ent
   expect(await screen.findByRole('tab',{name:'General & appearance'})).toHaveAttribute('aria-selected','true');
 });
 
-describe("Settings session state across the drawer/dialog breakpoint", () => {
+describe("settings host across the drawer/dialog breakpoint", () => {
   it("keeps a network draft and an in-flight save across 768 -> 767 -> 768", async () => {
     const setCompact = installCompactMatchMedia(false);
     let releasePost!: () => void;
@@ -280,12 +280,19 @@ describe("Settings session state across the drawer/dialog breakpoint", () => {
     openSettings(null);
     fireEvent.click(await screen.findByRole("tab", { name: "Network access rules" }));
     fireEvent.change(await screen.findByLabelText("Hostname or private IPv4 address"), { target: { value: "draft.example.org" } });
+    const dialogNode = screen.getByRole("dialog", { name: "Settings" });
+    const tablistNode = screen.getByRole("tablist");
 
-    // Draft survives the host swap in both directions before any save starts.
+    // The same host and the same subtree survive the breakpoint in both
+    // directions: nothing remounts, so ordinary component state is enough.
     setCompact(true);
     expect(await screen.findByLabelText("Hostname or private IPv4 address")).toHaveValue("draft.example.org");
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialogNode);
+    expect(screen.getByRole("tablist")).toBe(tablistNode);
     setCompact(false);
     expect(await screen.findByLabelText("Hostname or private IPv4 address")).toHaveValue("draft.example.org");
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialogNode);
+    expect(screen.getByRole("tablist")).toBe(tablistNode);
 
     fireEvent.click(screen.getByRole("button", { name: "Save permission" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Save permission" })).toBeDisabled());
@@ -298,6 +305,39 @@ describe("Settings session state across the drawer/dialog breakpoint", () => {
     act(() => releasePost());
     expect(await screen.findByText("draft.example.org")).toBeInTheDocument();
     expect(screen.getByLabelText("Hostname or private IPv4 address")).toHaveValue("");
+  });
+
+  it("keeps a single in-flight settings config load across 768 -> 767 -> 768", async () => {
+    const setCompact = installCompactMatchMedia(false);
+    let releaseConfig!: (value: unknown) => void;
+    const configGate = new Promise<unknown>((resolve) => { releaseConfig = resolve; });
+    let configCalls = 0;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      if (url.startsWith("/api/settings/config")) {
+        configCalls += 1;
+        return jsonResponse(await configGate);
+      }
+      return defaultFetch(url, init);
+    });
+
+    renderDialog();
+    act(() => useUiStore.getState().openSettings(null, "agent"));
+    expect(await screen.findByText("Loading context settings…")).toBeInTheDocument();
+    const dialogNode = screen.getByRole("dialog", { name: "Settings" });
+
+    // The host must not rebuild SettingsContent: a second instance would issue
+    // its own config request and drop this one's result.
+    setCompact(true);
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialogNode);
+    expect(screen.getByText("Loading context settings…")).toBeInTheDocument();
+    setCompact(false);
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialogNode);
+
+    await act(async () => { releaseConfig({ ok: true, providers: [], available_models: [], model: "", thinking: "high" }); });
+    expect(await screen.findByRole("heading", { name: "Context Management" })).toBeInTheDocument();
+    expect(screen.queryByText("Loading context settings…")).not.toBeInTheDocument();
+    expect(configCalls).toBe(1);
   });
 
   it("keeps an MCP connector form draft across the shell swap", async () => {

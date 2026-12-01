@@ -1,6 +1,5 @@
 import { SettingsSelectMenu } from "./SettingsSelectMenu";
 import { useEffect, useState } from "react";
-import { useSettingsSessionState } from "./settings-draft";
 import { useTranslation } from "react-i18next";
 import { apiRequest } from "../../lib/client/api";
 import { Section } from "./Section";
@@ -12,13 +11,11 @@ type NetworkSettings = { revision: number; defaultsVersion?: number; rules: Rule
 export function NetworkTab() {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(true);
-  // The last server snapshot lives in the settings session too: a save that
-  // finishes after the drawer/dialog swap must still land on screen.
-  const [data, setData] = useSettingsSessionState<NetworkSettings | null>("network.data", null);
-  const [profile, setProfile] = useSettingsSessionState<Profile>("network.profile", "analysis");
-  const [domain, setDomain] = useSettingsSessionState("network.domain", "");
-  const [decision, setDecision] = useSettingsSessionState<"allow" | "deny">("network.decision", "allow");
-  const [busy, setBusy] = useSettingsSessionState("network.busy", false);
+  const [data, setData] = useState<NetworkSettings | null>(null);
+  const [profile, setProfile] = useState<Profile>("analysis");
+  const [domain, setDomain] = useState("");
+  const [decision, setDecision] = useState<"allow" | "deny">("allow");
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let active = true;

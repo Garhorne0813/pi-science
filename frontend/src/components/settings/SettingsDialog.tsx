@@ -1,5 +1,4 @@
 import { lazy, Suspense, useEffect } from "react";
-import { Drawer } from "@astryxdesign/core/Drawer";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -15,7 +14,11 @@ import { SettingsDraftProvider } from "./settings-draft";
 const SettingsContent = lazy(() => loadSettingsContent().then((m) => ({ default: m.SettingsContent })));
 
 /** Floating settings dialog: one instance mounted at the layout root,
- *  driven entirely by the UI store, floating above every page. */
+ *  driven entirely by the UI store, floating above every page.
+ *
+ *  A single Dialog host covers both breakpoints: narrow screens pin it to the
+ *  bottom edge as a sheet, desktop centers it. The host is never swapped, so
+ *  everything inside keeps its state on resize instead of remounting. */
 export function SettingsDialog() {
   const { t } = useTranslation();
   const settingsOpen = useUiStore((s) => s.settingsOpen);
@@ -65,39 +68,30 @@ export function SettingsDialog() {
   ) : null;
   const draftKey = `${settingsScope === null ? "global" : `workspace:${settingsScope}`}:${settingsSection}:${settingsOpen ? "open" : "closed"}`;
 
-  // Keep the provider above the host swap: the drawer and the dialog are
-  // different hosts, so the contents remount on resize while the session state
-  // (tabs, unsaved forms, in-flight saves) stays in this one provider.
   return (
     <SettingsDraftProvider key={draftKey} initialTab={settingsSection}>
-      {isNarrow ? (
-        <Drawer
-          isOpen={settingsOpen}
-          onOpenChange={handleOpenChange}
-          label={t("nav.settings")}
-          side="end"
-          width="100vw"
-          padding={0}
-          purpose="info"
-          experimental={{ isFullWidthOnMobile: true }}
-          className="ui-dialog overflow-hidden"
+      <Dialog
+        isOpen={settingsOpen}
+        onOpenChange={handleOpenChange}
+        aria-label={t("nav.settings")}
+        width={isNarrow ? "100vw" : "min(1040px, calc(100vw - 40px))"}
+        maxHeight={isNarrow ? "100dvh" : "min(88vh, 880px)"}
+        position={isNarrow ? { bottom: 0, start: 0, end: 0 } : undefined}
+        style={isNarrow ? { height: "100dvh", maxWidth: "100vw" } : undefined}
+        padding={0}
+        purpose="info"
+        className="ui-dialog overflow-hidden"
+      >
+        <div
+          className={
+            isNarrow
+              ? "flex h-[100dvh] min-h-0 w-full flex-col overflow-hidden"
+              : "flex h-[min(88vh,880px)] min-h-0 w-full flex-col overflow-hidden"
+          }
         >
-          <div className="flex h-full min-h-0 w-full flex-col overflow-hidden">{body}</div>
-        </Drawer>
-      ) : (
-        <Dialog
-          isOpen={settingsOpen}
-          onOpenChange={handleOpenChange}
-          aria-label={t("nav.settings")}
-          width="min(1040px, calc(100vw - 40px))"
-          maxHeight="min(88vh, 880px)"
-          padding={0}
-          purpose="info"
-          className="ui-dialog overflow-hidden"
-        >
-          <div className="flex h-[min(88vh,880px)] min-h-0 w-full flex-col overflow-hidden">{body}</div>
-        </Dialog>
-      )}
+          {body}
+        </div>
+      </Dialog>
     </SettingsDraftProvider>
   );
 }

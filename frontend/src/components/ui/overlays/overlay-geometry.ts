@@ -10,9 +10,6 @@
 /** Minimum breathing room between an overlay and the viewport edge. */
 export const OVERLAY_GUTTER_PX = 16;
 
-/** Never collapse an overlay below this height, even next to a tiny anchor. */
-export const OVERLAY_MIN_BLOCK_PX = 96;
-
 /** Clearance between an anchor and its overlay, in pixels. */
 export const OVERLAY_OFFSET = {
   menu: 6,
@@ -23,7 +20,11 @@ export const OVERLAY_OFFSET = {
 
 export interface OverlayViewport {
   width: number;
+  /** Visible height; with a visual viewport this is the zoomed viewport, not the layout viewport. */
   height: number;
+  /** Visual-viewport offset from the layout viewport, in pixels. */
+  offsetLeft?: number;
+  offsetTop?: number;
 }
 
 export interface OverlayGeometry {
@@ -53,12 +54,15 @@ export function overlayGeometry({
     return { maxBlock: maxBlock ?? 0, anchorWidth: null };
   }
   const rect = anchor.getBoundingClientRect();
-  const above = rect.top - OVERLAY_GUTTER_PX - offset;
-  const below = viewport.height - rect.bottom - OVERLAY_GUTTER_PX - offset;
-  const available = Math.max(above, below);
+  const top = viewport.offsetTop ?? 0;
+  const above = rect.top - top - OVERLAY_GUTTER_PX - offset;
+  const below = top + viewport.height - rect.bottom - OVERLAY_GUTTER_PX - offset;
+  // The cap is hard: when only 40px are visible, the overlay gets 40px, never
+  // a "minimum" that would run past the edge.
+  const available = Math.max(0, Math.floor(Math.max(above, below)));
   const capped = maxBlock == null ? available : Math.min(maxBlock, available);
   return {
-    maxBlock: Math.max(OVERLAY_MIN_BLOCK_PX, Math.floor(capped)),
+    maxBlock: Math.max(0, Math.floor(capped)),
     anchorWidth: matchAnchorWidth ? Math.floor(rect.width) : null,
   };
 }

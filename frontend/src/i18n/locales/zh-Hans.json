@@ -2492,6 +2492,5 @@
   "commandPalette.hintMove": "移动",
   "commandPalette.hintSelect": "执行",
   "commandPalette.hintClose": "关闭",
-  "commandPalette.staleFileOpen": "该文件属于其他工作区，请在当前项目中重新打开。",
   "commandPalette.openFileFailed": "无法打开该文件。"
 }

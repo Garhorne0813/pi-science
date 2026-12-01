@@ -8,7 +8,6 @@ import { mcpConnectorsKey, mcpConnectorsQuery, settingsApi } from "../../lib/set
 import { McpRow } from "./McpRow";
 import { McpConnectorDetails } from "./McpConnectorDetails";
 import { SettingsSelectMenu } from "./SettingsSelectMenu";
-import { useSettingsSessionState } from "./settings-draft";
 
 type Transport = McpConnectorCreate["transport"];
 type Filter = "all" | "enabled" | "ready" | "needs-auth" | "local" | "remote" | "imported";
@@ -31,16 +30,17 @@ export function MCPTab({ workspaceCwd }: { workspaceCwd: string | null }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [tools, setTools] = useState<McpToolSummary[]>([]);
   const [toolsCachedAt, setToolsCachedAt] = useState<number | null>(null);
-  const [form, setForm] = useSettingsSessionState<FormState>("mcp.form", blank);
-  const [adding, setAdding] = useSettingsSessionState("mcp.adding", false);
-  const [editing, setEditing] = useSettingsSessionState<McpConnector | null>("mcp.editing", null);
-  const [advanced, setAdvanced] = useSettingsSessionState("mcp.advanced", false);
-  const [busy, setBusy] = useSettingsSessionState<string | null>("mcp.busy", null);
+  const [form, setForm] = useState<FormState>(blank);
+  const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<McpConnector | null>(null);
+  const [advanced, setAdvanced] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const toolRequest = useRef(0);
+  const formSession = useRef(0);
 
   const connectorRead = useQuery(mcpConnectorsQuery(t("settings.mcpPage.loadError")));
   const connectors = connectorRead.data?.connectors ?? [];
@@ -71,7 +71,7 @@ export function MCPTab({ workspaceCwd }: { workspaceCwd: string | null }) {
     finally { setBusy(null); }
   };
   const updateForm = (patch: Partial<FormState>) => { setForm((current) => ({ ...current, ...patch })); setError(null); setFieldError(null); };
-  const closeForm = () => { setAdding(false); setEditing(null); setAdvanced(false); setForm(blank); setFieldError(null); };
+  const closeForm = () => { formSession.current += 1; setAdding(false); setEditing(null); setAdvanced(false); setForm(blank); setFieldError(null); };
   const toggle = async (connector: McpConnector, enabled: boolean) => {
     const previous = queryClient.getQueryData(mcpConnectorsKey);
     queryClient.setQueryData<{ connectors: McpConnector[] }>(mcpConnectorsKey, (current) => current ? { ...current, connectors: current.connectors.map((item) => item.connector_id === connector.connector_id ? { ...item, settings: { ...item.settings, enabled } } : item) } : current);
@@ -85,6 +85,7 @@ export function MCPTab({ workspaceCwd }: { workspaceCwd: string | null }) {
     let body: McpConnectorCreate;
     try { body = buildConnector(form, editing, t); }
     catch (cause) { setFieldError(message(cause)); return; }
+    const session = formSession.current;
     setBusy(editing?.connector_id ?? "new"); setError(null); setFieldError(null);
     try {
       let saved: McpConnector;
@@ -93,7 +94,7 @@ export function MCPTab({ workspaceCwd }: { workspaceCwd: string | null }) {
         saved = await settingsApi.updateMcp(editing.connector_id, { ...definition, revision: editing.revision });
       } else saved = await settingsApi.createMcp(body);
       const probe = await settingsApi.probeMcp(saved.connector_id);
-      closeForm();
+      if (session === formSession.current) closeForm();
       if (probe.error) setError(t("settings.mcpPage.probeAfterSaveFailed", { error: probe.error }));
       await connectorRead.refetch();
     } catch (cause) { setError(specificMessage(cause)); }
@@ -114,7 +115,7 @@ export function MCPTab({ workspaceCwd }: { workspaceCwd: string | null }) {
   };
   useEffect(() => { toolRequest.current += 1; setSelectedId(null); setTools([]); setToolsCachedAt(null); }, [workspaceCwd]);
 
-  const beginEdit = (connector: McpConnector) => { setEditing(connector); setAdding(false); setForm(formFor(connector)); setAdvanced(true); setError(null); setFieldError(null); };
+  const beginEdit = (connector: McpConnector) => { formSession.current += 1; setEditing(connector); setAdding(false); setForm(formFor(connector)); setAdvanced(true); setError(null); setFieldError(null); };
   if (connectorRead.isLoading) return <div className="flex min-h-[240px] items-center justify-center text-sm text-muted"><Loader2 size={18} className="mr-2 animate-spin" />{t("settings.mcpPage.loading")}</div>;
 
   return <div className="space-y-card pt-card">
@@ -129,7 +130,7 @@ export function MCPTab({ workspaceCwd }: { workspaceCwd: string | null }) {
         onSelect={(next) => setFilter(next as Filter)}
         className="bg-surface-raised shadow-sm hover:bg-surface-hover"
       />
-      <button type="button" onClick={() => { if (adding) closeForm(); else { setEditing(null); setAdding(true); setForm(blank); setError(null); } }} className="inline-flex min-h-10 items-center gap-1.5 rounded-input bg-accent-fill px-3.5 text-ui-caption font-medium text-accent-fg shadow-sm transition-opacity hover:opacity-90"><Plus size={14} />{t("settings.mcpPage.addConnector")}</button>
+      <button type="button" disabled={busy !== null} onClick={() => { if (adding) closeForm(); else { formSession.current += 1; setEditing(null); setAdding(true); setForm(blank); setError(null); } }} className="inline-flex min-h-10 items-center gap-1.5 rounded-input bg-accent-fill px-3.5 text-ui-caption font-medium text-accent-fg shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"><Plus size={14} />{t("settings.mcpPage.addConnector")}</button>
     </div>
     {error && <p role="alert" className="rounded-input bg-error/10 px-3 py-2 text-ui-caption text-error-text">{error}</p>}
     {migrationConflicts.length > 0 && <p role="alert" className="rounded-input bg-warn/10 px-3 py-2 text-ui-caption text-warn-text">{t("settings.mcpPage.migrationConflicts", { count: migrationConflicts.length })}</p>}
@@ -165,7 +166,7 @@ function ConnectorForm({ form, advanced, editing, busy, error, onChange, onAdvan
       <p className="text-[10px] text-muted md:col-span-2">{t("settings.mcpPage.bindingsHint")}</p>
     </>}
     {error && <p role="alert" className="rounded-input bg-error/10 px-3 py-2 text-xs text-error-text md:col-span-2">{error}</p>}
-    <div className="flex justify-end gap-2 md:col-span-2"><button type="button" onClick={onCancel} className="min-h-10 px-3 text-ui-caption text-muted">{t("settings.mcpPage.cancel")}</button><button type="button" disabled={busy || !form.name || !form.display_name || !form.location || (remote && !isHttpUrl(form.location))} onClick={onSave} className="min-h-10 rounded-input bg-accent px-3 text-ui-caption text-white disabled:opacity-50">{t(editing ? "settings.mcpPage.saveChanges" : "settings.mcpPage.createAndEnable")}</button></div>
+    <div className="flex justify-end gap-2 md:col-span-2"><button type="button" disabled={busy} onClick={onCancel} className="min-h-10 px-3 text-ui-caption text-muted disabled:opacity-50">{t("settings.mcpPage.cancel")}</button><button type="button" disabled={busy || !form.name || !form.display_name || !form.location || (remote && !isHttpUrl(form.location))} onClick={onSave} className="min-h-10 rounded-input bg-accent px-3 text-ui-caption text-white disabled:opacity-50">{t(editing ? "settings.mcpPage.saveChanges" : "settings.mcpPage.createAndEnable")}</button></div>
   </div>;
 }
 

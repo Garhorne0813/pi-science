@@ -43,3 +43,20 @@ it("shows server validation errors without losing the user's input", async () =>
   expect(await screen.findByRole("alert")).toHaveTextContent("Domain is blocked");
   expect(screen.getByLabelText("Hostname or private IPv4 address")).toHaveValue("pastebin.com");
 });
+
+it("keeps the loaded rules and re-enables the form when a mutation fails", async () => {
+  rules = [{ profile: "mcp", domain: "existing.example.org", decision: "allow" }];
+  revision = 1;
+  render(<SettingsDraftProvider initialTab="network"><NetworkTab /></SettingsDraftProvider>);
+  expect(await screen.findByText("existing.example.org")).toBeVisible();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "Network policy service is unavailable" }), { status: 503, headers: { "Content-Type": "application/json" } })));
+  fireEvent.change(screen.getByLabelText("Hostname or private IPv4 address"), { target: { value: "pastebin.com" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save permission" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Network policy service is unavailable");
+  // A failed mutation owns only its error and busy flag: the loaded config, the
+  // typed domain, and the row actions must all survive it.
+  expect(screen.getByText("existing.example.org")).toBeVisible();
+  expect(screen.getByLabelText("Hostname or private IPv4 address")).toHaveValue("pastebin.com");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save permission" })).not.toBeDisabled());
+  expect(screen.getByRole("button", { name: "Remove existing.example.org" })).not.toBeDisabled();
+});

@@ -17,7 +17,6 @@ import { useRuntimeStore } from "../../lib/agent-runtime";
 import { Icon } from "../ui/Icon";
 import { ApiError, apiRequest } from "../../lib/client/api";
 import { writeWorkspaceReferenceDrag } from "../../lib/files";
-import { focusWhenMounted } from "./virtual-focus";
 
 interface DirState { entries: FileListEntry[]; loading: boolean; error: string | null }
 interface TreeEntry extends FileListEntry { depth: number; displayName?: string; compactRootPath?: string }
@@ -179,27 +178,44 @@ export function FileBrowser({
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
   const focusedPathRef = useRef<string | null>(focusedPath);
   focusedPathRef.current = focusedPath;
-  const pendingRowFocusRef = useRef<(() => void) | null>(null);
-  const scheduleTreeRowFocus = useCallback((path: string) => {
-    pendingRowFocusRef.current?.();
-    pendingRowFocusRef.current = null;
+  // A row can be outside the Virtuoso window when Home/End or reveal asks for
+  // it. Remember the request; the row's ref callback focuses it the moment it
+  // mounts. No frame polling: mounting is the event.
+  const pendingRowFocusPathRef = useRef<string | null>(null);
+  // Assigned after useTreeFocus below; read only from post-commit handlers.
+  const isInsideTreeRef = useRef<(node: Node) => boolean>(() => false);
+  const requestTreeRowFocus = useCallback((path: string) => {
     const mountedRow = rowRefs.current.get(path);
     if (mountedRow?.isConnected) {
+      pendingRowFocusPathRef.current = null;
       mountedRow.focus();
       return;
     }
-    pendingRowFocusRef.current = focusWhenMounted({
-      isMounted: () => Boolean(rowRefs.current.get(path)?.isConnected),
-      focus: () => {
-        pendingRowFocusRef.current = null;
-        if (focusedPathRef.current !== path) return;
-        rowRefs.current.get(path)?.focus();
-      },
-    });
+    pendingRowFocusPathRef.current = path;
   }, []);
-  useEffect(() => () => {
-    pendingRowFocusRef.current?.();
-    pendingRowFocusRef.current = null;
+  const attachTreeRow = useCallback((path: string, node: HTMLButtonElement | null) => {
+    if (!node) {
+      rowRefs.current.delete(path);
+      return;
+    }
+    rowRefs.current.set(path, node);
+    if (pendingRowFocusPathRef.current === path && focusedPathRef.current === path) {
+      pendingRowFocusPathRef.current = null;
+      node.focus();
+    }
+  }, []);
+  // A pending reveal must not steal focus back once the user moves focus out of
+  // the tree. Virtualized rows can park focus on <body> while they unmount, so
+  // body focus is not treated as a user gesture.
+  useEffect(() => {
+    const handleFocusIn = (event: FocusEvent) => {
+      if (!pendingRowFocusPathRef.current) return;
+      const target = event.target as Node | null;
+      if (!target || target === document.body || isInsideTreeRef.current(target)) return;
+      pendingRowFocusPathRef.current = null;
+    };
+    document.addEventListener("focusin", handleFocusIn);
+    return () => document.removeEventListener("focusin", handleFocusIn);
   }, []);
   const [locatedPath, setLocatedPath] = useState<string | null>(null);
   const gitStatusIndex = useMemo(() => buildGitStatusIndex(gitStatuses), [gitStatuses]);
@@ -498,9 +514,9 @@ export function FileBrowser({
     setLocatedPath(targetPath);
     const index = displayedEntriesRef.current.findIndex((entry) => entry.path === targetPath);
     if (index >= 0) virtuosoRef.current?.scrollToIndex({ index, align: "center" });
-    scheduleTreeRowFocus(targetPath);
+    requestTreeRowFocus(targetPath);
     window.setTimeout(() => setLocatedPath((current) => current === targetPath ? null : current), 2_000);
-  }, [cwd, scheduleTreeRowFocus, t]);
+  }, [cwd, requestTreeRowFocus, t]);
 
   const revealFolder = (dirPath: string) => revealTreePath(dirPath, true);
 
@@ -628,8 +644,8 @@ export function FileBrowser({
     if (!entry) return;
     setFocusedPath(entry.path);
     virtuosoRef.current?.scrollToIndex({ index: bounded, align: "center" });
-    scheduleTreeRowFocus(entry.path);
-  }, [scheduleTreeRowFocus]);
+    requestTreeRowFocus(entry.path);
+  }, [requestTreeRowFocus]);
 
   const handleClickRef = useRef(handleClick);
   handleClickRef.current = handleClick;
@@ -661,6 +677,7 @@ export function FileBrowser({
     typeahead: true,
     hasRovingTabIndex: false,
   });
+  isInsideTreeRef.current = (node) => Boolean(treeRef.current?.contains(node));
 
   const handleTreeContainerKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.target instanceof HTMLElement && event.target.closest("input, textarea, [contenteditable='true']")) {
@@ -966,7 +983,7 @@ export function FileBrowser({
         ))}
         <div className="relative flex items-center">
           <button
-            ref={(node) => { if (node) rowRefs.current.set(e.path, node); else rowRefs.current.delete(e.path); }}
+            ref={(node) => attachTreeRow(e.path, node)}
             onClick={() => handleClick(e)}
             onFocus={() => setFocusedPath(e.path)}
             onContextMenu={(event) => handleContextMenu(event, e)}
@@ -1053,6 +1070,7 @@ export function FileBrowser({
   return (
     <div
       ref={rootRef}
+      onPointerDownCapture={() => { pendingRowFocusPathRef.current = null; }}
       onDragEnter={rejectFileDrop}
       onDragOver={rejectFileDrop}
       onDrop={rejectFileDrop}

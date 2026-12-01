@@ -322,15 +322,12 @@ describe("WorkspaceCommandPalette", () => {
     });
 
     await waitFor(() => {
-      expect(toast).toHaveBeenCalledWith(
-        "That file belongs to another workspace. Open it again from the current project.",
-        "error",
-      );
+      expect(toast).not.toHaveBeenCalled();
     });
     expect(useUiStore.getState().inspectorData).toBeNull();
   });
 
-  it("notifies once when a batch of inspector results outlives its workspace", async () => {
+  it("drops inspector results whose workspace never came back", async () => {
     const pending = new Map<string, ReturnType<typeof deferred<unknown>>>();
     vi.mocked(pinnedFileInspector).mockImplementation((path: string) => {
       const request = deferred<unknown>();
@@ -368,11 +365,42 @@ describe("WorkspaceCommandPalette", () => {
     });
 
     await waitFor(() => {
-      expect(toast).toHaveBeenCalledWith(
-        "That file belongs to another workspace. Open it again from the current project.",
-        "error",
-      );
+      expect(toast).not.toHaveBeenCalled();
     });
-    expect(toast).toHaveBeenCalledTimes(1);
+    expect(useUiStore.getState().inspectorData).toBeNull();
+  });
+
+  it("drops an inspector result after the workspace returns to the same cwd (A → B → A)", async () => {
+    const pendingInspector = deferred<unknown>();
+    vi.mocked(pinnedFileInspector).mockImplementationOnce(() => pendingInspector.promise as never);
+    queryClient.setQueryData([...workspaceFilesKey("/proj", "directory", ""), "entries"], {
+      entries: [{ name: "notes.md", path: "notes.md", isDir: false }],
+    });
+    const view = renderHarness();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    fireEvent.click(await within(dialog).findByRole("option", { name: /notes\.md/ }));
+
+    rerenderHarness(view, "/other");
+    rerenderHarness(view, "/proj");
+
+    await act(async () => {
+      pendingInspector.resolve({
+        variant: "file",
+        path: "notes.md",
+        filename: "notes.md",
+        root: "workspace",
+        cwd: "/proj",
+        content: "file-body",
+        language: "plaintext",
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(toast).not.toHaveBeenCalled();
+    });
+    expect(useUiStore.getState().inspectorData).toBeNull();
   });
 });

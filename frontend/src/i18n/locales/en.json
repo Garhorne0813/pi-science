@@ -2492,6 +2492,5 @@
   "commandPalette.hintMove": "Navigate",
   "commandPalette.hintSelect": "Run",
   "commandPalette.hintClose": "Close",
-  "commandPalette.staleFileOpen": "That file belongs to another workspace. Open it again from the current project.",
   "commandPalette.openFileFailed": "Could not open that file."
 }
