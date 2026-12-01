@@ -5,7 +5,7 @@ import { SessionQueueDispatcher } from "../../runtime/node/session-queue-dispatc
 import { SessionQueueRepository } from "../../modules/session/session-queue-repository.js";
 import { SteerRequestLedger } from "../../runtime/node/steer-request-ledger.js";
 import type { NodeSessionService } from "../../runtime/node/node-session-service.js";
-import type { SessionRepository } from "../../runtime/node/session-repository.js";
+import type { AgentSessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
 import {
   withWorkspaceAdmission,
@@ -47,7 +47,7 @@ async function withWorkspace<T>(
 export function registerSessionMessageRoutes(
   app: FastifyInstance,
   nodeSessionService: NodeSessionService,
-  sessionRepository: SessionRepository,
+  sessionRepository: AgentSessionRepository,
   deps: {
     queue?: SessionQueueRepository;
     steers?: SteerRequestLedger;

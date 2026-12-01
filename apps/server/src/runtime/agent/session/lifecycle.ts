@@ -203,12 +203,14 @@ export async function deleteOnce(
       };
   }
   const registered = await context.registry.get(cwd, sessionId);
-  const path = registered?.target ?? (await context.repository.findPath(cwd, sessionId));
+  const path =
+    registered?.state === "deleted"
+      ? registered.target
+      : await context.repository.findPath(cwd, sessionId);
   if (!path)
     return { success: false, code: "not_found", error: "session not found in this workspace" };
   try {
-    // Commit deletion before cleanup: retries and server restarts must never
-    // rediscover an imported transcript through its retained legacy source.
+    // Commit deletion before cleanup so a restart cannot rediscover the transcript.
     await context.registry.markDeleted(cwd, sessionId, path);
     if (live) {
       live.suppressRecovery = true;

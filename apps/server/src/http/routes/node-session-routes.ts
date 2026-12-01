@@ -18,7 +18,7 @@ import {
 } from "@pi-science/contracts";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { NodeSessionService } from "../../runtime/node/node-session-service.js";
-import type { SessionRepository } from "../../runtime/node/session-repository.js";
+import type { AgentSessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import type { SessionTitleRepository } from "../../runtime/node/session-titles.js";
 import { sessionTitleRepository } from "../../runtime/node/session-titles.js";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
@@ -86,7 +86,7 @@ function sendFailure(reply: FastifyReply, result: Record<string, unknown>) {
 export function registerNodeSessionRoutes(
   app: FastifyInstance,
   nodeSessionService: NodeSessionService,
-  sessionRepository: SessionRepository,
+  sessionRepository: AgentSessionRepository,
   aiTitleService?: AiTitleService,
   titles: SessionTitleRepository = sessionTitleRepository,
   approvals?: { mcp: McpConnectorService; events: ConversationEventHub },

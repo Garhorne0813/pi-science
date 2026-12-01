@@ -9,7 +9,7 @@ import { SessionQueueRepository } from "../../modules/session/session-queue-repo
 import { SessionQueueDispatcher } from "../../runtime/node/session-queue-dispatcher.js";
 import { SteerRequestLedger } from "../../runtime/node/steer-request-ledger.js";
 import type { NodeSessionService } from "../../runtime/node/node-session-service.js";
-import type { SessionRepository } from "../../runtime/node/session-repository.js";
+import type { AgentSessionRepository } from "../../runtime/agent/agent-session-repository.js";
 
 const cleanup: string[] = [];
 const dispatchers: SessionQueueDispatcher[] = [];
@@ -72,7 +72,9 @@ function harness(
     command,
     liveSessions: () => [{ id: sessionId, cwd }],
   } as unknown as NodeSessionService;
-  const repository = { findPath: async () => "/tmp/session.jsonl" } as unknown as SessionRepository;
+  const repository = {
+    findPath: async () => "/tmp/session.jsonl",
+  } as unknown as AgentSessionRepository;
   const app = Fastify({ logger: false });
   registerSessionMessageRoutes(app, sessions, repository, {
     queue,
@@ -644,7 +646,7 @@ describe("follow-up queue routes", () => {
       command: vi.fn(),
       liveSessions: () => [],
     } as unknown as NodeSessionService;
-    const repository = { findPath: async () => null } as unknown as SessionRepository;
+    const repository = { findPath: async () => null } as unknown as AgentSessionRepository;
     const isolated = Fastify({ logger: false });
     registerSessionMessageRoutes(isolated, sessions, repository);
     const response = await isolated.inject({

@@ -1,7 +1,7 @@
 import { withWorkspaceAdmission } from "../workspace/workspace-lifecycle.js";
 import { canonicalRuntimeModelRef } from "../agent/model-ref.js";
 import { loadDefaultPiConfig } from "../agent/runtime-config.js";
-import { sessionRepository } from "../node/session-repository.js";
+import { sessionRepository } from "../agent/agent-session-repository.js";
 import { ModelConfigService } from "../../model-config/model-config-service.js";
 import { ModelRegistryService } from "../../model-config/model-registry-service.js";
 import { AI_TITLE_PROMPT_INSTRUCTION } from "./title-prompt.js";

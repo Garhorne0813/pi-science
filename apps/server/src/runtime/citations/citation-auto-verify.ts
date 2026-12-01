@@ -19,8 +19,8 @@ import {
 import {
   sessionRepository,
   type SessionMessageRecord,
-  type SessionRepository,
-} from "../node/session-repository.js";
+  type AgentSessionRepository,
+} from "../agent/agent-session-repository.js";
 import {
   citationVerifyService,
   extractCitations,
@@ -141,7 +141,7 @@ export class CitationAutoVerifyService {
    *  earlier one is still querying is queued instead of dropped. */
   private readonly queue = new Map<string, Promise<unknown>>();
   constructor(
-    private readonly repository: Pick<SessionRepository, "messages"> = sessionRepository,
+    private readonly repository: Pick<AgentSessionRepository, "messages"> = sessionRepository,
     private readonly verify: typeof citationVerifyService.verify = citationVerifyService.verify,
   ) {}
 

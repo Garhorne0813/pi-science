@@ -1,3 +1,4 @@
+import { sessionFixturePath, writeSessionFixture } from "../../support/session-test-fixture.js";
 import Fastify from "fastify";
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerNodeSessionRoutes } from "./node-session-routes.js";
 import { NodeSessionService } from "../../runtime/node/node-session-service.js";
 import { registerSessionReadRoutes } from "./session-routes.js";
-import { sessionRepository } from "../../runtime/node/session-repository.js";
+import { sessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import { SessionTitleRepository } from "../../runtime/node/session-titles.js";
 import { AgentSessionRegistry } from "../../runtime/agent/agent-session-registry.js";
 import { AI_TITLE_PROMPT_INSTRUCTION } from "../../runtime/title/title-prompt.js";
@@ -49,68 +50,6 @@ afterEach(async () => {
       .map((path) => rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })),
   );
 });
-
-function sessionFixturePath(cwd: string, id: string) {
-  return workspaceFile(
-    cwd,
-    join(
-      "agent-sessions",
-      `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`,
-      `2026-07-23_${id}.jsonl`,
-    ),
-  );
-}
-
-async function writeSessionFixture(
-  cwd: string,
-  id: string,
-  messages: Array<{
-    id: string;
-    message: Record<string, unknown>;
-  }>,
-) {
-  const path = sessionFixturePath(cwd, id);
-  await mkdir(join(path, ".."), { recursive: true });
-  const createdAt = Date.parse("2026-07-23T00:00:00.000Z");
-  let seq = 0;
-  const writes: Array<Record<string, unknown>> = [];
-  messages.forEach((item, index) => {
-    const timestamp = createdAt + (index + 1) * 1000;
-    writes.push({
-      kind: "entry",
-      type: "message",
-      id: item.id,
-      parentId: messages[index - 1]?.id ?? null,
-      timestamp,
-      seq: ++seq,
-      message: { timestamp, ...item.message },
-    });
-    if (item.message.usage)
-      writes.push({
-        kind: "usage",
-        id: `usage-${item.id}`,
-        entryId: item.id,
-        adjustment: false,
-        seq: ++seq,
-        usage: item.message.usage,
-      });
-  });
-  writes.push({
-    kind: "value",
-    op: "set",
-    namespace: "pi.branch.tip",
-    key: "main",
-    seq: ++seq,
-    value: messages.at(-1)?.id ?? null,
-  });
-  await writeFile(
-    path,
-    JSON.stringify({ v: 4, kind: "header", id, storageVersion: 1, createdAt, cwd }) +
-      "\n" +
-      JSON.stringify(writes) +
-      "\n",
-  );
-}
 
 async function workspaceWithSessions(...ids: string[]): Promise<string> {
   const cwd = join(
@@ -207,30 +146,18 @@ it("validates, persists and isolates session approval modes", async () => {
 });
 
 describe("native Node conversation routes", () => {
-  it("serves cold-session commands despite failed model migration while preserving validation and legacy import", async () => {
+  it("serves cold-session commands without starting a worker", async () => {
     const cwd = await workspaceWithSessions("catalogue-session");
-    const ensureMigrated = vi.fn().mockRejectedValue(new Error("Model resource store unavailable"));
     const environment = vi
       .fn()
       .mockRejectedValue(new Error("A metadata request must not start a worker"));
-    const service = new NodeSessionService(
-      undefined,
-      sessionRepository,
-      { environment },
-      null,
-      undefined,
-      {
-        ensureMigrated,
-        isModelAvailable: vi.fn(),
-      },
-    );
+    const service = new NodeSessionService(undefined, sessionRepository, { environment });
     const beforeStart = vi.fn();
     service.configureBeforeRuntimeStart(beforeStart);
     const server = Fastify();
     registerNodeSessionRoutes(server, service, sessionRepository);
     const url = `/api/sessions/catalogue-session/commands?${new URLSearchParams({ cwd })}`;
     try {
-      // First request imports the legacy transcript; the second reads the cold native session.
       for (let request = 0; request < 2; request++) {
         const response = await server.inject({ method: "GET", url });
         expect(response.statusCode).toBe(200);
@@ -251,17 +178,14 @@ describe("native Node conversation routes", () => {
         url: `/api/sessions/catalogue-session/commands?${new URLSearchParams({ cwd: join(cwd, "missing-directory") })}`,
       });
       expect(invalid.statusCode).not.toBe(200);
-      expect(ensureMigrated).not.toHaveBeenCalled();
       expect(environment).not.toHaveBeenCalled();
       expect(beforeStart).not.toHaveBeenCalled();
       expect(service.liveSessions(cwd)).toEqual([]);
-      // The retired legacy migration is no longer consulted; this fixture has no live
-      // worker, so the runtime command fails for that reason instead.
       expect(await service.command("catalogue-session", cwd, "get_state")).toMatchObject({
         success: false,
         code: "runtime_command_failed",
       });
-      expect(ensureMigrated).not.toHaveBeenCalled();
+      expect(environment).toHaveBeenCalledOnce();
     } finally {
       await server.close();
       await service.shutdownAll();

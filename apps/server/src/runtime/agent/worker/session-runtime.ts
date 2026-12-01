@@ -32,7 +32,11 @@ import { confinedReadTool, type SandboxIdentity } from "./confined-read-tool.js"
 import { randomUUID } from "node:crypto";
 import { decodeCommand, decodeNotification } from "./command-contract.js";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { listWorkspaceSessions, retrySessionDirectory } from "../workspace-session-identity.js";
+import {
+  listWorkspaceSessions,
+  retrySessionDirectory,
+  useCurrentSessionHeaders,
+} from "../workspace-session-identity.js";
 import {
   AgentHarness,
   BACKGROUND_CONTEXT,
@@ -220,6 +224,7 @@ export class SessionRuntime {
       ? new ExecutionRepository(executionStore)
       : executionRepository;
     const executionEnv = new NodeExecutionEnv({ cwd: options.cwd, shellEnv: environment });
+    useCurrentSessionHeaders(executionEnv, requiredRoot);
     const repo = new JsonlSessionRepo({ fileSystem: executionEnv, sessionsRoot: requiredRoot });
     const interactions = new InteractionBridge(emit, acquireApproval);
     let networkApproval: Awaited<ReturnType<typeof startNetworkApprovalChannel>> | undefined;

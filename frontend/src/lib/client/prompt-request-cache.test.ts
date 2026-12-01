@@ -122,6 +122,58 @@ describe("pending prompt request cache", () => {
     },
   );
 
+  it("prunes superseded facts and discards a stale write racing a retry", () => {
+    const prompt = record();
+    saveLocalPromptRequest(prompt);
+    for (let index = 0; index < 12; index++) {
+      const attempt = `retry-${index}`;
+      saveLocalPromptRequest(prompt, attempt);
+      updateLocalPromptRequest(prompt.clientMessageId, { status: "rejected" }, attempt);
+    }
+
+    const setItem = localStorage.setItem.bind(localStorage);
+    const storage = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+      if (key.endsWith(".status.retry-11.indeterminate")) {
+        saveLocalPromptRequest(prompt, "newest");
+        updateLocalPromptRequest(prompt.clientMessageId, { status: "accepted" }, "newest");
+      }
+      setItem(key, value);
+    });
+    try {
+      updateLocalPromptRequest(prompt.clientMessageId, { status: "indeterminate" }, "retry-11");
+    } finally {
+      storage.mockRestore();
+    }
+    const statusFacts = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+      .filter((key) => key?.includes(".status."));
+    expect(statusFacts).toHaveLength(1);
+    expect(statusFacts[0]).toMatch(/\.status\.newest\.accepted$/);
+    expect(pendingPromptRequests(prompt.cwd)).toMatchObject([{ attempt: "newest", status: "accepted" }]);
+    updateLocalPromptRequest(prompt.clientMessageId, { status: "persisted" }, "retry-11", prompt);
+    expect(pendingPromptRequests(prompt.cwd)).toEqual([]);
+  });
+
+  it("keeps existing IDs recoverable when another tab goes over the soft admission limit", () => {
+    const first = record({ clientMessageId: "slot-0" });
+    saveLocalPromptRequest(first);
+    const key = localStorage.key(0)!;
+    const prefix = key.slice(0, -first.clientMessageId.length);
+    const { text: _text, ...metadata } = first;
+    for (let index = 1; index <= 512; index++) {
+      // Other tabs can publish after a capacity check in this tab.
+      const id = `slot-${index}`;
+      localStorage.setItem(prefix + id, JSON.stringify({ ...metadata, clientMessageId: id }));
+    }
+
+    expect(pendingPromptRequests(first.cwd)).toHaveLength(513);
+    expect(saveLocalPromptRequest(record({ clientMessageId: "new" })).status).toBe("capacity_exceeded");
+    expect(updateLocalPromptRequest(first.clientMessageId, { status: "accepted" }, null, first))
+      .toMatchObject({ status: "accepted" });
+    removeLocalPromptRequest(first.clientMessageId);
+    removeLocalPromptRequest("slot-512");
+    expect(saveLocalPromptRequest(record({ clientMessageId: "new" })).status).toBe("stored");
+  });
+
   it("dismisses only scoped Steer notices and bounds retained dismissal metadata", () => {
     for (let index = 0; index < 40; index++) {
       const id = `steer-${index}`;

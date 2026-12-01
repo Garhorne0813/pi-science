@@ -147,25 +147,23 @@ describe("SQLite state store", () => {
     }
   }, 15_000);
 
-  it("accepts checksums from the previously shipped compatible MCP migrations", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pi-science-compatible-migrations-"));
+  it("rejects a mismatched migration checksum on reopen", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pi-science-checksum-mismatch-"));
     directories.push(root);
     const path = join(root, "state.sqlite");
     const initial = new SqliteStateStore({ path });
     let reopened: SqliteStateStore | undefined;
     try {
       await initial.start();
-      await initial.run(
-        "UPDATE schema_migrations SET checksum = '502092b1102857c4affd53158935ed0b1b862245397077da72e25c0a547b8a96' WHERE version = 3",
-      );
-      await initial.run(
-        "UPDATE schema_migrations SET checksum = 'd89e957d8ad3894af8b0ea976658055e2477bea5e0ba4cc13e26ef128693410c' WHERE version = 4",
-      );
+      await initial.run("UPDATE schema_migrations SET checksum = ? WHERE version = 3", [
+        "0".repeat(64),
+      ]);
       await initial.close();
 
       reopened = new SqliteStateStore({ path });
-      await expect(reopened.start()).resolves.toBeUndefined();
-      expect(reopened.diagnostics().schema_version).toBe(10);
+      await expect(reopened.start()).rejects.toThrow(
+        "SQLite migration checksum mismatch at version 3",
+      );
     } finally {
       await reopened?.close();
       await initial.close();

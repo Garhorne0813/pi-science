@@ -1,4 +1,5 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { writeSessionFixture } from "../../support/session-test-fixture.js";
+import { mkdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,23 +15,14 @@ async function makeSession(
   sessionId: string,
   rows: Array<{ role: string; text: string }>,
 ) {
-  const root = join(cwd, ".pi-science", "sessions");
-  await mkdir(root, { recursive: true });
-  const header = JSON.stringify({
-    id: sessionId,
-    type: "session",
-    cwd,
-    timestamp: new Date(Date.UTC(2026, 0, 1)).toISOString(),
-  });
-  const lines = rows.map((row, index) =>
-    JSON.stringify({
+  await writeSessionFixture(
+    await realpath(cwd),
+    sessionId,
+    rows.map((row, index) => ({
       id: `${sessionId}-${index}`,
-      type: "message",
-      timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, index + 1)).toISOString(),
       message: { role: row.role, content: [{ type: "text", text: row.text }] },
-    }),
+    })),
   );
-  await writeFile(join(root, `${sessionId}.jsonl`), [header, ...lines].join("\n"));
 }
 
 describe("cleanTitle", () => {

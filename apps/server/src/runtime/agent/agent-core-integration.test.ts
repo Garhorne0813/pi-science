@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ConversationEventHub } from "../events/conversation-event-hub.js";
 import { NodeSessionService } from "../node/node-session-service.js";
-import { SessionRepository } from "../node/session-repository.js";
+import { AgentSessionRepository } from "./agent-session-repository.js";
 import Fastify from "fastify";
 import { registerNodeSessionRoutes } from "../../http/routes/node-session-routes.js";
 import { registerSessionReadRoutes } from "../../http/routes/session-routes.js";
@@ -28,7 +28,7 @@ function service(): NodeSessionService {
     append: async () => undefined,
     readAfter: async () => [],
   });
-  const instance = new NodeSessionService(hub, new SessionRepository(), {
+  const instance = new NodeSessionService(hub, new AgentSessionRepository(), {
     environment: async () => ({}),
   });
   services.push(instance);
@@ -48,7 +48,9 @@ describe("agent-core main service integration", () => {
     });
     expect(created).toMatchObject({ id: expect.any(String), cwd });
     if (!("id" in created)) throw new Error(String(created.error));
-    expect((await new SessionRepository().list(cwd)).map((item) => item.id)).toContain(created.id);
+    expect((await new AgentSessionRepository().list(cwd)).map((item) => item.id)).toContain(
+      created.id,
+    );
     expect(await first.state(created.id, cwd)).toMatchObject({
       id: created.id,
       model: "openai/gpt-4.1-mini",
@@ -61,7 +63,7 @@ describe("agent-core main service integration", () => {
         client_message_id: requestId,
       }),
     ).toMatchObject({ success: true });
-    const repository = new SessionRepository();
+    const repository = new AgentSessionRepository();
     let messages = await repository.messages(cwd, created.id);
     for (
       let i = 0;
@@ -181,7 +183,7 @@ describe("agent-core main service integration", () => {
     await mkdir(join(cwd, ".pi-science"));
     process.env.PI_SCIENCE_AGENT_RUNTIME = "agent-core";
     const sessions = service();
-    const repository = new SessionRepository();
+    const repository = new AgentSessionRepository();
     const app = Fastify({ logger: false });
     registerSessionReadRoutes(app, repository, sessions);
     registerNodeSessionRoutes(app, sessions, repository);

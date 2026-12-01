@@ -1,7 +1,6 @@
 import { AgentCoreSessionService } from "../runtime/agent/agent-core-session-service.js";
 import { withWorkspaceAdmission } from "../runtime/workspace/workspace-lifecycle.js";
 import { AgentRuntimeManager } from "../runtime/agent/agent-runtime-manager.js";
-import { AgentSessionRepository } from "../runtime/agent/agent-session-repository.js";
 import { AgentSessionRegistry } from "../runtime/agent/agent-session-registry.js";
 import { DurableTurnLifecycle } from "../runtime/artifacts/turn-lifecycle.js";
 import { DurableEventStore } from "../runtime/events/event-store.js";
@@ -17,7 +16,7 @@ import { ConversationEventHub } from "../runtime/events/conversation-event-hub.j
 import { NodeSessionService } from "../runtime/node/node-session-service.js";
 import type { RuntimeCatalogService } from "../runtime/agent/runtime-catalog.js";
 import { AgentCoreCatalogService } from "../runtime/agent/agent-core-catalog.js";
-import { SessionRepository } from "../runtime/node/session-repository.js";
+import { AgentSessionRepository } from "../runtime/agent/agent-session-repository.js";
 import { SettingsStore } from "../storage/settings-store.js";
 import { JobCoordinator } from "../runtime/jobs/job-coordinator.js";
 import type { ServerConfig } from "../config/config.js";
@@ -39,7 +38,7 @@ export interface ServerModules {
   readonly executions: ExecutionRepository;
   readonly sessions: NodeSessionService;
   readonly events: ConversationEventHub;
-  readonly sessionRepository: SessionRepository;
+  readonly sessionRepository: AgentSessionRepository;
   readonly runtimeCatalog: Pick<RuntimeCatalogService, "getCatalog">;
   readonly settings: SettingsStore;
   readonly jobs: JobCoordinator;
@@ -79,7 +78,7 @@ export function createServerModules(
   const eventStore = new DurableEventStore();
   const events = new ConversationEventHub(eventStore);
   const executions = new ExecutionRepository(stateStore);
-  const sessionRepository = new SessionRepository();
+  const sessionRepository = new AgentSessionRepository();
   const runtimeCatalog = new AgentCoreCatalogService();
   const environments = new WorkspaceEnvironmentService(
     config?.micromambaExecutable,
@@ -139,7 +138,7 @@ export function createServerModules(
           : null;
       },
     ),
-    repository: new AgentSessionRepository(),
+    repository: sessionRepository,
     registry: new AgentSessionRegistry(),
     turns: new DurableTurnLifecycle(events),
     executions,
@@ -148,9 +147,7 @@ export function createServerModules(
     events,
     sessionRepository,
     environments,
-    null,
     eventStore,
-    null,
     sessionServer,
     agentCore,
   );

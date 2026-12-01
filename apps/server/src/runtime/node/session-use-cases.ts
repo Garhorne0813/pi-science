@@ -4,7 +4,7 @@ import {
   approvalInteractionRequestSchema,
 } from "@pi-science/contracts";
 import type { NodeSessionService } from "./node-session-service.js";
-import type { SessionRepository } from "./session-repository.js";
+import type { AgentSessionRepository } from "../agent/agent-session-repository.js";
 import {
   PromptRequestRepository,
   isPromptDeliveryIndeterminate,
@@ -51,7 +51,7 @@ export class PromptSubmissionService {
   private readonly requests: PromptRequestRepository;
   constructor(
     private readonly sessions: NodeSessionService,
-    private readonly repository: SessionRepository,
+    private readonly repository: AgentSessionRepository,
     requests?: PromptRequestRepository,
   ) {
     this.requests = requests ?? new PromptRequestRepository(repository);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { SessionRepository } from "../runtime/node/session-repository.js";
+import { AgentSessionRepository } from "../runtime/agent/agent-session-repository.js";
 import { ExecutionRepository } from "../runtime/executions/execution-repository.js";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import { mkdtemp, mkdir, rm, writeFile, symlink } from "node:fs/promises";
@@ -45,7 +45,7 @@ beforeEach(async () => {
   memory = new MemoryService(
     store,
     new WorkspaceRepository(store),
-    new SessionRepository(),
+    new AgentSessionRepository(),
     new ExecutionRepository(),
   );
   ctx = (await memory.context(root)).context;

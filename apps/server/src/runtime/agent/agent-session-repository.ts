@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { listWorkspaceSessions } from "./workspace-session-identity.js";
+import { listWorkspaceSessions, useCurrentSessionHeaders } from "./workspace-session-identity.js";
 import { boundedToolDetails } from "../node/message-details.js";
 import { join } from "node:path";
 import {
@@ -20,12 +20,57 @@ import { readProject } from "../../project/project-registry.js";
 import { metadataRoot } from "../../storage/persistence.js";
 import type { SessionStats } from "@pi-science/contracts";
 import { appliedRuntimeSettings, contextUsage } from "./agent-runtime-settings.js";
-import type {
-  SessionInfoRecord,
-  SessionMessagePage,
-  SessionMessageRecord,
-  SessionUserMessageIndexEntry,
-} from "../node/session-repository.js";
+export interface SessionInfoRecord {
+  id: string;
+  cwd: string;
+  project_id: string | null;
+  name: null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface SessionMessageRecord {
+  id: string;
+  role: string;
+  /** Explicit client send identity persisted on the original Pi user message. */
+  client_message_id?: string;
+  content: Array<Record<string, unknown>>;
+  toolCallId?: string;
+  toolName?: string;
+  isError?: boolean;
+  timestamp?: string | null;
+  /** Tool-specific metadata persisted by the agent runtime (e.g. rpiv-todo's task
+   *  snapshot). Forwarded to the frontend so read-only panels can rebuild
+   *  tool state without live events. Capped: oversized details are dropped. */
+  details?: unknown;
+  presentation?: Record<string, unknown>;
+  presentationRole?: "intermediate" | "final";
+  turnStatus?: "completed" | "declined" | "aborted" | "failed";
+  turnStartedAt?: string;
+  turnEndedAt?: string;
+  turnId?: string;
+  runId?: string;
+  itemId?: string;
+  parentItemId?: string;
+  revision?: number;
+  sequence?: number;
+  classificationSource?: "explicit" | "legacy_inferred" | "unknown";
+}
+
+export interface SessionMessagePage {
+  messages: SessionMessageRecord[];
+  next_cursor: string | null;
+  has_more: boolean;
+  snapshot_version: string;
+}
+
+export interface SessionUserMessageIndexEntry {
+  id: string;
+  text: string;
+  timestamp: string | null;
+  /** Cursor just after this message; passing it as `before` includes this message in a page. */
+  before: string;
+}
 
 const context = BACKGROUND_CONTEXT;
 const PAGE_SIZE = 50;
@@ -179,10 +224,9 @@ export class AgentSessionRepository {
       if (headerEnd < 0 || JSON.parse(result.value.slice(0, headerEnd)).v !== 4) return result;
       return { ...result, value: result.value.slice(0, result.value.lastIndexOf("\n") + 1) };
     };
-    const repo = new JsonlSessionRepo({
-      fileSystem: environment,
-      sessionsRoot: join(metadataRoot(cwd), "agent-sessions"),
-    });
+    const sessionsRoot = join(metadataRoot(cwd), "agent-sessions");
+    useCurrentSessionHeaders(environment, sessionsRoot);
+    const repo = new JsonlSessionRepo({ fileSystem: environment, sessionsRoot });
     try {
       return await read(repo);
     } finally {
@@ -261,7 +305,11 @@ export class AgentSessionRepository {
           name: null,
           created_at: new Date(item.createdAt).toISOString(),
           updated_at: new Date(item.modifiedAt).toISOString(),
-        })),
+        }))
+        .sort(
+          (left, right) =>
+            right.updated_at.localeCompare(left.updated_at) || right.id.localeCompare(left.id),
+        ),
     );
   }
 
@@ -420,3 +468,5 @@ export class AgentSessionRepository {
     });
   }
 }
+
+export const sessionRepository = new AgentSessionRepository();

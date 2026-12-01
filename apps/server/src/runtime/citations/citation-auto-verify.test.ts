@@ -8,7 +8,7 @@ import {
   finalAnswerForTurn,
   MAX_VERIFY_ROUNDS,
 } from "./citation-auto-verify.js";
-import type { SessionMessageRecord } from "../node/session-repository.js";
+import type { SessionMessageRecord } from "../agent/agent-session-repository.js";
 import {
   citationVerifyService,
   MAX_CITATIONS_PER_CALL,

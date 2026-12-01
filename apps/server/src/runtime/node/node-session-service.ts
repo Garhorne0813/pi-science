@@ -25,7 +25,7 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { loadDefaultPiConfig } from "../agent/runtime-config.js";
 import { canonicalRuntimeModelRef } from "../agent/model-ref.js";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
-import { SessionRepository } from "./session-repository.js";
+import { AgentSessionRepository } from "../agent/agent-session-repository.js";
 import { loadSessionStats, saveSessionStats } from "./session-stats-repository.js";
 import {
   foldEventRecordsTiming,
@@ -72,7 +72,7 @@ function effectiveConfig(requested?: Partial<PiConfig>): PiConfig {
   };
 }
 
-/** The product session facade uses Agent Core exclusively. Legacy JSONL is data, never a runtime fallback. */
+/** Product session facade for Agent Core. */
 export class NodeSessionService {
   private readonly agentCore: AgentCoreSessionService;
   private readonly citationsAutoVerify = new CitationAutoVerifyService();
@@ -88,14 +88,12 @@ export class NodeSessionService {
   private log: (level: "info" | "warn" | "error", message: string) => void = () => {};
   constructor(
     private readonly eventHub: ConversationEventHub = new ConversationEventHub(),
-    private readonly repository: SessionRepository = new SessionRepository(),
+    private readonly repository: AgentSessionRepository = new AgentSessionRepository(),
     private readonly environments: Pick<
       WorkspaceEnvironmentService,
       "environment"
     > = new WorkspaceEnvironmentService(),
-    _retiredReview: unknown = null,
     private readonly statsEventStore: StatsEventStore = new DurableEventStore(),
-    _retiredModelResources: unknown = null,
     agentCoreServer: SessionServerOptions = {},
     agentCore?: AgentCoreSessionService,
   ) {
@@ -211,7 +209,7 @@ export class NodeSessionService {
     cwdValue: string,
     sessionId: string,
   ): Promise<RuntimeResult> {
-    const prepared = await this.prepare(cwdValue, sessionId);
+    const prepared = await this.prepare(cwdValue, sessionId, { metadataOnly: true });
     return "success" in prepared ? prepared : { success: true };
   }
 
@@ -404,19 +402,22 @@ export class NodeSessionService {
     );
   }
   private async deleteAdmitted(sessionId: string, cwdValue: string): Promise<RuntimeResult> {
-    const prepared = await this.prepare(cwdValue, sessionId);
-    if ("success" in prepared) {
-      if (prepared.code === "not_found") {
-        if (this.memoryHooks)
-          await this.memoryHooks.deleted(await validateWorkspaceCwd(cwdValue), sessionId);
-        return { success: true };
-      }
-      return prepared;
+    let cwd: string;
+    try {
+      cwd = await validateWorkspaceCwd(cwdValue);
+    } catch (error) {
+      return { success: false, error: String(error), code: "workspace_invalid" };
     }
-    const result = await this.agentCore.delete(prepared.cwd, sessionId);
-    if (result.success && this.memoryHooks) await this.memoryHooks.deleted(prepared.cwd, sessionId);
+    await this.agentCore.waitForMutation(cwd, sessionId);
+    // Deletion can still finish cleanup for a tombstoned ID after a restart.
+    const result = await this.agentCore.delete(cwd, sessionId);
+    if (result.success || result.code === "not_found") {
+      if (this.memoryHooks) await this.memoryHooks.deleted(cwd, sessionId);
+      return { success: true };
+    }
     return result;
   }
+
   closeIdleWorkspace(cwd: string): Promise<void> {
     return this.agentCore.closeIdleWorkspace(cwd);
   }

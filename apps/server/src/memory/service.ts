@@ -14,7 +14,7 @@ import type { SqliteStateStore } from "../storage/sqlite/state-store.js";
 import type { WorkspaceRepository } from "../storage/sqlite/repositories/workspace-repository.js";
 import { resolveWorkspaceFile, validateWorkspaceCwd } from "../security/workspace-security.js";
 import { readJsonLines, workspaceFile } from "../storage/persistence.js";
-import type { SessionRepository } from "../runtime/node/session-repository.js";
+import type { AgentSessionRepository } from "../runtime/agent/agent-session-repository.js";
 import type { ExecutionRepository } from "../runtime/executions/execution-repository.js";
 // Only verifiably invalid evidence can change a record's durable review state.
 class StaleMemoryEvidenceError extends MemoryError {}
@@ -42,7 +42,7 @@ export class MemoryService {
   constructor(
     readonly store: SqliteStateStore,
     private readonly workspaces: WorkspaceRepository,
-    readonly sessions: Pick<SessionRepository, "findPath" | "messages">,
+    readonly sessions: Pick<AgentSessionRepository, "findPath" | "messages">,
     readonly executions: Pick<ExecutionRepository, "get" | "list">,
     private readonly durableWrites = true,
   ) {}

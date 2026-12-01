@@ -5,6 +5,8 @@ const TOMBSTONE_PREFIX = "pi-science.prompt-request-closed.v4.";
 const FACT_PREFIX = "pi-science.prompt-request-fact.v4.";
 const DRAFT_TTL_MS = 6 * 60 * 60 * 1000;
 const METADATA_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+// Admission uses a local snapshot. Simultaneous tabs can go over this
+// soft limit; existing recovery IDs remain readable and updatable.
 const MAX_ACTIVE_REQUESTS = 512;
 const MAX_REJECTED_REQUESTS = 128;
 const MAX_TOMBSTONES = 8192;
@@ -116,9 +118,25 @@ function readRecords(): LocalPromptRequest[] {
   return records;
 }
 
+function pruneAttemptFacts(id: string) {
+  const prefix = factKey(id, "status.");
+  const keys = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index));
+  for (const key of keys) {
+    if (!key?.startsWith(prefix)) continue;
+    const token = key.slice(prefix.length, key.lastIndexOf("."));
+    if (token !== (localStorage.getItem(generationKey(id)) ?? "initial")) localStorage.removeItem(key);
+  }
+}
+
 function writeFacts(id: string, update: Partial<Pick<LocalPromptRequest, "sessionId" | "status">>, attempt: string | null) {
+  if (localStorage.getItem(generationKey(id)) !== attempt) return;
   if (update.sessionId) localStorage.setItem(factKey(id, "session"), update.sessionId);
-  if (update.status && update.status !== "pending") localStorage.setItem(factKey(id, `status.${attempt ?? "initial"}.${update.status}`), "1");
+  if (!update.status || update.status === "pending") return;
+  const key = factKey(id, `status.${attempt ?? "initial"}.${update.status}`);
+  localStorage.setItem(key, "1");
+  // Another tab can publish a fresh token between the fence check and write.
+  if (localStorage.getItem(generationKey(id)) !== attempt ||
+      localStorage.getItem(tombstoneKey(id)) !== null) localStorage.removeItem(key);
 }
 
 export function saveLocalPromptRequest(record: LocalPromptRequest, retryAttempt?: string): { status: PromptCacheWrite; attempt: string | null } {
@@ -148,7 +166,10 @@ export function saveLocalPromptRequest(record: LocalPromptRequest, retryAttempt?
     }
     // The caller supplies a token only after the server reports rejection. Publish
     // it regardless of which status (if any) survived in this browser.
-    if (retryAttempt) localStorage.setItem(generationKey(id), retryAttempt);
+    if (retryAttempt) {
+      localStorage.setItem(generationKey(id), retryAttempt);
+      pruneAttemptFacts(id);
+    }
     writeFacts(id, { sessionId: record.sessionId, status }, attempt);
     if (localStorage.getItem(tombstoneKey(id)) !== null) {
       clearRequestData(id);
