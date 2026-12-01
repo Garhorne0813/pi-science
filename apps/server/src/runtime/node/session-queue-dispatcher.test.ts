@@ -381,7 +381,7 @@ describe("SessionQueueDispatcher", () => {
             id: first,
             status: "indeterminate",
             delivery_mode: "prompt",
-            error_code,
+            error_code: code,
           },
           { id: next, status: "dispatched" },
         ]);
