@@ -1,3 +1,4 @@
+import type { z } from "zod";
 import { ApplicationError, type ApplicationErrorKind } from "../modules/application-error.js";
 import { mcpConnectorFingerprint } from "./tool-cache-identity.js";
 export { mcpConnectorFingerprint } from "./tool-cache-identity.js";
@@ -46,6 +47,15 @@ import type { WorkspaceRepository } from "../storage/sqlite/repositories/workspa
 import type { McpRuntimeProjection } from "./runtime-projection.js";
 import { connectAndListMcpTools } from "./connector-probe.js";
 import { builtinMcpConnectors } from "./builtin-connectors.js";
+
+function parseConnectorInput<S extends z.ZodType>(schema: S, raw: unknown): z.output<S> {
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success)
+    throw new McpServiceError("invalid_request", "Invalid MCP request", "invalid_input", {
+      issues: parsed.error.issues,
+    });
+  return parsed.data;
+}
 
 export class McpServiceError extends ApplicationError {
   constructor(
@@ -124,7 +134,7 @@ export class McpConnectorService {
   }
 
   async setCredential(connectorId: string, raw: unknown): Promise<McpCredentialStatus> {
-    const input = mcpCredentialUpdateSchema.parse(raw) as McpCredentialUpdate;
+    const input = parseConnectorInput(mcpCredentialUpdateSchema, raw) as McpCredentialUpdate;
     const connector = await this.requireConnector(connectorId);
     if (suggestedCredential(connector).capability === "unsupported")
       throw new McpServiceError(
@@ -239,7 +249,7 @@ export class McpConnectorService {
   }
 
   async create(raw: unknown, source: "custom" | "imported" = "custom"): Promise<McpConnector> {
-    const input = mcpConnectorCreateSchema.parse(raw);
+    const input = parseConnectorInput(mcpConnectorCreateSchema, raw);
     await this.validate(input);
     if (await this.repository.getByName(input.name))
       throw new McpServiceError(
@@ -261,11 +271,11 @@ export class McpConnectorService {
   }
 
   async update(connectorId: string, raw: unknown): Promise<McpConnector> {
-    const patch = mcpConnectorUpdateSchema.parse(raw) as McpConnectorUpdate;
+    const patch = parseConnectorInput(mcpConnectorUpdateSchema, raw) as McpConnectorUpdate;
     const current = await this.requireConnector(connectorId);
     if (current.source === "builtin")
       throw new McpServiceError("read_only", "Builtin connectors cannot be edited", "forbidden");
-    const merged = mcpConnectorCreateSchema.parse({
+    const merged = parseConnectorInput(mcpConnectorCreateSchema, {
       name: patch.name ?? current.name,
       display_name: patch.display_name ?? current.display_name,
       description: patch.description ?? current.description,
@@ -315,7 +325,10 @@ export class McpConnectorService {
   }
 
   async setSettings(connectorId: string, raw: unknown): Promise<McpConnector> {
-    const input = mcpConnectorSettingsUpdateSchema.parse(raw) as McpConnectorSettingsUpdate;
+    const input = parseConnectorInput(
+      mcpConnectorSettingsUpdateSchema,
+      raw,
+    ) as McpConnectorSettingsUpdate;
     const connector = await this.requireConnector(connectorId);
     if (input.enabled) await this.validate(connector, connectorId);
     const settings = await this.repository.updateSettings(connectorId, input);

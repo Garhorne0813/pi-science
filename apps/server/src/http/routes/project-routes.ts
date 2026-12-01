@@ -1,4 +1,5 @@
 import { ApplicationError } from "../../modules/application-error.js";
+import { simpleError } from "../error-handler.js";
 import { applicationErrorStatus } from "../application-error.js";
 import { legacyArchives, exportLegacyArchive } from "../../project-review/legacy-archives.js";
 
@@ -32,9 +33,9 @@ export function registerProjectRoutes(
       });
     } catch (error) {
       if (error instanceof ApplicationError)
-        return reply.code(applicationErrorStatus(error)).send({ error: error.message });
+        return simpleError(reply, applicationErrorStatus(error), error.message);
       const status = (error as { statusCode?: number }).statusCode;
-      if (status) return reply.code(status).send({ error: (error as Error).message });
+      if (status) return simpleError(reply, status, (error as Error).message);
       throw error;
     }
   });
