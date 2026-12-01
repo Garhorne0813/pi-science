@@ -1,7 +1,7 @@
 import { previewUrl } from "../../lib/files";
 import { McpDiagnosticsNotice } from "./McpDiagnosticsNotice";
 import { ApprovalModeMenu } from "./ApprovalModeMenu";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, File, FolderOpen, Loader2, Plus, Sparkles, Square, X } from "lucide-react";
@@ -19,6 +19,7 @@ import { ModelControlMenu } from "./ModelControlMenu";
 import { useFeedback } from "../feedback/feedback-context";
 import { useMessageQuoteStore } from "../../lib/conversation/message-quote";
 import { composeQuotedPrompt } from "../../lib/conversation/quoted-message";
+import { insertComposerText } from "../../lib/conversation/composer-document";
 import { cn, useUiStore } from "../../lib/ui";
 
 
@@ -110,6 +111,31 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
     return () => clearInterval(timer);
   }, [activeSessionId, pendingQueueCount, queuePaused, loadQueue]);
 
+  /** The caret can only be restored after React commits the new value, so the
+   *  requested position is parked here and applied in the layout phase. */
+  const pendingCaretRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const caret = pendingCaretRef.current;
+    if (caret === null) return;
+    const textarea = composer.inputRef.current;
+    if (!textarea || textarea.value !== input) return;
+    pendingCaretRef.current = null;
+    textarea.focus();
+    textarea.setSelectionRange(caret, caret);
+  }, [input, composer.inputRef]);
+
+  /** A file chip inserts its name at the caret as plain text. A `@` reference
+   *  token is a bound range, so the document helper drops a binding the
+   *  insertion cuts through instead of leaving offsets that no longer match. */
+  const insertAtCaret = (text: string) => {
+    if (!text) return;
+    const textarea = composer.inputRef.current;
+    const next = insertComposerText({ value: input, entities: composer.entities }, text, textarea?.selectionStart ?? input.length, textarea?.selectionEnd ?? input.length);
+    composer.setEntities(next.entities);
+    setInput(next.value);
+    pendingCaretRef.current = next.caret;
+  };
+
   /** Editing means moving the message back into the composer: cancel first, so a
    *  failed cancel leaves the queue and the draft untouched, and never overwrite
    *  text the user is writing — that loss cannot be undone. */
@@ -197,8 +223,8 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
           {files.length > 0 && (
             <div className="flex flex-wrap gap-1.5 px-3 pt-2">
               {files.map((file, index) => (
-                <span key={index} className="flex items-center gap-1 rounded-input bg-surface-2 px-2 py-1 font-mono text-[11px] text-text ring-1 ring-border">
-                  {file.name}
+                <span key={index} className="flex min-w-0 items-center gap-1 rounded-input bg-surface-2 px-2 py-1 font-mono text-[11px] text-text ring-1 ring-border">
+                  <button type="button" onClick={() => insertAtCaret(file.name)} title={`${t("conversation.insertFileName")} ${file.name}`} aria-label={`${t("conversation.insertFileName")} ${file.name}`} className="min-w-0 truncate text-left transition-colors hover:text-accent">{file.name}</button>
                   <button type="button" aria-label={t("conversation.removeAttachment", { name: file.name })} onClick={() => setFiles((current) => current.filter((_, fileIndex) => fileIndex !== index))} className="text-muted hover:text-error-text">
                     <X size={11} />
                   </button>
