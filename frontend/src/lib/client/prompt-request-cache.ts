@@ -209,6 +209,11 @@ export function saveLocalPromptRequest(record: LocalPromptRequest, retryAttempt?
   return write(record, retryAttempt);
 }
 
+export function isPromptRequestClosed(clientMessageId: string): boolean {
+  try { return Number(localStorage.getItem(tombstoneKey(clientMessageId))) > Date.now(); }
+  catch { return false; }
+}
+
 export function promptRequestAttempt(clientMessageId: string): string | null {
   return readRecord(PREFIX + clientMessageId)?.attempt ?? null;
 }

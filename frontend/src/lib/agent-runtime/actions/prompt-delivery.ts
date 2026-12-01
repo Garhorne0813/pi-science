@@ -1,7 +1,7 @@
 /** Persisted request identity and optimistic delivery reconciliation. */
 import type { ThreadBlock } from "../../../types/thread";
 import { getClient, type PromptRequestStatus } from "../../client/pi-science-client";
-import { localPromptRequests, promptRequestAttempt, updateLocalPromptRequest } from "../../client/prompt-request-cache";
+import { isPromptRequestClosed, localPromptRequests, promptRequestAttempt, updateLocalPromptRequest } from "../../client/prompt-request-cache";
 import type { GetState, SetState } from "./types";
 
 function applyPromptDeliveryStatus(
@@ -45,9 +45,11 @@ export function updateOptimisticStatus(
 ): void {
   const { cwd, sessionId, attempt } = scope;
   const id = status.client_message_id;
-  if (status.status !== "persisted" && attempt !== undefined && attempt !== promptRequestAttempt(id)) return;
+  const isStale = () => status.status !== "persisted" &&
+    (isPromptRequestClosed(id) || (attempt !== undefined && attempt !== promptRequestAttempt(id)));
+  if (isStale()) return;
   const saved = updateLocalPromptRequest(id, { status: status.status }, attempt, scope);
-  if (status.status !== "persisted" && attempt !== undefined && attempt !== promptRequestAttempt(id)) return;
+  if (isStale()) return;
   if (get().cwd === cwd && get().activeSessionId === sessionId) {
     applyPromptDeliveryStatus(get, set, id, saved ? { ...status, status: saved.status } : status);
   }

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { promptContentDigest, saveLocalPromptRequest } from "../../client/prompt-request-cache";
 import { installClientTestEnvironment } from "../../client/test-helpers";
+import { updateOptimisticStatus } from "../actions/prompt-delivery";
 import type { GetState } from "../actions/types";
 import { replayPendingPrompts, resetPendingPromptReplayForTest } from "./prompt-replay";
 
@@ -115,4 +116,25 @@ describe("replayPendingPrompts", () => {
     expect(await replayPendingPrompts(CWD, get)).toBeNull();
     expect(sendPrompt).not.toHaveBeenCalled();
   });
+});
+
+it("ignores a late initial-attempt failure after authoritative persistence", () => {
+  const sessionId = "session-existing";
+  seed("already persisted", { sessionId });
+  const get = (() => ({
+    cwd: CWD, activeSessionId: sessionId, promptDeliveryNotice: null,
+    thread: { blocks: [{ kind: "user", id: "optimistic", client_message_id: CLIENT_MESSAGE_ID, deliveryStatus: "pending" }], index: { optimistic: 0 } },
+  })) as unknown as GetState;
+  const set = vi.fn();
+  const scope = { cwd: CWD, sessionId, attempt: null };
+  updateOptimisticStatus(get, set, {
+    status: "persisted", client_message_id: CLIENT_MESSAGE_ID, durable_message_id: "durable",
+  }, scope);
+  updateOptimisticStatus(get, set, {
+    status: "rejected", client_message_id: CLIENT_MESSAGE_ID,
+  }, scope);
+  expect(set).toHaveBeenCalledTimes(1);
+  expect(set).toHaveBeenCalledWith(expect.objectContaining({
+    thread: expect.objectContaining({ blocks: [expect.objectContaining({ id: "durable", deliveryStatus: undefined })] }),
+  }));
 });
