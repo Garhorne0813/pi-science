@@ -56,6 +56,14 @@ const rootEntries: FileListEntry[] = Array.from({ length: 6 }, (_, index) => ({
   modified: 1,
 }));
 
+// `other` keeps four new names ahead of file-1.txt: the browser sorts every
+// directory, so only different names can move a row into a held window.
+const otherEntries: FileListEntry[] = [
+  ...Array.from({ length: 4 }, (_, index) => ({ name: `a-${index + 1}.txt`, path: `a-${index + 1}.txt`, isDir: false, size: index + 1, modified: 1 })),
+  rootEntries[0]!,
+  rootEntries[1]!,
+];
+
 vi.mock("../../lib/workspace", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/workspace")>();
   return {
@@ -67,9 +75,7 @@ vi.mock("../../lib/workspace", async (importOriginal) => {
       sidebar: vi.fn(async () => rootEntries),
       search: vi.fn(async () => []),
       gitStatus: vi.fn(async () => ({ repository: false, entries: {}, stats: {} })),
-      directory: vi.fn(async (cwd: string) => cwd === "other"
-        ? { entries: rootEntries.slice().reverse(), breadcrumbs: [] }
-        : { entries: rootEntries, breadcrumbs: [] }),
+      directory: vi.fn(async (cwd: string) => ({ entries: cwd === "other" ? otherEntries : rootEntries, breadcrumbs: [] })),
       refreshDirectory: vi.fn(),
       remove: vi.fn(async () => undefined),
       mkdir: vi.fn(async () => undefined),
@@ -194,6 +200,35 @@ describe("FileBrowser focus ownership", () => {
     await vi.waitFor(() => {
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "file-6.txt" }));
     });
+  });
+
+  it("drops a pending row focus when the workspace changes", async () => {
+    const { rerender } = render(<FileBrowser cwd="proj" embedded mode="page" />);
+    await screen.findByRole("button", { name: "file-1.txt" });
+
+    // Park the window at the bottom, then move it back to row 0 with the move
+    // held: file-1.txt is not mounted, so its focus request has to wait.
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "End" });
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "file-6.txt" }));
+    });
+    scrollGate.defer = true;
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "Home" });
+    expect(scrollGate.calls.at(-1)).toBe(0);
+    expect(scrollGate.pending).not.toBeNull();
+
+    // Switch workspaces before the request lands. The held window keeps
+    // pointing at rows 4-5, and `other` mounts file-1.txt at index 4.
+    rerender(<FileBrowser cwd="other" embedded mode="page" />);
+    const remounted = await screen.findByRole("button", { name: "file-1.txt" });
+    expect(remounted).not.toHaveFocus();
+
+    act(() => {
+      scrollGate.pending?.();
+      scrollGate.pending = null;
+    });
+    await screen.findByRole("button", { name: "a-1.txt" });
+    expect(document.activeElement?.closest('[role="treeitem"]')).toBeNull();
   });
 
   it("scrolls by the rendered row index while an inline editor is projected", async () => {
