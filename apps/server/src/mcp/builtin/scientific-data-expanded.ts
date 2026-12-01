@@ -1,53 +1,47 @@
 import { z } from "zod";
-import {
-  envelope, getJson, numeric, object, requestJson, requestText, singleEnvelope,
-  type ScientificDependencies,
-} from "./scientific-data.js";
+import { envelope, numeric, object, rows, singleEnvelope } from "./shared/envelope.js";
+import { getJson, requestJson, requestText, type Json, type ScientificDependencies } from "./shared/http.js";
+import { oneBasedPage, pageSize, searchText, zeroBasedPage } from "./shared/schemas.js";
 
-const query = z.string().trim().min(1).max(1_000);
-const limit = z.number().int().min(1).max(100).default(20);
-const offset = z.number().int().min(0).max(10_000).default(0);
 const ucscName = z.string().trim().regex(/^[A-Za-z0-9_.-]{1,100}$/);
 const uniprot = z.string().trim().regex(/^[A-Z0-9][A-Z0-9-]{4,19}$/i).transform((value) => value.toUpperCase());
 
-export const emdbSearchInput = z.strictObject({ query, rows: limit, page: z.number().int().min(1).max(10_000).default(1) });
+export const emdbSearchInput = z.strictObject({ query: searchText, rows: pageSize, page: oneBasedPage });
 export const emdbEntryInput = z.strictObject({ emdb_id: z.string().trim().regex(/^(?:EMD-)?\d{4,6}$/i).transform((value) => `EMD-${value.replace(/^EMD-/i, "")}`) });
-export const intactSearchInput = z.strictObject({ query, minimum_mi_score: z.number().min(0).max(1).default(0), maximum_mi_score: z.number().min(0).max(1).default(1), page: z.number().int().min(0).max(10_000).default(0), page_size: z.number().int().min(1).max(100).default(20), species: z.string().trim().min(1).max(100).optional() }).refine((value) => value.minimum_mi_score <= value.maximum_mi_score, { message: "minimum_mi_score must not exceed maximum_mi_score" });
-export const complexPortalSearchInput = z.strictObject({ query, limit, offset, species: z.string().trim().min(1).max(100).optional() });
+export const intactSearchInput = z.strictObject({ query: searchText, minimum_mi_score: z.number().min(0).max(1).default(0), maximum_mi_score: z.number().min(0).max(1).default(1), page: zeroBasedPage, page_size: pageSize, species: z.string().trim().min(1).max(100).optional() }).refine((value) => value.minimum_mi_score <= value.maximum_mi_score, { message: "minimum_mi_score must not exceed maximum_mi_score" });
+export const complexPortalSearchInput = z.strictObject({ query: searchText, limit: pageSize, offset: zeroBasedPage, species: z.string().trim().min(1).max(100).optional() });
 
-export const arrayExpressSearchInput = z.strictObject({ query, organism: z.string().trim().min(1).max(200).optional(), study_type: z.string().trim().min(1).max(100).optional(), technology: z.string().trim().min(1).max(100).optional(), page: z.number().int().min(1).max(10_000).default(1), page_size: z.number().int().min(1).max(100).default(20), sort_order: z.enum(["ascending", "descending"]).default("descending") });
+export const arrayExpressSearchInput = z.strictObject({ query: searchText, organism: z.string().trim().min(1).max(200).optional(), study_type: z.string().trim().min(1).max(100).optional(), technology: z.string().trim().min(1).max(100).optional(), page: oneBasedPage, page_size: pageSize, sort_order: z.enum(["ascending", "descending"]).default("descending") });
 export const arrayExpressStudyInput = z.strictObject({ accession: z.string().trim().regex(/^E-[A-Z0-9]+-\d+$/i).transform((value) => value.toUpperCase()) });
-export const metabolightsListInput = z.strictObject({ query: z.string().trim().max(200).optional(), limit, offset });
+export const metabolightsListInput = z.strictObject({ query: z.string().trim().max(200).optional(), limit: pageSize, offset: zeroBasedPage });
 export const metabolightsStudyInput = z.strictObject({ accession: z.string().trim().regex(/^MTBLS\d+$/i).transform((value) => value.toUpperCase()) });
 
 export const bindingDbLigandsInput = z.strictObject({ uniprot_accession: uniprot, cutoff_nm: z.number().int().min(1).max(10_000_000).default(10_000), max_records: z.number().int().min(1).max(500).default(100) });
 export const bindingDbTargetsInput = z.strictObject({ smiles: z.string().trim().min(1).max(2_000), similarity: z.number().min(0.5).max(1).default(0.85), max_records: z.number().int().min(1).max(500).default(100) });
-export const rheaSearchInput = z.strictObject({ query, search_field: z.enum(["text", "chebi", "ec"]).default("text"), limit });
+export const rheaSearchInput = z.strictObject({ query: searchText, search_field: z.enum(["text", "chebi", "ec"]).default("text"), limit: pageSize });
 export const rheaEntryInput = z.strictObject({ rhea_id: z.union([z.number().int().positive(), z.string().trim().regex(/^(?:RHEA:)?\d+$/i)]).transform((value) => `RHEA:${String(value).replace(/^RHEA:/i, "")}`) });
 export const humanProteinAtlasInput = z.strictObject({ ensembl_gene_id: z.string().trim().regex(/^ENSG\d{11}$/i).transform((value) => value.toUpperCase()), include_full_record: z.boolean().default(false) });
 
-export const unibindSearchInput = z.strictObject({ tf_name: z.string().trim().min(1).max(100).optional(), organism: z.string().trim().min(1).max(100).optional(), biological_condition: z.string().trim().min(1).max(200).optional(), page: z.number().int().min(1).max(10_000).default(1), page_size: z.number().int().min(1).max(100).default(20) }).refine((value) => Boolean(value.tf_name || value.organism || value.biological_condition), { message: "Provide at least one UniBind filter" });
+export const unibindSearchInput = z.strictObject({ tf_name: z.string().trim().min(1).max(100).optional(), organism: z.string().trim().min(1).max(100).optional(), biological_condition: z.string().trim().min(1).max(200).optional(), page: oneBasedPage, page_size: pageSize }).refine((value) => Boolean(value.tf_name || value.organism || value.biological_condition), { message: "Provide at least one UniBind filter" });
 export const unibindDatasetInput = z.strictObject({ dataset_id: z.string().trim().regex(/^[A-Za-z0-9_.-]{3,200}$/) });
 export const ucscTracksInput = z.strictObject({ genome: ucscName.default("hg38"), query: z.string().trim().min(1).max(200), limit: z.number().int().min(1).max(500).default(100) });
 export const ucscTrackDataInput = z.strictObject({ genome: ucscName.default("hg38"), track: ucscName, chromosome: z.string().trim().regex(/^chr[A-Za-z0-9_.-]+$/), start: z.number().int().min(0), end: z.number().int().positive(), max_items: z.number().int().min(1).max(10_000).default(1_000) }).refine((value) => value.start < value.end && value.end - value.start <= 5_000_000, { message: "Region must be positive and no longer than 5,000,000 bases" });
 
-export const cellGuideMarkersInput = z.strictObject({ cell_ontology_id: z.string().trim().regex(/^CL:\d{7}$/i).transform((value) => value.toUpperCase()), marker_type: z.enum(["computational", "canonical"]).default("computational"), limit: z.number().int().min(1).max(100).default(20) });
+export const cellGuideMarkersInput = z.strictObject({ cell_ontology_id: z.string().trim().regex(/^CL:\d{7}$/i).transform((value) => value.toUpperCase()), marker_type: z.enum(["computational", "canonical"]).default("computational"), limit: pageSize });
 export const cellGuideRelatedInput = z.strictObject({ cell_ontology_id: z.string().trim().regex(/^CL:\d{7}$/i).transform((value) => value.toUpperCase()) });
 
-export const phewasSearchInput = z.strictObject({ query, limit: z.number().int().min(1).max(100).default(20) });
+export const phewasSearchInput = z.strictObject({ query: searchText, limit: pageSize });
 export const phewasVariantInput = z.strictObject({ variant: z.string().trim().regex(/^(?:chr)?[0-9XYM]+[-_:]\d+[-_:][ACGT]+[-_:][ACGT]+$/i).transform((value) => value.replace(/^chr/i, "").replace(/[_:]/g, "-")), limit: z.number().int().min(1).max(500).default(100) });
 
 export const ontologyTermInput = z.strictObject({ ontology: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_-]*$/), term_id: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_.-]*:\d+$/), include_children: z.boolean().default(false), children_limit: z.number().int().min(1).max(100).default(20) });
-export const quickGoAnnotationsInput = z.strictObject({ gene_product_id: z.string().trim().regex(/^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+$/).default("UniProtKB:P04637"), aspect: z.enum(["biological_process", "molecular_function", "cellular_component"]).optional(), limit, page: z.number().int().min(1).max(10_000).default(1) });
+export const quickGoAnnotationsInput = z.strictObject({ gene_product_id: z.string().trim().regex(/^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+$/).default("UniProtKB:P04637"), aspect: z.enum(["biological_process", "molecular_function", "cellular_component"]).optional(), limit: pageSize, page: oneBasedPage });
 
 export const biomartSchemaInput = z.strictObject({ dataset: z.string().trim().regex(/^[A-Za-z0-9_]{1,100}$/), kind: z.enum(["attributes", "filters"]) });
 export const drugsFdaApplicationInput = z.strictObject({ application_number: z.string().trim().regex(/^(?:NDA|ANDA|BLA)\d{6}$/i).transform((value) => value.toUpperCase()) });
 
 export const openTargetsDiseaseInput = z.strictObject({ disease_id: z.string().trim().regex(/^(?:EFO|MONDO|Orphanet|HP|OTAR)_?\d+$/i) });
 export const openTargetsDrugInput = z.strictObject({ chembl_id: z.string().trim().regex(/^CHEMBL\d+$/i).transform((value) => value.toUpperCase()) });
-export const chemblMechanismInput = z.strictObject({ molecule_chembl_id: z.string().trim().regex(/^CHEMBL\d+$/i).transform((value) => value.toUpperCase()), limit, offset });
-
-type Json = Record<string, unknown>;
+export const chemblMechanismInput = z.strictObject({ molecule_chembl_id: z.string().trim().regex(/^CHEMBL\d+$/i).transform((value) => value.toUpperCase()), limit: pageSize, offset: zeroBasedPage });
 
 export async function searchEmdbEntries(input: z.infer<typeof emdbSearchInput>, dependencies: ScientificDependencies = {}) {
   const url = new URL(`https://www.ebi.ac.uk/emdb/api/search/${encodeURIComponent(input.query)}`); url.searchParams.set("rows", String(input.rows)); url.searchParams.set("page", String(input.page));
@@ -167,7 +161,6 @@ function compactIntact(item: Json): Json { return { interaction_ac: item.ac, bin
 function compactMetabolights(payload: Json): Json { const content = object(payload.content); return { accession: content.studyIdentifier, title: content.title, description: content.studyDescription, status: content.studyStatus, organism: content.organism, assays: content.assays, factors: content.factors, publications: content.publications, contacts: content.contacts, derived_data: content.derivedData }; }
 function compactHpa(item: Json): Json { const keep = ["Gene", "Gene synonym", "Ensembl", "Gene description", "Uniprot", "Chromosome", "Position", "Protein class", "Biological process", "Molecular function", "Disease involvement", "RNA tissue specificity", "RNA tissue distribution", "Subcellular location", "Prognostic p-value"] as const; return Object.fromEntries(keep.filter((key) => item[key] !== undefined).map((key) => [key, item[key]])); }
 function compactSparql(row: Json): Json { return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, object(value).value ?? value])); }
-function rows(value: unknown): Json[] { return Array.isArray(value) ? value.filter((item): item is Json => Boolean(item && typeof item === "object" && !Array.isArray(item))) : []; }
 function addDefined(url: URL, values: Json) { for (const [key, value] of Object.entries(values)) if (value !== undefined) url.searchParams.set(key, String(value)); }
 function safeFilter(value: string) { return value.replace(/[\\"(),]/g, " ").replace(/\s+/g, " ").trim(); }
 function unwrapOne(payload: Json): Json { const values = Object.values(payload); return values.length === 1 && values[0] && typeof values[0] === "object" && !Array.isArray(values[0]) ? values[0] as Json : payload; }

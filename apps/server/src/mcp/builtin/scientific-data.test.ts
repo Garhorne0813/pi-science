@@ -5,8 +5,9 @@ import {
   getOpenAlexCitations, getOpenAlexReferences, myGeneInput, openAlexAuthorSearchInput,
   openAlexReferencesInput, openAlexSearchInput, pdbSearchInput, queryMyGene, runEnsemblVep,
   searchCellTypes, searchClinicalTrialEligibility, searchClinicalTrials, searchOpenAlexAuthors,
-  searchOpenAlexWorks, searchOntologyTerms, searchPdbEntries, type ScientificDependencies,
+  searchOpenAlexWorks, searchOntologyTerms, searchPdbEntries,
 } from "./scientific-data.js";
+import type { ScientificDependencies } from "./shared/http.js";
 
 const now = () => new Date("2026-09-06T00:00:00.000Z");
 function responses(...bodies: unknown[]): ScientificDependencies & { requests: Array<{ url: URL; init?: RequestInit }> } {
