@@ -110,6 +110,13 @@ export function WorkspaceCommandPalette({
 
   const openFileEntry = useCallback((entry: FileListEntry) => {
     if (!cwd) return;
+    // Bump before branching: revealing a directory is the newer intent, so it
+    // must invalidate a file open that is still resolving.
+    const requestId = openRequestRef.current + 1;
+    openRequestRef.current = requestId;
+    const requestCwd = cwd;
+    const requestVisit = workspaceVisitRef.current;
+    const isCurrentRequest = () => cwdRef.current === requestCwd && workspaceVisitRef.current === requestVisit;
     const ui = useUiStore.getState();
     if (entry.isDir) {
       ui.setFileTreeOpen(true);
@@ -118,11 +125,6 @@ export function WorkspaceCommandPalette({
       return;
     }
     ui.setInspectorVisible(true);
-    const requestId = openRequestRef.current + 1;
-    openRequestRef.current = requestId;
-    const requestCwd = cwd;
-    const requestVisit = workspaceVisitRef.current;
-    const isCurrentRequest = () => cwdRef.current === requestCwd && workspaceVisitRef.current === requestVisit;
     void pinnedFileInspector(entry.path, entry.name, undefined, requestCwd)
       .then((inspector) => {
         if (!isCurrentRequest()) return;

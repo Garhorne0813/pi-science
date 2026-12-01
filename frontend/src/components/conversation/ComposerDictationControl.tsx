@@ -24,10 +24,15 @@ function dictationIdentity(workspaceCwd: string | null, sessionId: string | null
  * Voice dictation button wired to Astryx `useChatDictation` and hidden when
  * SpeechRecognition is unsupported.
  *
- * A transcript is only accepted for the recognition operation that is still
- * running in the same draft: every context change and every stop/abort bumps a
- * generation counter, so a result that arrives after the composer moved on can
- * never be appended to another draft.
+ * A stopped operation keeps its final transcript: `stop()` lets the engine
+ * deliver the audio it already collected, so a result that arrives after the
+ * button was pressed still belongs to the draft it was spoken in. Only leaving
+ * the draft (identity change), disabling the composer, cancelling the press or
+ * unmounting aborts recognition and invalidates its results.
+ *
+ * Astryx starts every operation with `recognitionRef.current?.abort()` and a
+ * fresh SpeechRecognition instance, so results from a previous operation are
+ * already discarded by the browser; no generation counter is needed here.
  */
 export function ComposerDictationControl({
   disabled = false,
@@ -40,23 +45,39 @@ export function ComposerDictationControl({
   const wrapperRef = useRef<HTMLSpanElement | null>(null);
   const disabledRef = useRef(disabled);
   disabledRef.current = disabled;
-  const generationRef = useRef(0);
-  const acceptedGenerationRef = useRef<number | null>(null);
-  const wasListeningRef = useRef(false);
+  // True once the current operation has been abandoned; its final transcript is
+  // dropped. A normal stop leaves it false until the operation ends.
+  const cancelledRef = useRef(false);
+  // True from the press that starts an operation until its `end` event, so a
+  // context change cancels even before the permission prompt resolves.
+  const inFlightRef = useRef(false);
 
   const handleResult = useCallback(
     (transcript: string) => {
-      if (disabledRef.current) return;
-      if (acceptedGenerationRef.current === null) return;
-      if (acceptedGenerationRef.current !== generationRef.current) return;
+      if (disabledRef.current || cancelledRef.current) return;
       const trimmed = transcript.trim();
       if (trimmed) onTranscript(trimmed);
     },
     [onTranscript],
   );
 
-  const dictation = useChatDictation({ lang, onResult: handleResult });
-  const { abort, isListening, stop } = dictation;
+  const dictation = useChatDictation({
+    lang,
+    onResult: handleResult,
+    onStart: () => {
+      inFlightRef.current = true;
+    },
+    onEnd: () => {
+      inFlightRef.current = false;
+    },
+  });
+  const { abort, isListening, start, stop } = dictation;
+
+  const cancelRecognition = useCallback(() => {
+    cancelledRef.current = true;
+    inFlightRef.current = false;
+    abort();
+  }, [abort]);
 
   // Changing draft invalidates whatever is in flight and releases the
   // microphone, so the previous conversation never keeps listening.
@@ -64,25 +85,38 @@ export function ComposerDictationControl({
   useEffect(() => {
     if (previousIdentityRef.current === identity) return;
     previousIdentityRef.current = identity;
-    generationRef.current += 1;
-    acceptedGenerationRef.current = null;
-    if (isListening) abort();
-  }, [abort, identity, isListening]);
+    if (inFlightRef.current || isListening) cancelRecognition();
+    else cancelledRef.current = true;
+  }, [cancelRecognition, identity, isListening]);
 
-  // One generation per recognition operation. The counter only moves forward,
-  // so returning to a previous draft cannot make an old result look current.
   useEffect(() => {
-    if (isListening && !wasListeningRef.current) {
-      generationRef.current += 1;
-      acceptedGenerationRef.current = generationRef.current;
+    if (disabled) cancelRecognition();
+  }, [cancelRecognition, disabled]);
+
+  useEffect(() => {
+    return () => {
+      cancelledRef.current = true;
+      inFlightRef.current = false;
+      abort();
+    };
+  }, [abort]);
+
+  // The first press starts, a press while listening stops and keeps the final
+  // result, and a press while the permission prompt is still pending cancels.
+  const toggle = useCallback(() => {
+    if (disabledRef.current) return;
+    if (isListening) {
+      stop();
+      return;
     }
-    if (!isListening) acceptedGenerationRef.current = null;
-    wasListeningRef.current = isListening;
-  }, [isListening]);
-
-  useEffect(() => {
-    if (disabled && isListening) stop();
-  }, [disabled, isListening, stop]);
+    if (inFlightRef.current) {
+      cancelRecognition();
+      return;
+    }
+    cancelledRef.current = false;
+    inFlightRef.current = true;
+    start();
+  }, [cancelRecognition, isListening, start, stop]);
 
   // Native `inert` removes the wrapper and the button inside it from the tab
   // order and blocks pointer/keyboard activation without simulating disabled
@@ -96,9 +130,7 @@ export function ComposerDictationControl({
 
   if (!dictation.isSupported) return null;
 
-  // The toggle is the component's own action, so it refuses to start while
-  // disabled even where `inert` is not implemented.
-  const buttonDictation = disabled ? { ...dictation, toggle: () => {} } : dictation;
+  const buttonDictation = disabled ? { ...dictation, toggle: () => {} } : { ...dictation, toggle };
 
   return (
     <span

@@ -10,7 +10,11 @@ import { FileBrowser } from "./FileBrowser";
 // scrollToIndex moves the window, so Home/End must wait for the row to mount.
 // `scrollGate.defer` lets a test hold the window move and prove what happens to
 // a focus request when the user takes over first.
-const scrollGate = vi.hoisted(() => ({ defer: false, pending: null as (() => void) | null }));
+const scrollGate = vi.hoisted(() => ({
+  defer: false,
+  pending: null as (() => void) | null,
+  calls: [] as number[],
+}));
 
 vi.mock("react-virtuoso", async () => {
   const React = await import("react");
@@ -21,6 +25,7 @@ vi.mock("react-virtuoso", async () => {
     const [window, setWindow] = React.useState({ start: 0, size: 2 });
     React.useImperativeHandle(ref, () => ({
       scrollToIndex: ({ index }: { index: number }) => {
+        scrollGate.calls.push(index);
         const apply = () => setWindow({ start: Math.max(0, index - 1), size: 3 });
         if (scrollGate.defer) scrollGate.pending = apply;
         else apply();
@@ -62,7 +67,9 @@ vi.mock("../../lib/workspace", async (importOriginal) => {
       sidebar: vi.fn(async () => rootEntries),
       search: vi.fn(async () => []),
       gitStatus: vi.fn(async () => ({ repository: false, entries: {}, stats: {} })),
-      directory: vi.fn(async () => ({ entries: rootEntries, breadcrumbs: [] })),
+      directory: vi.fn(async (cwd: string) => cwd === "other"
+        ? { entries: rootEntries.slice().reverse(), breadcrumbs: [] }
+        : { entries: rootEntries, breadcrumbs: [] }),
       refreshDirectory: vi.fn(),
       remove: vi.fn(async () => undefined),
       mkdir: vi.fn(async () => undefined),
@@ -86,6 +93,7 @@ beforeAll(async () => {
 beforeEach(() => {
   scrollGate.defer = false;
   scrollGate.pending = null;
+  scrollGate.calls = [];
   useRuntimeStore.setState({ fileRevision: 0, cwd: "proj", activeSessionId: "s1" });
   useUiStore.setState({ inspectorOpen: false, inspectorData: null, sidebarFileBrowserHeight: 288, fileTreeReveal: null, workspaceReferences: [] });
   Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
@@ -183,6 +191,22 @@ describe("FileBrowser focus ownership", () => {
       scrollGate.pending?.();
       scrollGate.pending = null;
     });
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "file-6.txt" }));
+    });
+  });
+
+  it("scrolls by the rendered row index while an inline editor is projected", async () => {
+    render(<FileBrowser cwd="proj" embedded mode="page" />);
+    await screen.findByRole("button", { name: "file-1.txt" });
+    fireEvent.click(screen.getByRole("button", { name: "New file" }));
+    await screen.findByRole("textbox", { name: "File name" });
+
+    // End is pressed while the inline editor still has focus, so the editor row
+    // stays projected. It occupies row 0, which makes file-6 rendered row 6.
+    fireEvent.keyDown(screen.getByRole("tree"), { key: "End" });
+
+    expect(scrollGate.calls.at(-1)).toBe(6);
     await vi.waitFor(() => {
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "file-6.txt" }));
     });

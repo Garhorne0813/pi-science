@@ -9,11 +9,12 @@ import { SettingsSelectMenu } from "./SettingsSelectMenu";
 type Backend = "managed" | "environment";
 type Delivery = "environment" | "header" | "bearer";
 
-export function McpConnectorDetails({ connector, tools, toolsCachedAt, workspaceCwd, onRefresh, onProbe, onEdit, onDelete, onCredentialChanged, onSetDecision }: {
+export function McpConnectorDetails({ connector, tools, toolsCachedAt, workspaceCwd, actionsEnabled = true, onRefresh, onProbe, onEdit, onDelete, onCredentialChanged, onSetDecision }: {
   connector: McpConnector;
   tools: McpToolSummary[];
   toolsCachedAt: number | null;
   workspaceCwd: string | null;
+  actionsEnabled?: boolean;
   onRefresh: () => void;
   onProbe: () => void;
   onEdit: () => void;
@@ -78,7 +79,7 @@ export function McpConnectorDetails({ connector, tools, toolsCachedAt, workspace
       <div className="rounded-input border border-border bg-surface px-4 py-3 shadow-sm">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0"><h3 className="font-semibold text-text">{connector.display_name}</h3>{connector.source === "builtin" ? <p className="mt-1 text-xs text-muted">{t("settings.mcpPage.builtinHint")}</p> : <p className="mt-1 truncate font-mono text-xs text-muted" title={location || undefined}>{location}</p>}</div>
-          <div className="flex shrink-0 items-center gap-3"><button type="button" onClick={onProbe} className="inline-flex items-center gap-1 text-xs text-link"><PlugZap size={14} />{t("settings.mcpPage.reconnect")}</button>{connector.source !== "builtin" && <><button type="button" onClick={onEdit} className="inline-flex items-center gap-1 text-xs text-link"><Edit3 size={14} />{t("settings.mcpPage.edit")}</button><button type="button" aria-label={t("settings.mcpPage.delete", { name: connector.display_name })} onClick={onDelete} className="text-error-text"><Trash2 size={16} /></button></>}</div>
+          <div className="flex shrink-0 items-center gap-3"><button type="button" disabled={!actionsEnabled} onClick={onProbe} className="inline-flex items-center gap-1 text-xs text-link disabled:opacity-50"><PlugZap size={14} />{t("settings.mcpPage.reconnect")}</button>{connector.source !== "builtin" && <><button type="button" disabled={!actionsEnabled} onClick={onEdit} className="inline-flex items-center gap-1 text-xs text-link disabled:opacity-50"><Edit3 size={14} />{t("settings.mcpPage.edit")}</button><button type="button" aria-label={t("settings.mcpPage.delete", { name: connector.display_name })} disabled={!actionsEnabled} onClick={onDelete} className="text-error-text disabled:opacity-50"><Trash2 size={16} /></button></>}</div>
         </div>
 
         <section className="mt-4 grid gap-3 rounded-input border border-border bg-surface-2/30 p-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
@@ -110,8 +111,8 @@ export function McpConnectorDetails({ connector, tools, toolsCachedAt, workspace
           </div>
         </section>
 
-        <div className="mt-4 flex items-center justify-between"><div><h4 className="text-xs font-semibold text-text">{t("settings.mcpPage.toolPermissions")}</h4>{workspaceCwd && <p className="mt-1 text-[10px] text-muted">{t("settings.mcpPage.projectOverrideHint")}</p>}</div><button type="button" aria-label={t("settings.mcpPage.refreshTools")} onClick={onRefresh} className="text-muted"><RefreshCw size={14} /></button></div>
-        <div className="mt-2 divide-y divide-faint">{tools.length ? tools.map((tool) => <div key={tool.name} className="flex items-center justify-between gap-3 py-2"><div className="min-w-0"><p className="text-xs text-text">{tool.title || tool.name}</p><p className="line-clamp-1 text-[10px] text-muted">{tool.description}</p></div><SettingsSelectMenu variant="compact" align="end" ariaLabel={t("settings.mcpPage.permissionFor", { name: tool.name })} value={workspaceCwd ? tool.decision_scope === "project" ? tool.decision : "inherit" : tool.decision} options={[...(workspaceCwd ? [{ value: "inherit", label: t("settings.mcpPage.permissionInherit") }] : []), { value: "allow", label: t("settings.mcpPage.permissionAllow") }, { value: "ask", label: t("settings.mcpPage.permissionAsk") }, { value: "deny", label: t("settings.mcpPage.permissionDeny") }]} onSelect={(next) => onSetDecision(tool, next as "inherit" | "allow" | "ask" | "deny")} className="shrink-0" /></div>) : <p className="py-3 text-xs text-muted">{t("settings.mcpPage.noToolMetadata")}</p>}</div>
+        <div className="mt-4 flex items-center justify-between"><div><h4 className="text-xs font-semibold text-text">{t("settings.mcpPage.toolPermissions")}</h4>{workspaceCwd && <p className="mt-1 text-[10px] text-muted">{t("settings.mcpPage.projectOverrideHint")}</p>}</div><button type="button" aria-label={t("settings.mcpPage.refreshTools")} disabled={!actionsEnabled} onClick={onRefresh} className="text-muted disabled:opacity-50"><RefreshCw size={14} /></button></div>
+        <div className="mt-2 divide-y divide-faint">{tools.length ? tools.map((tool) => <div key={tool.name} className="flex items-center justify-between gap-3 py-2"><div className="min-w-0"><p className="text-xs text-text">{tool.title || tool.name}</p><p className="line-clamp-1 text-[10px] text-muted">{tool.description}</p></div><SettingsSelectMenu variant="compact" align="end" disabled={!actionsEnabled} ariaLabel={t("settings.mcpPage.permissionFor", { name: tool.name })} value={workspaceCwd ? tool.decision_scope === "project" ? tool.decision : "inherit" : tool.decision} options={[...(workspaceCwd ? [{ value: "inherit", label: t("settings.mcpPage.permissionInherit") }] : []), { value: "allow", label: t("settings.mcpPage.permissionAllow") }, { value: "ask", label: t("settings.mcpPage.permissionAsk") }, { value: "deny", label: t("settings.mcpPage.permissionDeny") }]} onSelect={(next) => onSetDecision(tool, next as "inherit" | "allow" | "ask" | "deny")} className="shrink-0" /></div>) : <p className="py-3 text-xs text-muted">{t("settings.mcpPage.noToolMetadata")}</p>}</div>
       </div>
     </td>
   </tr>;

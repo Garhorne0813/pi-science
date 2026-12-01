@@ -40,11 +40,9 @@ export function MCPTab({ workspaceCwd }: { workspaceCwd: string | null }) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const toolRequest = useRef(0);
-  const formSession = useRef(0);
 
   const connectorRead = useQuery(mcpConnectorsQuery(t("settings.mcpPage.loadError")));
   const connectors = connectorRead.data?.connectors ?? [];
-  const migrationConflicts = connectorRead.data?.migration_conflicts ?? [];
   const formDirty = JSON.stringify(form) !== JSON.stringify(editing ? formFor(editing) : blank);
   const filtered = connectors.filter((connector) => {
     const query = search.trim().toLowerCase();
@@ -71,7 +69,7 @@ export function MCPTab({ workspaceCwd }: { workspaceCwd: string | null }) {
     finally { setBusy(null); }
   };
   const updateForm = (patch: Partial<FormState>) => { setForm((current) => ({ ...current, ...patch })); setError(null); setFieldError(null); };
-  const closeForm = () => { formSession.current += 1; setAdding(false); setEditing(null); setAdvanced(false); setForm(blank); setFieldError(null); };
+  const closeForm = () => { setAdding(false); setEditing(null); setAdvanced(false); setForm(blank); setFieldError(null); };
   const toggle = async (connector: McpConnector, enabled: boolean) => {
     const previous = queryClient.getQueryData(mcpConnectorsKey);
     queryClient.setQueryData<{ connectors: McpConnector[] }>(mcpConnectorsKey, (current) => current ? { ...current, connectors: current.connectors.map((item) => item.connector_id === connector.connector_id ? { ...item, settings: { ...item.settings, enabled } } : item) } : current);
@@ -85,19 +83,22 @@ export function MCPTab({ workspaceCwd }: { workspaceCwd: string | null }) {
     let body: McpConnectorCreate;
     try { body = buildConnector(form, editing, t); }
     catch (cause) { setFieldError(message(cause)); return; }
-    const session = formSession.current;
     setBusy(editing?.connector_id ?? "new"); setError(null); setFieldError(null);
+    let saved: McpConnector;
     try {
-      let saved: McpConnector;
       if (editing) {
         const { enabled: _enabled, ...definition } = body;
         saved = await settingsApi.updateMcp(editing.connector_id, { ...definition, revision: editing.revision });
       } else saved = await settingsApi.createMcp(body);
+    } catch (cause) { setError(specificMessage(cause)); setBusy(null); return; }
+    // The connector is persisted: end the create/edit session and refresh the list even when the
+    // follow-up connectivity probe fails, otherwise a retry would create a duplicate connector.
+    closeForm();
+    await connectorRead.refetch();
+    try {
       const probe = await settingsApi.probeMcp(saved.connector_id);
-      if (session === formSession.current) closeForm();
       if (probe.error) setError(t("settings.mcpPage.probeAfterSaveFailed", { error: probe.error }));
-      await connectorRead.refetch();
-    } catch (cause) { setError(specificMessage(cause)); }
+    } catch (cause) { setError(t("settings.mcpPage.probeAfterSaveFailed", { error: message(cause) })); }
     finally { setBusy(null); }
   };
 
@@ -115,7 +116,7 @@ export function MCPTab({ workspaceCwd }: { workspaceCwd: string | null }) {
   };
   useEffect(() => { toolRequest.current += 1; setSelectedId(null); setTools([]); setToolsCachedAt(null); }, [workspaceCwd]);
 
-  const beginEdit = (connector: McpConnector) => { formSession.current += 1; setEditing(connector); setAdding(false); setForm(formFor(connector)); setAdvanced(true); setError(null); setFieldError(null); };
+  const beginEdit = (connector: McpConnector) => { setEditing(connector); setAdding(false); setForm(formFor(connector)); setAdvanced(true); setError(null); setFieldError(null); };
   if (connectorRead.isLoading) return <div className="flex min-h-[240px] items-center justify-center text-sm text-muted"><Loader2 size={18} className="mr-2 animate-spin" />{t("settings.mcpPage.loading")}</div>;
 
   return <div className="space-y-card pt-card">
@@ -130,12 +131,11 @@ export function MCPTab({ workspaceCwd }: { workspaceCwd: string | null }) {
         onSelect={(next) => setFilter(next as Filter)}
         className="bg-surface-raised shadow-sm hover:bg-surface-hover"
       />
-      <button type="button" disabled={busy !== null} onClick={() => { if (adding) closeForm(); else { formSession.current += 1; setEditing(null); setAdding(true); setForm(blank); setError(null); } }} className="inline-flex min-h-10 items-center gap-1.5 rounded-input bg-accent-fill px-3.5 text-ui-caption font-medium text-accent-fg shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"><Plus size={14} />{t("settings.mcpPage.addConnector")}</button>
+      <button type="button" disabled={busy !== null} onClick={() => { if (adding) closeForm(); else { setEditing(null); setAdding(true); setForm(blank); setError(null); } }} className="inline-flex min-h-10 items-center gap-1.5 rounded-input bg-accent-fill px-3.5 text-ui-caption font-medium text-accent-fg shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"><Plus size={14} />{t("settings.mcpPage.addConnector")}</button>
     </div>
     {error && <p role="alert" className="rounded-input bg-error/10 px-3 py-2 text-ui-caption text-error-text">{error}</p>}
-    {migrationConflicts.length > 0 && <p role="alert" className="rounded-input bg-warn/10 px-3 py-2 text-ui-caption text-warn-text">{t("settings.mcpPage.migrationConflicts", { count: migrationConflicts.length })}</p>}
     {(adding || editing) && <ConnectorForm form={form} advanced={advanced} editing={Boolean(editing)} busy={busy !== null} error={fieldError} onChange={updateForm} onAdvanced={() => setAdvanced((value) => !value)} onCancel={() => { if (!formDirty || window.confirm(t("settings.mcpPage.discardConfirm"))) closeForm(); }} onSave={() => void saveConnector()} />}
-    <section className="settings-studio-card overflow-hidden rounded-card"><table className="w-full table-fixed text-left"><thead className="border-b border-faint bg-surface"><tr><th className="w-[30%] px-4 py-3 text-ui-caption font-medium text-muted">{t("settings.mcpPage.tableName")}</th><th className="hidden w-[30%] px-4 py-3 text-ui-caption font-medium text-muted md:table-cell">{t("settings.mcpPage.tableDescription")}</th><th className="w-[24%] px-4 py-3 text-ui-caption font-medium text-muted">{t("settings.mcpPage.tableStatus")}</th><th className="w-[16%] px-4 py-3 text-ui-caption font-medium text-muted">{t("settings.mcpPage.tableActions")}</th></tr></thead><tbody className="divide-y divide-faint">{filtered.length ? filtered.map((connector) => <Fragment key={connector.connector_id}><McpRow connector={connector} selected={selectedId === connector.connector_id} busy={busy === connector.connector_id} actionsEnabled onSelect={() => toggleDetails(connector)} onProbe={() => void mutate(connector.connector_id, async () => { const result = await settingsApi.probeMcp(connector.connector_id); if (result.error) throw new Error(result.error); if (selectedId === connector.connector_id) await select(connector); })} onToggle={(enabled) => void toggle(connector, enabled)} />{selectedId === connector.connector_id && <McpConnectorDetails connector={connector} tools={tools} toolsCachedAt={toolsCachedAt} workspaceCwd={workspaceCwd} onRefresh={() => void select(connector)} onProbe={() => void mutate(connector.connector_id, async () => { const result = await settingsApi.probeMcp(connector.connector_id); if (result.error) throw new Error(result.error); await select(connector); })} onEdit={() => beginEdit(connector)} onCredentialChanged={async () => { await connectorRead.refetch(); }} onDelete={() => { if (window.confirm(t("settings.mcpPage.deleteConfirm", { name: connector.display_name }))) void mutate(connector.connector_id, async () => { await settingsApi.deleteMcp(connector.connector_id); setSelectedId(null); }); }} onSetDecision={(tool, decision) => void mutate(connector.connector_id, async () => { if (workspaceCwd && decision === "inherit") await settingsApi.clearMcpToolDecision(connector.connector_id, tool.name, workspaceCwd); else await settingsApi.setMcpToolDecision(connector.connector_id, tool.name, decision as "allow" | "ask" | "deny", workspaceCwd); await select(connector); })} />}</Fragment>) : <tr><td colSpan={4} className="px-4 py-8 text-center text-sm text-muted">{connectors.length ? t("settings.mcpPage.noMatches") : t("settings.mcpPage.empty")}</td></tr>}</tbody></table></section>
+    <section className="settings-studio-card overflow-hidden rounded-card"><table className="w-full table-fixed text-left"><thead className="border-b border-faint bg-surface"><tr><th className="w-[30%] px-4 py-3 text-ui-caption font-medium text-muted">{t("settings.mcpPage.tableName")}</th><th className="hidden w-[30%] px-4 py-3 text-ui-caption font-medium text-muted md:table-cell">{t("settings.mcpPage.tableDescription")}</th><th className="w-[24%] px-4 py-3 text-ui-caption font-medium text-muted">{t("settings.mcpPage.tableStatus")}</th><th className="w-[16%] px-4 py-3 text-ui-caption font-medium text-muted">{t("settings.mcpPage.tableActions")}</th></tr></thead><tbody className="divide-y divide-faint">{filtered.length ? filtered.map((connector) => <Fragment key={connector.connector_id}><McpRow connector={connector} selected={selectedId === connector.connector_id} busy={busy === connector.connector_id} actionsEnabled={busy === null} onSelect={() => toggleDetails(connector)} onProbe={() => void mutate(connector.connector_id, async () => { const result = await settingsApi.probeMcp(connector.connector_id); if (result.error) throw new Error(result.error); if (selectedId === connector.connector_id) await select(connector); })} onToggle={(enabled) => void toggle(connector, enabled)} />{selectedId === connector.connector_id && <McpConnectorDetails connector={connector} tools={tools} toolsCachedAt={toolsCachedAt} workspaceCwd={workspaceCwd} actionsEnabled={busy === null} onRefresh={() => void select(connector)} onProbe={() => void mutate(connector.connector_id, async () => { const result = await settingsApi.probeMcp(connector.connector_id); if (result.error) throw new Error(result.error); await select(connector); })} onEdit={() => beginEdit(connector)} onCredentialChanged={async () => { await connectorRead.refetch(); }} onDelete={() => { if (window.confirm(t("settings.mcpPage.deleteConfirm", { name: connector.display_name }))) void mutate(connector.connector_id, async () => { await settingsApi.deleteMcp(connector.connector_id); setSelectedId(null); }); }} onSetDecision={(tool, decision) => void mutate(connector.connector_id, async () => { if (workspaceCwd && decision === "inherit") await settingsApi.clearMcpToolDecision(connector.connector_id, tool.name, workspaceCwd); else await settingsApi.setMcpToolDecision(connector.connector_id, tool.name, decision as "allow" | "ask" | "deny", workspaceCwd); await select(connector); })} />}</Fragment>) : <tr><td colSpan={4} className="px-4 py-8 text-center text-sm text-muted">{connectors.length ? t("settings.mcpPage.noMatches") : t("settings.mcpPage.empty")}</td></tr>}</tbody></table></section>
   </div>;
 }
 
@@ -144,25 +144,25 @@ function ConnectorForm({ form, advanced, editing, busy, error, onChange, onAdvan
   const remote = form.transport === "streamable_http" || form.transport === "sse";
   return <div className="ui-card-flat grid gap-3 rounded-card p-4 md:grid-cols-2">
     <h3 className="text-sm font-semibold text-text md:col-span-2">{t(editing ? "settings.mcpPage.editConnector" : "settings.mcpPage.addConnector")}</h3>
-    <Field label={t("settings.mcpPage.fieldName")} value={form.display_name} onChange={(display_name) => onChange({ display_name })} /><Field label={t("settings.mcpPage.fieldId")} value={form.name} onChange={(name) => onChange({ name: name.toLowerCase().replace(/[^a-z0-9-]/g, "-") })} />
-    <div className="text-xs text-muted"><span className="mb-1 block">{t("settings.mcpPage.fieldTransport")}</span><SettingsSelectMenu variant="field" ariaLabel={t("settings.mcpPage.fieldTransport")} value={form.transport} options={(["streamable_http", "sse", "stdio", "socket"] as Transport[]).map((value) => ({ value, label: t(`settings.mcpPage.transport.${value}`) }))} onSelect={(next) => onChange({ transport: next as Transport, location: "", args: "" })} /></div>
-    <Field label={form.transport === "stdio" ? t("settings.mcpPage.fieldCommand") : form.transport === "socket" ? t("settings.mcpPage.fieldSocketPath") : t("settings.mcpPage.fieldEndpointUrl")} value={form.location} mono onChange={(location) => onChange({ location })} />
-    {form.transport === "stdio" && <div className="md:col-span-2"><Field label={t("settings.mcpPage.fieldArguments")} value={form.args} mono onChange={(args) => onChange({ args })} /></div>}
-    <label className="text-xs text-muted md:col-span-2">{t("settings.mcpPage.fieldDescription")}<textarea value={form.description} onChange={(event) => onChange({ description: event.target.value })} className="mt-1 w-full min-h-10 rounded-input border border-border bg-surface px-3 py-2 text-ui-label text-text" /></label>
-    <button type="button" aria-expanded={advanced} onClick={onAdvanced} className="inline-flex items-center gap-1 text-left text-xs text-link md:col-span-2"><ChevronDown size={14} className={advanced ? "rotate-180" : ""} />{t("settings.mcpPage.advanced")}</button>
+    <Field disabled={busy} label={t("settings.mcpPage.fieldName")} value={form.display_name} onChange={(display_name) => onChange({ display_name })} /><Field disabled={busy} label={t("settings.mcpPage.fieldId")} value={form.name} onChange={(name) => onChange({ name: name.toLowerCase().replace(/[^a-z0-9-]/g, "-") })} />
+    <div className="text-xs text-muted"><span className="mb-1 block">{t("settings.mcpPage.fieldTransport")}</span><SettingsSelectMenu variant="field" disabled={busy} ariaLabel={t("settings.mcpPage.fieldTransport")} value={form.transport} options={(["streamable_http", "sse", "stdio", "socket"] as Transport[]).map((value) => ({ value, label: t(`settings.mcpPage.transport.${value}`) }))} onSelect={(next) => onChange({ transport: next as Transport, location: "", args: "" })} /></div>
+    <Field disabled={busy} label={form.transport === "stdio" ? t("settings.mcpPage.fieldCommand") : form.transport === "socket" ? t("settings.mcpPage.fieldSocketPath") : t("settings.mcpPage.fieldEndpointUrl")} value={form.location} mono onChange={(location) => onChange({ location })} />
+    {form.transport === "stdio" && <div className="md:col-span-2"><Field disabled={busy} label={t("settings.mcpPage.fieldArguments")} value={form.args} mono onChange={(args) => onChange({ args })} /></div>}
+    <label className="text-xs text-muted md:col-span-2">{t("settings.mcpPage.fieldDescription")}<textarea disabled={busy} value={form.description} onChange={(event) => onChange({ description: event.target.value })} className="mt-1 w-full min-h-10 rounded-input border border-border bg-surface px-3 py-2 text-ui-label text-text" /></label>
+    <button type="button" disabled={busy} aria-expanded={advanced} onClick={onAdvanced} className="inline-flex items-center gap-1 text-left text-xs text-link disabled:opacity-50 md:col-span-2"><ChevronDown size={14} className={advanced ? "rotate-180" : ""} />{t("settings.mcpPage.advanced")}</button>
     {advanced && <>
-      <div className="text-xs text-muted"><span className="mb-1 block">{t("settings.mcpPage.fieldLifecycle")}</span><SettingsSelectMenu variant="field" ariaLabel={t("settings.mcpPage.fieldLifecycle")} value={form.lifecycle} options={["lazy", "eager", "keep-alive", "lazy-keep-alive"].map((value) => ({ value, label: t(`settings.mcpPage.lifecycle.${value}`) }))} onSelect={(next) => onChange({ lifecycle: next as FormState["lifecycle"] })} /></div>
-      <Field label={t("settings.mcpPage.fieldTimeout")} value={form.request_timeout_ms} inputMode="numeric" onChange={(request_timeout_ms) => onChange({ request_timeout_ms })} />
-      <Field label={t("settings.mcpPage.fieldIdleTimeout")} value={form.idle_timeout_minutes} inputMode="numeric" onChange={(idle_timeout_minutes) => onChange({ idle_timeout_minutes })} />
-      {form.transport === "stdio" && <Field label={t("settings.mcpPage.fieldCwd")} value={form.cwd} mono onChange={(cwd) => onChange({ cwd })} />}
-      <Field label={t("settings.mcpPage.fieldIncludeTools")} value={form.include_tools} onChange={(include_tools) => onChange({ include_tools })} />
-      <Field label={t("settings.mcpPage.fieldExcludeTools")} value={form.exclude_tools} onChange={(exclude_tools) => onChange({ exclude_tools })} />
-      {remote && <div className="text-xs text-muted"><span className="mb-1 block">{t("settings.mcpPage.auth")}</span><SettingsSelectMenu variant="field" ariaLabel={t("settings.mcpPage.auth")} value={form.auth} options={[{ value: "auto", label: "Auto" }, { value: "none", label: "None" }, { value: "oauth", label: "OAuth" }, { value: "bearer", label: "Bearer" }]} onSelect={(next) => onChange({ auth: next as FormState["auth"] })} /></div>}
-      {remote && form.auth === "oauth" && <><Field label={t("settings.mcpPage.fieldOauthClientId")} value={form.oauth_client_id} onChange={(oauth_client_id) => onChange({ oauth_client_id })} /><Field label={t("settings.mcpPage.fieldOauthScope")} value={form.oauth_scope} onChange={(oauth_scope) => onChange({ oauth_scope })} /></>}
-      <Field label={t("settings.mcpPage.fieldEnvironment")} value={form.environment} mono onChange={(environment) => onChange({ environment })} />
-      {remote && <Field label={t("settings.mcpPage.fieldHeaders")} value={form.headers} mono onChange={(headers) => onChange({ headers })} />}
-      {remote && <><Field label={t("settings.mcpPage.terms")} value={form.terms_url} mono onChange={(terms_url) => onChange({ terms_url })} /><Field label={t("settings.mcpPage.privacy")} value={form.privacy_url} mono onChange={(privacy_url) => onChange({ privacy_url })} /></>}
-      <label className="flex cursor-pointer select-none items-center gap-2 text-xs text-muted md:col-span-2"><input type="checkbox" checked={form.expose_resources} onChange={(event) => onChange({ expose_resources: event.target.checked })} />{t("settings.mcpPage.fieldExposeResources")}</label>
+      <div className="text-xs text-muted"><span className="mb-1 block">{t("settings.mcpPage.fieldLifecycle")}</span><SettingsSelectMenu variant="field" disabled={busy} ariaLabel={t("settings.mcpPage.fieldLifecycle")} value={form.lifecycle} options={["lazy", "eager", "keep-alive", "lazy-keep-alive"].map((value) => ({ value, label: t(`settings.mcpPage.lifecycle.${value}`) }))} onSelect={(next) => onChange({ lifecycle: next as FormState["lifecycle"] })} /></div>
+      <Field disabled={busy} label={t("settings.mcpPage.fieldTimeout")} value={form.request_timeout_ms} inputMode="numeric" onChange={(request_timeout_ms) => onChange({ request_timeout_ms })} />
+      <Field disabled={busy} label={t("settings.mcpPage.fieldIdleTimeout")} value={form.idle_timeout_minutes} inputMode="numeric" onChange={(idle_timeout_minutes) => onChange({ idle_timeout_minutes })} />
+      {form.transport === "stdio" && <Field disabled={busy} label={t("settings.mcpPage.fieldCwd")} value={form.cwd} mono onChange={(cwd) => onChange({ cwd })} />}
+      <Field disabled={busy} label={t("settings.mcpPage.fieldIncludeTools")} value={form.include_tools} onChange={(include_tools) => onChange({ include_tools })} />
+      <Field disabled={busy} label={t("settings.mcpPage.fieldExcludeTools")} value={form.exclude_tools} onChange={(exclude_tools) => onChange({ exclude_tools })} />
+      {remote && <div className="text-xs text-muted"><span className="mb-1 block">{t("settings.mcpPage.auth")}</span><SettingsSelectMenu variant="field" disabled={busy} ariaLabel={t("settings.mcpPage.auth")} value={form.auth} options={[{ value: "auto", label: "Auto" }, { value: "none", label: "None" }, { value: "oauth", label: "OAuth" }, { value: "bearer", label: "Bearer" }]} onSelect={(next) => onChange({ auth: next as FormState["auth"] })} /></div>}
+      {remote && form.auth === "oauth" && <><Field disabled={busy} label={t("settings.mcpPage.fieldOauthClientId")} value={form.oauth_client_id} onChange={(oauth_client_id) => onChange({ oauth_client_id })} /><Field disabled={busy} label={t("settings.mcpPage.fieldOauthScope")} value={form.oauth_scope} onChange={(oauth_scope) => onChange({ oauth_scope })} /></>}
+      <Field disabled={busy} label={t("settings.mcpPage.fieldEnvironment")} value={form.environment} mono onChange={(environment) => onChange({ environment })} />
+      {remote && <Field disabled={busy} label={t("settings.mcpPage.fieldHeaders")} value={form.headers} mono onChange={(headers) => onChange({ headers })} />}
+      {remote && <><Field disabled={busy} label={t("settings.mcpPage.terms")} value={form.terms_url} mono onChange={(terms_url) => onChange({ terms_url })} /><Field disabled={busy} label={t("settings.mcpPage.privacy")} value={form.privacy_url} mono onChange={(privacy_url) => onChange({ privacy_url })} /></>}
+      <label className="flex cursor-pointer select-none items-center gap-2 text-xs text-muted md:col-span-2"><input type="checkbox" disabled={busy} checked={form.expose_resources} onChange={(event) => onChange({ expose_resources: event.target.checked })} />{t("settings.mcpPage.fieldExposeResources")}</label>
       <p className="text-[10px] text-muted md:col-span-2">{t("settings.mcpPage.bindingsHint")}</p>
     </>}
     {error && <p role="alert" className="rounded-input bg-error/10 px-3 py-2 text-xs text-error-text md:col-span-2">{error}</p>}
@@ -170,7 +170,7 @@ function ConnectorForm({ form, advanced, editing, busy, error, onChange, onAdvan
   </div>;
 }
 
-function Field({ label, value, onChange, mono = false, inputMode }: { label: string; value: string; onChange: (value: string) => void; mono?: boolean; inputMode?: "numeric" }) { return <label className="text-xs text-muted">{label}<input value={value} inputMode={inputMode} onChange={(event) => onChange(event.target.value)} className={`mt-1 w-full h-10 rounded-input border border-border bg-surface px-3 text-ui-label text-text ${mono ? "font-mono text-ui-label" : ""}`} /></label>; }
+function Field({ label, value, onChange, mono = false, inputMode, disabled = false }: { label: string; value: string; onChange: (value: string) => void; mono?: boolean; inputMode?: "numeric"; disabled?: boolean }) { return <label className="text-xs text-muted">{label}<input disabled={disabled} value={value} inputMode={inputMode} onChange={(event) => onChange(event.target.value)} className={`mt-1 w-full h-10 rounded-input border border-border bg-surface px-3 text-ui-label text-text disabled:opacity-50 ${mono ? "font-mono text-ui-label" : ""}`} /></label>; }
 
 function buildConnector(form: FormState, editing: McpConnector | null, t: (key: string, options?: Record<string, unknown>) => string): McpConnectorCreate {
   if (!/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(form.name)) throw new Error(t("settings.mcpPage.validationId"));

@@ -43,7 +43,7 @@ export interface AnchoredOverlayOptions {
 const LAYER_CONTENT_CLASS = "flex min-h-0 flex-1 flex-col overflow-hidden";
 
 export interface AnchoredOverlayTriggerProps {
-  "aria-haspopup": "dialog" | "menu";
+  "aria-haspopup": "dialog" | "menu" | "true";
   "aria-expanded": boolean;
   "aria-controls": string;
   onClick: () => void;
@@ -104,7 +104,7 @@ export function useAnchoredOverlay({
     else if ((!enabled || !open) && isOpen) hide();
   }, [enabled, open, isOpen, show, hide]);
 
-  const { remeasure, ...geometry } = useAnchorGeometry(anchorRef, {
+  const geometry = useAnchorGeometry(anchorRef, {
     open: open && enabled,
     offset,
     maxBlock,
@@ -113,29 +113,23 @@ export function useAnchoredOverlay({
     placement,
   });
 
-  useEffect(() => {
-    if (!enabled || !open) return;
-    const frame = requestAnimationFrame(remeasure);
-    return () => cancelAnimationFrame(frame);
-  }, [enabled, open, remeasure]);
-
   const triggerProps = useMemo<AnchoredOverlayTriggerProps>(
     () => ({
-      "aria-haspopup": role === "dialog" ? "dialog" : "menu",
-      "aria-expanded": open,
-      "aria-controls": popover.id,
+      // Astryx already computes the ARIA wiring from its own open state; only
+      // the click intent is ours, because the popover API is imperative.
+      ...popover.triggerProps,
       onClick: () => {
         if (enabled) onOpenChangeRef.current(!openRef.current);
       },
     }),
-    [enabled, open, popover.id, role],
+    [enabled, popover.triggerProps],
   );
 
   const renderOverlay = useCallback(
     (children: ReactNode, overrides?: ContextRenderProps): ReactNode => {
       if (!enabled || !open) return null;
       const style: React.CSSProperties = {
-        maxHeight: geometry.maxBlock || undefined,
+        maxHeight: geometry.measured ? geometry.maxBlock : undefined,
         ...(width !== undefined ? { width } : {}),
         ...(geometry.anchorWidth != null && width === undefined ? { width: geometry.anchorWidth } : {}),
       };
@@ -148,7 +142,7 @@ export function useAnchoredOverlay({
         ...overrides,
       });
     },
-    [alignment, className, enabled, geometry.anchorWidth, geometry.maxBlock, geometry.offset, open, placement, popover, width],
+    [alignment, className, enabled, geometry.anchorWidth, geometry.maxBlock, geometry.measured, geometry.offset, open, placement, popover, width],
   );
 
   return {

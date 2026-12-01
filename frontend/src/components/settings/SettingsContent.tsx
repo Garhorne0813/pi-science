@@ -46,7 +46,7 @@ const TABS: { id: Tab; labelKey: string; titleKey: string; icon: LucideIcon; sco
 /** Settings page content: vertical navigation on the left, active tab on the
  *  right. `scope` is the workspace cwd snapshot taken when the dialog opened
  *  (`null` = global settings); it must never read the live route context. */
-export function SettingsContent({ scope, onClose }: { scope: string | null; onClose?: () => void }) {
+export function SettingsContent({ scope, onClose, section }: { scope: string | null; onClose?: () => void; section?: Tab }) {
   const { t } = useTranslation();
   const { tab, setTab, mobileMenuOpen, setMobileMenuOpen, apiKeyInput, setApiKeyInput, showKey, setShowKey } = useSettingsDraft();
   const [config, setConfig] = useState<SettingsConfig | null>(null);
@@ -62,7 +62,7 @@ export function SettingsContent({ scope, onClose }: { scope: string | null; onCl
   const scopeIcon = effectiveScope === "device" ? Laptop : effectiveScope === "workspace" || effectiveScope === "mixed" ? FolderOpen : Globe2;
   const scopeLabel = effectiveScope === "device" ? t("settings.scope.device") : effectiveScope === "workspace" ? t("settings.scope.currentProject") : effectiveScope === "mixed" ? t("settings.scope.sharedAndProject") : t("settings.scope.allProjects");
 
-  const changeTab = (next: Tab) => {
+  const changeTab = useCallback((next: Tab) => {
     setTab(next);
     setMobileMenuOpen(false);
     if (/\/settings\/?$/.test(window.location.pathname)) {
@@ -72,7 +72,18 @@ export function SettingsContent({ scope, onClose }: { scope: string | null; onCl
     }
     // jsdom does not implement scrollTo; guard for tests and old browsers.
     scrollRef.current?.scrollTo?.({ top: 0 });
-  };
+  }, [setTab, setMobileMenuOpen]);
+
+  // An external navigation (command palette, capability shortcut) moves the
+  // active tab in place instead of remounting this content and losing its draft.
+  // Only a change of the requested section counts: user tab clicks must not be
+  // pulled back to the section the dialog was opened with.
+  const appliedSection = useRef(section);
+  useEffect(() => {
+    if (!section || section === appliedSection.current) return;
+    appliedSection.current = section;
+    changeTab(section);
+  }, [section, changeTab]);
 
   // Focus the newly activated tab after keyboard navigation; mouse clicks keep
   // the current focus point.

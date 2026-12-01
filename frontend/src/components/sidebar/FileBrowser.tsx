@@ -234,6 +234,7 @@ export function FileBrowser({
     setChangedOnly(false);
     setFocusedPath(null);
     setLocatedPath(null);
+    pendingRowFocusPathRef.current = null;
     recentRootPathsRef.current = [];
     return () => {
       uploadRef.current?.abort();
@@ -512,7 +513,7 @@ export function FileBrowser({
     });
     setFocusedPath(targetPath);
     setLocatedPath(targetPath);
-    const index = displayedEntriesRef.current.findIndex((entry) => entry.path === targetPath);
+    const index = rowsRef.current.findIndex((row) => row.kind === "entry" && row.row.path === targetPath);
     if (index >= 0) virtuosoRef.current?.scrollToIndex({ index, align: "center" });
     requestTreeRowFocus(targetPath);
     window.setTimeout(() => setLocatedPath((current) => current === targetPath ? null : current), 2_000);
@@ -628,6 +629,10 @@ export function FileBrowser({
     : folderEntries, [changedOnly, fileType, folderEntries, gitStatusIndex, normalizedSearch, searchResults]);
   displayedEntriesRef.current = displayedEntries;
   const rows = useMemo(() => projectEditRows(displayedEntries, draft), [displayedEntries, draft]);
+  // Virtuoso indexes its data (the projected rows, including an inline editor),
+  // while focus intent is keyed by path: map a logical entry to its rendered row.
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
 
   useEffect(() => {
     if (!displayedEntries.length) {
@@ -643,7 +648,8 @@ export function FileBrowser({
     const entry = entriesList[bounded];
     if (!entry) return;
     setFocusedPath(entry.path);
-    virtuosoRef.current?.scrollToIndex({ index: bounded, align: "center" });
+    const renderedIndex = rowsRef.current.findIndex((row) => row.kind === "entry" && row.row.path === entry.path);
+    virtuosoRef.current?.scrollToIndex({ index: renderedIndex >= 0 ? renderedIndex : bounded, align: "center" });
     requestTreeRowFocus(entry.path);
   }, [requestTreeRowFocus]);
 

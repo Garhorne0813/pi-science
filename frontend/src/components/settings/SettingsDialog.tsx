@@ -63,10 +63,12 @@ export function SettingsDialog() {
 
   const body = settingsOpen ? (
     <Suspense fallback={fallback}>
-      <SettingsContent scope={settingsScope} onClose={closeSettings} />
+      <SettingsContent scope={settingsScope} onClose={closeSettings} section={settingsSection} />
     </Suspense>
   ) : null;
-  const draftKey = `${settingsScope === null ? "global" : `workspace:${settingsScope}`}:${settingsSection}:${settingsOpen ? "open" : "closed"}`;
+  // The section is navigation, not identity: an external jump while the dialog is
+  // open keeps this provider (and any in-progress draft) and only moves the active tab.
+  const draftKey = `${settingsScope === null ? "global" : `workspace:${settingsScope}`}:${settingsOpen ? "open" : "closed"}`;
 
   return (
     <SettingsDraftProvider key={draftKey} initialTab={settingsSection}>

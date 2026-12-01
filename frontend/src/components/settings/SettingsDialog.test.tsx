@@ -357,4 +357,29 @@ describe("settings host across the drawer/dialog breakpoint", () => {
     expect(await screen.findByLabelText("Name")).toHaveValue("Lab connector");
     expect(screen.getByLabelText("ID")).toHaveValue("lab-connector");
   });
+
+  it("moves to an externally requested section in place without remounting the open dialog", async () => {
+    let configCalls = 0;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      if (url.startsWith("/api/settings/config")) {
+        configCalls += 1;
+        return jsonResponse({ ok: true, providers: [], available_models: [], model: "", thinking: "high" });
+      }
+      if (url === "/api/settings/web-access") {
+        return jsonResponse({ web_access: { search_enabled: true, fetch_enabled: true, provider: "brave", api_keys: {} }, session_replacements: [] });
+      }
+      return defaultFetch(url, init);
+    });
+    renderDialog();
+    act(() => useUiStore.getState().openSettings(null, "agent"));
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    await screen.findByRole("heading", { name: "Context Management" });
+
+    act(() => useUiStore.getState().openSettings(null, "web-search"));
+
+    expect(await screen.findByRole("heading", { name: "Web access" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
+    expect(configCalls).toBe(1);
+  });
 });

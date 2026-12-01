@@ -46,6 +46,15 @@ it("replaces and removes the selected provider key", async () => {
   expect(writes[1].api_keys).toEqual({ brave: "" });
   await waitFor(() => expect(screen.queryByRole("button", { name: "Remove saved key" })).not.toBeInTheDocument());
 });
+it("trims a padded API key and clears the draft it submitted", async () => {
+  render(<SettingsDraftProvider initialTab="web-search"><WebSearchTab /></SettingsDraftProvider>);
+  const key = await screen.findByLabelText("API key");
+  fireEvent.change(key, { target: { value: "  padded-key  " } });
+  fireEvent.click(screen.getByRole("button", { name: "Update API key" }));
+  await screen.findByText("Settings saved");
+  expect(writes[0].api_keys).toEqual({ brave: "padded-key" });
+  expect(key).toHaveValue("");
+});
 it("keeps edits available after save errors and keeps an unsaved key per provider", async () => {
   render(<SettingsDraftProvider initialTab="web-search"><WebSearchTab /></SettingsDraftProvider>);
   const key = await screen.findByLabelText("API key");
