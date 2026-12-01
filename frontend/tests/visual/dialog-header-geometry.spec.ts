@@ -3,8 +3,8 @@
  *  The three dialogs that render Astryx `DialogHeader` on a zero-padded Dialog
  *  (memory editor, project modal, approval dialog) must keep the header inside
  *  the card: title 20/28/600 at 14/16, close box 32×32 at 12/8, divider 15px
- *  under the title, header padding 20/16/20/16. A busy memory dialog must show
- *  exactly one close button and keep the same geometry.
+ *  under the title, header padding 20/16/20/16. A busy memory dialog hides the
+ *  close button and keeps its title and divider in place.
  *
  *  Runs once at the two viewports the design specifies; the suite is the
  *  regression net for `DialogHeaderInset`. */
@@ -39,10 +39,10 @@ test.beforeEach(async ({ page: _page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-light", "geometry is viewport-independent; run once");
 });
 
-function expectNear(actual: number | null | undefined, expected: number, label: string, tolerance = 1) {
-  expect(actual, `${label}: missing`).not.toBeNull();
+function expectNear(actual: number | null | undefined, expected: number | null | undefined, label: string, tolerance = 1) {
+  if (actual == null || expected == null) throw new Error(`${label}: missing geometry`);
   expect(
-    Math.abs((actual as number) - expected),
+    Math.abs(actual - expected),
     `${label}: expected ${expected}±${tolerance}, got ${actual}`,
   ).toBeLessThanOrEqual(tolerance);
 }
@@ -213,7 +213,7 @@ test("approval dialog header stays inside the card", async ({ page }) => {
   }
 });
 
-test("busy memory dialog keeps one close button and does not move", async ({ page }) => {
+test("busy memory dialog blocks dismissal and keeps its header in place", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 620 });
   await page.goto(workspaceRoute(VISUAL_CWD, "/memory"));
   await page.getByRole("button", { name: "Create memory" }).first().click();
@@ -222,24 +222,39 @@ test("busy memory dialog keeps one close button and does not move", async ({ pag
   const dialog = page.getByRole("dialog", { name: "Create memory" });
   await dialog.getByLabel("Title", { exact: true }).fill("Header geometry");
   await dialog.getByLabel("Body", { exact: true }).fill("Saving must not move the header.");
-  // Keep the save request pending so the dialog stays in its busy state.
-  await page.route("**/api/memory/records**", () => new Promise<never>(() => {}));
-  await dialog.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(dialog.getByRole("button", { name: /Saving/ })).toBeVisible();
+  let finishSave!: () => void;
+  const pendingSave = new Promise<void>((resolve) => { finishSave = resolve; });
+  await page.route("**/api/memory/records**", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await pendingSave;
+    await route.fulfill({ status: 201, json: { record: { id: "visual-memory" } } });
+  });
 
-  await settle(dialog);
-  const busy = await readHeader(dialog);
-  expect(busy.closeCount, "busy close button count").toBe(1);
-  expect(busy.dividerCount, "busy divider count").toBe(1);
-  for (const key of ["x", "y"] as const) {
-    expectNear(busy.title?.[key], idle.title?.[key], `busy title ${key}`, 0.5);
-    expectNear(busy.close?.[key], idle.close?.[key], `busy close ${key}`, 0.5);
+  // Astryx exposes required dialogs as alertdialogs.
+  const busyDialog = page.getByRole("alertdialog", { name: "Create memory" });
+  try {
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(busyDialog.getByRole("button", { name: /Saving/ })).toBeDisabled();
+    await settle(busyDialog);
+    const busy = await readHeader(busyDialog);
+    await expect(busyDialog.getByRole("button", { name: "Close", exact: true })).toHaveCount(0);
+    expect(busy.closeCount, "busy close button count").toBe(0);
+    await page.keyboard.press("Escape");
+    await expect(busyDialog).toBeVisible();
+    expect(busy.dividerCount, "busy divider count").toBe(1);
+    for (const key of ["x", "y"] as const) {
+      expectNear(busy.title?.[key], idle.title?.[key], `busy title ${key}`, 0.5);
+      expectNear(busy.header?.[key], idle.header?.[key], `busy header ${key}`, 0.5);
+    }
+    expect(busy.headerPadding).toEqual(idle.headerPadding);
+    expectNear(
+      busy.header ? busy.header.y + busy.header.height : null,
+      idle.header ? idle.header.y + idle.header.height : null,
+      "busy divider y",
+      0.5,
+    );
+  } finally {
+    finishSave();
   }
-  expectNear(busy.close?.width, idle.close?.width, "busy close width", 0.5);
-  expectNear(
-    busy.header ? busy.header.y + busy.header.height : null,
-    idle.header ? idle.header.y + idle.header.height : null,
-    "busy divider y",
-    0.5,
-  );
+  await expect(page.getByRole("status").filter({ hasText: "Saved" })).toBeVisible();
 });

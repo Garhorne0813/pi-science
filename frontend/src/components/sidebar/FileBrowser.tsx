@@ -179,17 +179,16 @@ export function FileBrowser({
   // A row can be outside the Virtuoso window when Home/End or reveal asks for
   // it. Remember the request; the row's ref callback focuses it the moment it
   // mounts. No frame polling: mounting is the event.
-  const pendingRowFocusPathRef = useRef<string | null>(null);
-  // Assigned after useTreeFocus below; read only from post-commit handlers.
-  const isInsideTreeRef = useRef<(node: Node) => boolean>(() => false);
+  const pendingRowFocusRef = useRef<{ path: string; waitingForReveal: boolean } | null>(null);
+  const cancelTreeRowFocus = useCallback(() => { pendingRowFocusRef.current = null; }, []);
   const requestTreeRowFocus = useCallback((path: string) => {
     const mountedRow = rowRefs.current.get(path);
     if (mountedRow?.isConnected) {
-      pendingRowFocusPathRef.current = null;
+      pendingRowFocusRef.current = null;
       mountedRow.focus();
       return;
     }
-    pendingRowFocusPathRef.current = path;
+    pendingRowFocusRef.current = { path, waitingForReveal: false };
   }, []);
   const attachTreeRow = useCallback((path: string, node: HTMLButtonElement | null) => {
     if (!node) {
@@ -197,29 +196,25 @@ export function FileBrowser({
       return;
     }
     rowRefs.current.set(path, node);
-    if (pendingRowFocusPathRef.current === path) {
-      pendingRowFocusPathRef.current = null;
+    if (pendingRowFocusRef.current?.path === path && !pendingRowFocusRef.current.waitingForReveal) {
+      pendingRowFocusRef.current = null;
       node.focus();
     }
   }, []);
-  // A pending reveal must not steal focus back once the user moves focus out of
-  // the tree. Virtualized rows can park focus on <body> while they unmount, so
-  // body focus is not treated as a user gesture.
+  // Any new focus destination supersedes the pending request. Virtualized
+  // rows can park focus on <body> while they unmount.
   useEffect(() => {
     const handleFocusIn = (event: FocusEvent) => {
-      if (!pendingRowFocusPathRef.current) return;
-      const target = event.target as Node | null;
-      if (!target || target === document.body || isInsideTreeRef.current(target)) return;
-      pendingRowFocusPathRef.current = null;
+      if (event.target !== document.body) cancelTreeRowFocus();
     };
     document.addEventListener("focusin", handleFocusIn);
     return () => document.removeEventListener("focusin", handleFocusIn);
-  }, []);
+  }, [cancelTreeRowFocus]);
   const revealRequestRef = useRef<AbortController | null>(null);
   const [revealPath, setRevealPath] = useState<string | null>(null);
   useLayoutEffect(() => () => {
     revealRequestRef.current?.abort();
-    pendingRowFocusPathRef.current = null;
+    pendingRowFocusRef.current = null;
   }, [cwd]);
 
   const [locatedPath, setLocatedPath] = useState<string | null>(null);
@@ -240,7 +235,7 @@ export function FileBrowser({
     setFocusedPath(null);
     setLocatedPath(null);
     setRevealPath(null);
-    pendingRowFocusPathRef.current = null;
+    pendingRowFocusRef.current = null;
     recentRootPathsRef.current = [];
     return () => {
       uploadRef.current?.abort();
@@ -497,7 +492,7 @@ export function FileBrowser({
     const request = new AbortController();
     revealRequestRef.current = request;
     setRevealPath(null);
-    pendingRowFocusPathRef.current = null;
+    pendingRowFocusRef.current = { path: targetPath, waitingForReveal: true };
     const parts = targetPath.split("/").filter(Boolean);
     const directoryParts = targetIsDirectory ? parts : parts.slice(0, -1);
     const ancestors = directoryParts.map((_, index) => directoryParts.slice(0, index + 1).join("/"));
@@ -649,10 +644,13 @@ export function FileBrowser({
     const index = rows.findIndex((row) => row.kind === "entry" && row.row.path === revealPath);
     if (index < 0) return;
     setRevealPath(null);
-    setFocusedPath(revealPath);
     setLocatedPath(revealPath);
-    requestTreeRowFocus(revealPath);
-    virtuosoRef.current?.scrollToIndex({ index, align: "center" });
+    const intent = pendingRowFocusRef.current;
+    if (intent?.path === revealPath && intent.waitingForReveal) {
+      setFocusedPath(revealPath);
+      requestTreeRowFocus(revealPath);
+      virtuosoRef.current?.scrollToIndex({ index, align: "center" });
+    }
     window.setTimeout(() => setLocatedPath((current) => current === revealPath ? null : current), 2_000);
   }, [cwd, normalizedSearch, readyCwd, requestTreeRowFocus, revealPath, rows]);
 
@@ -663,8 +661,8 @@ export function FileBrowser({
     if (!entry) return;
     setFocusedPath(entry.path);
     const renderedIndex = rowsRef.current.findIndex((row) => row.kind === "entry" && row.row.path === entry.path);
-    virtuosoRef.current?.scrollToIndex({ index: renderedIndex >= 0 ? renderedIndex : bounded, align: "center" });
     requestTreeRowFocus(entry.path);
+    virtuosoRef.current?.scrollToIndex({ index: renderedIndex >= 0 ? renderedIndex : bounded, align: "center" });
   }, [requestTreeRowFocus]);
 
   const handleClickRef = useRef(handleClick);
@@ -691,13 +689,13 @@ export function FileBrowser({
     },
     onActiveChange: (id) => {
       if (!id) return;
+      cancelTreeRowFocus();
       setFocusedPath(id);
       rowRefs.current.get(id)?.focus();
     },
     typeahead: true,
     hasRovingTabIndex: false,
   });
-  isInsideTreeRef.current = (node) => Boolean(treeRef.current?.contains(node));
 
   const handleTreeContainerKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.target instanceof HTMLElement && event.target.closest("input, textarea, [contenteditable='true']")) {
@@ -1090,7 +1088,7 @@ export function FileBrowser({
   return (
     <div
       ref={rootRef}
-      onPointerDownCapture={() => { pendingRowFocusPathRef.current = null; }}
+      onPointerDownCapture={cancelTreeRowFocus}
       onDragEnter={rejectFileDrop}
       onDragOver={rejectFileDrop}
       onDrop={rejectFileDrop}

@@ -1,9 +1,8 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Loader2, Plus, Search } from "lucide-react";
 import type { McpConnector, McpConnectorCreate, McpRuntimeConfig, McpToolSummary } from "@pi-science/contracts";
 import { useTranslation } from "react-i18next";
-import { queryClient } from "../../lib/client/query-client";
 import { mcpConnectorsKey, mcpConnectorsQuery, settingsApi } from "../../lib/settings";
 import { McpRow } from "./McpRow";
 import { McpConnectorDetails } from "./McpConnectorDetails";
@@ -25,6 +24,9 @@ const blank: FormState = {
   expose_resources: true, auth: "auto", oauth_client_id: "", oauth_scope: "", terms_url: "", privacy_url: "", environment: "", headers: "",
 };
 
+const mcpMutation = { mutationKey: [...mcpConnectorsKey, "write"], exact: true, status: "pending" } as const;
+type ConnectorMutation = { id: string; action: () => Promise<void> };
+
 export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string | null; active?: boolean }) {
   const { t } = useTranslation();
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -34,13 +36,37 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<McpConnector | null>(null);
   const [advanced, setAdvanced] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const toolRequest = useRef(0);
+  const queryClient = useQueryClient();
+  const { mutateAsync, reset } = useMutation({
+    mutationKey: mcpMutation.mutationKey,
+    mutationFn: ({ action }: ConnectorMutation) => action(),
+    gcTime: 0,
+    networkMode: "always",
+  });
+  const [busy = null] = useMutationState({
+    filters: mcpMutation,
+    select: (mutation) => (mutation.state.variables as ConnectorMutation).id,
+  });
   const actionsEnabled = active && busy === null;
+  const refreshConnectors = () => queryClient.invalidateQueries({
+    queryKey: mcpConnectorsKey,
+    refetchType: "all",
+  });
+
+  // The cache tracks the whole operation, including refreshes after the tab
+  // or dialog unmounts. Check it synchronously before admitting another write.
+  const runMutation = async (id: string, action: ConnectorMutation["action"]) => {
+    if (!active || queryClient.isMutating(mcpMutation)) return;
+    setError(null);
+    try { await mutateAsync({ id, action }); }
+    catch (cause) { setError(message(cause)); }
+    finally { reset(); }
+  };
 
   const connectorRead = useQuery(mcpConnectorsQuery(t("settings.mcpPage.loadError")));
   const connectors = connectorRead.data?.connectors ?? [];
@@ -63,47 +89,53 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
     window.addEventListener("beforeunload", guard); return () => window.removeEventListener("beforeunload", guard);
   }, [adding, editing, formDirty]);
 
-  const mutate = async (id: string, action: () => Promise<unknown>) => {
-    setBusy(id); setError(null);
-    try { await action(); await connectorRead.refetch(); }
-    catch (cause) { setError(message(cause)); }
-    finally { setBusy(null); }
-  };
+  const mutate = (id: string, action: ConnectorMutation["action"]) => runMutation(id, async () => {
+    await action();
+    await refreshConnectors();
+  });
   const updateForm = (patch: Partial<FormState>) => { setForm((current) => ({ ...current, ...patch })); setError(null); setFieldError(null); };
   const closeForm = () => { setAdding(false); setEditing(null); setAdvanced(false); setForm(blank); setFieldError(null); };
-  const toggle = async (connector: McpConnector, enabled: boolean) => {
+  const toggle = (connector: McpConnector, enabled: boolean) => runMutation(connector.connector_id, async () => {
     const previous = queryClient.getQueryData(mcpConnectorsKey);
     queryClient.setQueryData<{ connectors: McpConnector[] }>(mcpConnectorsKey, (current) => current ? { ...current, connectors: current.connectors.map((item) => item.connector_id === connector.connector_id ? { ...item, settings: { ...item.settings, enabled } } : item) } : current);
-    setBusy(connector.connector_id); setError(null);
-    try { await settingsApi.updateMcpSettings(connector.connector_id, { enabled, include_tools: connector.settings.include_tools, exclude_tools: connector.settings.exclude_tools, approval_mode: connector.settings.approval_mode, revision: connector.settings.revision }); await connectorRead.refetch(); }
-    catch (cause) { queryClient.setQueryData(mcpConnectorsKey, previous); setError(message(cause)); }
-    finally { setBusy(null); }
-  };
+    try {
+      await settingsApi.updateMcpSettings(connector.connector_id, { enabled, include_tools: connector.settings.include_tools, exclude_tools: connector.settings.exclude_tools, approval_mode: connector.settings.approval_mode, revision: connector.settings.revision });
+      await refreshConnectors();
+    } catch (cause) {
+      queryClient.setQueryData(mcpConnectorsKey, previous);
+      throw cause;
+    }
+  });
 
   const saveConnector = async () => {
     let body: McpConnectorCreate;
     try { body = buildConnector(form, editing, t); }
     catch (cause) { setFieldError(message(cause)); return; }
-    setBusy(editing?.connector_id ?? "new"); setError(null); setFieldError(null);
-    let saved: McpConnector;
-    try {
-      if (editing) {
-        const { enabled: _enabled, ...definition } = body;
-        saved = await settingsApi.updateMcp(editing.connector_id, { ...definition, revision: editing.revision });
-      } else saved = await settingsApi.createMcp(body);
-    } catch (cause) { setError(specificMessage(cause)); setBusy(null); return; }
-    // The connector is persisted: end the create/edit session and refresh the list even when the
-    // follow-up connectivity probe fails, otherwise a retry would create a duplicate connector.
-    closeForm();
-    await connectorRead.refetch();
-    try {
-      const probe = await settingsApi.probeMcp(saved.connector_id);
-      if (probe.error) setError(t("settings.mcpPage.probeAfterSaveFailed", { error: probe.error }));
-    } catch (cause) { setError(t("settings.mcpPage.probeAfterSaveFailed", { error: message(cause) })); }
-    finally {
-      await connectorRead.refetch();
-      setBusy(null);
-    }
+    await runMutation(editing?.connector_id ?? "new", async () => {
+      setFieldError(null);
+      let saved: McpConnector;
+      try {
+        if (editing) {
+          const { enabled: _enabled, ...definition } = body;
+          saved = await settingsApi.updateMcp(editing.connector_id, { ...definition, revision: editing.revision });
+        } else saved = await settingsApi.createMcp(body);
+      } catch (cause) {
+        setError(specificMessage(cause));
+        return;
+      }
+
+      // Persistence succeeded, so close the form even if the probe fails.
+      closeForm();
+      await refreshConnectors();
+      try {
+        const probe = await settingsApi.probeMcp(saved.connector_id);
+        if (probe.error) throw new Error(probe.error);
+      } catch (cause) {
+        setError(t("settings.mcpPage.probeAfterSaveFailed", { error: message(cause) }));
+      } finally {
+        await refreshConnectors();
+      }
+    });
   };
 
   const select = useCallback(async (connector: McpConnector) => {
@@ -136,7 +168,7 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
         onSelect={(next) => setFilter(next as Filter)}
         className="bg-surface-raised shadow-sm hover:bg-surface-hover"
       />
-      <button type="button" disabled={busy !== null} onClick={() => { if (adding) closeForm(); else { setEditing(null); setAdding(true); setForm(blank); setError(null); } }} className="inline-flex min-h-10 items-center gap-1.5 rounded-input bg-accent-fill px-3.5 text-ui-caption font-medium text-accent-fg shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"><Plus size={14} />{t("settings.mcpPage.addConnector")}</button>
+      <button type="button" disabled={!actionsEnabled} onClick={() => { if (adding) closeForm(); else { setEditing(null); setAdding(true); setForm(blank); setError(null); } }} className="inline-flex min-h-10 items-center gap-1.5 rounded-input bg-accent-fill px-3.5 text-ui-caption font-medium text-accent-fg shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"><Plus size={14} />{t("settings.mcpPage.addConnector")}</button>
     </div>
     {error && <p role="alert" className="rounded-input bg-error/10 px-3 py-2 text-ui-caption text-error-text">{error}</p>}
     {(adding || editing) && <ConnectorForm form={form} advanced={advanced} editing={Boolean(editing)} busy={!actionsEnabled} error={fieldError} onChange={updateForm} onAdvanced={() => setAdvanced((value) => !value)} onCancel={() => { if (!formDirty || window.confirm(t("settings.mcpPage.discardConfirm"))) closeForm(); }} onSave={() => void saveConnector()} />}

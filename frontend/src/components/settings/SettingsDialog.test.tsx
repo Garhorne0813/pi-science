@@ -340,7 +340,7 @@ describe("settings host across the drawer/dialog breakpoint", () => {
     expect(configCalls).toBe(1);
   });
 
-  it("keeps an MCP connector form draft across resize and section changes", async () => {
+  it("keeps an MCP connector form draft across resize until leaving its tab", async () => {
     const setCompact = installCompactMatchMedia(false);
     renderDialog();
     openSettings(null);
@@ -359,9 +359,68 @@ describe("settings host across the drawer/dialog breakpoint", () => {
 
     act(() => useUiStore.getState().openSettings(null, "network"));
     expect(await screen.findByRole("heading", { name: "Network access rules" })).toBeInTheDocument();
-    expect(screen.getByLabelText("Name")).not.toBeVisible();
+    expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
     act(() => useUiStore.getState().openSettings(null, "mcp"));
-    expect(await screen.findByLabelText("Name")).toHaveValue("Lab connector");
+    fireEvent.click(await screen.findByRole("button", { name: "Add connector" }));
+    expect(screen.getByLabelText("Name")).toHaveValue("");
+  });
+
+  it.each(["reopen", "scope change"])("keeps credential writes exclusive across a Settings %s", async (transition) => {
+    const credentialUrl = "/api/mcp/connectors/lab/credential";
+    const settingsUrl = "/api/mcp/connectors/lab/settings";
+    let revision = 1;
+    let finishSave!: () => void;
+    const pendingSave = new Promise<void>((resolve) => { finishSave = resolve; });
+    const credential = () => ({
+      capability: "optional", configured: revision > 1, credential_ref: revision > 1 ? "lab" : null,
+      backend: "managed", delivery: "bearer", target_name: "Authorization",
+    });
+    fetchMock.mockImplementation(async (input, init = {}) => {
+      const url = String(input);
+      if (url === credentialUrl) {
+        if (init.method === "PUT") {
+          await pendingSave;
+          revision = 2;
+        }
+        return jsonResponse(credential());
+      }
+      if (url.startsWith("/api/mcp/connectors/lab/tools")) return jsonResponse({ tools: [], cached_at: null });
+      if (url === settingsUrl) return jsonResponse({ ok: true });
+      if (url === "/api/mcp/connectors") return jsonResponse({ connectors: [{
+        connector_id: "lab", name: "lab", display_name: "Lab connector", description: "",
+        source: "custom", transport: "streamable_http", endpoint_url: "https://example.org/mcp",
+        args: [], runtime_config: {}, settings: { enabled: true, revision, include_tools: [], exclude_tools: [], approval_mode: "ask" },
+        revision, runtime_state: "ready", auth_state: "not-required", tool_count: 0,
+      }] });
+      return defaultFetch(url, init);
+    });
+    renderDialog();
+    act(() => useUiStore.getState().openSettings(null, "mcp"));
+    const firstDialog = await screen.findByRole("dialog", { name: "Settings" });
+    fireEvent.click(await screen.findByRole("button", { name: "Show details for Lab connector" }));
+    fireEvent.change(await screen.findByLabelText("API key or token"), { target: { value: "test-secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save authentication" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(credentialUrl, expect.objectContaining({ method: "PUT" })));
+
+    if (transition === "reopen") {
+      act(() => useUiStore.getState().closeSettings());
+      expect(firstDialog).not.toBeInTheDocument();
+    }
+    act(() => useUiStore.getState().openSettings(transition === "reopen" ? null : "project", "mcp"));
+    const toggle = await screen.findByRole("checkbox", { name: "Enable Lab connector" });
+    expect(screen.getByRole("dialog", { name: "Settings" })).not.toBe(firstDialog);
+    expect(screen.getByRole("button", { name: "Add connector" })).toBeDisabled();
+    expect(toggle).toBeDisabled();
+    fireEvent.click(toggle);
+    expect(fetchMock.mock.calls.some(([url]) => url === settingsUrl)).toBe(false);
+
+    await act(async () => finishSave());
+    await waitFor(() => expect(toggle).toBeEnabled());
+    fireEvent.click(toggle);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(settingsUrl, expect.objectContaining({
+      method: "PUT", body: expect.stringContaining('"revision":2'),
+    })));
+    await waitFor(() => expect(toggle).toBeEnabled());
   });
 
   it("moves to an externally requested section in place without remounting the open dialog", async () => {

@@ -58,11 +58,6 @@ export function SettingsContent({ scope, onClose }: { scope: string | null; onCl
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  // Keep MCP mounted once opened so leaving the tab cannot drop its mutation lock.
-  const [openedMcp, setOpenedMcp] = useState(tab === "mcp");
-  useEffect(() => {
-    if (tab === "mcp") setOpenedMcp(true);
-  }, [tab]);
   const needsModelConfig = tab === "agent";
   const requestId = useRef(0);
   useEffect(() => () => { requestId.current++; }, [scope]);
@@ -235,7 +230,7 @@ export function SettingsContent({ scope, onClose }: { scope: string | null; onCl
                 {tab === "progress" && <ProgressTab />}
                 {tab === "skills" && <SkillsTab workspaceCwd={scope} />}
                 {tab === "capabilities" && <CapabilitiesTab workspaceCwd={scope} onOpenWeb={() => { changeTab("web-search"); focusTab("web-search"); }} onOpenMcp={() => { changeTab("mcp"); focusTab("mcp"); }} />}
-                {(openedMcp || tab === "mcp") && <div hidden={tab !== "mcp"}><MCPTab workspaceCwd={scope} active={tab === "mcp" && !mobileMenuOpen} /></div>}
+                {tab === "mcp" && <MCPTab workspaceCwd={scope} active={!mobileMenuOpen} />}
                 {tab === "compute" && <ComputeSettings workspaceCwd={scope} />}
                 {tab === "environments" && <EnvironmentSettings workspaceCwd={scope} />}
             </Suspense>
