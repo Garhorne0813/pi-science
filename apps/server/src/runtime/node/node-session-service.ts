@@ -226,10 +226,11 @@ export class NodeSessionService {
     cwdValue: string,
     type: string,
     params: Record<string, unknown> = {},
+    signal?: AbortSignal,
   ): Promise<RuntimeResult> {
     return this.admitted(
       cwdValue,
-      () => this.commandAdmitted(sessionId, cwdValue, type, params),
+      () => this.commandAdmitted(sessionId, cwdValue, type, params, signal),
       (error) => ({ success: false, error: error.message, code: "busy" }),
     );
   }
@@ -238,10 +239,13 @@ export class NodeSessionService {
     cwdValue: string,
     type: string,
     params: Record<string, unknown> = {},
+    signal?: AbortSignal,
   ): Promise<RuntimeResult> {
+    signal?.throwIfAborted();
     const prepared = await this.prepare(cwdValue, sessionId, {
       metadataOnly: type === "get_commands",
     });
+    signal?.throwIfAborted();
     if ("success" in prepared) return prepared;
     const result = await this.agentCore.command(
       prepared.cwd,
@@ -249,6 +253,7 @@ export class NodeSessionService {
       type,
       params,
       effectiveConfig(),
+      signal,
     );
     return result.success && (result.data as { cancelled?: boolean } | undefined)?.cancelled
       ? { ...result, success: false, code: "cancelled", error: "operation cancelled" }
@@ -330,21 +335,28 @@ export class NodeSessionService {
       ? prepared
       : this.agentCore.resume(prepared.cwd, sessionId, effectiveConfig());
   }
-  async state(sessionId: string, cwdValue: string): Promise<SessionState | RuntimeFailure> {
+  async state(
+    sessionId: string,
+    cwdValue: string,
+    signal?: AbortSignal,
+  ): Promise<SessionState | RuntimeFailure> {
     return this.admitted(
       cwdValue,
-      () => this.stateAdmitted(sessionId, cwdValue),
+      () => this.stateAdmitted(sessionId, cwdValue, signal),
       (error) => ({ error: error.message, code: "busy" }),
     );
   }
   private async stateAdmitted(
     sessionId: string,
     cwdValue: string,
+    signal?: AbortSignal,
   ): Promise<SessionState | RuntimeFailure> {
+    signal?.throwIfAborted();
     const prepared = await this.prepare(cwdValue, sessionId);
+    signal?.throwIfAborted();
     return "success" in prepared
       ? { error: prepared.error ?? "session unavailable", code: prepared.code ?? "runtime_error" }
-      : this.agentCore.state(prepared.cwd, sessionId, effectiveConfig());
+      : this.agentCore.state(prepared.cwd, sessionId, effectiveConfig(), signal);
   }
   approvalTransitionPending(cwd: string, sessionId: string): boolean {
     return this.agentCore.approvalTransitionPending(cwd, sessionId);

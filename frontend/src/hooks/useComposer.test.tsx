@@ -374,7 +374,7 @@ describe("useComposer running send", () => {
     expect(sendSteer).not.toHaveBeenCalled();
     act(() => result.current.setInput("deliver this now"));
     act(() => result.current.handleKeyDown(key({ metaKey: true })));
-    await vi.waitFor(() => expect(sendSteer).toHaveBeenCalledWith("deliver this now"));
+    await vi.waitFor(() => expect(sendSteer).toHaveBeenCalledWith("deliver this now", expect.any(String)));
     expect(enqueueMessage).toHaveBeenCalledTimes(1);
   });
 
@@ -383,7 +383,7 @@ describe("useComposer running send", () => {
     sendSteer.mockRejectedValueOnce(Object.assign(new Error("not running"), { code: "not_running" }));
     act(() => result.current.setInput("too late"));
     act(() => result.current.handleKeyDown(key({ ctrlKey: true })));
-    await vi.waitFor(() => expect(sendSteer).toHaveBeenCalledWith("too late"));
+    await vi.waitFor(() => expect(sendSteer).toHaveBeenCalledWith("too late", expect.any(String)));
     expect(enqueueMessage).not.toHaveBeenCalled();
     expect(useRuntimeStore.getState().draft).toBe("too late");
   });

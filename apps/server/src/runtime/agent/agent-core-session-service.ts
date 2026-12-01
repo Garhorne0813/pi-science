@@ -223,8 +223,9 @@ export class AgentCoreSessionService {
     type: string,
     params: Record<string, unknown>,
     config: PiConfig,
+    signal?: AbortSignal,
   ): Promise<RuntimeResult> {
-    return command(this.context, cwd, sessionId, type, params, config);
+    return command(this.context, cwd, sessionId, type, params, config, signal);
   }
   notify(
     cwd: string,
@@ -264,8 +265,9 @@ export class AgentCoreSessionService {
     cwd: string,
     sessionId: string,
     config: PiConfig,
+    signal?: AbortSignal,
   ): Promise<SessionState | { error: string; code: string }> {
-    return state(this.context, cwd, sessionId, config);
+    return state(this.context, cwd, sessionId, config, signal);
   }
   configure(
     cwd: string,

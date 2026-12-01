@@ -2,7 +2,13 @@ import type { PromptDeliveryState } from "./types";
 
 const LEGACY_KEY = "pi-science.pending-prompt-requests.v2";
 const PREFIX = "pi-science.prompt-request.v3.";
+const TOMBSTONE_PREFIX = "pi-science.prompt-request-closed.v3.";
+const FACT_PREFIX = "pi-science.prompt-request-fact.v3.";
 const DRAFT_TTL_MS = 6 * 60 * 60 * 1000;
+const METADATA_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_ACTIVE_REQUESTS = 512;
+const MAX_METADATA_RECORDS = 2048;
+const STATES: PromptDeliveryState[] = ["persisted", "accepted", "rejected", "indeterminate", "pending"];
 
 interface PromptMetadata {
   cwd: string;
@@ -18,6 +24,11 @@ export interface LocalPromptRequest extends PromptMetadata {
 }
 
 const drafts = new Map<string, ReturnType<typeof setTimeout>>();
+let migrationFailed = false;
+export const promptRecoveryMigrationFailed = () => migrationFailed;
+
+const tombstoneKey = (id: string) => TOMBSTONE_PREFIX + encodeURIComponent(id);
+const factKey = (id: string, fact: string) => FACT_PREFIX + encodeURIComponent(id) + "." + fact;
 
 function clearDraft(key: string) {
   clearTimeout(drafts.get(key));
@@ -25,85 +36,140 @@ function clearDraft(key: string) {
   sessionStorage.removeItem(key);
 }
 
+function metadata(value: unknown): PromptMetadata | null {
+  if (typeof value !== "object" || !value) return null;
+  const { cwd, sessionId, clientMessageId, contentDigest, createdAt, status } = value as PromptMetadata;
+  if (typeof cwd !== "string" || typeof sessionId !== "string" || typeof clientMessageId !== "string" ||
+      typeof contentDigest !== "string" || !Number.isFinite(createdAt) || !STATES.includes(status)) return null;
+  return { cwd, sessionId, clientMessageId, contentDigest, createdAt, status };
+}
+
+function clearRequestData(id: string) {
+  localStorage.removeItem(PREFIX + id);
+  for (const fact of [...STATES, "session", "workspace"]) localStorage.removeItem(factKey(id, fact));
+  try { clearDraft(PREFIX + id); } catch { /* storage unavailable */ }
+}
+
 function readRecord(key: string): LocalPromptRequest | null {
   try {
     const raw = localStorage.getItem(key);
-    if (!raw) return null;
-    const record = JSON.parse(raw) as PromptMetadata;
-    if (key !== PREFIX + record.clientMessageId || typeof record.cwd !== "string" ||
-        typeof record.sessionId !== "string" || typeof record.contentDigest !== "string" ||
-        !Number.isFinite(record.createdAt) ||
-        !["pending", "accepted", "persisted", "rejected", "indeterminate"].includes(record.status)) return null;
+    const record = raw ? metadata(JSON.parse(raw)) : null;
+    if (!record || key !== PREFIX + record.clientMessageId) return null;
+    if (localStorage.getItem(tombstoneKey(record.clientMessageId)) !== null) {
+      clearRequestData(record.clientMessageId);
+      return null;
+    }
+    const id = record.clientMessageId;
+    if (Date.now() - record.createdAt >= METADATA_TTL_MS) {
+      clearRequestData(record.clientMessageId);
+      return null;
+    }
+    // Facts are separate, write-once keys. A late tab can record a weaker
+    // observation without overwriting a stronger receipt or a tombstone.
+    const status = STATES.find((state) => state === record.status || localStorage.getItem(factKey(id, state)) !== null) ?? record.status;
+    const cwd = localStorage.getItem(factKey(id, "workspace")) ?? record.cwd;
+    const sessionId = localStorage.getItem(factKey(id, "session")) ?? record.sessionId;
     let text = "";
     try {
       const remaining = DRAFT_TTL_MS - (Date.now() - record.createdAt);
-      if (remaining <= 0 || record.status !== "pending") clearDraft(key);
+      if (remaining <= 0 || status !== "pending") clearDraft(key);
       else {
         text = sessionStorage.getItem(key) ?? "";
         if (text && !drafts.has(key)) {
           drafts.set(key, setTimeout(() => {
-            try { clearDraft(key); } catch { /* storage is no longer available */ }
+            try { clearDraft(key); } catch { /* storage unavailable */ }
           }, remaining));
         }
       }
-    } catch { /* status recovery can still use the shared metadata */ }
-    return { ...record, text };
+    } catch { /* status recovery still uses shared metadata */ }
+    return { ...record, cwd, sessionId, status, text };
   } catch { return null; }
 }
 
-function read(): LocalPromptRequest[] {
-  try {
-    localStorage.removeItem(LEGACY_KEY);
-    return Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
-      .filter((key): key is string => key?.startsWith(PREFIX) === true)
-      .map(readRecord)
-      .filter((record): record is LocalPromptRequest => record !== null);
-  } catch { return []; }
+function readRecords(): LocalPromptRequest[] {
+  const keys = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index));
+  const records = keys
+    .filter((key): key is string => key?.startsWith(PREFIX) === true)
+    .map(readRecord)
+    .filter((record): record is LocalPromptRequest => record !== null);
+  for (const key of keys) {
+    if (key?.startsWith(TOMBSTONE_PREFIX) && Number(localStorage.getItem(key)) <= Date.now()) {
+      clearRequestData(decodeURIComponent(key.slice(TOMBSTONE_PREFIX.length)));
+      localStorage.removeItem(key);
+    }
+  }
+  return records;
 }
 
-function write(record: LocalPromptRequest): boolean {
-  const { text, ...metadata } = record;
-  const key = PREFIX + record.clientMessageId;
-  if (record.status === "persisted") {
-    removeLocalPromptRequest(record.clientMessageId);
-    return true;
-  }
+function writeFacts(id: string, update: Partial<Pick<LocalPromptRequest, "cwd" | "sessionId" | "status">>) {
+  if (update.cwd !== undefined) localStorage.setItem(factKey(id, "workspace"), update.cwd);
+  if (update.sessionId) localStorage.setItem(factKey(id, "session"), update.sessionId);
+  if (update.status && update.status !== "pending") localStorage.setItem(factKey(id, update.status), "1");
+}
+
+function write(record: LocalPromptRequest, existing = readRecord(PREFIX + record.clientMessageId)): boolean {
+  const { clientMessageId: id, text, status } = record;
+  const key = PREFIX + id;
   try {
-    localStorage.removeItem(LEGACY_KEY);
-    const value = JSON.stringify(metadata);
-    try {
-      localStorage.setItem(key, value);
-    } catch {
-      // Clear terminal receipts before sacrificing any unfinished request.
-      for (const prior of read()) {
-        if (prior.status === "rejected" && prior.clientMessageId !== record.clientMessageId) {
-          removeLocalPromptRequest(prior.clientMessageId);
-        }
-      }
-      localStorage.setItem(key, value);
+    if (existing?.status === "persisted" || localStorage.getItem(tombstoneKey(id)) !== null) return true;
+    if (status === "persisted") {
+      closeRecord(record);
+      return true;
     }
-    if (record.status === "pending" && text && Date.now() - record.createdAt < DRAFT_TTL_MS) {
+    const createdAt = existing?.createdAt ?? record.createdAt;
+    if (Date.now() - createdAt >= METADATA_TTL_MS) return true;
+    if (!existing) {
+      const records = readRecords();
+      const closed = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+        .filter((key) => key?.startsWith(TOMBSTONE_PREFIX)).length;
+      if (records.length + closed >= MAX_METADATA_RECORDS ||
+          records.filter((entry) => entry.status !== "persisted").length >= MAX_ACTIVE_REQUESTS) return false;
+      const initial = metadata(record);
+      if (!initial) return false;
+      // Leave changing state and session binding outside the base record.
+      localStorage.setItem(key, JSON.stringify({ ...initial, sessionId: "", status: "pending" }));
+    }
+    writeFacts(id, { sessionId: record.sessionId, status });
+    const current = readRecord(key);
+    if (current?.status === "pending" && text && Date.now() - createdAt < DRAFT_TTL_MS) {
       sessionStorage.setItem(key, text);
       readRecord(key);
-    } else if (record.status !== "pending") {
-      clearDraft(key);
     }
     return true;
-  } catch {
-    return false;
-  }
+  } catch { return false; }
+}
+
+function migrateLegacy() {
+  try {
+    const raw = localStorage.getItem(LEGACY_KEY);
+    if (raw === null) { migrationFailed = false; return; }
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) { migrationFailed = true; return; }
+    let complete = true;
+    for (const row of parsed) {
+      if (row?.schemaVersion !== 2) continue;
+      const record = metadata(row);
+      if (record && !write({ ...record, text: typeof row.text === "string" ? row.text : "" })) complete = false;
+    }
+    if (complete) localStorage.removeItem(LEGACY_KEY);
+    migrationFailed = !complete;
+  } catch { migrationFailed = true; }
+}
+
+function read(): LocalPromptRequest[] {
+  migrateLegacy();
+  try { return readRecords(); } catch { return []; }
 }
 
 if (typeof window !== "undefined") {
-  // Erase the legacy shared cache at startup, even when no prompt is sent.
+  // Startup migrates v2 before relying on v3. A failed write retains the v2
+  // source so the next access can retry without losing the original request ID.
   read();
   window.addEventListener("storage", (event) => {
-    if (event.key?.startsWith(PREFIX)) {
-      try {
-        if (event.newValue === null) clearDraft(event.key);
-        else readRecord(event.key);
-      } catch { /* storage is no longer available */ }
-    }
+    if (event.key?.startsWith(TOMBSTONE_PREFIX) && event.newValue !== null) {
+      try { clearDraft(PREFIX + decodeURIComponent(event.key.slice(TOMBSTONE_PREFIX.length))); }
+      catch { /* storage unavailable */ }
+    } else if (event.key?.startsWith(PREFIX) || event.key?.startsWith(FACT_PREFIX)) read();
   });
 }
 
@@ -122,7 +188,7 @@ export function promptContentDigest(message: string): string {
 
 export function findLocalPromptRequest(cwd: string, sessionId: string, contentDigest: string): LocalPromptRequest | null {
   return read()
-    .filter((record) => record.cwd === cwd && record.sessionId === sessionId && record.contentDigest === contentDigest)
+    .filter((record) => record.cwd === cwd && record.sessionId === sessionId && record.contentDigest === contentDigest && record.status !== "persisted")
     .sort((left, right) => right.createdAt - left.createdAt)[0] ?? null;
 }
 
@@ -135,24 +201,40 @@ export function pendingPromptRequests(cwd: string): LocalPromptRequest[] {
 }
 
 export function saveLocalPromptRequest(record: LocalPromptRequest): boolean {
-  const existing = readRecord(PREFIX + record.clientMessageId);
-  return write({ ...record, createdAt: existing?.createdAt ?? record.createdAt });
+  migrateLegacy();
+  return write(record) && !migrationFailed;
 }
 
 export function updateLocalPromptRequest(
   clientMessageId: string,
   update: Partial<Pick<LocalPromptRequest, "cwd" | "sessionId" | "status">>,
 ): LocalPromptRequest | null {
-  const existing = readRecord(PREFIX + clientMessageId);
-  if (!existing) return null;
-  const updated = { ...existing, ...update };
-  return write(updated) ? updated : null;
+  const key = PREFIX + clientMessageId;
+  const existing = readRecord(key);
+  if (!existing || existing.status === "persisted") return null;
+  try {
+    if (update.status === "persisted") {
+      closeRecord(existing);
+      return { ...existing, status: "persisted", text: "" };
+    }
+    writeFacts(clientMessageId, update);
+    return readRecord(key);
+  } catch { return null; }
+}
+
+function closeRecord(record: PromptMetadata) {
+  // Write the tombstone before scrubbing workspace, session and digest data.
+  // Even a base record written afterward by a late tab stays invisible.
+  localStorage.setItem(tombstoneKey(record.clientMessageId), String(record.createdAt + METADATA_TTL_MS));
+  clearRequestData(record.clientMessageId);
 }
 
 export function removeLocalPromptRequest(clientMessageId: string): void {
-  const key = PREFIX + clientMessageId;
-  try { localStorage.removeItem(key); } catch { /* storage is no longer available */ }
-  try { clearDraft(key); } catch { /* storage is no longer available */ }
+  const record = readRecord(PREFIX + clientMessageId);
+  if (record) {
+    try { closeRecord(record); } catch { /* storage unavailable */ }
+  }
+  try { clearDraft(PREFIX + clientMessageId); } catch { /* storage unavailable */ }
 }
 
 export function clearLocalPromptRequests(cwd: string | undefined, sessionId?: string): void {

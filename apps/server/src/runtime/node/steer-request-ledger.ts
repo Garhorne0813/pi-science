@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { withFileWriteLock, workspaceFile, writeJsonAtomic } from "../../storage/persistence.js";
 import type { SteerDeliveryStatus } from "@pi-science/contracts";
@@ -7,14 +7,21 @@ interface SteerRecord {
   session_id: string;
   client_message_id: string;
   content_sha256: string;
-  status: SteerDeliveryStatus;
+  status: Exclude<SteerDeliveryStatus, "pending"> | "reserved" | "dispatching";
+  attempt_id?: string;
+  reserved_until?: number;
   error_code?: string;
 }
 
 export type ClaimSteerResult =
-  | { dispatch: true }
+  | { dispatch: true; attemptId: string }
   | { dispatch: false; status: SteerDeliveryStatus; error_code?: string }
   | { conflict: true };
+
+const RESERVATION_MS = 30_000;
+const digest = (message: string) => createHash("sha256").update(message).digest("hex");
+
+type Receipt = { status: SteerDeliveryStatus; error_code?: string; attemptId?: string };
 
 async function readOptional(file: string): Promise<string | null> {
   try {
@@ -50,20 +57,63 @@ export class SteerRequestLedger {
       .find((row) => row.session_id === sessionId && row.client_message_id === clientMessageId);
   }
 
-  async status(cwd: string, sessionId: string, clientMessageId: string) {
+  async status(cwd: string, sessionId: string, clientMessageId: string): Promise<Receipt | null> {
     const record = await this.read(cwd, sessionId, clientMessageId);
     if (!record) return null;
-    return { status: record.status, error_code: record.error_code };
+    return {
+      status:
+        record.status === "reserved"
+          ? "pending"
+          : record.status === "dispatching"
+            ? "indeterminate"
+            : record.status,
+      error_code: record.error_code,
+      attemptId: record.attempt_id,
+    };
   }
 
-  async confirm(cwd: string, sessionId: string, clientMessageId: string): Promise<void> {
-    const file = this.file(cwd, sessionId, clientMessageId);
-    await withFileWriteLock(file, async () => {
-      const prior = await this.read(cwd, sessionId, clientMessageId);
-      if (prior?.status === "indeterminate") {
-        await writeJsonAtomic(file, { ...prior, status: "accepted", error_code: undefined });
-      }
-    });
+  async lookup(cwd: string, sessionId: string, clientMessageId: string, message: string) {
+    const record = await this.read(cwd, sessionId, clientMessageId);
+    if (!record) return null;
+    if (record.content_sha256 !== digest(message)) return { conflict: true } as const;
+    if (record.status === "reserved") {
+      return (record.reserved_until ?? 0) > Date.now() ? ({ status: "pending" } as const) : null;
+    }
+    return {
+      status: record.status === "dispatching" ? ("indeterminate" as const) : record.status,
+      attemptId: record.attempt_id,
+      error_code: record.error_code,
+    };
+  }
+
+  async reconcile(
+    cwd: string,
+    sessionId: string,
+    clientMessageId: string,
+    receipt: Receipt,
+    queryWorker: () => Promise<{ success: boolean; data?: unknown }>,
+    signal?: AbortSignal,
+  ): Promise<Receipt> {
+    if (receipt.status !== "indeterminate" || signal?.aborted) return receipt;
+    const result = await queryWorker().catch(() => null);
+    if (
+      result?.success &&
+      (result.data as { accepted?: boolean } | undefined)?.accepted === true &&
+      !signal?.aborted
+    ) {
+      await this.transition(
+        cwd,
+        sessionId,
+        clientMessageId,
+        receipt.attemptId,
+        ["dispatching", "indeterminate"],
+        "accepted",
+        undefined,
+        signal,
+      );
+      return (await this.status(cwd, sessionId, clientMessageId)) ?? receipt;
+    }
+    return receipt;
   }
 
   async claim(
@@ -74,40 +124,89 @@ export class SteerRequestLedger {
     retryRejected = false,
   ): Promise<ClaimSteerResult> {
     const file = this.file(cwd, sessionId, clientMessageId);
-    const hash = createHash("sha256").update(message).digest("hex");
+    const hash = digest(message);
     return withFileWriteLock(file, async () => {
       const prior = await this.read(cwd, sessionId, clientMessageId);
-      if (prior?.content_sha256 !== undefined && prior.content_sha256 !== hash)
-        return { conflict: true };
-      if (prior && !(retryRejected && prior.status === "rejected")) {
-        return { dispatch: false, status: prior.status, error_code: prior.error_code };
+      if (prior && prior.content_sha256 !== hash) return { conflict: true };
+      if (
+        prior &&
+        !(retryRejected && prior.status === "rejected") &&
+        !(prior.status === "reserved" && (prior.reserved_until ?? 0) <= Date.now())
+      ) {
+        return {
+          dispatch: false,
+          status:
+            prior.status === "reserved"
+              ? "pending"
+              : prior.status === "dispatching"
+                ? "indeterminate"
+                : prior.status,
+          error_code: prior.error_code,
+        };
       }
-      // Once reserved, an interrupted delivery stays indeterminate. Steers have
-      // no durable transcript entry that could prove whether they were consumed.
+      const attemptId = randomUUID();
       await writeJsonAtomic(file, {
         session_id: sessionId,
         client_message_id: clientMessageId,
         content_sha256: hash,
-        status: "indeterminate",
+        status: "reserved",
+        attempt_id: attemptId,
+        reserved_until: Date.now() + RESERVATION_MS,
       } satisfies SteerRecord);
-      return { dispatch: true };
+      return { dispatch: true, attemptId };
     });
   }
 
-  async settle(
+  begin(cwd: string, sessionId: string, clientMessageId: string, attemptId: string) {
+    return this.transition(cwd, sessionId, clientMessageId, attemptId, ["reserved"], "dispatching");
+  }
+
+  release(cwd: string, sessionId: string, clientMessageId: string, attemptId: string) {
+    return this.transition(cwd, sessionId, clientMessageId, attemptId, ["reserved"], "reserved");
+  }
+
+  settle(
     cwd: string,
     sessionId: string,
     clientMessageId: string,
-    message: string,
-    status: SteerDeliveryStatus,
+    attemptId: string,
+    status: "accepted" | "rejected" | "indeterminate",
     errorCode?: string,
-  ): Promise<void> {
+  ) {
+    return this.transition(
+      cwd,
+      sessionId,
+      clientMessageId,
+      attemptId,
+      ["dispatching"],
+      status,
+      errorCode,
+    );
+  }
+
+  private async transition(
+    cwd: string,
+    sessionId: string,
+    clientMessageId: string,
+    attemptId: string | undefined,
+    from: SteerRecord["status"][],
+    status: SteerRecord["status"],
+    errorCode?: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
     const file = this.file(cwd, sessionId, clientMessageId);
-    await withFileWriteLock(file, async () => {
+    return withFileWriteLock(file, async () => {
+      if (signal?.aborted) return false;
       const prior = await this.read(cwd, sessionId, clientMessageId);
-      const hash = createHash("sha256").update(message).digest("hex");
-      if (prior?.status !== "indeterminate" || prior.content_sha256 !== hash) return;
-      await writeJsonAtomic(file, { ...prior, status, error_code: errorCode });
+      if (!prior || prior.attempt_id !== attemptId || !from.includes(prior.status)) return false;
+      if (status === "dispatching" && (prior.reserved_until ?? 0) <= Date.now()) return false;
+      await writeJsonAtomic(file, {
+        ...prior,
+        status,
+        reserved_until: undefined,
+        error_code: errorCode,
+      });
+      return true;
     });
   }
 }

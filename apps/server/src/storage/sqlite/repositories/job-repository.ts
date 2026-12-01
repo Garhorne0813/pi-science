@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { JobOwnership, JobRecord, JobStatus } from "../../../runtime/jobs/job-types.js";
-import { metadataRoot } from "../../persistence.js";
+import { metadataRoot, readJsonLines, workspaceFile } from "../../persistence.js";
 import type { SqliteStateStore } from "../state-store.js";
 import { WorkspaceRepository } from "./workspace-repository.js";
 import {
@@ -38,18 +38,32 @@ export class JobRepository {
   /** Existing main databases already contain job rows, so file import alone
    *  cannot backfill their execution records. Preserve richer imported records. */
   async backfillExecutions(): Promise<void> {
+    const manifestsByWorkspace = new Map<string, ArtifactManifest[]>();
     for (;;) {
       const rows = await this.store.all<JobRow>(
         `SELECT jobs.* FROM jobs LEFT JOIN execution_records USING (execution_id)
           WHERE jobs.execution_id IS NULL OR execution_records.execution_id IS NULL LIMIT 100`,
       );
       if (!rows.length) return;
+      for (const row of rows) {
+        const record = toRecord(row);
+        if (!record.artifact_ids.length || manifestsByWorkspace.has(record.cwd)) continue;
+        manifestsByWorkspace.set(
+          record.cwd,
+          await readJsonLines<ArtifactManifest>(workspaceFile(record.cwd, "artifacts.jsonl")),
+        );
+      }
       await this.store.batch(
         rows.flatMap((row) => {
           const record = toRecord(row);
           const id = record.execution_id ?? executionIdFor("legacy-job", record.job_id);
+          const input = jobExecutionInput(record);
+          input.artifacts = historicalJobArtifacts(
+            record,
+            manifestsByWorkspace.get(record.cwd) ?? [],
+          );
           return [
-            executionRecordInsert(jobExecutionRecord(record, id, jobExecutionInput(record))),
+            executionRecordInsert(jobExecutionRecord(record, id, input)),
             {
               sql: "UPDATE jobs SET execution_id = ? WHERE job_id = ? AND execution_id IS NULL",
               params: [id, record.job_id],
@@ -437,6 +451,34 @@ function jobExecutionRecord(record: JobRecord, id: string, input: StartExecution
         }
       : execution.result,
   };
+}
+
+interface ArtifactManifest {
+  artifact_id: string;
+  version: number;
+  published_at?: string;
+  producer?: { job_id?: string };
+}
+
+function historicalJobArtifacts(
+  record: JobRecord,
+  manifests: ArtifactManifest[],
+): NonNullable<StartExecutionInput["artifacts"]> {
+  const finished = Date.parse(record.ended_at ?? record.started_at ?? record.created_at);
+  return [...new Set(record.artifact_ids)].flatMap((id) => {
+    const versions = manifests
+      .filter(
+        (item) => item.artifact_id === id && Number.isInteger(item.version) && item.version > 0,
+      )
+      .sort((left, right) => right.version - left.version);
+    const historical =
+      versions.find((item) => item.producer?.job_id === record.job_id) ??
+      versions.find((item) => Date.parse(item.published_at ?? "") <= finished) ??
+      (versions.length === 1 ? versions[0] : undefined);
+    return historical
+      ? [{ artifact_id: id, version: historical.version, relation: "output" as const }]
+      : [];
+  });
 }
 
 function jobExecutionInput(record: JobRecord): StartExecutionInput {

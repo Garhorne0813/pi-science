@@ -414,6 +414,40 @@ describe("PiScienceClient SSE cursor resumption", () => {
       .resolves.toBe("pi-recovery-sentinel:0");
   });
 
+  it("reconnects when only heartbeats arrive after installing a gap snapshot", async () => {
+    vi.useFakeTimers();
+    const client = new PiScienceClient();
+    try {
+      client.connect("gap", "/workspace");
+      const source = FakeEventSource.instances[0]!;
+      source.open();
+      source.emit("stream.gap", { type: "stream.gap", sessionId: "gap" });
+      client.setResumeCursor("/workspace", "gap", "epoch:10");
+      await vi.advanceTimersByTimeAsync(15_000);
+      source.emit("stream.heartbeat", {});
+      await vi.advanceTimersByTimeAsync(15_250);
+      expect(FakeEventSource.instances).toHaveLength(2);
+      expect(FakeEventSource.instances[1]?.url).toContain("lastEventId=epoch%3A10");
+    } finally { client.disconnect(); vi.useRealTimers(); }
+  });
+
+  it("stops reconnecting after an authenticated cursor probe confirms a permanent error", async () => {
+    vi.useFakeTimers();
+    const client = new PiScienceClient();
+    try {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 403 })));
+      const listener = vi.fn();
+      client.onEvent(listener);
+      client.connect("private", "/workspace");
+      const source = FakeEventSource.instances[0]!;
+      source.readyState = FakeEventSource.CLOSED;
+      source.onerror?.({} as Event);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(FakeEventSource.instances).toHaveLength(1);
+      expect(listener).toHaveBeenCalledWith(expect.objectContaining({ type: "connection.error", retryExhausted: true }));
+    } finally { client.disconnect(); vi.useRealTimers(); }
+  });
+
   it("does not reconnect after a gap if a listener disconnected during emit", () => {
     const client = new PiScienceClient();
     // A listener that reacts to the gap by disconnecting the client must

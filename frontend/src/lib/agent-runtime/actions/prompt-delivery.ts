@@ -1,7 +1,7 @@
 /** Persisted request identity and optimistic delivery reconciliation. */
 import type { ThreadBlock } from "../../../types/thread";
 import { getClient, type PromptRequestStatus } from "../../client/pi-science-client";
-import { localPromptRequests, removeLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
+import { localPromptRequests, promptRecoveryMigrationFailed, removeLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
 import type { GetState, SetState } from "./types";
 
 function applyPromptDeliveryStatus(
@@ -49,7 +49,9 @@ export async function restorePendingPromptRequests(
   getState: GetState,
   setState: SetState,
 ): Promise<void> {
-  for (const record of localPromptRequests(cwd, sessionId)) {
+  const records = localPromptRequests(cwd, sessionId);
+  if (promptRecoveryMigrationFailed()) setState({ promptDeliveryNotice: "storage_unavailable" });
+  for (const record of records) {
     if (getState().cwd !== cwd || getState().activeSessionId !== sessionId) return;
     try {
       const status = await client.getPromptRequestStatus(sessionId, record.clientMessageId, cwd);

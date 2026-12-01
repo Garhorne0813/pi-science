@@ -90,6 +90,7 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
   const cancelQueuedMessage = useRuntimeStore((state) => state.cancelQueuedMessage);
   const dispatchQueuedMessage = useRuntimeStore((state) => state.dispatchQueuedMessage);
   const retryQueuedMessage = useRuntimeStore((state) => state.retryQueuedMessage);
+  const hasUnconfirmedQueueEntries = queuedMessages.some((entry) => entry.status === "indeterminate");
   const pendingQueueCount = queuedMessages.filter((entry) => entry.status === "queued" || entry.status === "dispatching").length;
 
   useEffect(() => {
@@ -100,11 +101,11 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
   useEffect(() => {
     // The server dispatches queued messages on its own clock, so the list is
     // authoritative and has to be re-read while something can still move.
-    // A paused queue only moves when the user acts, and that path refreshes it.
-    if (!activeSessionId || pendingQueueCount === 0 || queuePaused) return;
+    // Delivery reconciliation can finish while the queue is paused.
+    if (!activeSessionId || (!hasUnconfirmedQueueEntries && (pendingQueueCount === 0 || queuePaused))) return;
     const timer = setInterval(() => { void loadQueue(); }, 3000);
     return () => clearInterval(timer);
-  }, [activeSessionId, pendingQueueCount, queuePaused, loadQueue]);
+  }, [activeSessionId, hasUnconfirmedQueueEntries, pendingQueueCount, queuePaused, loadQueue]);
 
   /** Editing means moving the message back into the composer: cancel first, so a
    *  failed cancel leaves the queue and the draft untouched, and never overwrite

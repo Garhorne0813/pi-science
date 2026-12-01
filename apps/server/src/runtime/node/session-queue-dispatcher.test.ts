@@ -1,3 +1,4 @@
+import { SteerRequestLedger } from "./steer-request-ledger.js";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -56,10 +57,16 @@ describe("SessionQueueDispatcher", () => {
     const fake = sessions({ is_streaming: false, pending_message_count: 0 });
     const dispatcher = new SessionQueueDispatcher(fake.sessions, queue, 5);
     expect(await dispatcher.tick(cwd, sessionId)).toBe("dispatched");
-    expect(fake.command).toHaveBeenCalledWith(sessionId, cwd, "prompt", {
-      message: "next",
-      client_message_id: first,
-    });
+    expect(fake.command).toHaveBeenCalledWith(
+      sessionId,
+      cwd,
+      "prompt",
+      {
+        message: "next",
+        client_message_id: first,
+      },
+      expect.any(AbortSignal),
+    );
     expect((await queue.read(cwd, sessionId)).entries[0]?.status).toBe("dispatched");
     dispatcher.stop();
   });
@@ -180,5 +187,80 @@ describe("SessionQueueDispatcher", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(readState).toHaveBeenCalledTimes(1);
     expect(command).not.toHaveBeenCalled();
+  });
+  it("reports an undrained command at the deadline and preserves its claim for recovery", async () => {
+    const queue = new SessionQueueRepository();
+    await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
+    let finishCommand!: (result: { success: boolean }) => void;
+    let signal: AbortSignal | undefined;
+    const command = vi.fn((_id, _cwd, _type, _params, abort?: AbortSignal) => {
+      signal = abort;
+      return new Promise<{ success: boolean }>((resolve) => {
+        finishCommand = resolve;
+      });
+    });
+    const dispatcher = new SessionQueueDispatcher({ state: async () => ({}), command }, queue);
+    const pending = dispatcher.tick(cwd, sessionId);
+    await vi.waitFor(() => expect(command).toHaveBeenCalledTimes(1));
+    expect(await dispatcher.stopAndDrain(10)).toEqual({
+      drained: false,
+      pending: [{ sessionId, entryId: first }],
+    });
+    expect(signal?.aborted).toBe(true);
+    finishCommand({ success: true });
+    expect(await pending).toBe("paused");
+    expect((await queue.read(cwd, sessionId)).entries[0]?.status).toBe("dispatching");
+    expect(await dispatcher.stopAndDrain()).toEqual({ drained: true, pending: [] });
+  });
+
+  it("keeps unknown delivery visible until the worker proves acceptance", async () => {
+    const queue = new SessionQueueRepository();
+    const steers = new SteerRequestLedger();
+    await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
+    const claim = await steers.claim(cwd, sessionId, first, "next");
+    if (!("attemptId" in claim)) throw new Error("missing claim");
+    await steers.begin(cwd, sessionId, first, claim.attemptId);
+    const command = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, data: { accepted: false } })
+      .mockResolvedValue({ success: true, data: { accepted: true } });
+    const dispatcher = new SessionQueueDispatcher(
+      { state: async () => ({}), command },
+      queue,
+      400,
+      undefined,
+      steers,
+    );
+    try {
+      expect(await dispatcher.tick(cwd, sessionId)).toBe("indeterminate");
+      expect((await queue.read(cwd, sessionId)).entries[0]?.status).toBe("indeterminate");
+      await dispatcher.tick(cwd, sessionId);
+      expect((await queue.read(cwd, sessionId)).entries[0]?.status).toBe("dispatched");
+      expect(command.mock.calls.map((call) => call[2])).toEqual(["steer_status", "steer_status"]);
+    } finally {
+      await dispatcher.stopAndDrain();
+    }
+  });
+
+  it("fails a cross-ledger payload conflict without dispatching", async () => {
+    const queue = new SessionQueueRepository();
+    const steers = new SteerRequestLedger();
+    await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
+    const claim = await steers.claim(cwd, sessionId, first, "different");
+    if (!("attemptId" in claim)) throw new Error("missing claim");
+    await steers.begin(cwd, sessionId, first, claim.attemptId);
+    await steers.settle(cwd, sessionId, first, claim.attemptId, "accepted");
+    const fake = sessions({});
+    const dispatcher = new SessionQueueDispatcher(fake.sessions, queue, 400, undefined, steers);
+    try {
+      expect(await dispatcher.tick(cwd, sessionId)).toBe("failed");
+      expect((await queue.read(cwd, sessionId)).entries[0]).toMatchObject({
+        status: "failed",
+        error_code: "client_message_id_conflict",
+      });
+      expect(fake.command).not.toHaveBeenCalled();
+    } finally {
+      await dispatcher.stopAndDrain();
+    }
   });
 });

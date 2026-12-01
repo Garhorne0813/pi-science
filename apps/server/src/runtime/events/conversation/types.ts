@@ -12,6 +12,7 @@ export type SubscribeOptions = {
 export type Subscriber = {
   ready: boolean;
   pending: SseEventRecord[];
+  pendingBytes: number;
   delivered: Set<string>;
   cancelled: boolean;
   deliver: (record: SseEventRecord) => unknown;

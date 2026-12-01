@@ -116,13 +116,59 @@ describe("steer route", () => {
     await app.close();
   });
 
-  it("keeps a reservation after an interrupted server delivery", async () => {
+  it("reclaims an expired pre-command reservation and fences the former attempt", async () => {
     const ledger = new SteerRequestLedger();
-    expect(await ledger.claim(cwd, sessionId, first, "reserved")).toEqual({ dispatch: true });
-    expect(await new SteerRequestLedger().claim(cwd, sessionId, first, "reserved")).toMatchObject({
-      dispatch: false,
+    const attempt = await ledger.claim(cwd, sessionId, first, "reserved");
+    expect(attempt).toMatchObject({ dispatch: true });
+    if (!("attemptId" in attempt)) throw new Error("missing reservation");
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 31_000);
+    try {
+      const reopened = new SteerRequestLedger();
+      const next = await reopened.claim(cwd, sessionId, first, "reserved");
+      if (!("attemptId" in next)) throw new Error("expired reservation could not be reclaimed");
+      expect(await ledger.begin(cwd, sessionId, first, attempt.attemptId)).toBe(false);
+      expect(await reopened.begin(cwd, sessionId, first, next.attemptId)).toBe(true);
+      expect(await ledger.settle(cwd, sessionId, first, attempt.attemptId, "accepted")).toBe(false);
+      expect(await reopened.claim(cwd, sessionId, first, "reserved")).toMatchObject({
+        dispatch: false,
+        status: "indeterminate",
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("rejects a late settlement after a definitive rejection starts a new attempt", async () => {
+    const ledger = new SteerRequestLedger();
+    const firstAttempt = await ledger.claim(cwd, sessionId, first, "steer", true);
+    if (!("attemptId" in firstAttempt)) throw new Error("missing first attempt");
+    await ledger.begin(cwd, sessionId, first, firstAttempt.attemptId);
+    await ledger.settle(cwd, sessionId, first, firstAttempt.attemptId, "rejected", "busy");
+    const secondAttempt = await ledger.claim(cwd, sessionId, first, "steer", true);
+    if (!("attemptId" in secondAttempt)) throw new Error("missing retry attempt");
+    await ledger.begin(cwd, sessionId, first, secondAttempt.attemptId);
+    expect(await ledger.settle(cwd, sessionId, first, firstAttempt.attemptId, "accepted")).toBe(
+      false,
+    );
+    expect(await ledger.status(cwd, sessionId, first)).toMatchObject({
+      attemptId: secondAttempt.attemptId,
       status: "indeterminate",
     });
+  });
+
+  it("releases a reservation when reading state throws before the worker command", async () => {
+    const options = { stateError: new Error("state unavailable") as Error | undefined };
+    const { app, command } = harness(options);
+    const payload = { message: "retry safely", client_message_id: first };
+    const url = `/api/sessions/${sessionId}/steer?cwd=${encodeURIComponent(cwd)}`;
+    const failed = await app.inject({ method: "POST", url, payload });
+    expect(failed.statusCode).toBeGreaterThanOrEqual(500);
+    expect(command).not.toHaveBeenCalled();
+    options.stateError = undefined;
+    expect((await app.inject({ method: "POST", url, payload })).statusCode).toBe(202);
+    expect(command).toHaveBeenCalledTimes(1);
+    await app.close();
   });
 
   it("delivers a message to the running turn", async () => {
@@ -141,6 +187,7 @@ describe("steer route", () => {
     expect(command).toHaveBeenCalledWith(sessionId, cwd, "steer", {
       message: "focus on the data",
       client_message_id: first,
+      delivery_attempt_id: expect.any(String),
     });
   });
 
@@ -256,10 +303,16 @@ describe("follow-up queue routes", () => {
     });
     expect(response.json()).toMatchObject({ ok: true, queue: { paused: false } });
     await vi.waitFor(() =>
-      expect(command).toHaveBeenCalledWith(sessionId, cwd, "prompt", {
-        message: "after the stop",
-        client_message_id: first,
-      }),
+      expect(command).toHaveBeenCalledWith(
+        sessionId,
+        cwd,
+        "prompt",
+        {
+          message: "after the stop",
+          client_message_id: first,
+        },
+        expect.any(AbortSignal),
+      ),
     );
   });
 
@@ -276,10 +329,16 @@ describe("follow-up queue routes", () => {
     // Stop no longer pauses the queue, so the next tick dispatches the head.
     expect((await queue.read(cwd, sessionId)).paused).toBe(false);
     expect(await dispatcher.tick(cwd, sessionId)).toBe("dispatched");
-    expect(command).toHaveBeenCalledWith(sessionId, cwd, "prompt", {
-      message: "carry on after the stop",
-      client_message_id: first,
-    });
+    expect(command).toHaveBeenCalledWith(
+      sessionId,
+      cwd,
+      "prompt",
+      {
+        message: "carry on after the stop",
+        client_message_id: first,
+      },
+      expect.any(AbortSignal),
+    );
     expect((await queue.read(cwd, sessionId)).entries[0]).toMatchObject({
       id: first,
       status: "dispatched",
@@ -301,10 +360,16 @@ describe("follow-up queue routes", () => {
     });
     expect(resumed.json()).toMatchObject({ ok: true, queue: { paused: false } });
     await vi.waitFor(() =>
-      expect(command).toHaveBeenCalledWith(sessionId, cwd, "prompt", {
-        message: "after the stop",
-        client_message_id: first,
-      }),
+      expect(command).toHaveBeenCalledWith(
+        sessionId,
+        cwd,
+        "prompt",
+        {
+          message: "after the stop",
+          client_message_id: first,
+        },
+        expect.any(AbortSignal),
+      ),
     );
   });
 
@@ -324,6 +389,7 @@ describe("follow-up queue routes", () => {
     expect(command).toHaveBeenCalledWith(sessionId, cwd, "steer", {
       message: "do this now",
       client_message_id: first,
+      delivery_attempt_id: expect.any(String),
     });
     // The entry is no longer queued, so a second click cannot deliver it twice.
     const again = await app.inject({
@@ -380,10 +446,16 @@ describe("follow-up queue routes", () => {
       error_code: "state_failed",
     });
     expect(await dispatcher.tick(cwd, sessionId)).toBe("dispatched");
-    expect(command).toHaveBeenCalledWith(sessionId, cwd, "prompt", {
-      message: "try again",
-      client_message_id: first,
-    });
+    expect(command).toHaveBeenCalledWith(
+      sessionId,
+      cwd,
+      "prompt",
+      {
+        message: "try again",
+        client_message_id: first,
+      },
+      expect.any(AbortSignal),
+    );
   });
 
   it("settles a steer whose transport threw as indeterminate instead of losing it", async () => {
@@ -396,7 +468,7 @@ describe("follow-up queue routes", () => {
       ok: true,
       status: "indeterminate",
       error_code: "steer_unconfirmed",
-      entry: { id: first, status: "dispatched", error_code: "indeterminate" },
+      entry: { id: first, status: "indeterminate", error_code: "steer_unconfirmed" },
     });
     expect(await steers.claim(cwd, sessionId, first, "do this now")).toMatchObject({
       dispatch: false,
@@ -431,10 +503,16 @@ describe("follow-up queue routes", () => {
       error_code: "stale_claim",
     });
     expect(await dispatcher.tick(cwd, sessionId)).toBe("dispatched");
-    expect(command).toHaveBeenCalledWith(sessionId, cwd, "prompt", {
-      message: "recover me",
-      client_message_id: first,
-    });
+    expect(command).toHaveBeenCalledWith(
+      sessionId,
+      cwd,
+      "prompt",
+      {
+        message: "recover me",
+        client_message_id: first,
+      },
+      expect.any(AbortSignal),
+    );
   });
 
   it("lets only one of two concurrent dispatches claim an entry", async () => {

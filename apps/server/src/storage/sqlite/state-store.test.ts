@@ -1,3 +1,9 @@
+import { createHash } from "node:crypto";
+import {
+  persistArtifactBytes,
+  resolveArtifactContent,
+} from "../../runtime/artifacts/artifact-content-store.js";
+import { appendJsonLine, workspaceFile } from "../persistence.js";
 import { EnvironmentRepository } from "./repositories/environment-repository.js";
 import { ExecutionRepository } from "../../runtime/executions/execution-repository.js";
 import { copyFile, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
@@ -97,6 +103,23 @@ describe("SQLite state store", () => {
     stores.push(legacy);
     await legacy.start();
     const job = completedJob(await realpath(cwd));
+    job.artifact_ids = ["legacy-table"];
+    const contents = Buffer.from("value\n42\n");
+    const sha256 = createHash("sha256").update(contents).digest("hex");
+    await persistArtifactBytes(job.cwd, sha256, contents);
+    const artifacts = workspaceFile(job.cwd, "artifacts.jsonl");
+    await appendJsonLine(artifacts, {
+      artifact_id: "legacy-table",
+      version: 1,
+      published_at: job.ended_at,
+      path: "legacy-table.csv",
+      sha256,
+    });
+    await appendJsonLine(artifacts, {
+      artifact_id: "legacy-table",
+      version: 2,
+      published_at: "2026-01-01T00:00:00.000Z",
+    });
     await new JobRepository(legacy).save(job);
     const prefix = join(cwd, "main-environment");
     await legacy.run(
@@ -133,6 +156,7 @@ describe("SQLite state store", () => {
     expect(saved).toMatchObject({
       status: job.status,
       created_at: job.created_at,
+      artifact_ids: ["legacy-table"],
       execution_id: expect.any(String),
     });
     expect(await executions.list(job.cwd)).toMatchObject([
@@ -142,8 +166,15 @@ describe("SQLite state store", () => {
         correlation: { job_id: job.job_id },
         ended_at: job.ended_at,
         result: { exit_code: 0 },
+        artifacts: [{ artifact_id: "legacy-table", version: 1, relation: "output" }],
       },
     ]);
+    const artifact = await resolveArtifactContent(job.cwd, "legacy-table.csv", sha256);
+    try {
+      expect(await artifact.handle.readFile()).toEqual(contents);
+    } finally {
+      await artifact.handle.close();
+    }
     expect(await new EnvironmentRepository(upgraded).findReady("rev-old")).toMatchObject({
       status: "ready",
       prefix,

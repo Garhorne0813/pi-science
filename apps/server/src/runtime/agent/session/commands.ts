@@ -31,12 +31,13 @@ export async function command(
   type: string,
   params: Record<string, unknown>,
   config: PiConfig,
+  signal?: AbortSignal,
 ): Promise<RuntimeResult> {
   return withWorkspaceAdmission(cwd, () =>
     ["abort", "steer", "follow_up"].includes(type)
-      ? commandOnce(context, cwd, sessionId, type, params, config)
+      ? commandOnce(context, cwd, sessionId, type, params, config, signal)
       : context.withMutation(cwd, sessionId, () =>
-          commandOnce(context, cwd, sessionId, type, params, config),
+          commandOnce(context, cwd, sessionId, type, params, config, signal),
         ),
   ).catch(failed);
 }
@@ -48,7 +49,9 @@ export async function commandOnce(
   type: string,
   params: Record<string, unknown>,
   config: PiConfig,
+  signal?: AbortSignal,
 ): Promise<RuntimeResult> {
+  signal?.throwIfAborted();
   // Cold-session completions are metadata: no model credentials or execution
   // sandbox should be needed. Live workers retain their current resource policy.
   const key = identity(cwd, sessionId);
@@ -69,6 +72,7 @@ export async function commandOnce(
     };
   }
   const opened = await context.open(cwd, sessionId, config);
+  signal?.throwIfAborted();
   if ("success" in opened) return opened;
   if (opened.approvalTransitionFailed)
     return {
@@ -86,6 +90,7 @@ export async function commandOnce(
     } catch (error) {
       return { success: false, code: "lifecycle_prepare_failed", error: String(error) };
     }
+    signal?.throwIfAborted();
     if (!opened.expectedOperationId) {
       opened.expectedOperationId = operationId;
       opened.lastProgressAt = Date.now();
@@ -94,7 +99,10 @@ export async function commandOnce(
     context.scheduleWatchdog(opened);
   }
   try {
-    const result = await opened.runtime.sendCommand(type, params);
+    const result = await (signal
+      ? opened.runtime.sendCommand(type, params, undefined, signal)
+      : opened.runtime.sendCommand(type, params));
+    signal?.throwIfAborted();
     if (
       type === "prompt" &&
       result.code === "busy" &&
@@ -110,7 +118,10 @@ export async function commandOnce(
     }
     return result;
   } catch (error) {
-    if (error instanceof AgentRuntimeTimeoutError || error instanceof AgentRuntimeExitedError)
+    if (
+      !signal?.aborted &&
+      (error instanceof AgentRuntimeTimeoutError || error instanceof AgentRuntimeExitedError)
+    )
       void context.recover(opened);
     return failed(error);
   }

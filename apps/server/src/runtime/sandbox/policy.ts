@@ -145,6 +145,7 @@ export async function workspacePolicy(
   environmentRevision?: string,
   profile: SandboxProfile = "analysis",
   sessionId?: string,
+  signal?: AbortSignal,
 ): Promise<SandboxPolicy> {
   const mode = operatorExecutionMode();
   // Native compatibility accepts OS-normalized paths. Required execution still
@@ -156,7 +157,13 @@ export async function workspacePolicy(
     cwd,
     readPaths: [cwd],
     writePaths: [cwd],
-    denyPaths: mode === "required" ? await protectedPaths(cwd) : [],
+    denyPaths:
+      mode === "required"
+        ? await protectedPaths(
+            cwd,
+            signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : undefined,
+          )
+        : [],
     network: { mode: "none" },
     ...(environmentRevision ? { environmentRevision } : {}),
   });

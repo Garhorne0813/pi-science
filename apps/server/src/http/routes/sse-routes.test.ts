@@ -109,6 +109,28 @@ describe("bounded SSE transport", () => {
     expect(stream.pendingItems).toBe(0);
   });
 
+  it("buffers consecutive large live frames for slow readers and isolates subscriber overflow", async () => {
+    const { BoundedSseStream } = await import("../sse-stream.js");
+    const slow = new BoundedSseStream(undefined, undefined, true);
+    const other = new BoundedSseStream(undefined, undefined, true);
+    const frames = [`first:${"🚀".repeat(210_000)}`, `second:${"x".repeat(750_000)}`];
+    for (const frame of frames) {
+      expect(slow.enqueue(frame)).toBe(true);
+      expect(other.enqueue(frame)).toBe(true);
+    }
+    expect(slow.bufferedBytes).toBeGreaterThan(1_500_000);
+    const received: Buffer[] = [];
+    other.on("data", (chunk: Buffer) => received.push(chunk));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(Buffer.concat(received).toString()).toBe(frames.join(""));
+    expect(slow.enqueue("x".repeat(2 * 1024 * 1024))).toBe(true);
+    expect(slow.enqueue("x".repeat(2 * 1024 * 1024))).toBe(true);
+    expect(slow.enqueue("x".repeat(2 * 1024 * 1024))).toBe(false);
+    expect(slow.destroyed).toBe(true);
+    expect(other.destroyed).toBe(false);
+    other.destroy();
+  });
+
   it("resumes in order only when the consumer reads again", async () => {
     const { BoundedSseStream } = await import("../sse-stream.js");
     const stream = new BoundedSseStream();

@@ -421,16 +421,36 @@ export async function sendSteer(
   cwd?: string,
 ): Promise<SteerDeliveryStatus> {
   const params = cwd ? `?${new URLSearchParams({ cwd })}` : "";
-  const res = await request(`${baseUrl}/api/sessions/${sessionId}/steer${params}`, {
+  const url = `${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/steer`;
+  const { steerResponseSchema } = await import("@pi-science/contracts");
+  const response = await request(url + params, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message, client_message_id: clientMessageId }),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || data.ok === false)
-    throw queueError(data, `Steer failed: ${res.statusText}`, res.status);
-  const { steerResponseSchema } = await import("@pi-science/contracts");
-  return parseWirePayload(data, steerResponseSchema, "Steer failed").status;
+  }).catch(() => null);
+  if (response) {
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data.ok === false) {
+      if (data.status !== "indeterminate" && data.status !== "pending" && (data.status === "rejected" || response.status < 500))
+        throw queueError(data, `Steer failed: ${response.statusText}`, response.status);
+    } else {
+      const receipt = parseWirePayload(data, steerResponseSchema, "Steer failed");
+      if (receipt.status === "accepted") return "accepted";
+    }
+  }
+  const statusUrl = `${url}/${encodeURIComponent(clientMessageId)}${params}`;
+  for (const delay of [0, 250, 750, 1_500, 3_000]) {
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    const status = await request(statusUrl, { timeoutMs: 2_000 }).catch(() => null);
+    if (!status?.ok) continue;
+    const receipt = steerResponseSchema.safeParse(await status.json().catch(() => null));
+    if (!receipt.success || receipt.data.client_message_id !== clientMessageId) continue;
+    if (receipt.data.status === "accepted") return "accepted";
+    if (receipt.data.status === "rejected") {
+      throw queueError({ code: receipt.data.error_code, error: "The worker rejected the message" }, "Steer failed", 409);
+    }
+  }
+  throw queueError({ code: "steer_unconfirmed" }, "Steer delivery could not be confirmed", 409);
 }
 
 export async function getSessionQueue(
@@ -526,7 +546,7 @@ export async function dispatchQueuedMessage(
   const entry = parseWirePayload(data.entry, queuedMessageSchema, "Deliver queued message failed");
   return {
     entry,
-    status: data.status === "indeterminate" ? "indeterminate" : "accepted",
+    status: data.status === "indeterminate" || data.status === "pending" ? "indeterminate" : "accepted",
     ...(typeof data.error_code === "string" ? { error_code: data.error_code } : {}),
   };
 }

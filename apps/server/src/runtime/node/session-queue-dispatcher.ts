@@ -1,4 +1,6 @@
+import type { QueuedMessage } from "@pi-science/contracts";
 import {
+  type DispatchOutcome,
   type ClaimedMessage,
   SessionQueueRepository,
 } from "../../modules/session/session-queue-repository.js";
@@ -18,12 +20,17 @@ export interface QueueSessionFailure {
 }
 
 export interface QueueDispatchSessions {
-  state(sessionId: string, cwd: string): Promise<QueueSessionFacts | QueueSessionFailure>;
+  state(
+    sessionId: string,
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<QueueSessionFacts | QueueSessionFailure>;
   command(
     sessionId: string,
     cwd: string,
     type: string,
     params: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<{ success: boolean; code?: string; data?: unknown }>;
 }
 
@@ -48,6 +55,7 @@ export type DispatchTick =
   | "paused"
   | "busy"
   | "unknown_session"
+  | "indeterminate"
   | "dispatched"
   | "requeued"
   | "failed";
@@ -60,7 +68,7 @@ export class SessionQueueDispatcher {
   private stopped = false;
   private readonly shutdown = new AbortController();
   private readonly failures = new Map<string, number>();
-  private readonly ticking = new Set<string>();
+  private readonly ticking = new Map<string, { sessionId: string; entryId?: string }>();
 
   constructor(
     private readonly sessions: QueueDispatchSessions,
@@ -104,12 +112,16 @@ export class SessionQueueDispatcher {
     this.timers.clear();
   }
 
-  async stopAndDrain(timeoutMs = 2_000): Promise<void> {
+  async stopAndDrain(
+    timeoutMs = 2_000,
+  ): Promise<{ drained: boolean; pending: Array<{ sessionId: string; entryId?: string }> }> {
     this.stop();
     const deadline = Date.now() + timeoutMs;
     while (this.ticking.size > 0 && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
+    const pending = [...this.ticking.values()];
+    return { drained: pending.length === 0, pending };
   }
 
   private retry(cwd: string, sessionId: string, key: string): void {
@@ -124,14 +136,29 @@ export class SessionQueueDispatcher {
     const key = `${cwd}\u0000${sessionId}`;
     if (this.stopped) return "paused";
     if (this.ticking.has(key)) return "busy";
-    this.ticking.add(key);
+    const active: { sessionId: string; entryId?: string } = { sessionId };
+    this.ticking.set(key, active);
     try {
-      const queue = await this.queue.read(cwd, sessionId);
-      if (this.stopped || queue.paused) return "paused";
+      const queue = await this.queue.read(cwd, sessionId, this.shutdown.signal);
+      if (this.stopped) return "paused";
+      const unconfirmed = queue.entries.filter((entry) => entry.status === "indeterminate");
+      for (const entry of unconfirmed) {
+        if (this.stopped) return "paused";
+        active.entryId = entry.id;
+        const receipt = await this.reconcileSteer(cwd, sessionId, entry);
+        if (receipt && !("conflict" in receipt) && receipt.status === "accepted" && !this.stopped) {
+          await this.queue.confirmSteer(cwd, sessionId, entry, this.shutdown.signal);
+        }
+      }
+      if (queue.paused) {
+        if (unconfirmed.length) this.kick(cwd, sessionId, { delay: 5_000 });
+        return "paused";
+      }
       const head = queue.entries.find(
         (entry) => entry.status === "queued" || entry.status === "dispatching",
       );
       if (!head) {
+        if (unconfirmed.length) this.kick(cwd, sessionId, { delay: 5_000 });
         this.failures.delete(key);
         return "empty";
       }
@@ -140,8 +167,9 @@ export class SessionQueueDispatcher {
         return "busy";
       }
 
+      active.entryId = head.id;
       const state = await this.sessions
-        .state(sessionId, cwd)
+        .state(sessionId, cwd, this.shutdown.signal)
         .catch((error: unknown) => ({ failure: String(error), code: "state_failed" }));
       if (this.stopped) return "paused";
       if ("failure" in state) {
@@ -162,12 +190,13 @@ export class SessionQueueDispatcher {
         return "busy";
       }
 
-      const claimed = await this.queue.claimNext(cwd, sessionId);
+      const claimed = await this.queue.claimNext(cwd, sessionId, this.shutdown.signal);
       if (!claimed) {
         this.kick(cwd, sessionId);
         return "busy";
       }
       if (this.stopped) return "paused";
+      active.entryId = claimed.id;
       const outcome = await this.queue.withLease(
         cwd,
         sessionId,
@@ -201,35 +230,72 @@ export class SessionQueueDispatcher {
     }
   }
 
+  private async reconcileSteer(cwd: string, sessionId: string, entry: QueuedMessage) {
+    const receipt = await this.steers.lookup(cwd, sessionId, entry.id, entry.text);
+    if (!receipt || "conflict" in receipt) return receipt;
+    return this.steers.reconcile(
+      cwd,
+      sessionId,
+      entry.id,
+      receipt,
+      () =>
+        this.sessions.command(
+          sessionId,
+          cwd,
+          "steer_status",
+          { client_message_id: entry.id, delivery_attempt_id: receipt.attemptId },
+          this.shutdown.signal,
+        ),
+      this.shutdown.signal,
+    );
+  }
+
   private async dispatch(
     cwd: string,
     sessionId: string,
     entry: ClaimedMessage,
   ): Promise<DispatchTick> {
-    const receipt = await this.steers.status(cwd, sessionId, entry.id);
+    const receipt = await this.reconcileSteer(cwd, sessionId, entry);
     if (this.stopped) return "paused";
-    if (receipt && receipt.status !== "rejected") {
-      await this.queue.settle(cwd, sessionId, entry.id, entry.claim_id, {
-        status: "dispatched",
-        ...(receipt.status === "indeterminate" ? { error_code: "indeterminate" } : {}),
-      });
+    const settle = (outcome: DispatchOutcome) =>
+      this.queue.settle(cwd, sessionId, entry.id, entry.claim_id, outcome, this.shutdown.signal);
+    if (receipt && "conflict" in receipt) {
+      await settle({ status: "failed", error_code: "client_message_id_conflict" });
+      return "failed";
+    }
+    if (receipt?.status === "pending") {
+      await settle({ status: "queued" });
+      return "requeued";
+    }
+    if (receipt?.status === "indeterminate") {
+      await settle({ status: "indeterminate", error_code: receipt.error_code ?? "indeterminate" });
+      return "indeterminate";
+    }
+    if (receipt?.status === "accepted") {
+      await settle({ status: "dispatched" });
       return "dispatched";
     }
     let result: { success: boolean; code?: string; data?: unknown };
     try {
       // The entry id doubles as the prompt's client message id, so the existing
       // prompt ledger recognises a retried dispatch instead of sending twice.
-      result = await this.sessions.command(sessionId, cwd, "prompt", {
-        message: entry.text,
-        client_message_id: entry.id,
-      });
+      result = await this.sessions.command(
+        sessionId,
+        cwd,
+        "prompt",
+        {
+          message: entry.text,
+          client_message_id: entry.id,
+        },
+        this.shutdown.signal,
+      );
     } catch {
       this.log(
         { sessionId, entryId: entry.id, attempt: entry.attempt, code: "dispatch_threw" },
         "Queue delivery will be retried",
       );
       if (this.stopped) return "paused";
-      await this.queue.settle(cwd, sessionId, entry.id, entry.claim_id, {
+      await settle({
         status: "queued",
         error_code: "dispatch_threw",
       });
@@ -249,7 +315,7 @@ export class SessionQueueDispatcher {
           : typeof data?.durable_message_id === "string"
             ? data.durable_message_id
             : undefined;
-      await this.queue.settle(cwd, sessionId, entry.id, entry.claim_id, {
+      await settle({
         status: "dispatched",
         ...(deliveredId ? { delivered_message_id: deliveredId } : {}),
       });
@@ -262,13 +328,13 @@ export class SessionQueueDispatcher {
       "Queue delivery failed",
     );
     if (RETRYABLE.has(code) || isPromptDeliveryIndeterminate(code)) {
-      await this.queue.settle(cwd, sessionId, entry.id, entry.claim_id, {
+      await settle({
         status: "queued",
         error_code: code,
       });
       return "requeued";
     }
-    await this.queue.settle(cwd, sessionId, entry.id, entry.claim_id, {
+    await settle({
       status: "failed",
       error_code: code,
     });

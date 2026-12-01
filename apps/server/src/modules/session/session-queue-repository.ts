@@ -34,7 +34,7 @@ export type QueueRetryResult =
 export type DispatchOutcome =
   | { status: "dispatched"; delivered_message_id?: string; error_code?: string }
   | { status: "failed"; error_code: string }
-  | { status: "queued"; error_code?: string };
+  | { status: "queued" | "indeterminate"; error_code?: string };
 
 function sessionKey(sessionId: string): string {
   return createHash("sha256").update(sessionId, "utf8").digest("hex");
@@ -67,11 +67,13 @@ function recoverStaleClaims(
   doc: SessionQueue,
   now: number,
 ): { doc: SessionQueue; recovered: boolean } {
-  if (!doc.entries.some((entry) => entry.status === "dispatching"))
-    return { doc, recovered: false };
   const timestamp = new Date(now).toISOString();
   let recovered = false;
   const entries = doc.entries.map((entry) => {
+    if (entry.status === "dispatched" && entry.error_code === "indeterminate") {
+      recovered = true;
+      return { ...entry, status: "indeterminate" as const };
+    }
     if (entry.status !== "dispatching") return entry;
     const claimedAt = Date.parse(entry.updated_at);
     if (now < (entry.lease_until ?? claimedAt + STALE_CLAIM_MS)) return entry;
@@ -107,13 +109,14 @@ export class SessionQueueRepository {
     return workspaceFile(cwd, join("session-queue", `${sessionKey(sessionId)}.json`));
   }
 
-  async read(cwd: string, sessionId: string): Promise<SessionQueue> {
+  async read(cwd: string, sessionId: string, signal?: AbortSignal): Promise<SessionQueue> {
     const stored = await this.load(this.file(cwd, sessionId));
     if (!stored) return emptyQueue(sessionId);
     if (stored.session_id !== sessionId) throw new SyntaxError("Session queue identity mismatch");
     const legacy = clearLegacyStopPause(trim({ ...stored, paused: stored.paused === true }));
     const normalised = recoverStaleClaims(legacy.doc, Date.now());
-    if (legacy.migrated || normalised.recovered) await this.persistNormalisation(cwd, sessionId);
+    if (legacy.migrated || normalised.recovered)
+      await this.persistNormalisation(cwd, sessionId, signal);
     return normalised.doc;
   }
 
@@ -176,7 +179,11 @@ export class SessionQueueRepository {
       if (entry.status === "cancelled") return { ok: true, entry };
       // A dispatched or dispatching entry belongs to a turn that may already be
       // running; the queue cannot retract it, so do not pretend otherwise.
-      if (entry.status !== "queued" && entry.status !== "failed")
+      if (
+        entry.status !== "queued" &&
+        entry.status !== "failed" &&
+        entry.status !== "indeterminate"
+      )
         return { ok: false, code: "not_editable" };
       const updated: QueuedMessage = {
         ...entry,
@@ -211,11 +218,20 @@ export class SessionQueueRepository {
 
   /** Claim the head of the queue for dispatch. The `dispatching` write lands
    *  before the agent command, so a crash mid-dispatch is visible afterwards. */
-  async claimNext(cwd: string, sessionId: string): Promise<ClaimedMessage | null> {
+  async claimNext(
+    cwd: string,
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<ClaimedMessage | null> {
     const file = this.file(cwd, sessionId);
     return withFileWriteLock(file, async () => {
       const doc = await this.readLocked(file, sessionId);
-      if (doc.paused || doc.entries.some((entry) => entry.status === "dispatching")) return null;
+      if (
+        signal?.aborted ||
+        doc.paused ||
+        doc.entries.some((entry) => entry.status === "dispatching")
+      )
+        return null;
       const entry = doc.entries.find((candidate) => candidate.status === "queued");
       if (!entry) return null;
       const claimed: ClaimedMessage = {
@@ -260,12 +276,14 @@ export class SessionQueueRepository {
     entryId: string,
     claimId: string,
     outcome: DispatchOutcome,
+    signal?: AbortSignal,
   ): Promise<QueuedMessage | null> {
     const file = this.file(cwd, sessionId);
     return withFileWriteLock(file, async () => {
       const doc = await this.readLocked(file, sessionId);
       const entry = doc.entries.find((candidate) => candidate.id === entryId);
-      if (entry?.status !== "dispatching" || entry.claim_id !== claimId) return null;
+      if (signal?.aborted || entry?.status !== "dispatching" || entry.claim_id !== claimId)
+        return null;
       const updated: QueuedMessage = {
         ...entry,
         status: outcome.status,
@@ -283,6 +301,28 @@ export class SessionQueueRepository {
       if (outcome.status !== "dispatched") delete updated.delivered_message_id;
       await this.replace(file, doc, updated);
       return updated;
+    });
+  }
+
+  async confirmSteer(
+    cwd: string,
+    sessionId: string,
+    entry: QueuedMessage,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const file = this.file(cwd, sessionId);
+    await withFileWriteLock(file, async () => {
+      if (signal.aborted) return;
+      const doc = await this.readLocked(file, sessionId);
+      const current = doc.entries.find((candidate) => candidate.id === entry.id);
+      if (signal.aborted || current?.status !== "indeterminate" || current.text !== entry.text)
+        return;
+      await this.replace(file, doc, {
+        ...current,
+        status: "dispatched",
+        error_code: undefined,
+        updated_at: new Date().toISOString(),
+      });
     });
   }
 
@@ -310,11 +350,15 @@ export class SessionQueueRepository {
     return recoverStaleClaims(legacy.doc, Date.now()).doc;
   }
 
-  private async persistNormalisation(cwd: string, sessionId: string): Promise<void> {
+  private async persistNormalisation(
+    cwd: string,
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const file = this.file(cwd, sessionId);
     await withFileWriteLock(file, async () => {
       const stored = await this.load(file);
-      if (!stored || stored.session_id !== sessionId) return;
+      if (signal?.aborted || !stored || stored.session_id !== sessionId) return;
       const legacy = clearLegacyStopPause(trim(stored));
       const current = recoverStaleClaims(legacy.doc, Date.now());
       if (legacy.migrated || current.recovered) await writeJsonAtomic(file, current.doc);
@@ -349,9 +393,13 @@ export class SessionQueueRepository {
         throw error;
       });
       if (
-        doc &&
-        (!doc.paused || doc.paused_reason === "stop") &&
-        doc.entries.some((entry) => entry.status === "queued" || entry.status === "dispatching")
+        doc?.entries.some(
+          (entry) =>
+            entry.status === "indeterminate" ||
+            entry.error_code === "indeterminate" ||
+            ((!doc.paused || doc.paused_reason === "stop") &&
+              (entry.status === "queued" || entry.status === "dispatching")),
+        )
       ) {
         sessions.push(doc.session_id);
       }

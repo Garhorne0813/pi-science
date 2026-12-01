@@ -124,6 +124,12 @@ function applySkillPolicy(skills: Skill[], policy: RuntimeSkillPolicy): Skill[] 
   );
 }
 
+function steerDeliveryId(clientMessageId: string, attemptId: unknown): string {
+  return typeof attemptId === "string"
+    ? `steer:${clientMessageId}:${attemptId}`
+    : `steer:${clientMessageId}`;
+}
+
 export class SessionRuntime {
   readonly sessionId: string;
   private memoryClient?: AgentMemoryClient;
@@ -989,7 +995,7 @@ export class SessionRuntime {
               error: "client_message_id is required",
             };
           }
-          const deliveryId = `steer:${params.client_message_id}`;
+          const deliveryId = steerDeliveryId(params.client_message_id, params.delivery_attempt_id);
           const snapshot = await this.watch.resnapshot(context);
           const queued = snapshot.queues.some(
             (entry) =>
@@ -1019,7 +1025,10 @@ export class SessionRuntime {
           if (!prepared.ok) return { success: false, code: prepared.code, error: prepared.error };
           const input =
             typeof params.client_message_id === "string"
-              ? userPrompt(prepared.message, `steer:${params.client_message_id}`)
+              ? userPrompt(
+                  prepared.message,
+                  steerDeliveryId(params.client_message_id, params.delivery_attempt_id),
+                )
               : prepared.message;
           return resultValue(await this.lane.steer(input, undefined, context));
         }

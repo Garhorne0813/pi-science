@@ -2,7 +2,7 @@
 import { v4 as uuidv4 } from "uuid";
 import type { ThreadBlock } from "../../../types/thread";
 import { getClient, type PromptRequestStatus } from "../../client/pi-science-client";
-import { promptContentDigest, removeLocalPromptRequest, saveLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
+import { promptContentDigest, saveLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
 import { appendRuntimeError, isMissingSessionError } from "../errors";
 import { resetTurnBuffer } from "../folding/state";
 import { generations, turnState } from "../generations";
@@ -37,8 +37,7 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
       else if (activeSessionId) {
         try {
           recoveredStatus = await getClient().getPromptRequestStatus(activeSessionId, clientMessageId, cwd);
-        } catch (error) {
-          if ((error as Error & { status?: number }).status === 404) removeLocalPromptRequest(clientMessageId);
+        } catch {
           // Reusing the same ID is safe: the server ledger either recognizes
           // it and returns its state without dispatching again, or has no
           // record and can accept this first attempt.

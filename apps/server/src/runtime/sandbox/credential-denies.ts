@@ -91,6 +91,7 @@ export async function expandCredentialDenies(
         await Promise.all(level.slice(offset, offset + 16).map(visit));
     }
   }
+  signal.throwIfAborted();
   const kept = new Set<string>();
   for (const path of [...found].sort()) {
     let covered = false;

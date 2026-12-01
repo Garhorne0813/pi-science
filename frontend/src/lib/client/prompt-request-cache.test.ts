@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   findLocalPromptRequest,
   localPromptRequests,
@@ -43,10 +43,52 @@ describe("pending prompt request cache", () => {
     expect(sessionStorage.getItem(key)).toBeNull();
   });
 
-  it("removes the legacy cache containing full prompts", () => {
-    localStorage.setItem(V2_KEY, JSON.stringify([record()]));
-    expect(localPromptRequests("/workspace-a", "session-a")).toEqual([]);
+  it("migrates pending, accepted and indeterminate v2 requests without retaining shared text", () => {
+    const rows = (["pending", "accepted", "indeterminate"] as const).map((status) => ({
+      ...record({ clientMessageId: status, status, text: `private ${status}` }),
+      schemaVersion: 2,
+    }));
+    localStorage.setItem(V2_KEY, JSON.stringify(rows));
+    expect(localPromptRequests("/workspace-a", "session-a").map(({ status, text }) => ({ status, text }))).toEqual([
+      { status: "pending", text: "private pending" },
+      { status: "accepted", text: "" },
+      { status: "indeterminate", text: "" },
+    ]);
     expect(localStorage.getItem(V2_KEY)).toBeNull();
+    expect(localPromptRequests("/workspace-a", "session-a")).toHaveLength(3);
+  });
+
+  it("keeps the v2 source on storage failure and can retry the upgrade", () => {
+    const original = JSON.stringify([{ ...record(), schemaVersion: 2 }]);
+    localStorage.setItem(V2_KEY, original);
+    const failure = vi.spyOn(sessionStorage, "setItem").mockImplementation(() => { throw new Error("quota"); });
+    localPromptRequests("/workspace-a", "session-a");
+    expect(localStorage.getItem(V2_KEY)).toBe(original);
+    failure.mockRestore();
+    expect(localPromptRequests("/workspace-a", "session-a")[0]?.text).toBe("draw the curve");
+    expect(localStorage.getItem(V2_KEY)).toBeNull();
+  });
+
+  it("merges late tab writes without regressing status or resurrecting a persisted request", () => {
+    const saved = record({ sessionId: "" });
+    saveLocalPromptRequest(saved);
+    updateLocalPromptRequest(saved.clientMessageId, { status: "accepted" });
+    saveLocalPromptRequest({ ...saved, sessionId: "session-a", status: "pending" });
+    expect(localPromptRequests("/workspace-a", "session-a")[0]?.status).toBe("accepted");
+    removeLocalPromptRequest(saved.clientMessageId);
+    saveLocalPromptRequest({ ...saved, sessionId: "session-a" });
+    expect(pendingPromptRequests(saved.cwd)).toEqual([]);
+  });
+
+  it("removes metadata and receipt facts at the 30-day retention limit", () => {
+    const saved = record();
+    saveLocalPromptRequest(saved);
+    updateLocalPromptRequest(saved.clientMessageId, { status: "accepted" });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(saved.createdAt + 31 * 24 * 60 * 60 * 1000);
+    try {
+      expect(pendingPromptRequests(saved.cwd)).toEqual([]);
+      expect(localStorage.length).toBe(0);
+    } finally { clock.mockRestore(); }
   });
 
   it("retains pending IDs beyond the old record limit and expires draft text", () => {

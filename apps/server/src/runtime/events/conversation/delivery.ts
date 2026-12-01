@@ -3,6 +3,10 @@ import type { Subscriber, EventStore, SubscribeOptions, SubscriberAbandonReason 
 import { MAX_SUBSCRIBER_REPLAY_PENDING } from "./limits.js";
 import { streamKey, recordKey, recordPayload } from "./records.js";
 
+const MAX_REPLAY_BACKLOG_BYTES = 6 * 1024 * 1024;
+const MAX_GLOBAL_REPLAY_BACKLOG_BYTES = 64 * 1024 * 1024;
+let globalReplayBacklogBytes = 0;
+
 export class ConversationDelivery {
   private readonly subscribers = new Map<string, Set<Subscriber>>();
   private readonly pendingInteractions = new Map<string, SseEventRecord[]>();
@@ -71,6 +75,8 @@ export class ConversationDelivery {
     const unsubscribe = () => {
       if (subscriber.cancelled) return;
       subscriber.cancelled = true;
+      globalReplayBacklogBytes -= subscriber.pendingBytes;
+      subscriber.pendingBytes = 0;
       subscriber.pending.length = 0;
       subscriber.delivered.clear();
       options.signal?.removeEventListener("abort", unsubscribe);
@@ -91,6 +97,7 @@ export class ConversationDelivery {
     subscriber = {
       ready: false,
       pending: [],
+      pendingBytes: 0,
       delivered: new Set(),
       cancelled: false,
       deliver,
@@ -154,6 +161,8 @@ export class ConversationDelivery {
         if (!send(record)) return unsubscribe;
       }
       subscriber.ready = true;
+      globalReplayBacklogBytes -= subscriber.pendingBytes;
+      subscriber.pendingBytes = 0;
       subscriber.pending.length = 0;
       subscriber.delivered.clear();
       return unsubscribe;
@@ -201,10 +210,19 @@ export class ConversationDelivery {
         if (subscriber.deliver(record) === false) {
           subscriber.abandon("delivery_failed");
         }
-      } else if (subscriber.pending.length >= MAX_SUBSCRIBER_REPLAY_PENDING) {
-        subscriber.abandon("replay_backlog_overflow");
       } else {
-        subscriber.pending.push(record);
+        const bytes = Buffer.byteLength(record.data) + 128;
+        if (
+          subscriber.pending.length >= MAX_SUBSCRIBER_REPLAY_PENDING ||
+          subscriber.pendingBytes + bytes > MAX_REPLAY_BACKLOG_BYTES ||
+          globalReplayBacklogBytes + bytes > MAX_GLOBAL_REPLAY_BACKLOG_BYTES
+        ) {
+          subscriber.abandon("replay_backlog_overflow");
+        } else {
+          subscriber.pending.push(record);
+          subscriber.pendingBytes += bytes;
+          globalReplayBacklogBytes += bytes;
+        }
       }
     }
     return true;

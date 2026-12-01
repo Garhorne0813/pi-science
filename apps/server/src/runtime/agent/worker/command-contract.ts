@@ -27,8 +27,16 @@ export const commandSchemas = {
   activate: empty,
   get_state: empty,
   prompt,
-  steer: z.object({ message: text, client_message_id: text.optional() }).strict(),
-  steer_status: z.object({ client_message_id: text }).strict(),
+  steer: z
+    .object({
+      message: text,
+      client_message_id: text.optional(),
+      delivery_attempt_id: text.optional(),
+    })
+    .strict(),
+  steer_status: z
+    .object({ client_message_id: text, delivery_attempt_id: text.optional() })
+    .strict(),
   follow_up: z.object({ message: text }).strict(),
   abort: empty,
   compact: z.object({ customInstructions: z.string().optional() }).strict(),

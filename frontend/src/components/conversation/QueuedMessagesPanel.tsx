@@ -22,12 +22,13 @@ export interface QueuedMessagesPanelProps {
  *  surface rather than a confirmation. */
 function visibleInQueue(entry: QueuedMessage): boolean {
   if (entry.status === "queued" || entry.status === "dispatching" || entry.status === "failed") return true;
-  return entry.status === "dispatched" && entry.error_code === "indeterminate";
+  return (entry.status === "indeterminate" || (entry.status === "dispatched" && entry.error_code === "indeterminate"));
 }
 
 const STATUS_TONE: Partial<Record<QueuedMessage["status"], string>> = {
   queued: "text-muted",
   dispatching: "text-accent",
+  indeterminate: "text-warn-text",
   dispatched: "text-ok-text",
   failed: "text-error-text",
 };
@@ -80,12 +81,13 @@ export function QueuedMessagesPanel({ entries, paused, onResume, onEditInCompose
       {expanded && <ul className="flex max-h-[6.9rem] flex-col gap-1 overflow-y-auto">
         {visible.map((entry) => {
           const editable = entry.status === "queued";
-          const removable = entry.status === "queued" || entry.status === "failed";
+          const removable = entry.status === "queued" || entry.status === "failed" || entry.status === "indeterminate";
+          const removeLabel = t(entry.status === "indeterminate" ? "conversation.queue.dismiss" : "conversation.queue.remove");
           return (
             <li key={entry.id} className="ui-card rounded-input px-3 py-2 text-xs">
               <div className="flex items-start gap-2">
                 <span className={cn("shrink-0 font-medium", STATUS_TONE[entry.status])}>{t(`conversation.queue.status.${entry.status}`)}</span>
-                {entry.status === "dispatched" && entry.error_code === "indeterminate" && (
+                {(entry.status === "indeterminate" || (entry.status === "dispatched" && entry.error_code === "indeterminate")) && (
                   <span className="shrink-0 text-[10px] text-warn">{t("conversation.queue.unconfirmed")}</span>
                 )}
                 <p className="min-w-0 flex-1 whitespace-pre-wrap break-words">
@@ -140,8 +142,8 @@ export function QueuedMessagesPanel({ entries, paused, onResume, onEditInCompose
                     {removable && (
                       <button
                         type="button"
-                        aria-label={t("conversation.queue.remove")}
-                        title={t("conversation.queue.remove")}
+                        aria-label={removeLabel}
+                        title={removeLabel}
                         disabled={busyId === entry.id}
                         onClick={() => { void run(entry.id, () => onCancel(entry.id)); }}
                         className="text-muted hover:text-error-text disabled:opacity-50"

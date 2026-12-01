@@ -992,19 +992,23 @@ describe("agent-core worker mutations", () => {
     ).toMatchObject({ success: false, code: "unknown_skill" });
   });
 
-  it("can reconcile a steer from the worker's persisted inbox", async () => {
+  it("reconciles only the matching steer attempt from the worker's persisted inbox", async () => {
     const { instance } = await runtime();
-    const client_message_id = "browser-steer";
-    expect(await instance.command("steer_status", { client_message_id })).toMatchObject({
+    const receipt = { client_message_id: "browser-steer", delivery_attempt_id: "current-attempt" };
+    expect(await instance.command("steer_status", receipt)).toMatchObject({
       success: true,
       data: { accepted: false },
     });
     expect(
-      await instance.command("steer", { message: "review the result", client_message_id }),
+      await instance.command("steer", { message: "review the result", ...receipt }),
+    ).toMatchObject({ success: true });
+    expect(
+      await instance.command("steer_status", { ...receipt, delivery_attempt_id: "other-attempt" }),
     ).toMatchObject({
       success: true,
+      data: { accepted: false },
     });
-    expect(await instance.command("steer_status", { client_message_id })).toMatchObject({
+    expect(await instance.command("steer_status", receipt)).toMatchObject({
       success: true,
       data: { accepted: true },
     });

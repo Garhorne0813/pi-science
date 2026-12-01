@@ -58,6 +58,7 @@ export async function state(
   cwd: string,
   sessionId: string,
   config: PiConfig,
+  signal?: AbortSignal,
 ): Promise<SessionState | { error: string; code: string }> {
   if ((await context.registry.get(cwd, sessionId))?.state === "deleted")
     return { error: "session was deleted", code: "not_found" };
@@ -81,7 +82,11 @@ export async function state(
       ...facts,
     };
   }
-  const result = await current.runtime.sendCommand("get_state").catch(failed);
+  const result = await (
+    signal
+      ? current.runtime.sendCommand("get_state", undefined, undefined, signal)
+      : current.runtime.sendCommand("get_state")
+  ).catch(failed);
   if (!result.success) return { error: String(result.error), code: String(result.code) };
   const data = result.data;
   if (!data) return { error: "Worker returned no snapshot", code: "invalid_ipc" };

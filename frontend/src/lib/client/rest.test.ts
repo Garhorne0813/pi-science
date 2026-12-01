@@ -22,6 +22,18 @@ describe("PiScienceClient REST calls", () => {
     expect(String(fetchMock.mock.calls[1]?.[0])).toBe(`/api/sessions/session-a/prompt-requests/${id}?cwd=%2Fworkspace`);
   });
 
+  it("checks the original steer receipt after losing the POST reply without resending", async () => {
+    const id = "8fd824aa-51d3-4f63-839c-09e021b7970b";
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new TypeError("connection dropped"))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, status: "accepted", client_message_id: id })));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(new PiScienceClient().sendSteer("session-a", "focus", id, "/workspace")).resolves.toBe("accepted");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(`/api/sessions/session-a/steer/${id}?cwd=%2Fworkspace`);
+  });
+
   it("inherits backend model settings when creating a session", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       id: "session-luna",

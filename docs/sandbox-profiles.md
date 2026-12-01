@@ -187,7 +187,11 @@ overrides such as NODE_EXTRA_CA_CERTS are independent of Sandbox trust.
 Credential filename discovery runs at launch and has a time and entry budget.
 Stable protected directories are enforced by the OS policy for the lifetime of
 the process. Keep credentials in those directories or outside granted read
-roots. A filename scan only covers the paths observed at launch.
+roots. A filename scan only covers the paths observed at launch. The 30-second
+scan deadline is checked between filesystem operations. On a blocked network
+mount, an outstanding directory read or stat may return after that deadline.
+Cancellation stops further traversal, and preparation fails before a workload
+can use an incomplete policy.
 
 General workloads receive a rebuilt environment without model keys or internal
 tokens. MCP receives only its own explicit credential bindings. Web Access gets

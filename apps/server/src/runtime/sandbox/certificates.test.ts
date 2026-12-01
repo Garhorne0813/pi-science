@@ -55,3 +55,21 @@ it("rejects bundles that contain secret material alongside a certificate", async
   );
   await expect(stat(join(root, "system-ca.pem"))).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+it("accepts certificate-only bundles with comments and CRLF line endings", async () => {
+  const root = await scratch();
+  const source = join(root, "deployment-ca.pem");
+  const input = [
+    "# Deployment roots",
+    rootCertificates[0]!,
+    "# Next authority",
+    rootCertificates[1]!,
+  ]
+    .join("\n")
+    .replaceAll("\n", "\r\n");
+  await writeFile(source, input);
+  const output = await readFile(await writeSandboxCaBundle(root, [source]), "utf8");
+  expect(output).toContain(new X509Certificate(rootCertificates[0]!).toString().trim());
+  expect(output).toContain(new X509Certificate(rootCertificates[1]!).toString().trim());
+  expect(output).not.toContain("Deployment roots");
+});
