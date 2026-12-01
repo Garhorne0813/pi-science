@@ -1,8 +1,8 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Popover, usePopover } from "@astryxdesign/core/Popover";
+import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { holdPopoverInvoker } from "../ui/popover-press";
+import { OVERLAY_OFFSET } from "../ui/overlays/overlay-geometry";
+import { useAnchoredOverlay } from "../ui/overlays/useAnchoredOverlay";
 
 import type { AvailableModel } from "../../lib/client/pi-science-client";
 
@@ -27,9 +27,9 @@ const ZH_THINKING_LABELS: Record<string, string> = {
 };
 
 const MENU_CONTENT_CLASS =
-  "ui-popover z-[90] min-w-[220px] max-w-[min(300px,calc(100vw-16px))] rounded-card p-1.5 text-xs text-text outline-none";
+  "ui-popover z-[90] flex min-h-0 flex-1 flex-col min-w-[220px] max-w-[min(300px,calc(100vw-16px))] rounded-card p-1.5 text-xs text-text outline-none";
 const MENU_ROOT_CLASS =
-  "ui-popover z-[90] min-w-[210px] max-w-[min(260px,calc(100vw-16px))] rounded-card p-1.5 text-xs text-text outline-none";
+  "ui-popover z-[90] flex min-h-0 flex-1 flex-col overflow-hidden min-w-[210px] max-w-[min(260px,calc(100vw-16px))] rounded-card p-1.5 text-xs text-text outline-none";
 const MENU_ITEM_CLASS =
   "flex w-full min-h-9 cursor-default select-none items-center gap-2 rounded-input px-2.5 py-2 text-left text-xs text-text outline-none transition-colors hover:bg-surface-2 focus-visible:bg-surface-2 aria-expanded:bg-surface-2 disabled:opacity-40";
 const GROUP_HEADER_CLASS = "sticky top-0 z-10 bg-surface-raised px-2.5 pb-1 pt-2 text-ui-meta font-medium text-muted";
@@ -83,39 +83,8 @@ export function ModelControlMenu({
   const [panel, setPanel] = useState<"model" | "effort" | null>(null);
   const [desktopSub, setDesktopSub] = useState<"model" | "effort" | null>(null);
   const [modelQuery, setModelQuery] = useState("");
-  const openedByPointerDownRef = useRef(false);
-  const clickCleanupRef = useRef<(() => void) | null>(null);
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
   const effortTriggerRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => () => clickCleanupRef.current?.(), []);
-
-  const hideModelSub = useCallback(() => {
-    setDesktopSub((current) => (current === "model" ? null : current));
-  }, []);
-  const hideEffortSub = useCallback(() => {
-    setDesktopSub((current) => (current === "effort" ? null : current));
-  }, []);
-
-  const modelSubPopover = usePopover({
-    anchorRef: modelTriggerRef,
-    role: "none",
-    padding: 0,
-    hasAutoFocus: false,
-    hasCloseButton: false,
-    className: "z-[95] border-0 bg-transparent shadow-none",
-    onHide: hideModelSub,
-  });
-  const effortSubPopover = usePopover({
-    anchorRef: effortTriggerRef,
-    role: "none",
-    padding: 0,
-    hasAutoFocus: false,
-    hasCloseButton: false,
-    className: "z-[95] border-0 bg-transparent shadow-none",
-    onHide: hideEffortSub,
-  });
-  const { isOpen: modelSubOpen, show: showModelSub, hide: hideModelSubLayer } = modelSubPopover;
-  const { isOpen: effortSubOpen, show: showEffortSub, hide: hideEffortSubLayer } = effortSubPopover;
 
   const index = useMemo(
     () => ({
@@ -167,6 +136,8 @@ export function ModelControlMenu({
     [index, models, normalizedQuery],
   );
   const [modelPage, setModelPage] = useState(0);
+  const rootTriggerRef = useRef<HTMLButtonElement>(null);
+  const rootMenuRef = useRef<HTMLDivElement>(null);
   const currentPage = Math.min(modelPage, Math.max(0, Math.ceil(visibleModels.length / 50) - 1));
   useEffect(() => {
     setModelPage(0);
@@ -184,9 +155,6 @@ export function ModelControlMenu({
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (!next) {
-      openedByPointerDownRef.current = false;
-      clickCleanupRef.current?.();
-      clickCleanupRef.current = null;
       setModelQuery("");
       setModelPage(0);
       setPanel(null);
@@ -219,31 +187,52 @@ export function ModelControlMenu({
   };
 
   const effortDisabled = !selectedModel || thinkingLevels.length === 0;
+  const showModelSub = open && !narrow && desktopSub === "model";
+  const showEffortSub = open && !narrow && !effortDisabled && desktopSub === "effort";
 
-  useEffect(() => {
-    const showModel = open && !narrow && desktopSub === "model";
-    if (showModel && !modelSubOpen) showModelSub();
-    else if (!showModel && modelSubOpen) hideModelSubLayer();
-
-    const showEffort = open && !narrow && !effortDisabled && desktopSub === "effort";
-    if (showEffort && !effortSubOpen) showEffortSub();
-    else if (!showEffort && effortSubOpen) hideEffortSubLayer();
-  }, [
+  const root = useAnchoredOverlay({
     open,
-    narrow,
-    desktopSub,
-    effortDisabled,
-    modelSubOpen,
-    showModelSub,
-    hideModelSubLayer,
-    effortSubOpen,
-    showEffortSub,
-    hideEffortSubLayer,
-  ]);
+    onOpenChange: handleOpenChange,
+    anchorRef: rootTriggerRef,
+    placement: "above",
+    alignment: "start",
+    offset: OVERLAY_OFFSET.modelMenu,
+    role: "none",
+    hasAutoFocus: true,
+    hasCloseButton: false,
+    className: "z-[90] border-0 bg-transparent shadow-none",
+  });
+  const modelSub = useAnchoredOverlay({
+    open: showModelSub,
+    onOpenChange: (next) => setDesktopSub(next ? "model" : null),
+    anchorRef: modelTriggerRef,
+    placement: "end",
+    alignment: "start",
+    offset: OVERLAY_OFFSET.submenu,
+    offsetFrom: rootMenuRef,
+    role: "none",
+    hasAutoFocus: false,
+    hasCloseButton: false,
+    className: "z-[95] border-0 bg-transparent shadow-none",
+  });
+  const effortSub = useAnchoredOverlay({
+    open: showEffortSub,
+    onOpenChange: (next) => setDesktopSub(next ? "effort" : null),
+    anchorRef: effortTriggerRef,
+    placement: "end",
+    alignment: "start",
+    offset: OVERLAY_OFFSET.submenu,
+    offsetFrom: rootMenuRef,
+    role: "none",
+    hasAutoFocus: false,
+    hasCloseButton: false,
+    className: "z-[95] border-0 bg-transparent shadow-none",
+  });
 
   const menuBody = open ? (
     <>
       <div
+        ref={rootMenuRef}
         role="menu"
         data-side="top"
         aria-label={labels.trigger}
@@ -307,7 +296,7 @@ export function ModelControlMenu({
               role="menuitem"
               aria-haspopup="menu"
               aria-expanded={desktopSub === "model"}
-              aria-controls={modelSubPopover.id}
+              aria-controls={modelSub.overlayId}
               className={MENU_ITEM_CLASS}
               onMouseEnter={() => setDesktopSub("model")}
               onClick={() => setDesktopSub("model")}
@@ -330,7 +319,7 @@ export function ModelControlMenu({
               disabled={effortDisabled}
               aria-haspopup="menu"
               aria-expanded={desktopSub === "effort"}
-              aria-controls={effortSubPopover.id}
+              aria-controls={effortSub.overlayId}
               className={MENU_ITEM_CLASS}
               onMouseEnter={() => {
                 if (!effortDisabled) setDesktopSub("effort");
@@ -353,113 +342,69 @@ export function ModelControlMenu({
         )}
       </div>
       {!narrow &&
-        modelSubPopover.render(
-          desktopSub === "model" ? (
-            <div role="menu" aria-label={labels.model} className={MENU_CONTENT_CLASS}>
-              <ModelList {...modelListProps} />
-            </div>
-          ) : null,
-          { placement: "end", alignment: "start", offset: 11 },
+        modelSub.renderOverlay(
+          <div role="menu" aria-label={labels.model} className={MENU_CONTENT_CLASS}>
+            <ModelList {...modelListProps} />
+          </div>,
         )}
       {!narrow &&
         !effortDisabled &&
-        effortSubPopover.render(
-          desktopSub === "effort" ? (
-            <div role="menu" aria-label={labels.effort} className={MENU_CONTENT_CLASS}>
-              <EffortList
-                thinking={thinking}
-                thinkingLevels={thinkingLevels}
-                isChinese={isChinese}
-                onThinkingChange={handleThinkingSelect}
-              />
-            </div>
-          ) : null,
-          { placement: "end", alignment: "start", offset: 11 },
+        effortSub.renderOverlay(
+          <div role="menu" aria-label={labels.effort} className={MENU_CONTENT_CLASS}>
+            <EffortList
+              thinking={thinking}
+              thinkingLevels={thinkingLevels}
+              isChinese={isChinese}
+              onThinkingChange={handleThinkingSelect}
+            />
+          </div>,
         )}
     </>
   ) : null;
 
   return (
-    <Popover
-      role="none"
-      isOpen={open}
-      onOpenChange={handleOpenChange}
-      isEnabled={!disabled}
-      placement="above"
-      alignment="start"
-      width="auto"
-      padding={0}
-      hasAutoFocus
-      hasCloseButton={false}
-      className="z-[90] border-0 bg-transparent shadow-none"
-      content={menuBody}
-    >
-      {(triggerProps) => (
-        <button
-          ref={triggerProps.ref}
-          type="button"
-          disabled={disabled}
-          aria-label={labels.trigger}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          aria-controls={triggerProps["aria-controls"]}
-          onPointerDown={(event) => {
-            if (disabled || open || event.button !== 0 || event.ctrlKey) return;
-            clickCleanupRef.current?.();
-            openedByPointerDownRef.current = true;
-            clickCleanupRef.current = holdPopoverInvoker(event.currentTarget, triggerProps["aria-controls"]);
-            handleOpenChange(true);
-          }}
-          onClickCapture={(event) => {
-            if (event.currentTarget.hasAttribute("popovertarget")) {
-              event.preventDefault();
-              event.currentTarget.removeAttribute("popovertarget");
-            }
-            if (openedByPointerDownRef.current) {
-              openedByPointerDownRef.current = false;
-              event.stopPropagation();
-            }
-          }}
-          onClick={(event) => {
-            if (disabled) return;
-            if (openedByPointerDownRef.current) {
-              openedByPointerDownRef.current = false;
-              return;
-            }
-            triggerProps.onClick(event);
-          }}
-          className="group flex h-7 min-h-0 min-w-0 max-w-[420px] items-center gap-2 rounded-input px-2.5 text-left text-xs text-text outline-none transition-colors hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent/25 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <span className="flex min-w-0 flex-1 items-center gap-1.5">
-            <span className="min-w-[4rem] truncate">{modelLabel}</span>
-            <span className="shrink-0 text-muted max-lg:hidden">{thinkingLabel}</span>
-            {contextPercent != null && (
-              <span
-                role="img"
-                aria-label={contextRingLabel}
-                title={contextRingLabel}
-                className="ml-1 shrink-0"
-              >
-                <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 -rotate-90" fill="none">
-                  <circle cx="8" cy="8" r="5.5" stroke="var(--border)" strokeWidth="2" />
-                  <circle
-                    cx="8"
-                    cy="8"
-                    r="5.5"
-                    pathLength="100"
-                    stroke={nearCompaction ? "var(--warn)" : "var(--accent)"}
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeDasharray={`${ringPercent} 100`}
-                  />
-                </svg>
-              </span>
-            )}
-          </span>
-          <ChevronDown size={13} className={open ? "shrink-0 rotate-180 text-muted transition-transform duration-150" : "shrink-0 text-muted transition-transform duration-150"} />
-        </button>
-      )}
-    </Popover>
+    <div className="contents">
+      <button
+        ref={(node) => {
+          rootTriggerRef.current = node;
+          root.triggerRef(node);
+        }}
+        type="button"
+        disabled={disabled}
+        aria-label={labels.trigger}
+        {...root.triggerProps}
+        className="group flex h-7 min-h-0 min-w-0 max-w-[420px] items-center gap-2 rounded-input px-2.5 text-left text-xs text-text outline-none transition-colors hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent/25 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span className="min-w-[4rem] truncate">{modelLabel}</span>
+          <span className="shrink-0 text-muted max-lg:hidden">{thinkingLabel}</span>
+          {contextPercent != null && (
+            <span
+              role="img"
+              aria-label={contextRingLabel}
+              title={contextRingLabel}
+              className="ml-1 shrink-0"
+            >
+              <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 -rotate-90" fill="none">
+                <circle cx="8" cy="8" r="5.5" stroke="var(--border)" strokeWidth="2" />
+                <circle
+                  cx="8"
+                  cy="8"
+                  r="5.5"
+                  pathLength="100"
+                  stroke={nearCompaction ? "var(--warn)" : "var(--accent)"}
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeDasharray={`${ringPercent} 100`}
+                />
+              </svg>
+            </span>
+          )}
+        </span>
+        <ChevronDown size={13} className={open ? "shrink-0 rotate-180 text-muted transition-transform duration-150" : "shrink-0 text-muted transition-transform duration-150"} />
+      </button>
+      {root.renderOverlay(menuBody)}
+    </div>
   );
 }
 
@@ -507,7 +452,7 @@ function ModelList({
           />
         </div>
       </div>
-      <div className="max-h-[min(320px,calc(100vh-120px))] overflow-y-auto overscroll-contain">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {groups.length === 0 && <p className="px-2.5 py-4 text-center text-[11px] text-muted">{labels.searchEmpty}</p>}
         {groups.map((group) => (
           <div key={group.provider} role="group" aria-label={group.provider}>
@@ -572,7 +517,7 @@ function EffortList({
   onThinkingChange: (level: string) => void;
 }) {
   return (
-    <div className="max-h-[min(320px,calc(100vh-120px))] overflow-y-auto overscroll-contain">
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
       {thinkingLevels.map((level) => {
         const checked = thinking === level;
         return (

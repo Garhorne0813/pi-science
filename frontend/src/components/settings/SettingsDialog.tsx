@@ -8,6 +8,7 @@ import { useUiStore } from "../../lib/ui";
 import { Dialog } from "../ui/Dialog";
 import { IconButton } from "../ui/Icon";
 import { loadSettingsContent } from "./settings-loading";
+import { SettingsDraftProvider } from "./settings-draft";
 
 /** The settings content (vertical nav + tabs) is the heavy part; it only
  *  loads once the dialog is first opened. */
@@ -59,45 +60,45 @@ export function SettingsDialog() {
 
   const body = settingsOpen ? (
     <Suspense fallback={fallback}>
-      <SettingsContent
-        key={`${settingsScope === null ? "global" : `workspace:${settingsScope}`}:${settingsSection}`}
-        initialTab={settingsSection}
-        scope={settingsScope}
-        onClose={closeSettings}
-      />
+      <SettingsContent scope={settingsScope} onClose={closeSettings} />
     </Suspense>
   ) : null;
+  const draftKey = `${settingsScope === null ? "global" : `workspace:${settingsScope}`}:${settingsSection}:${settingsOpen ? "open" : "closed"}`;
 
   if (isNarrow) {
     return (
-      <Drawer
-        isOpen={settingsOpen}
-        onOpenChange={handleOpenChange}
-        label={t("nav.settings")}
-        side="end"
-        width="100vw"
-        padding={0}
-        purpose="info"
-        experimental={{ isFullWidthOnMobile: true }}
-        className="ui-dialog overflow-hidden"
-      >
-        <div className="flex h-full min-h-0 w-full flex-col overflow-hidden">{body}</div>
-      </Drawer>
+      <SettingsDraftProvider key={draftKey} initialTab={settingsSection}>
+        <Drawer
+          isOpen={settingsOpen}
+          onOpenChange={handleOpenChange}
+          label={t("nav.settings")}
+          side="end"
+          width="100vw"
+          padding={0}
+          purpose="info"
+          experimental={{ isFullWidthOnMobile: true }}
+          className="ui-dialog overflow-hidden"
+        >
+          <div className="flex h-full min-h-0 w-full flex-col overflow-hidden">{body}</div>
+        </Drawer>
+      </SettingsDraftProvider>
     );
   }
 
   return (
-    <Dialog
-      isOpen={settingsOpen}
-      onOpenChange={handleOpenChange}
-      aria-label={t("nav.settings")}
-      width="min(1040px, calc(100vw - 40px))"
-      maxHeight="min(88vh, 880px)"
-      padding={0}
-      purpose="info"
-      className="ui-dialog overflow-hidden"
-    >
-      <div className="flex h-[min(88vh,880px)] min-h-0 w-full flex-col overflow-hidden">{body}</div>
-    </Dialog>
+    <SettingsDraftProvider key={draftKey} initialTab={settingsSection}>
+      <Dialog
+        isOpen={settingsOpen}
+        onOpenChange={handleOpenChange}
+        aria-label={t("nav.settings")}
+        width="min(1040px, calc(100vw - 40px))"
+        maxHeight="min(88vh, 880px)"
+        padding={0}
+        purpose="info"
+        className="ui-dialog overflow-hidden"
+      >
+        <div className="flex h-[min(88vh,880px)] min-h-0 w-full flex-col overflow-hidden">{body}</div>
+      </Dialog>
+    </SettingsDraftProvider>
   );
 }

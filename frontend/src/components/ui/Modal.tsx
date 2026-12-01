@@ -7,7 +7,6 @@ export function Modal({
   onClose,
   children,
   contentClassName,
-  overlayClassName: _overlayClassName,
   bodyClassName,
   footer,
   restoreFocusTo,
@@ -16,7 +15,6 @@ export function Modal({
   onClose: () => void;
   children: ReactNode;
   contentClassName?: string;
-  overlayClassName?: string;
   bodyClassName?: string;
   footer?: ReactNode;
   restoreFocusTo?: HTMLElement | null;

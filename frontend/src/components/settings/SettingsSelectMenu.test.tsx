@@ -84,8 +84,12 @@ describe("SettingsSelectMenu", () => {
     fireEvent.pointerDown(trigger);
     fireEvent.click(trigger);
     const menu = await screen.findByRole("menu");
-    expect(menu).toHaveClass("max-h-[min(22rem,70dvh)]");
-    expect(menu).toHaveClass("overflow-y-auto", "overscroll-contain");
+    // The adapter caps the surface through inline geometry instead of a dvh class.
+    expect(menu).toHaveClass("flex", "min-h-0", "flex-1", "flex-col", "overflow-y-auto", "overscroll-contain");
+    const surface = menu.closest("[popover]") as HTMLElement | null;
+    const maxHeight = Number.parseFloat(surface?.style.maxHeight ?? "");
+    expect(maxHeight).toBeGreaterThan(0);
+    expect(maxHeight).toBeLessThanOrEqual(22 * 16);
   });
 
   it("searchable menu focuses the filter, filters options, and selects a filtered item", async () => {

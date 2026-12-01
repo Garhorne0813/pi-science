@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { DateTimeInput, type ISODateTimeString } from "@astryxdesign/core/DateTimeInput";
-import { Popover } from "@astryxdesign/core/Popover";
 import { Search, SlidersHorizontal, CalendarDays, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ExecutionRecord } from "@pi-science/contracts";
 import { formatDateTime } from "../../i18n/format";
 import { SettingsSelectMenu } from "../settings/SettingsSelectMenu";
-import { holdPopoverInvoker } from "../ui/popover-press";
+import { OVERLAY_OFFSET } from "../ui/overlays/overlay-geometry";
+import { useAnchoredOverlay } from "../ui/overlays/useAnchoredOverlay";
 
 export const RUN_KINDS: ExecutionRecord["kind"][] = ["tool", "kernel_cell", "job", "research_agent", "research_evaluation"];
 export const RUN_STATUSES: ExecutionRecord["status"][] = ["pending", "running", "succeeded", "failed", "timed_out", "cancelled", "interrupted", "lost"];
@@ -47,70 +47,37 @@ function ToolbarPopover({
   width?: number | string;
   children: ReactNode;
 }) {
-  const openedByPointerDownRef = useRef(false);
-  const cleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => cleanupRef.current?.(), []);
-
-  const handleOpenChange = (next: boolean) => {
-    onOpenChange(next);
-    if (!next) {
-      openedByPointerDownRef.current = false;
-      cleanupRef.current?.();
-      cleanupRef.current = null;
-    }
-  };
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const overlay = useAnchoredOverlay({
+    open: isOpen,
+    onOpenChange,
+    anchorRef: triggerRef,
+    placement: "below",
+    alignment: "end",
+    offset: OVERLAY_OFFSET.menu,
+    width,
+    role: "dialog",
+    label,
+    hasAutoFocus: true,
+    hasCloseButton: false,
+    className: "z-[120] border-0 bg-transparent shadow-none",
+  });
 
   return (
-    <Popover
-      label={label}
-      isOpen={isOpen}
-      onOpenChange={handleOpenChange}
-      placement="below"
-      alignment="end"
-      width={width}
-      padding={0}
-      hasAutoFocus
-      hasCloseButton={false}
-      className="z-[120] border-0 bg-transparent shadow-none"
-      content={isOpen ? children : null}
-    >
-      {(triggerProps) => (
-        <button
-          ref={triggerProps.ref}
-          type="button"
-          aria-haspopup={triggerProps["aria-haspopup"]}
-          aria-expanded={triggerProps["aria-expanded"]}
-          aria-controls={triggerProps["aria-controls"]}
-          onPointerDown={(event) => {
-            if (isOpen || event.button !== 0 || event.ctrlKey) return;
-            cleanupRef.current?.();
-            openedByPointerDownRef.current = true;
-            cleanupRef.current = holdPopoverInvoker(event.currentTarget, triggerProps["aria-controls"]);
-            handleOpenChange(true);
-          }}
-          onClickCapture={(event) => {
-            if (event.currentTarget.hasAttribute("popovertarget")) {
-              event.preventDefault();
-              event.currentTarget.removeAttribute("popovertarget");
-            }
-            if (openedByPointerDownRef.current) {
-              openedByPointerDownRef.current = false;
-              event.stopPropagation();
-            }
-          }}
-          onClick={(event) => {
-            if (openedByPointerDownRef.current) {
-              openedByPointerDownRef.current = false;
-              return;
-            }
-            triggerProps.onClick(event);
-          }}
-          className="flex min-h-10 cursor-pointer items-center gap-2 rounded-input border border-border bg-surface px-3 text-sm text-text transition-colors hover:bg-surface-hover"
-        >
-          {triggerContent}
-        </button>
-      )}
-    </Popover>
+    <div className="contents">
+      <button
+        ref={(node) => {
+          triggerRef.current = node;
+          overlay.triggerRef(node);
+        }}
+        type="button"
+        {...overlay.triggerProps}
+        className="flex min-h-10 cursor-pointer items-center gap-2 rounded-input border border-border bg-surface px-3 text-sm text-text transition-colors hover:bg-surface-hover"
+      >
+        {triggerContent}
+      </button>
+      {overlay.renderOverlay(children)}
+    </div>
   );
 }
 

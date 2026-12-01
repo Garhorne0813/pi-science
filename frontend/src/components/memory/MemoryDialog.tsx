@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/ui";
@@ -26,6 +27,7 @@ export function MemoryDialog({
   fallbackFocus?: () => HTMLElement | null;
 }) {
   const { t } = useTranslation();
+  const isCompact = useMediaQuery("(max-width: 639px)", false);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const opener = useRef(document.activeElement as HTMLElement | null);
   const recordId = useRef(
@@ -83,11 +85,13 @@ export function MemoryDialog({
       ref={dialogRef}
       isOpen
       onOpenChange={handleOpenChange}
-      width={width}
+      width={isCompact ? "100vw" : width}
       maxHeight="90dvh"
+      position={isCompact ? { bottom: 0, start: 0, end: 0 } : undefined}
+      style={isCompact ? { height: "90dvh", maxWidth: "100vw", borderRadius: 0 } : undefined}
       padding={0}
       purpose="info"
-      className={cn("ui-dialog overflow-hidden", !scrollBody && "flex flex-col")}
+      className={cn("ui-dialog overflow-hidden", !scrollBody && "flex flex-col", isCompact && "rounded-none")}
     >
       <Layout
         header={

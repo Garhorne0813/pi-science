@@ -1,0 +1,81 @@
+import { useCallback, useEffect, useLayoutEffect, useState, type RefObject } from "react";
+import type { LayerPlacement } from "@astryxdesign/core/Layer";
+import { overlayGeometry, overlayOffset } from "./overlay-geometry";
+
+export interface AnchorGeometryOptions {
+  /** Whether the overlay is open; geometry is measured only while it is. */
+  open: boolean;
+  /** Clearance between the anchor and the overlay, in pixels. */
+  offset: number;
+  /** Optional design cap, in pixels. */
+  maxBlock?: number;
+  /** Copy the anchor width onto the overlay (field-style selects). */
+  matchAnchorWidth?: boolean;
+  /** Panel the anchor sits inside; folds the row inset into the offset. */
+  offsetFrom?: RefObject<HTMLElement | null>;
+  /** Side the overlay prefers; only start/end fold the inset in. */
+  placement?: LayerPlacement;
+}
+
+export interface AnchorGeometryState {
+  /** Tallest the overlay may grow, in pixels. */
+  maxBlock: number;
+  /** Width to copy from the anchor when the overlay should match it. */
+  anchorWidth: number | null;
+  /** Clearance between the anchor and the overlay, in pixels. */
+  offset: number;
+}
+
+const INITIAL_GEOMETRY: AnchorGeometryState = { maxBlock: 0, anchorWidth: null, offset: 0 };
+
+/**
+ * Tracks the room available around an anchor and exposes the matching overlay
+ * cap. Re-measures on viewport resize, any document scroll (capture, so inner
+ * scroll containers count), the visual viewport, and anchor size changes.
+ */
+export function useAnchorGeometry(
+  anchorRef: RefObject<HTMLElement | null>,
+  { open, offset, maxBlock, matchAnchorWidth = false, offsetFrom, placement = "below" }: AnchorGeometryOptions,
+): AnchorGeometryState & { remeasure: () => void } {
+  const [geometry, setGeometry] = useState<AnchorGeometryState>({ ...INITIAL_GEOMETRY, offset });
+
+  const measure = useCallback(() => {
+    const anchor = anchorRef.current;
+    setGeometry({
+      ...overlayGeometry({
+        anchor,
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        offset,
+        maxBlock,
+        matchAnchorWidth,
+      }),
+      offset: overlayOffset({ anchor, panel: offsetFrom?.current ?? null, placement, offset }),
+    });
+  }, [anchorRef, offset, maxBlock, matchAnchorWidth, offsetFrom, placement]);
+
+  useLayoutEffect(() => {
+    if (open) measure();
+  }, [open, measure]);
+
+  useEffect(() => {
+    if (!open) return;
+    window.addEventListener("resize", measure);
+    document.addEventListener("scroll", measure, true);
+    const visualViewport = window.visualViewport;
+    visualViewport?.addEventListener("resize", measure);
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined" && anchorRef.current) {
+      observer = new ResizeObserver(measure);
+      observer.observe(anchorRef.current);
+      if (offsetFrom?.current) observer.observe(offsetFrom.current);
+    }
+    return () => {
+      window.removeEventListener("resize", measure);
+      document.removeEventListener("scroll", measure, true);
+      visualViewport?.removeEventListener("resize", measure);
+      observer?.disconnect();
+    };
+  }, [open, measure, anchorRef, offsetFrom]);
+
+  return { ...geometry, remeasure: measure };
+}

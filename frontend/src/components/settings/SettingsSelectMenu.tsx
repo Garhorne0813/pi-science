@@ -1,8 +1,8 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { Popover } from "@astryxdesign/core/Popover";
 import { Check, ChevronDown, Search } from "lucide-react";
 import { cn } from "../../lib/ui";
-import { holdPopoverInvoker } from "../ui/popover-press";
+import { OVERLAY_OFFSET } from "../ui/overlays/overlay-geometry";
+import { useAnchoredOverlay } from "../ui/overlays/useAnchoredOverlay";
 
 export interface SettingsSelectOption {
   value: string;
@@ -12,8 +12,10 @@ export interface SettingsSelectOption {
 
 type SettingsSelectVariant = "row" | "field" | "compact";
 
+/** Design cap for the menu; the actual height follows the space beside the trigger. */
+const MENU_MAX_BLOCK = 22 * 16;
 const MENU_CONTENT_CLASS =
-  "ui-popover z-[130] min-w-[11rem] max-w-[min(20rem,calc(100vw-16px))] max-h-[min(22rem,70dvh)] rounded-card p-1.5 text-ui-label text-text outline-none";
+  "ui-popover z-[130] min-w-[11rem] max-w-[min(20rem,calc(100vw-16px))] rounded-card p-1.5 text-ui-label text-text outline-none";
 const MENU_ITEM_CLASS =
   "flex w-full min-h-9 cursor-default select-none items-center gap-2 rounded-small px-2.5 py-1.5 text-left text-ui-label text-text outline-none transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover disabled:opacity-40";
 
@@ -73,10 +75,9 @@ export function SettingsSelectMenu({
 }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
-  const openedByPointerDownRef = useRef(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const clickCleanupRef = useRef<(() => void) | null>(null);
   const index = useMemo(() => ({
     byValue: new Map(options.map((option) => [option.value, option])),
     entries: options.map((option) => ({
@@ -132,16 +133,9 @@ export function SettingsSelectMenu({
     items[next].focus();
   };
 
-  useEffect(() => () => clickCleanupRef.current?.(), []);
-
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
-    if (!next) {
-      openedByPointerDownRef.current = false;
-      clickCleanupRef.current?.();
-      clickCleanupRef.current = null;
-      setQuery("");
-    }
+    if (!next) setQuery("");
   };
 
   const alignment = align ?? (variant === "row" ? "end" : "start");
@@ -153,8 +147,8 @@ export function SettingsSelectMenu({
       aria-label={ariaLabel}
       className={cn(
         MENU_CONTENT_CLASS,
+        "flex min-h-0 flex-1 flex-col",
         searchable ? "overflow-hidden" : "overflow-y-auto overscroll-contain",
-        variant === "field" && "w-full",
         contentClassName,
       )}
       onKeyDown={(event) => {
@@ -190,7 +184,7 @@ export function SettingsSelectMenu({
           </div>
         </div>
       )}
-      <div className={searchable ? "max-h-[min(16rem,60dvh)] overflow-y-auto overscroll-contain" : undefined}>
+      <div className={searchable ? "flex-1 overflow-y-auto overscroll-contain" : undefined}>
         {results.options.map((option) => {
           const checked = option.value === value;
           return (
@@ -223,68 +217,45 @@ export function SettingsSelectMenu({
     </div>
   );
 
+  const { triggerProps, triggerRef: anchorTriggerRef, renderOverlay } = useAnchoredOverlay({
+    open,
+    onOpenChange: handleOpenChange,
+    anchorRef: triggerRef,
+    placement: "below",
+    alignment,
+    offset: OVERLAY_OFFSET.menu,
+    maxBlock: MENU_MAX_BLOCK,
+    matchAnchorWidth: variant === "field",
+    role: "none",
+    hasAutoFocus: true,
+    hasCloseButton: false,
+    className: "z-[130] border-0 bg-transparent shadow-none",
+  });
+
   return (
-    <Popover
-      role="none"
-      isOpen={open}
-      onOpenChange={handleOpenChange}
-      isEnabled={!disabled}
-      placement="below"
-      alignment={alignment}
-      padding={0}
-      width={variant === "row" ? "auto" : undefined}
-      hasAutoFocus
-      hasCloseButton={false}
-      className="z-[130] bg-transparent shadow-none border-0"
-      content={open ? menuContent : null}
-    >
-      {(triggerProps) => (
-        <button
-          ref={triggerProps.ref}
-          type="button"
-          aria-label={`${ariaLabel}: ${display}`}
-          aria-haspopup="menu"
-          aria-expanded={triggerProps["aria-expanded"]}
-          aria-controls={triggerProps["aria-controls"]}
-          disabled={disabled}
-          autoFocus={autoFocus}
-          onPointerDown={(event) => {
-            if (disabled || open || event.button !== 0 || event.ctrlKey) return;
-            clickCleanupRef.current?.();
-            openedByPointerDownRef.current = true;
-            clickCleanupRef.current = holdPopoverInvoker(event.currentTarget, triggerProps["aria-controls"]);
-            handleOpenChange(true);
-          }}
-          onClickCapture={(event) => {
-            if (event.currentTarget.hasAttribute("popovertarget")) {
-              event.preventDefault();
-              event.currentTarget.removeAttribute("popovertarget");
-            }
-            if (openedByPointerDownRef.current) {
-              openedByPointerDownRef.current = false;
-              event.stopPropagation();
-            }
-          }}
-          onClick={(event) => {
-            if (disabled) return;
-            if (openedByPointerDownRef.current) {
-              openedByPointerDownRef.current = false;
-              return;
-            }
-            triggerProps.onClick(event);
-          }}
-          className={cn(TRIGGER_BASE, TRIGGER_CLASSES[variant], className)}
-        >
-          <span className="min-w-0 flex-1 truncate">{display}</span>
-          <ChevronDown
-            size={14}
-            className={cn(
-              "shrink-0 text-muted transition-transform duration-fast",
-              open && "rotate-180",
-            )}
-          />
-        </button>
-      )}
-    </Popover>
+    <div className="contents">
+      <button
+        ref={(node) => {
+          triggerRef.current = node;
+          anchorTriggerRef(node);
+        }}
+        type="button"
+        aria-label={`${ariaLabel}: ${display}`}
+        disabled={disabled}
+        autoFocus={autoFocus}
+        {...triggerProps}
+        className={cn(TRIGGER_BASE, TRIGGER_CLASSES[variant], className)}
+      >
+        <span className="min-w-0 flex-1 truncate">{display}</span>
+        <ChevronDown
+          size={14}
+          className={cn(
+            "shrink-0 text-muted transition-transform duration-fast",
+            open && "rotate-180",
+          )}
+        />
+      </button>
+      {renderOverlay(menuContent)}
+    </div>
   );
 }

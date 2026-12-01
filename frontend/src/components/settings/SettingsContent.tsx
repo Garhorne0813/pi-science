@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { Activity, Blocks, BookOpen, Boxes, BrainCircuit, ChevronLeft, ChevronRight, ServerCog, Settings2, ShieldCheck, FolderOpen, Globe2, Laptop, Unplug, UserRound, WandSparkles, X, type LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/ui";
+import { useSettingsDraft } from "./settings-draft";
 import { settingsApi } from "../../lib/settings";
 import type { SettingsConfig } from "../../lib/settings";
 import { GeneralTab } from "./GeneralTab";
@@ -45,15 +46,12 @@ const TABS: { id: Tab; labelKey: string; titleKey: string; icon: LucideIcon; sco
 /** Settings page content: vertical navigation on the left, active tab on the
  *  right. `scope` is the workspace cwd snapshot taken when the dialog opened
  *  (`null` = global settings); it must never read the live route context. */
-export function SettingsContent({ scope, onClose, initialTab="general" }: { scope: string | null; onClose?: () => void; initialTab?: SettingsSection }) {
+export function SettingsContent({ scope, onClose }: { scope: string | null; onClose?: () => void }) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<Tab>(initialTab);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(initialTab === "general");
+  const { tab, setTab, mobileMenuOpen, setMobileMenuOpen, apiKeyInput, setApiKeyInput, showKey, setShowKey } = useSettingsDraft();
   const [config, setConfig] = useState<SettingsConfig | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
-  const [apiKeyInput, setApiKeyInput] = useState<Record<string, string>>({});
-  const [showKey, setShowKey] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const needsModelConfig = tab === "agent";

@@ -230,9 +230,10 @@ describe("ModelControlMenu", () => {
     // role=menu element is the model list.
     await waitFor(() => expect(screen.getAllByRole("menu").length).toBeGreaterThan(1));
     const submenu = screen.getAllByRole("menu").at(-1)!;
-    const scroller = submenu.querySelector('[class*="max-h-[min(320px"]');
+    const scroller = submenu.querySelector(".overflow-y-auto");
     expect(scroller).not.toBeNull();
-    expect(scroller?.className).toContain("overflow-y-auto");
+    expect(scroller?.className).toContain("flex-1");
+    expect(scroller?.className).toContain("overscroll-contain");
   });
 
   it("switches to an in-menu model list on narrow screens", async () => {
