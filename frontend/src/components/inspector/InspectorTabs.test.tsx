@@ -57,6 +57,32 @@ describe("InspectorTabs", () => {
     expect(useUiStore.getState().activeInspectorTabId).toBe(inspectorTabId(second));
   });
 
+  it("renders a dedicated close button per tab and truncates long filenames without overlapping", () => {
+    const first = file("differential_expression_deseq2_results_cohort_a_normalized_counts.csv");
+    const second = file("single_cell_trajectory_analysis_umap_clusters_annotated_v2.tsv");
+    useUiStore.getState().openInspector(first);
+    useUiStore.getState().openInspector(second);
+    render(<Harness />);
+
+    const firstTab = screen.getByRole("tab", { name: first.filename });
+    const secondTab = screen.getByRole("tab", { name: second.filename });
+    expect(firstTab).toHaveClass("min-w-0", "flex-1", "truncate");
+    expect(secondTab).toHaveClass("min-w-0", "flex-1", "truncate");
+    expect(firstTab.querySelector("button")).toBeNull();
+    expect(secondTab.querySelector("button")).toBeNull();
+
+    // Closing an inactive tab via its own close button keeps the active tab active.
+    const closeFirst = screen.getByRole("button", { name: `Close ${first.filename}` });
+    const closeSecond = screen.getByRole("button", { name: `Close ${second.filename}` });
+    expect(closeFirst).toBeInTheDocument();
+    expect(closeSecond).toBeInTheDocument();
+
+    fireEvent.click(closeFirst);
+    expect(screen.queryByRole("tab", { name: first.filename })).toBeNull();
+    expect(screen.getByRole("tab", { name: second.filename })).toHaveAttribute("aria-selected", "true");
+    expect(useUiStore.getState().activeInspectorTabId).toBe(inspectorTabId(second));
+  });
+
   it("does not mount an inactive preview until its tab is selected", () => {
     const first = file("one.txt");
     const second = file("two.txt");
