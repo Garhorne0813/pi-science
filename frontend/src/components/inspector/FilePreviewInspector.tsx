@@ -24,7 +24,7 @@ import { WorkspaceImagePreview } from "./WorkspaceImagePreview";
 import { PreviewZoomControls, clampPreviewScale } from "./PreviewZoomControls";
 import { ProvenancePanel } from "./ProvenancePanel";
 import { ArtifactDiffPanel } from "./ArtifactDiffPanel";
-const TablePreview = lazy(() => import("./TablePreview").then((module) => ({ default: module.TablePreview })));
+import { getLoadedTablePreview, LazyTablePreview, preloadTablePreview } from "./table-preview-loader";
 import { TableChart } from "./TableChart";
 import { canChart } from "@/lib/shared";
 const DocxView = lazy(() => import("./OfficePreview").then((module) => ({ default: module.DocxView })));
@@ -143,13 +143,17 @@ export function FilePreviewInspector({
           }
         }
         if (needsText && data.content === undefined) {
-          const f = await readArtifact(
-            data.path,
-            data.root,
-            cwd,
-            kind === "markdown" ? MARKDOWN_PREVIEW_BYTES : undefined,
-            data.sha256,
-          );
+          const tablePreload = kind === "table" ? preloadTablePreview().catch(() => null) : null;
+          const [f] = await Promise.all([
+            readArtifact(
+              data.path,
+              data.root,
+              cwd,
+              kind === "markdown" ? MARKDOWN_PREVIEW_BYTES : undefined,
+              data.sha256,
+            ),
+            tablePreload,
+          ]);
           if (cancelled) return;
           if (f && f.encoding === "utf8") {
             setText(f.data);
@@ -756,6 +760,7 @@ function TableView({ filename, text }: { filename: string; text: string }) {
   const table = useMemo(() => parseTableFile(filename, text), [filename, text]);
   const [view, setView] = useState<"table" | "chart">("table");
   const chartable = canChart(table);
+  const LoadedTablePreview = getLoadedTablePreview();
   return (
     <div className="flex h-full flex-col">
       {chartable && (
@@ -773,9 +778,11 @@ function TableView({ filename, text }: { filename: string; text: string }) {
       <div data-testid="table-preview-scroller" className="min-h-0 flex-1 overflow-auto">
         {view === "chart" && chartable ? (
           <TableChart table={table} />
+        ) : LoadedTablePreview ? (
+          <LoadedTablePreview table={table} />
         ) : (
           <Suspense fallback={null}>
-            <TablePreview table={table} />
+            <LazyTablePreview table={table} />
           </Suspense>
         )}
       </div>
