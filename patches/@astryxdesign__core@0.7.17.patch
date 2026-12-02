@@ -1,8 +1,8 @@
 diff --git a/dist/Chat/useChatDictation.js b/dist/Chat/useChatDictation.js
-index a7378f0..00ac4f8 100644
+index a7378f0..496afec 100644
 --- a/dist/Chat/useChatDictation.js
 +++ b/dist/Chat/useChatDictation.js
-@@ -24,12 +24,23 @@ import { useIsomorphicLayoutEffect } from "../hooks/useIsomorphicLayoutEffect.js
+@@ -24,14 +24,48 @@ import { useIsomorphicLayoutEffect } from "../hooks/useIsomorphicLayoutEffect.js
  // Volume analyser
  // =============================================================================
  
@@ -10,26 +10,53 @@ index a7378f0..00ac4f8 100644
 +async function createVolumeAnalyser(externalAudioContext, isStale) {
 +  let stream = null;
 +  let ownedAudioContext = null;
++  let source = null;
++  let analyser = null;
++  let cleaned = false;
++  const cleanup = () => {
++    if (cleaned) return;
++    cleaned = true;
++    try {
++      source?.disconnect();
++    } catch {
++      /* Already disconnected */
++    }
++    try {
++      analyser?.disconnect();
++    } catch {
++      /* Already disconnected */
++    }
++    if (stream) {
++      for (const track of stream.getTracks()) {
++        track.stop();
++      }
++    }
++    if (ownedAudioContext && ownedAudioContext.state !== 'closed') {
++      void Promise.resolve(ownedAudioContext.close()).catch(() => {});
++    }
++  };
    try {
 -    const stream = await navigator.mediaDevices.getUserMedia({
 +    stream = await navigator.mediaDevices.getUserMedia({
        audio: true
      });
 -    const audioContext = getCtx();
+-    const source = audioContext.createMediaStreamSource(stream);
+-    const analyser = audioContext.createAnalyser();
 +    if (isStale()) {
-+      for (const track of stream.getTracks()) {
-+        track.stop();
-+      }
++      cleanup();
 +      return null;
 +    }
 +    const audioContext = externalAudioContext ?? (ownedAudioContext = new AudioContext());
 +    if (audioContext.state === 'suspended') {
-+      void audioContext.resume();
++      void Promise.resolve(audioContext.resume()).catch(() => {});
 +    }
-     const source = audioContext.createMediaStreamSource(stream);
-     const analyser = audioContext.createAnalyser();
++    source = audioContext.createMediaStreamSource(stream);
++    analyser = audioContext.createAnalyser();
      analyser.fftSize = 256;
-@@ -108,14 +119,41 @@ async function createVolumeAnalyser(getCtx) {
+     analyser.smoothingTimeConstant = 0.5;
+     source.connect(analyser);
+@@ -108,14 +142,10 @@ async function createVolumeAnalyser(getCtx) {
          }
          return bands;
        },
@@ -39,45 +66,23 @@ index a7378f0..00ac4f8 100644
 -          track.stop();
 -        }
 -      }
-+      cleanup: (() => {
-+        let cleaned = false;
-+        const capturedStream = stream;
-+        const capturedOwnedCtx = ownedAudioContext;
-+        return () => {
-+          if (cleaned) return;
-+          cleaned = true;
-+          try {
-+            source.disconnect();
-+          } catch {
-+            /* Already disconnected */
-+          }
-+          try {
-+            analyser.disconnect();
-+          } catch {
-+            /* Already disconnected */
-+          }
-+          for (const track of capturedStream.getTracks()) {
-+            track.stop();
-+          }
-+          if (capturedOwnedCtx && capturedOwnedCtx.state !== 'closed') {
-+            void Promise.resolve(capturedOwnedCtx.close()).catch(() => {});
-+          }
-+        };
-+      })()
++      cleanup
      };
    } catch {
-+    if (stream) {
-+      for (const track of stream.getTracks()) {
-+        track.stop();
-+      }
-+    }
-+    if (ownedAudioContext && ownedAudioContext.state !== 'closed') {
-+      void Promise.resolve(ownedAudioContext.close()).catch(() => {});
-+    }
++    cleanup();
      return null;
    }
  }
-@@ -198,7 +236,9 @@ export function useChatDictation(options = {}) {
+@@ -130,7 +160,7 @@ function getDefaultAudioContext() {
+     _sharedAudioCtx = new AudioContext();
+   }
+   if (_sharedAudioCtx.state === 'suspended') {
+-    void _sharedAudioCtx.resume();
++    void Promise.resolve(_sharedAudioCtx.resume()).catch(() => {});
+   }
+   return _sharedAudioCtx;
+ }
+@@ -198,7 +228,9 @@ export function useChatDictation(options = {}) {
    const [rawBands, setRawBands] = useState([0, 0, 0, 0, 0]);
    const volumeHistoryRef = useRef([]);
    const getAudioContextRef = useRef(getAudioContext);
@@ -87,7 +92,7 @@ index a7378f0..00ac4f8 100644
    const rafRef = useRef(0);
    const interimSpanRef = useRef(null);
    const callbacksRef = useRef({
-@@ -212,6 +252,7 @@ export function useChatDictation(options = {}) {
+@@ -212,6 +244,7 @@ export function useChatDictation(options = {}) {
    // must not leave its values behind.
    useIsomorphicLayoutEffect(() => {
      getAudioContextRef.current = getAudioContext;
@@ -95,7 +100,7 @@ index a7378f0..00ac4f8 100644
      callbacksRef.current = {
        onTranscriptProp,
        onResultProp,
-@@ -220,25 +261,31 @@ export function useChatDictation(options = {}) {
+@@ -220,25 +253,31 @@ export function useChatDictation(options = {}) {
      };
    });
    const startVolumePolling = useCallback(() => {
@@ -116,14 +121,14 @@ index a7378f0..00ac4f8 100644
 +      if (!analyser) {
 +        rafRef.current = 0;
 +        return;
-+      }
+       }
 +      const vol = analyser.getVolume();
 +      setVolume(vol);
 +      const hist = volumeHistoryRef.current;
 +      hist.push(vol);
 +      if (hist.length > 30) {
 +        hist.shift();
-       }
++      }
 +      setBands(analyser.getBands(5));
 +      setRawBands(analyser.getRawBands(5));
        rafRef.current = requestAnimationFrame(poll);
@@ -137,7 +142,7 @@ index a7378f0..00ac4f8 100644
      setVolume(0);
      setBands([0, 0, 0, 0, 0]);
      setRawBands([0, 0, 0, 0, 0]);
-@@ -298,15 +345,19 @@ export function useChatDictation(options = {}) {
+@@ -298,15 +337,19 @@ export function useChatDictation(options = {}) {
    // Releases the audio analyser and the animation frame on unmount.
    useEffect(() => {
      return () => {
@@ -157,7 +162,7 @@ index a7378f0..00ac4f8 100644
      transformTranscript,
      onTranscript: (transcript, isFinal) => {
        if (inputRef) {
-@@ -336,19 +387,30 @@ export function useChatDictation(options = {}) {
+@@ -336,19 +379,30 @@ export function useChatDictation(options = {}) {
      onResult: inputRef ? undefined : onResultProp,
      onError,
      onStart: () => {
@@ -194,7 +199,7 @@ index a7378f0..00ac4f8 100644
      },
      onEnd: () => {
        stopVolumePolling();
-@@ -367,11 +429,25 @@ export function useChatDictation(options = {}) {
+@@ -367,11 +421,25 @@ export function useChatDictation(options = {}) {
        callbacksRef.current.onEndProp?.();
      }
    });
@@ -220,7 +225,7 @@ index a7378f0..00ac4f8 100644
    return {
      isSupported: speech.isSupported,
      isListening: speech.isListening,
-@@ -380,9 +456,9 @@ export function useChatDictation(options = {}) {
+@@ -380,9 +448,9 @@ export function useChatDictation(options = {}) {
      volume,
      bands,
      rawBands,
@@ -248,10 +253,10 @@ index ca914f9..209195a 100644
      transformTranscript?: (text: string) => string;
      /** Called on each transcript result (interim or final). */
 diff --git a/dist/Chat/useSpeechRecognition.js b/dist/Chat/useSpeechRecognition.js
-index c9d3ddd..2a6c7ad 100644
+index c9d3ddd..0d99420 100644
 --- a/dist/Chat/useSpeechRecognition.js
 +++ b/dist/Chat/useSpeechRecognition.js
-@@ -39,12 +39,23 @@ function getSpeechRecognition() {
+@@ -39,14 +39,48 @@ function getSpeechRecognition() {
  // Volume analyser
  // =============================================================================
  
@@ -259,26 +264,53 @@ index c9d3ddd..2a6c7ad 100644
 +async function createVolumeAnalyser(externalAudioContext, isStale) {
 +  let stream = null;
 +  let ownedAudioContext = null;
++  let source = null;
++  let analyser = null;
++  let cleaned = false;
++  const cleanup = () => {
++    if (cleaned) return;
++    cleaned = true;
++    try {
++      source?.disconnect();
++    } catch {
++      /* Already disconnected */
++    }
++    try {
++      analyser?.disconnect();
++    } catch {
++      /* Already disconnected */
++    }
++    if (stream) {
++      for (const track of stream.getTracks()) {
++        track.stop();
++      }
++    }
++    if (ownedAudioContext && ownedAudioContext.state !== 'closed') {
++      void Promise.resolve(ownedAudioContext.close()).catch(() => {});
++    }
++  };
    try {
 -    const stream = await navigator.mediaDevices.getUserMedia({
 +    stream = await navigator.mediaDevices.getUserMedia({
        audio: true
      });
 -    const audioContext = getCtx();
+-    const source = audioContext.createMediaStreamSource(stream);
+-    const analyser = audioContext.createAnalyser();
 +    if (isStale()) {
-+      for (const track of stream.getTracks()) {
-+        track.stop();
-+      }
++      cleanup();
 +      return null;
 +    }
 +    const audioContext = externalAudioContext ?? (ownedAudioContext = new AudioContext());
 +    if (audioContext.state === 'suspended') {
-+      void audioContext.resume();
++      void Promise.resolve(audioContext.resume()).catch(() => {});
 +    }
-     const source = audioContext.createMediaStreamSource(stream);
-     const analyser = audioContext.createAnalyser();
++    source = audioContext.createMediaStreamSource(stream);
++    analyser = audioContext.createAnalyser();
      analyser.fftSize = 256;
-@@ -123,33 +134,45 @@ async function createVolumeAnalyser(getCtx) {
+     analyser.smoothingTimeConstant = 0.5;
+     source.connect(analyser);
+@@ -123,33 +157,14 @@ async function createVolumeAnalyser(getCtx) {
          }
          return bands;
        },
@@ -288,41 +320,10 @@ index c9d3ddd..2a6c7ad 100644
 -          track.stop();
 -        }
 -      }
-+      cleanup: (() => {
-+        let cleaned = false;
-+        const capturedStream = stream;
-+        const capturedOwnedCtx = ownedAudioContext;
-+        return () => {
-+          if (cleaned) return;
-+          cleaned = true;
-+          try {
-+            source.disconnect();
-+          } catch {
-+            /* Already disconnected */
-+          }
-+          try {
-+            analyser.disconnect();
-+          } catch {
-+            /* Already disconnected */
-+          }
-+          for (const track of capturedStream.getTracks()) {
-+            track.stop();
-+          }
-+          if (capturedOwnedCtx && capturedOwnedCtx.state !== 'closed') {
-+            void Promise.resolve(capturedOwnedCtx.close()).catch(() => {});
-+          }
-+        };
-+      })()
++      cleanup
      };
    } catch {
-+    if (stream) {
-+      for (const track of stream.getTracks()) {
-+        track.stop();
-+      }
-+    }
-+    if (ownedAudioContext && ownedAudioContext.state !== 'closed') {
-+      void Promise.resolve(ownedAudioContext.close()).catch(() => {});
-+    }
++    cleanup();
      return null;
    }
  }
@@ -345,7 +346,7 @@ index c9d3ddd..2a6c7ad 100644
  // =============================================================================
  // Hook
  // =============================================================================
-@@ -167,9 +190,9 @@ export function useSpeechRecognition(options = {}) {
+@@ -167,9 +182,9 @@ export function useSpeechRecognition(options = {}) {
      onStart,
      onEnd,
      audioContext: externalAudioContext,
@@ -356,7 +357,7 @@ index c9d3ddd..2a6c7ad 100644
  
    // The server and the render that hydrates its markup report no support,
    // so both draw the same tree.
-@@ -181,8 +204,10 @@ export function useSpeechRecognition(options = {}) {
+@@ -181,8 +196,10 @@ export function useSpeechRecognition(options = {}) {
    const [rawBands, setRawBands] = useState([0, 0, 0, 0, 0]);
    const [interimTranscript, setInterimTranscript] = useState('');
    const recognitionRef = useRef(null);
@@ -368,7 +369,7 @@ index c9d3ddd..2a6c7ad 100644
    const rafRef = useRef(0);
    const callbacksRef = useRef({
      onTranscript,
-@@ -196,7 +221,8 @@ export function useSpeechRecognition(options = {}) {
+@@ -196,7 +213,8 @@ export function useSpeechRecognition(options = {}) {
    // them at commit: a render React discards, as a suspended transition does,
    // must not leave its values behind.
    useIsomorphicLayoutEffect(() => {
@@ -378,7 +379,7 @@ index c9d3ddd..2a6c7ad 100644
      callbacksRef.current = {
        onTranscript,
        onResult,
-@@ -211,54 +237,80 @@ export function useSpeechRecognition(options = {}) {
+@@ -211,54 +229,80 @@ export function useSpeechRecognition(options = {}) {
    // unmount.
    useEffect(() => {
      return () => {
@@ -474,7 +475,7 @@ index c9d3ddd..2a6c7ad 100644
        setIsListening(false);
        setIsSpeaking(false);
        setInterimTranscript('');
-@@ -266,12 +318,15 @@ export function useSpeechRecognition(options = {}) {
+@@ -266,12 +310,15 @@ export function useSpeechRecognition(options = {}) {
        callbacksRef.current.onEnd?.();
      };
      recognition.onspeechstart = () => {
@@ -490,7 +491,7 @@ index c9d3ddd..2a6c7ad 100644
        let interim = '';
        for (let i = event.resultIndex; i < event.results.length; i++) {
          const result = event.results[i];
-@@ -293,12 +348,14 @@ export function useSpeechRecognition(options = {}) {
+@@ -293,12 +340,14 @@ export function useSpeechRecognition(options = {}) {
        }
      };
      recognition.onerror = event => {
@@ -505,7 +506,7 @@ index c9d3ddd..2a6c7ad 100644
        callbacksRef.current.onError?.({
          error: 'no-speech',
          message: t('@astryx.chat.speechRecognition.noSpeechDetected')
-@@ -311,7 +368,12 @@ export function useSpeechRecognition(options = {}) {
+@@ -311,7 +360,12 @@ export function useSpeechRecognition(options = {}) {
      recognitionRef.current?.stop();
    }, []);
    const abort = useCallback(() => {
@@ -520,10 +521,10 @@ index c9d3ddd..2a6c7ad 100644
    }, [stopVolumePolling]);
    const toggle = useCallback(() => {
 diff --git a/src/Chat/useChatDictation.ts b/src/Chat/useChatDictation.ts
-index de2b0b9..16daaa3 100644
+index de2b0b9..044274d 100644
 --- a/src/Chat/useChatDictation.ts
 +++ b/src/Chat/useChatDictation.ts
-@@ -87,11 +87,24 @@ interface VolumeAnalyser {
+@@ -87,24 +87,61 @@ interface VolumeAnalyser {
  }
  
  async function createVolumeAnalyser(
@@ -533,25 +534,98 @@ index de2b0b9..16daaa3 100644
  ): Promise<VolumeAnalyser | null> {
 +  let stream: MediaStream | null = null;
 +  let ownedAudioContext: AudioContext | null = null;
-   try {
--    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
--    const audioContext = getCtx();
-+    stream = await navigator.mediaDevices.getUserMedia({audio: true});
-+    if (isStale()) {
++  let source: MediaStreamAudioSourceNode | null = null;
++  let analyser: AnalyserNode | null = null;
++  let cleaned = false;
++  const cleanup = () => {
++    if (cleaned) return;
++    cleaned = true;
++    try {
++      source?.disconnect();
++    } catch {
++      /* Already disconnected */
++    }
++    try {
++      analyser?.disconnect();
++    } catch {
++      /* Already disconnected */
++    }
++    if (stream) {
 +      for (const track of stream.getTracks()) {
 +        track.stop();
 +      }
++    }
++    if (ownedAudioContext && ownedAudioContext.state !== 'closed') {
++      void Promise.resolve(ownedAudioContext.close()).catch(() => {});
++    }
++  };
+   try {
+-    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+-    const audioContext = getCtx();
+-    const source = audioContext.createMediaStreamSource(stream);
+-    const analyser = audioContext.createAnalyser();
+-    analyser.fftSize = 256;
+-    analyser.smoothingTimeConstant = 0.5;
+-    source.connect(analyser);
+-
+-    const dataArray = new Uint8Array(analyser.frequencyBinCount);
+-    const noiseFloor = new Float32Array(analyser.frequencyBinCount);
++    stream = await navigator.mediaDevices.getUserMedia({audio: true});
++    if (isStale()) {
++      cleanup();
 +      return null;
 +    }
 +    const audioContext =
 +      externalAudioContext ?? (ownedAudioContext = new AudioContext());
 +    if (audioContext.state === 'suspended') {
-+      void audioContext.resume();
++      void Promise.resolve(audioContext.resume()).catch(() => {});
 +    }
-     const source = audioContext.createMediaStreamSource(stream);
-     const analyser = audioContext.createAnalyser();
-     analyser.fftSize = 256;
-@@ -180,14 +193,41 @@ async function createVolumeAnalyser(
++    source = audioContext.createMediaStreamSource(stream);
++    const activeAnalyser = audioContext.createAnalyser();
++    analyser = activeAnalyser;
++    activeAnalyser.fftSize = 256;
++    activeAnalyser.smoothingTimeConstant = 0.5;
++    source.connect(activeAnalyser);
++
++    const dataArray = new Uint8Array(activeAnalyser.frequencyBinCount);
++    const noiseFloor = new Float32Array(activeAnalyser.frequencyBinCount);
+     let calibrationSamples = 0;
+     const CALIBRATION_FRAMES = 60;
+ 
+     function calibrate() {
+-      analyser.getByteFrequencyData(dataArray);
++      activeAnalyser.getByteFrequencyData(dataArray);
+       calibrationSamples++;
+       for (let i = 0; i < dataArray.length; i++) {
+         const val = dataArray[i] / 255;
+@@ -125,7 +162,7 @@ async function createVolumeAnalyser(
+     return {
+       calibrate,
+       getVolume: () => {
+-        analyser.getByteFrequencyData(dataArray);
++        activeAnalyser.getByteFrequencyData(dataArray);
+         if (calibrationSamples < CALIBRATION_FRAMES) {
+           calibrate();
+         }
+@@ -136,7 +173,7 @@ async function createVolumeAnalyser(
+         return sum / dataArray.length;
+       },
+       getBands: (count: number) => {
+-        analyser.getByteFrequencyData(dataArray);
++        activeAnalyser.getByteFrequencyData(dataArray);
+         if (calibrationSamples < CALIBRATION_FRAMES) {
+           calibrate();
+         }
+@@ -160,7 +197,7 @@ async function createVolumeAnalyser(
+         return bands;
+       },
+       getRawBands: (count: number) => {
+-        analyser.getByteFrequencyData(dataArray);
++        activeAnalyser.getByteFrequencyData(dataArray);
+         const bands: number[] = [];
+         const binCount = dataArray.length;
+         const voiceSplits = [3, 6, 11, 18, binCount];
+@@ -180,14 +217,10 @@ async function createVolumeAnalyser(
          }
          return bands;
        },
@@ -561,45 +635,23 @@ index de2b0b9..16daaa3 100644
 -          track.stop();
 -        }
 -      },
-+      cleanup: (() => {
-+        let cleaned = false;
-+        const capturedStream = stream;
-+        const capturedOwnedCtx = ownedAudioContext;
-+        return () => {
-+          if (cleaned) return;
-+          cleaned = true;
-+          try {
-+            source.disconnect();
-+          } catch {
-+            /* Already disconnected */
-+          }
-+          try {
-+            analyser.disconnect();
-+          } catch {
-+            /* Already disconnected */
-+          }
-+          for (const track of capturedStream.getTracks()) {
-+            track.stop();
-+          }
-+          if (capturedOwnedCtx && capturedOwnedCtx.state !== 'closed') {
-+            void Promise.resolve(capturedOwnedCtx.close()).catch(() => {});
-+          }
-+        };
-+      })(),
++      cleanup,
      };
    } catch {
-+    if (stream) {
-+      for (const track of stream.getTracks()) {
-+        track.stop();
-+      }
-+    }
-+    if (ownedAudioContext && ownedAudioContext.state !== 'closed') {
-+      void Promise.resolve(ownedAudioContext.close()).catch(() => {});
-+    }
++    cleanup();
      return null;
    }
  }
-@@ -293,7 +333,9 @@ export function useChatDictation(
+@@ -203,7 +236,7 @@ function getDefaultAudioContext(): AudioContext {
+     _sharedAudioCtx = new AudioContext();
+   }
+   if (_sharedAudioCtx.state === 'suspended') {
+-    void _sharedAudioCtx.resume();
++    void Promise.resolve(_sharedAudioCtx.resume()).catch(() => {});
+   }
+   return _sharedAudioCtx;
+ }
+@@ -293,7 +326,9 @@ export function useChatDictation(
  
    const volumeHistoryRef = useRef<number[]>([]);
    const getAudioContextRef = useRef(getAudioContext);
@@ -609,7 +661,7 @@ index de2b0b9..16daaa3 100644
    const rafRef = useRef<number>(0);
    const interimSpanRef = useRef<HTMLSpanElement | null>(null);
  
-@@ -308,6 +350,7 @@ export function useChatDictation(
+@@ -308,6 +343,7 @@ export function useChatDictation(
    // must not leave its values behind.
    useIsomorphicLayoutEffect(() => {
      getAudioContextRef.current = getAudioContext;
@@ -617,7 +669,7 @@ index de2b0b9..16daaa3 100644
      callbacksRef.current = {
        onTranscriptProp,
        onResultProp,
-@@ -317,26 +360,32 @@ export function useChatDictation(
+@@ -317,26 +353,32 @@ export function useChatDictation(
    });
  
    const startVolumePolling = useCallback(() => {
@@ -660,7 +712,7 @@ index de2b0b9..16daaa3 100644
      setVolume(0);
      setBands([0, 0, 0, 0, 0]);
      setRawBands([0, 0, 0, 0, 0]);
-@@ -404,9 +453,11 @@ export function useChatDictation(
+@@ -404,9 +446,11 @@ export function useChatDictation(
    // Releases the audio analyser and the animation frame on unmount.
    useEffect(() => {
      return () => {
@@ -672,7 +724,7 @@ index de2b0b9..16daaa3 100644
      };
    }, []);
  
-@@ -414,6 +465,8 @@ export function useChatDictation(
+@@ -414,6 +458,8 @@ export function useChatDictation(
      lang,
      continuous,
      interimResults,
@@ -681,7 +733,7 @@ index de2b0b9..16daaa3 100644
      transformTranscript,
      onTranscript: (transcript, isFinal) => {
        if (inputRef) {
-@@ -443,19 +496,32 @@ export function useChatDictation(
+@@ -443,19 +489,32 @@ export function useChatDictation(
      onResult: inputRef ? undefined : onResultProp,
      onError,
      onStart: () => {
@@ -720,7 +772,7 @@ index de2b0b9..16daaa3 100644
      },
      onEnd: () => {
        stopVolumePolling();
-@@ -473,11 +539,25 @@ export function useChatDictation(
+@@ -473,11 +532,25 @@ export function useChatDictation(
      },
    });
  
@@ -746,7 +798,7 @@ index de2b0b9..16daaa3 100644
  
    return {
      isSupported: speech.isSupported,
-@@ -487,9 +567,9 @@ export function useChatDictation(
+@@ -487,9 +560,9 @@ export function useChatDictation(
      volume,
      bands,
      rawBands,
@@ -760,7 +812,7 @@ index de2b0b9..16daaa3 100644
    };
  }
 diff --git a/src/Chat/useSpeechRecognition.ts b/src/Chat/useSpeechRecognition.ts
-index d52bf5b..1d4e42b 100644
+index d52bf5b..028c9cb 100644
 --- a/src/Chat/useSpeechRecognition.ts
 +++ b/src/Chat/useSpeechRecognition.ts
 @@ -38,6 +38,8 @@ export interface UseSpeechRecognitionOptions {
@@ -772,7 +824,7 @@ index d52bf5b..1d4e42b 100644
    /** Transform transcript text before reporting. */
    transformTranscript?: (text: string) => string;
    /** Called on each transcript result (interim or final). */
-@@ -140,11 +142,24 @@ interface VolumeAnalyser {
+@@ -140,24 +142,61 @@ interface VolumeAnalyser {
  }
  
  async function createVolumeAnalyser(
@@ -782,25 +834,98 @@ index d52bf5b..1d4e42b 100644
  ): Promise<VolumeAnalyser | null> {
 +  let stream: MediaStream | null = null;
 +  let ownedAudioContext: AudioContext | null = null;
-   try {
--    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
--    const audioContext = getCtx();
-+    stream = await navigator.mediaDevices.getUserMedia({audio: true});
-+    if (isStale()) {
++  let source: MediaStreamAudioSourceNode | null = null;
++  let analyser: AnalyserNode | null = null;
++  let cleaned = false;
++  const cleanup = () => {
++    if (cleaned) return;
++    cleaned = true;
++    try {
++      source?.disconnect();
++    } catch {
++      /* Already disconnected */
++    }
++    try {
++      analyser?.disconnect();
++    } catch {
++      /* Already disconnected */
++    }
++    if (stream) {
 +      for (const track of stream.getTracks()) {
 +        track.stop();
 +      }
++    }
++    if (ownedAudioContext && ownedAudioContext.state !== 'closed') {
++      void Promise.resolve(ownedAudioContext.close()).catch(() => {});
++    }
++  };
+   try {
+-    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+-    const audioContext = getCtx();
+-    const source = audioContext.createMediaStreamSource(stream);
+-    const analyser = audioContext.createAnalyser();
+-    analyser.fftSize = 256;
+-    analyser.smoothingTimeConstant = 0.5;
+-    source.connect(analyser);
+-
+-    const dataArray = new Uint8Array(analyser.frequencyBinCount);
+-    const noiseFloor = new Float32Array(analyser.frequencyBinCount);
++    stream = await navigator.mediaDevices.getUserMedia({audio: true});
++    if (isStale()) {
++      cleanup();
 +      return null;
 +    }
 +    const audioContext =
 +      externalAudioContext ?? (ownedAudioContext = new AudioContext());
 +    if (audioContext.state === 'suspended') {
-+      void audioContext.resume();
++      void Promise.resolve(audioContext.resume()).catch(() => {});
 +    }
-     const source = audioContext.createMediaStreamSource(stream);
-     const analyser = audioContext.createAnalyser();
-     analyser.fftSize = 256;
-@@ -233,34 +248,45 @@ async function createVolumeAnalyser(
++    source = audioContext.createMediaStreamSource(stream);
++    const activeAnalyser = audioContext.createAnalyser();
++    analyser = activeAnalyser;
++    activeAnalyser.fftSize = 256;
++    activeAnalyser.smoothingTimeConstant = 0.5;
++    source.connect(activeAnalyser);
++
++    const dataArray = new Uint8Array(activeAnalyser.frequencyBinCount);
++    const noiseFloor = new Float32Array(activeAnalyser.frequencyBinCount);
+     let calibrationSamples = 0;
+     const CALIBRATION_FRAMES = 60;
+ 
+     function calibrate() {
+-      analyser.getByteFrequencyData(dataArray);
++      activeAnalyser.getByteFrequencyData(dataArray);
+       calibrationSamples++;
+       for (let i = 0; i < dataArray.length; i++) {
+         const val = dataArray[i] / 255;
+@@ -178,7 +217,7 @@ async function createVolumeAnalyser(
+     return {
+       calibrate,
+       getVolume: () => {
+-        analyser.getByteFrequencyData(dataArray);
++        activeAnalyser.getByteFrequencyData(dataArray);
+         if (calibrationSamples < CALIBRATION_FRAMES) {
+           calibrate();
+         }
+@@ -189,7 +228,7 @@ async function createVolumeAnalyser(
+         return sum / dataArray.length;
+       },
+       getBands: (count: number) => {
+-        analyser.getByteFrequencyData(dataArray);
++        activeAnalyser.getByteFrequencyData(dataArray);
+         if (calibrationSamples < CALIBRATION_FRAMES) {
+           calibrate();
+         }
+@@ -213,7 +252,7 @@ async function createVolumeAnalyser(
+         return bands;
+       },
+       getRawBands: (count: number) => {
+-        analyser.getByteFrequencyData(dataArray);
++        activeAnalyser.getByteFrequencyData(dataArray);
+         const bands: number[] = [];
+         const binCount = dataArray.length;
+         const voiceSplits = [3, 6, 11, 18, binCount];
+@@ -233,34 +272,14 @@ async function createVolumeAnalyser(
          }
          return bands;
        },
@@ -810,41 +935,10 @@ index d52bf5b..1d4e42b 100644
 -          track.stop();
 -        }
 -      },
-+      cleanup: (() => {
-+        let cleaned = false;
-+        const capturedStream = stream;
-+        const capturedOwnedCtx = ownedAudioContext;
-+        return () => {
-+          if (cleaned) return;
-+          cleaned = true;
-+          try {
-+            source.disconnect();
-+          } catch {
-+            /* Already disconnected */
-+          }
-+          try {
-+            analyser.disconnect();
-+          } catch {
-+            /* Already disconnected */
-+          }
-+          for (const track of capturedStream.getTracks()) {
-+            track.stop();
-+          }
-+          if (capturedOwnedCtx && capturedOwnedCtx.state !== 'closed') {
-+            void Promise.resolve(capturedOwnedCtx.close()).catch(() => {});
-+          }
-+        };
-+      })(),
++      cleanup,
      };
    } catch {
-+    if (stream) {
-+      for (const track of stream.getTracks()) {
-+        track.stop();
-+      }
-+    }
-+    if (ownedAudioContext && ownedAudioContext.state !== 'closed') {
-+      void Promise.resolve(ownedAudioContext.close()).catch(() => {});
-+    }
++    cleanup();
      return null;
    }
  }
@@ -868,7 +962,7 @@ index d52bf5b..1d4e42b 100644
  // =============================================================================
  // Hook
  // =============================================================================
-@@ -280,14 +306,10 @@ export function useSpeechRecognition(
+@@ -280,14 +299,10 @@ export function useSpeechRecognition(
      onStart,
      onEnd,
      audioContext: externalAudioContext,
@@ -884,7 +978,7 @@ index d52bf5b..1d4e42b 100644
    // The server and the render that hydrates its markup report no support,
    // so both draw the same tree.
    const isSupported = !useIsHydrating() && getSpeechRecognition() != null;
-@@ -299,8 +321,10 @@ export function useSpeechRecognition(
+@@ -299,8 +314,10 @@ export function useSpeechRecognition(
    const [interimTranscript, setInterimTranscript] = useState('');
  
    const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
@@ -896,7 +990,7 @@ index d52bf5b..1d4e42b 100644
    const rafRef = useRef<number>(0);
  
    const callbacksRef = useRef({
-@@ -315,7 +339,8 @@ export function useSpeechRecognition(
+@@ -315,7 +332,8 @@ export function useSpeechRecognition(
    // them at commit: a render React discards, as a suspended transition does,
    // must not leave its values behind.
    useIsomorphicLayoutEffect(() => {
@@ -906,7 +1000,7 @@ index d52bf5b..1d4e42b 100644
      callbacksRef.current = {
        onTranscript,
        onResult,
-@@ -330,34 +355,45 @@ export function useSpeechRecognition(
+@@ -330,34 +348,45 @@ export function useSpeechRecognition(
    // unmount.
    useEffect(() => {
      return () => {
@@ -962,7 +1056,7 @@ index d52bf5b..1d4e42b 100644
    }, []);
  
    const start = useCallback(() => {
-@@ -365,24 +401,44 @@ export function useSpeechRecognition(
+@@ -365,24 +394,44 @@ export function useSpeechRecognition(
      if (!SR) {
        return;
      }
@@ -1012,7 +1106,7 @@ index d52bf5b..1d4e42b 100644
        setIsListening(false);
        setIsSpeaking(false);
        setInterimTranscript('');
-@@ -391,13 +447,16 @@ export function useSpeechRecognition(
+@@ -391,13 +440,16 @@ export function useSpeechRecognition(
      };
  
      recognition.onspeechstart = () => {
@@ -1029,7 +1123,7 @@ index d52bf5b..1d4e42b 100644
        let interim = '';
        for (let i = event.resultIndex; i < event.results.length; i++) {
          const result = event.results[i];
-@@ -420,6 +479,7 @@ export function useSpeechRecognition(
+@@ -420,6 +472,7 @@ export function useSpeechRecognition(
      };
  
      recognition.onerror = event => {
@@ -1037,7 +1131,7 @@ index d52bf5b..1d4e42b 100644
        callbacksRef.current.onError?.({
          error: event.error,
          message: event.message,
-@@ -427,6 +487,7 @@ export function useSpeechRecognition(
+@@ -427,6 +480,7 @@ export function useSpeechRecognition(
      };
  
      recognition.onnomatch = () => {
@@ -1045,7 +1139,7 @@ index d52bf5b..1d4e42b 100644
        callbacksRef.current.onError?.({
          error: 'no-speech',
          message: t('@astryx.chat.speechRecognition.noSpeechDetected'),
-@@ -450,7 +511,12 @@ export function useSpeechRecognition(
+@@ -450,7 +504,12 @@ export function useSpeechRecognition(
    }, []);
  
    const abort = useCallback(() => {

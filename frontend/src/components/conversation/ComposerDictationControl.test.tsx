@@ -813,4 +813,68 @@ describe("ComposerDictationControl audio resource lifecycle (R29)", () => {
     expect(harness.openAudioContexts()).toHaveLength(0);
     expect(harness.pendingRafs.size).toBe(0);
   });
+
+  it("disconnects partially created nodes on an external AudioContext without closing it and handles resume() rejection", async () => {
+    const instances = stubSpeechRecognition();
+    const harness = setupAudioLifecycleHarness();
+    restoreHarness = harness.restore;
+
+    const externalCtx = new TrackedAudioContext();
+    externalCtx.state = "suspended";
+    externalCtx.resume.mockImplementation(() => Promise.reject(new Error("Autoplay blocked")));
+    const createdAnalysers: Array<{ disconnect: ReturnType<typeof vi.fn> }> = [];
+    const baseCreateAnalyserImpl = externalCtx.createAnalyser.getMockImplementation()!;
+    externalCtx.createAnalyser.mockImplementation(() => {
+      const node = baseCreateAnalyserImpl();
+      createdAnalysers.push(node);
+      return node;
+    });
+    const baseCreateSourceImpl = externalCtx.createMediaStreamSource.getMockImplementation()!;
+    externalCtx.createMediaStreamSource.mockImplementation((stream: TrackedMediaStream) => {
+      const source = baseCreateSourceImpl(stream);
+      source.connect.mockImplementation(() => {
+        throw new Error("Partial graph connect failure");
+      });
+      return source;
+    });
+
+    const unhandledRejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    try {
+      const { result, unmount } = renderHook(
+        () => useChatDictation({ audioContext: externalCtx as unknown as AudioContext }),
+        {
+          wrapper: ({ children }) => <AstryxTestWrapper>{children}</AstryxTestWrapper>,
+        },
+      );
+
+      act(() => {
+        result.current.start();
+      });
+      emitStart(instances[0]);
+      await harness.resolveRequests(harness.requests);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      // Partially created source and analyser must be explicitly disconnected,
+      // stream tracks stopped, external AudioContext left open (caller-owned),
+      // and rejected resume() swallowed cleanly with zero unhandled rejections.
+      expect(externalCtx.sources).toHaveLength(1);
+      expect(externalCtx.sources[0].disconnect).toHaveBeenCalledOnce();
+      expect(createdAnalysers).toHaveLength(1);
+      expect(createdAnalysers[0].disconnect).toHaveBeenCalledOnce();
+      expect(externalCtx.close).not.toHaveBeenCalled();
+      expect(externalCtx.state).toBe("suspended");
+      expect(harness.liveTracks()).toHaveLength(0);
+      expect(harness.pendingRafs.size).toBe(0);
+      expect(unhandledRejections).toHaveLength(0);
+
+      unmount();
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });
