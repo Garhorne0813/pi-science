@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useChatDictation } from "@astryxdesign/core/Chat";
+import { useChatDictation, useSpeechRecognition } from "@astryxdesign/core/Chat";
 import { AstryxTestWrapper } from "../../test-utils/AstryxTestWrapper";
 import { ComposerDictationControl } from "./ComposerDictationControl";
 
@@ -751,6 +751,62 @@ describe("ComposerDictationControl audio resource lifecycle (R29)", () => {
     expect(harness.liveTracks(attempt1Requests)).toHaveLength(0);
     expect(harness.openAudioContexts()).toHaveLength(0);
     expect(harness.pendingRafs.size).toBe(0);
+
+    unmount();
+    expect(harness.liveTracks()).toHaveLength(0);
+    expect(harness.openAudioContexts()).toHaveLength(0);
+    expect(harness.pendingRafs.size).toBe(0);
+  });
+
+  it("opens only one microphone stream, AudioContext, and rAF loop per dictation session (S3.2)", async () => {
+    const instances = stubSpeechRecognition();
+    const harness = setupAudioLifecycleHarness();
+    restoreHarness = harness.restore;
+
+    renderControl(vi.fn());
+    const button = dictationButton();
+    fireEvent.click(button);
+    emitStart(instances[0]);
+
+    // useChatDictation owns the sole analyser; inner useSpeechRecognition must not open a duplicate.
+    expect(harness.getUserMedia).toHaveBeenCalledTimes(1);
+    expect(harness.requests).toHaveLength(1);
+
+    await harness.resolveRequests(harness.requests);
+    expect(harness.audioContexts).toHaveLength(1);
+    expect(harness.liveTracks()).toHaveLength(1);
+    expect(harness.pendingRafs.size).toBe(1);
+
+    // Equalizer bars remain active and reactive across polling frames.
+    harness.flushRafFrame();
+    expect(harness.pendingRafs.size).toBe(1);
+
+    fireEvent.click(button);
+    emitEnd(instances[0]);
+    expect(harness.liveTracks()).toHaveLength(0);
+    expect(harness.openAudioContexts()).toHaveLength(0);
+    expect(harness.pendingRafs.size).toBe(0);
+  });
+
+  it("preserves default single-analyser lifecycle for direct useSpeechRecognition callers", async () => {
+    const instances = stubSpeechRecognition();
+    const harness = setupAudioLifecycleHarness();
+    restoreHarness = harness.restore;
+
+    const { result, unmount } = renderHook(() => useSpeechRecognition(), {
+      wrapper: ({ children }) => <AstryxTestWrapper>{children}</AstryxTestWrapper>,
+    });
+
+    act(() => {
+      result.current.start();
+    });
+    emitStart(instances[0]);
+    expect(harness.getUserMedia).toHaveBeenCalledTimes(1);
+
+    await harness.resolveRequests(harness.requests);
+    expect(harness.audioContexts).toHaveLength(1);
+    expect(harness.liveTracks()).toHaveLength(1);
+    expect(harness.pendingRafs.size).toBe(1);
 
     unmount();
     expect(harness.liveTracks()).toHaveLength(0);
