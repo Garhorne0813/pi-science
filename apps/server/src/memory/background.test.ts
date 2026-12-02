@@ -84,3 +84,26 @@ it("keeps report review available with Memory disabled and validates report prov
     sources: [{ kind: "message", locator: "session@report" }],
   });
 });
+
+
+it("skips a Dream target that became stale after collection", async () => {
+  const { record } = await service.command(context, "write", { content });
+  const original = record!;
+  const version = { id: original.id, expectedRevision: original.revision, contentHash: original.contentHash };
+  model.mockImplementationOnce(async () => {
+    await service.command(context, "mark.stale", version);
+    return {
+      outputs: [{ ...version, operation: "replace", content: { ...pickContent(original), body: "Shorter note" } }],
+      tokens: 20, costUsd: 0, model: "test/default",
+    };
+  });
+  const run = await background.enqueue(context, cwd);
+  await vi.waitFor(async () => {
+    expect((await service.command(context, "run.get", { id: run.id })).status).toBe("completed");
+  });
+  expect((await service.command(context, "read", { id: original.id })).record).toMatchObject({
+    status: "needs_review", revision: original.revision, body: original.body,
+  });
+  expect((await service.command(context, "history", { id: original.id })).revisions).toHaveLength(1);
+  expect((await service.command(context, "reviews")).proposals).toEqual([]);
+});

@@ -353,7 +353,7 @@ class Transaction {
         expectedRevision: old.revision,
         expectedHash: old.contentHash,
         contentHash: r.contentHash,
-        candidate: r,
+        candidate: { ...r, pinned: old.pinned },
         status: "pending",
         reason: String(i.reason ?? op).slice(0, 2000),
       };
@@ -411,6 +411,7 @@ class Transaction {
       if (approve) {
         const r = {
           ...p.candidate,
+          pinned: old.pinned,
           status: p.candidate.status === "archived" ? "archived" : "active",
           reviewStatus: "approved",
           approvedContentHash: p.contentHash,
@@ -686,6 +687,7 @@ class Transaction {
         proposal.candidate = {
           ...proposal.candidate,
           ...content,
+          pinned: current.pinned,
           projectId,
           contentHash: proposal.contentHash,
           updatedAt: Date.now(),
@@ -1289,6 +1291,7 @@ class Transaction {
         if (r.kind === "dream") {
           if (!output.id || !["replace", "archive"].includes(String(output.operation))) continue;
           const old = this.read(output.id);
+          if (old.status !== "active") continue;
           const collectedSources = ((r.records ?? []) as MemoryRecord[]).flatMap(
             (record) => record.sources,
           );

@@ -18,6 +18,7 @@ const kinds = [
 
 export function MemoryEditor({
   record,
+  allowPin = true,
   cwd,
   projectId,
   busy,
@@ -25,6 +26,7 @@ export function MemoryEditor({
   cancel,
 }: {
   record?: MemoryRecord;
+  allowPin?: boolean;
   cwd: string;
   projectId?: string;
   busy: boolean;
@@ -110,14 +112,16 @@ export function MemoryEditor({
       </div>
       <details className="space-y-2 text-ui-label">
         <summary className="cursor-pointer text-muted">{t("memory.advanced")}</summary>
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={pinned}
-            onChange={(event) => setPinned(event.target.checked)}
-          />
-          {t("memory.pin")}
-        </label>
+        {allowPin && (
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={pinned}
+              onChange={(event) => setPinned(event.target.checked)}
+            />
+            {t("memory.pin")}
+          </label>
+        )}
         <label className="block">
           {t("memory.kind")}
           <select

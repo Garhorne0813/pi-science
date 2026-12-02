@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { FeedbackProvider } from "../../components/feedback/FeedbackProvider";
@@ -14,24 +14,27 @@ const initial = {
   createdAt: 1000, updatedAt: 2000, sources: [{ kind: "file", locator: "result.txt", projectId: "p" }],
 };
 let record: typeof initial;
+let proposals: Array<{ id: string; expectedRevision: number; contentHash: string; status: string; candidate: typeof initial; reason: string }>;
 let requests: Array<{ path: string; method: string; body: Record<string, unknown> }>;
 
 beforeAll(async () => { await i18n.changeLanguage("en"); });
 beforeEach(() => {
   record = { ...initial };
   requests = [];
+  proposals = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost");
     const method = init?.method ?? "GET";
     const body = init?.body ? JSON.parse(String(init.body)) : {};
     requests.push({ path: url.pathname, method, body });
     let data: unknown = {};
+    let status = 200;
     if (method === "GET" && url.pathname.endsWith("/records")) {
       const archived = url.searchParams.get("status") === "archived";
       const rows = archived === (record.status === "archived") ? [record] : [];
       data = { records: rows, total: rows.length, page: 1, pageSize: 20, totalPages: 1 };
     } else if (url.pathname.endsWith("/reviews")) {
-      data = { records: record.status === "pending_review" ? [record] : [], proposals: [] };
+      data = { records: record.status === "pending_review" ? [record] : [], proposals };
     } else if (url.pathname.endsWith("/summary")) {
       data = { projectId: "p", pendingCount: 1, enabled: true };
     } else if (url.pathname.endsWith("/approve")) {
@@ -43,6 +46,11 @@ beforeEach(() => {
     } else if (url.pathname.endsWith("/restore")) {
       record = { ...record, status: "active" };
       data = { record };
+    } else if (method === "PATCH" && (
+      body.contentHash !== (url.pathname.includes("/proposals/") ? proposals[0]?.contentHash : record.contentHash)
+    )) {
+      status = 409;
+      data = { error: "Revision changed" };
     } else if (method === "PATCH") {
       record = { ...record, ...(body.content ?? { pinned: body.pinned }) };
       data = { record };
@@ -50,20 +58,21 @@ beforeEach(() => {
       record = { ...record, ...body.content, status: "active" };
       data = { record };
     }
-    return new Response(JSON.stringify(data), { headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
   }));
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={client}>
+  render(<QueryClientProvider client={client}>
     <FeedbackProvider>
       <MemoryRouter initialEntries={["/workspace/proj/memory"]}>
         <Routes><Route path="/workspace/:cwd/memory" element={<MemoryPage />} /></Routes>
       </MemoryRouter>
     </FeedbackProvider>
   </QueryClientProvider>);
+  return client;
 }
 
 it("adopts the complete visible candidate directly, then pins and edits it inline", async () => {
@@ -106,4 +115,28 @@ it("creates with just a body and uses its first line as title", async () => {
   expect(within(screen.getByRole("article")).getByRole("button", { name: /My reusable note\s+More details/ })).toBeVisible();
   expect(requests.find((request) => request.method === "POST" && request.path.endsWith("/records"))?.body)
     .toMatchObject({ content: { scope: "project", title: "My reusable note" } });
+});
+
+
+it.each(["record", "proposal"])("keeps the original %s CAS while refreshing an open draft", async (kind) => {
+  if (kind === "proposal") {
+    record.status = "active";
+    proposals = [{ id: "p1", expectedRevision: 3, contentHash: "proposal-v1", status: "pending",
+      candidate: { ...record, title: "Suggested change", body: "Candidate text" }, reason: "Review" }];
+  }
+  const client = mount();
+  const article = (await screen.findByRole("heading", { name: kind === "record" ? initial.title : "Suggested change" })).closest("article")!;
+  fireEvent.click(within(article).getByRole("button", { name: "Edit" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Body" }), { target: { value: "Original draft edit" } });
+  if (kind === "record") record = { ...record, revision: 4, contentHash: "hash-4", status: "archived", body: "Concurrent update" };
+  else proposals = [{ ...proposals[0]!, contentHash: "proposal-v2", candidate: { ...record, body: "Concurrent proposal edit" } }];
+  await act(async () => { await client.refetchQueries({ queryKey: ["memory", "proj"] }); });
+  expect(screen.getByRole("textbox", { name: "Body" })).toHaveValue("Original draft edit");
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("This memory changed while you were editing");
+  expect(requests.find((request) => request.method === "PATCH")?.body).toMatchObject({
+    expectedRevision: 3,
+    contentHash: kind === "record" ? "hash-3" : "proposal-v1",
+  });
+  expect(screen.getByRole("textbox", { name: "Body" })).toHaveValue("Original draft edit");
 });

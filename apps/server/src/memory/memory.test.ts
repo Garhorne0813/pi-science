@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { SqliteStateStore } from "../storage/sqlite/state-store.js";
+import { MemoryService } from "./service.js";
+import { WorkspaceRepository } from "../storage/sqlite/repositories/workspace-repository.js";
 import { type MemoryContext, type MemoryRecord, type MemorySettings } from "./schema.js";
 const user: MemoryContext = {
   ownerId: "alice",
@@ -402,11 +404,11 @@ it("migrates the v10 database without discarding scientific records, evidence or
   stores.push(legacy);
   await legacy.start();
   const evidence = { kind: "file", locator: "original.csv", projectId: user.projectId, digest: "a".repeat(64) };
-  async function seed(id: string, scope: string, fields: Record<string, unknown>) {
+  async function seed(id: string, scope: string, fields: Record<string, unknown>, sources = [evidence]) {
     const value = {
       ...content("Observed measurement with original units", "finding", scope),
       ...fields,
-      id, ownerId: user.ownerId, projectId: user.projectId, sources: [evidence],
+      id, ownerId: user.ownerId, projectId: user.projectId, sources,
       origin: "background_extractor", status: "active", revision: 1, contentHash: "original-hash",
       reviewRequired: true, reviewStatus: "approved", approvedContentHash: "original-hash",
       createdAt: 1000, updatedAt: 1000,
@@ -416,13 +418,15 @@ it("migrates the v10 database without discarding scientific records, evidence or
       value.status, value.revision, value.contentHash, JSON.stringify(value),
     ]);
     await legacy.run("INSERT INTO memory_revisions VALUES(?,?,?,?)", [id, 1, value.contentHash, JSON.stringify(value)]);
-    await legacy.run("INSERT INTO memory_sources VALUES(?,?,?)", [id, 1, JSON.stringify(evidence)]);
+    for (const source of sources) await legacy.run("INSERT INTO memory_sources VALUES(?,?,?)", [id, 1, JSON.stringify(source)]);
     await legacy.run("INSERT INTO memory_review_events VALUES(?,?,?,?,?,?,?,?)", [
       id + "-approval", id, 1, value.contentHash, user.ownerId, "approve", "smart", 1000,
     ]);
   }
   await seed("science", "project", {});
-  await seed("artifact", "artifact", { artifactId: "plot", artifactVersionId: "2" });
+  const artifact = { ...evidence, kind: "artifact", locator: "plot", version: "2" };
+  await seed("artifact", "artifact", { artifactId: "plot" }, [artifact, artifact, { ...artifact, digest: "" }]);
+  await seed("unverified", "artifact", { artifactId: "missing", artifactVersionId: "1" });
   await seed("frame", "frame", { subjectFrameId: "session-old" });
   await legacy.run("INSERT INTO memory_settings VALUES(?,?,?)", [user.ownerId, 7, '{"enabled":false,"extraction":{"enabled":true}}']);
   await legacy.close();
@@ -438,8 +442,44 @@ it("migrates the v10 database without discarding scientific records, evidence or
   });
   expect((await command("history", { id: "science" })).reviews).toHaveLength(1);
   expect((await command("read", { id: "artifact" })).record).toMatchObject({
-    scope: "project", sources: [evidence, { kind: "artifact", locator: "plot", version: "2" }],
+    scope: "project", status: "active", approvedContentHash: "original-hash", sources: [artifact],
+  });
+  expect((await command("read", { id: "unverified" })).record).toMatchObject({
+    status: "needs_review", reviewRequired: true, reviewStatus: "stale",
+    sources: [evidence, { kind: "artifact", locator: "missing", version: "1" }],
   });
   expect((await command("read", { id: "frame" })).record).toMatchObject({ scope: "project", status: "archived" });
+  for (const id of ["artifact", "unverified"]) {
+    const rows = await upgraded.all<{ data: string }>("SELECT data FROM memory_sources WHERE record_id=? AND revision=1 ORDER BY rowid", [id]);
+    const { record } = await command("read", { id });
+    expect(rows.map((row) => JSON.parse(row.data))).toEqual(record.sources);
+    expect((await command("history", { id })).revisions[0].sources).toEqual(record.sources);
+  }
+  await mkdir(join(root, ".pi-science"));
+  await writeFile(join(root, ".pi-science", "artifacts.jsonl"),
+    JSON.stringify({ artifact_id: "plot", version: 2, sha256: artifact.digest }) + "\n");
+  await command("settings.update", { expectedRevision: 7, settings: { enabled: true, proactive: true } });
+  const service = new MemoryService(upgraded, new WorkspaceRepository(upgraded),
+    { findPath: async () => null, messages: async () => [] }, { get: async () => null, list: async () => [] });
+  const recalled = await service.recall(root, user, { q: "original units" });
+  expect(recalled.records.map((row) => row.id)).toContain("artifact");
+  expect((await command("read", { id: "artifact" })).record.status).toBe("active");
   expect(await upgraded.all("PRAGMA foreign_key_check")).toEqual([]);
+});
+
+
+it("adopts a content proposal without reverting a subsequent pin", async () => {
+  const record = await write("Observed a dataset-specific difference", "finding");
+  const version = { id: record.id, expectedRevision: record.revision, contentHash: record.contentHash };
+  await call("approve", version);
+  const { proposal } = await call("write", {
+    ...version, operation: "replace", content: content("Observed a dataset-specific effect", "finding"),
+  });
+  await call("pin", { ...version, pinned: true });
+  await call("approve", {
+    proposalId: proposal.id, expectedRevision: proposal.expectedRevision, contentHash: proposal.contentHash,
+  });
+  expect((await call("read", { id: record.id })).record).toMatchObject({
+    body: "Observed a dataset-specific effect", pinned: true, status: "active",
+  });
 });

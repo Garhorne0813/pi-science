@@ -18,7 +18,7 @@ import { MemoryRecordCard } from "../../components/memory/MemoryRecordCard";
 import { MemoryReviewRecord } from "../../components/memory/MemoryReviewRecord";
 import { MemoryRunCard, type MemoryRun } from "../../components/memory/MemoryRunCard";
 import { memoryButton, memoryInput, memoryPrimary } from "../../components/memory/memory-ui";
-import { memoryRequest, useMemorySummary } from "../../lib/memory";
+import { MemoryRequestError, memoryRequest, useMemorySummary } from "../../lib/memory";
 import { useUiStore } from "../../lib/ui";
 
 type Proposal = {
@@ -31,6 +31,10 @@ type Proposal = {
   reason: string;
   runId?: string;
 };
+type Edit =
+  | { type: "new" }
+  | { type: "record"; record: MemoryRecord }
+  | { type: "proposal"; proposal: Proposal };
 type Reviews = { records: MemoryRecord[]; proposals: Proposal[] };
 
 const version = (record: MemoryRecord) => ({
@@ -72,7 +76,7 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
     Number.isInteger(requestedPage) && requestedPage > 0 && requestedPage <= 1000000
       ? requestedPage
       : 1;
-  const [editing, setEditing] = useState<string>();
+  const [editing, setEditing] = useState<Edit>();
   const [selected, setSelected] = useState<MemoryRecord[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -104,7 +108,7 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
     enabled: runsOpen,
   });
   const pending = (reviews.data?.records.length ?? 0) + (reviews.data?.proposals.length ?? 0);
-  const proposals = (reviews.data?.proposals ?? []).filter((proposal) => {
+  const filteredProposals = (reviews.data?.proposals ?? []).filter((proposal) => {
     if (runFilter) return proposal.runId === runFilter;
     if (filter === "archived" || page !== 1) return false;
     if ((filter === "profile" || filter === "project") && proposal.candidate.scope !== filter)
@@ -137,7 +141,17 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
       await client.invalidateQueries({ queryKey: ["memory"] });
       return result;
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (
+        cause instanceof MemoryRequestError &&
+        cause.status === 409 &&
+        method === "PATCH" &&
+        editing
+      ) {
+        setError(t("memory.editConflict"));
+        await client.invalidateQueries({ queryKey: memoryKey });
+      } else {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
       setBusy(false);
     }
@@ -247,18 +261,27 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
     }
   }
 
-  const visible = runFilter ? [] : (records.data?.records ?? []);
+  const filteredRecords = runFilter ? [] : (records.data?.records ?? []);
+  const visible =
+    editing?.type === "record" && !filteredRecords.some((record) => record.id === editing.record.id)
+      ? [...filteredRecords, editing.record]
+      : filteredRecords;
+  const proposals =
+    editing?.type === "proposal" &&
+    !filteredProposals.some((proposal) => proposal.id === editing.proposal.id)
+      ? [...filteredProposals, editing.proposal]
+      : filteredProposals;
   const currentPage = records.data?.page ?? page;
   const pages = records.data?.totalPages ?? 1;
   const renderRecord = (record: MemoryRecord) =>
-    editing === record.id ? (
+    editing?.type === "record" && editing.record.id === record.id ? (
       <MemoryEditor
         key={record.id}
-        record={record}
+        record={editing.record}
         cwd={cwd}
         projectId={projectId}
         busy={busy}
-        save={(content) => void save(content, record)}
+        save={(content) => void save(content, editing.record)}
         cancel={() => setEditing(undefined)}
       />
     ) : (
@@ -278,7 +301,7 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
                 : old,
           )
         }
-        onEdit={() => setEditing(record.id)}
+        onEdit={() => setEditing({ type: "record", record })}
         onPin={() => void pin(record)}
         onArchive={() => void archive([record])}
         onRestore={() => void mutate(`/records/${record.id}/restore`, "POST", version(record))}
@@ -310,7 +333,11 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
               onChange={(event) => browseTo(filter, event.target.value)}
             />
           </label>
-          <button type="button" className={memoryPrimary} onClick={() => setEditing("new")}>
+          <button
+            type="button"
+            className={memoryPrimary}
+            onClick={() => setEditing({ type: "new" })}
+          >
             <Plus size={16} />
             {t("memory.newRecord")}
           </button>
@@ -380,7 +407,7 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
             {error || String(records.error || reviews.error)}
           </p>
         )}
-        {editing === "new" && (
+        {editing?.type === "new" && (
           <MemoryEditor
             cwd={cwd}
             projectId={projectId}
@@ -396,14 +423,15 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
           </p>
         )}
         {proposals.map((proposal) =>
-          editing === proposal.id ? (
+          editing?.type === "proposal" && editing.proposal.id === proposal.id ? (
             <MemoryEditor
               key={proposal.id}
-              record={proposal.candidate}
+              record={editing.proposal.candidate}
+              allowPin={false}
               cwd={cwd}
               projectId={projectId}
               busy={busy}
-              save={(content) => void save(content, undefined, proposal)}
+              save={(content) => void save(content, undefined, editing.proposal)}
               cancel={() => setEditing(undefined)}
             />
           ) : (
@@ -416,7 +444,7 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
               projectId={projectId}
               busy={busy}
               stale={proposal.status === "stale_proposal"}
-              onEdit={() => setEditing(proposal.id)}
+              onEdit={() => setEditing({ type: "proposal", proposal })}
               onAccept={() =>
                 void mutate(
                   `/dream/proposals/${proposal.id}/accept`,

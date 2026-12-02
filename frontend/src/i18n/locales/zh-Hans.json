@@ -2222,6 +2222,7 @@
   "memory.settingsHint.enabled": "允许 Agent 读取、召回和保存记忆。",
   "memory.settingsSwitch.proactive": "主动记忆",
   "memory.settingsHint.proactive": "自动保存值得长期保留的信息。关闭后仍可明确要求记忆。",
+  "memory.editConflict": "编辑期间记忆已更新。请取消并重新打开，以编辑最新版本。",
   "memory.staleProposal": "当前版本已变更。请查看最新记忆后再提出修改。",
   "memory.skipReason.no_records": "没有可整理的记忆",
   "memory.statusLabel.active": "可用",

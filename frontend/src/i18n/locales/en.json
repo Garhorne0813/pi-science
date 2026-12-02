@@ -2222,6 +2222,7 @@
   "memory.settingsHint.enabled": "Allow the agent to read, recall and save memories.",
   "memory.settingsSwitch.proactive": "Proactive memory",
   "memory.settingsHint.proactive": "Save useful memories automatically. Explicit requests still work when this is off.",
+  "memory.editConflict": "This memory changed while you were editing. Cancel and reopen it to edit the latest version.",
   "memory.staleProposal": "The current version has changed. Review the latest memory before proposing another edit.",
   "memory.skipReason.no_records": "No available memories to organize",
   "memory.statusLabel.active": "Available",

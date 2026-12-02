@@ -2,7 +2,6 @@
 -- session-only records are archived for the project owner without widening recall.
 
 CREATE TEMP TABLE saved_memory_records AS SELECT * FROM memory_records;
-CREATE TEMP TABLE saved_memory_sources AS SELECT * FROM memory_sources;
 CREATE TEMP TABLE saved_memory_revisions AS SELECT * FROM memory_revisions;
 CREATE TEMP TABLE saved_memory_review_events AS SELECT * FROM memory_review_events;
 CREATE TEMP TABLE saved_memory_change_proposals AS SELECT * FROM memory_change_proposals;
@@ -17,62 +16,100 @@ DROP TABLE memory_records;
 DROP TABLE memory_run_usage;
 CREATE TABLE memory_records(id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, project_id TEXT, scope TEXT NOT NULL CHECK(scope IN ('profile','project')), agent_key TEXT, status TEXT NOT NULL CHECK(status IN ('active','pending_review','needs_review','rejected','superseded','archived')), revision INTEGER NOT NULL CHECK(revision>0), content_hash TEXT NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)), CHECK((scope='profile' AND project_id IS NULL) OR (scope='project' AND project_id IS NOT NULL))) STRICT;
 CREATE INDEX memory_acl ON memory_records(owner_id,project_id,scope,status);
+-- Convert each snapshot with the same rules before rebuilding its source rows.
+CREATE TEMP TABLE upgraded_memory_content AS
+WITH snapshots AS (
+  SELECT 'record' AS entry, id, revision, data FROM saved_memory_records
+  UNION ALL
+  SELECT 'revision', record_id, revision, data FROM saved_memory_revisions
+  UNION ALL
+  SELECT 'proposal', id, expected_revision, json_extract(data,'$.candidate')
+    FROM saved_memory_change_proposals
+), fields AS (
+  SELECT *, json_extract(data,'$.scope') AS scope,
+    json_extract(data,'$.projectId') AS project,
+    json_extract(data,'$.artifactId') AS artifact,
+    json_extract(data,'$.artifactVersionId') AS old_version,
+    json_extract(data,'$.sources') AS sources
+  FROM snapshots
+), versions AS (
+  SELECT *, COALESCE(old_version, (
+    SELECT CASE WHEN COUNT(DISTINCT source.value ->> '$.version')=1
+      THEN MIN(source.value ->> '$.version') END
+    FROM json_each(sources) AS source
+    WHERE source.value ->> '$.kind'='artifact' AND source.value ->> '$.locator'=artifact
+      AND COALESCE(source.value ->> '$.projectId',project)=project
+      AND NULLIF(source.value ->> '$.version','') IS NOT NULL
+  )) AS version
+  FROM fields
+), evidence AS (
+  SELECT *, (
+    SELECT CASE WHEN COUNT(DISTINCT source.value ->> '$.digest')=1 THEN MIN(source.key) END
+    FROM json_each(sources) AS source
+    WHERE source.value ->> '$.kind'='artifact' AND source.value ->> '$.locator'=artifact
+      AND COALESCE(source.value ->> '$.projectId',project)=project
+      AND source.value ->> '$.version'=version
+      AND NULLIF(source.value ->> '$.digest','') IS NOT NULL
+  ) AS verified_source
+  FROM versions
+)
+SELECT entry,id,revision,json_remove(json_patch(data,json_object(
+  'scope',CASE WHEN scope='profile' THEN 'profile' ELSE 'project' END,
+  'pinned',json('false'),
+  'origin',CASE WHEN data ->> '$.origin'='background_extractor' THEN 'historical' ELSE data ->> '$.origin' END,
+  'status',CASE WHEN scope='frame' THEN 'archived'
+    WHEN scope='artifact' AND verified_source IS NULL AND data ->> '$.status'='active' THEN 'needs_review'
+    ELSE data ->> '$.status' END,
+  'reviewRequired',json(CASE WHEN scope='artifact' AND verified_source IS NULL AND data ->> '$.status'='active'
+    THEN 'true' ELSE COALESCE(data -> '$.reviewRequired','false') END),
+  'reviewStatus',CASE WHEN scope='artifact' AND verified_source IS NULL AND data ->> '$.status'='active'
+    THEN 'stale' ELSE data ->> '$.reviewStatus' END,
+  'sources',json(CASE WHEN scope<>'artifact' THEN json(sources)
+    WHEN verified_source IS NOT NULL THEN (
+      SELECT json_group_array(json(source.value) ORDER BY source.key)
+      FROM json_each(sources) AS source
+      WHERE source.key=verified_source OR NOT (
+        source.value ->> '$.kind'='artifact' AND source.value ->> '$.locator'=artifact
+        AND COALESCE(source.value ->> '$.projectId',project)=project
+        AND COALESCE(source.value ->> '$.version',version)=version
+      )
+    )
+    WHEN EXISTS (
+      SELECT 1 FROM json_each(sources) AS source
+      WHERE source.value ->> '$.kind'='artifact' AND source.value ->> '$.locator'=artifact
+        AND COALESCE(source.value ->> '$.projectId',project)=project
+        AND (source.value ->> '$.version') IS version
+    ) THEN json(sources)
+    ELSE json_insert(sources,'$[#]',json_patch('{}',json_object(
+      'kind','artifact','locator',artifact,'version',version,'projectId',project)))
+  END)
+)), '$.categoryId', '$.artifactId', '$.artifactVersionId', '$.subjectFrameId') AS data
+FROM evidence;
+
 INSERT INTO memory_records
-SELECT id,owner_id,project_id,CASE WHEN scope='profile' THEN 'profile' ELSE 'project' END,
-  agent_key,CASE WHEN scope='frame' THEN 'archived' ELSE status END,revision,content_hash,
-  json_remove(json_patch(data, json_object(
-  'scope', CASE WHEN json_extract(data, '$.scope') = 'profile' THEN 'profile' ELSE 'project' END,
-  'pinned', json('false'),
-  'sources', CASE WHEN json_extract(data, '$.scope') = 'artifact'
-    THEN json_insert(json_extract(data, '$.sources'), '$[#]', json_patch('{}', json_object(
-      'kind','artifact','locator',json_extract(data, '$.artifactId'),
-      'version',json_extract(data, '$.artifactVersionId'),'projectId',json_extract(data, '$.projectId'))))
-    ELSE json_extract(data, '$.sources') END,
-  'origin', CASE WHEN json_extract(data, '$.origin') = 'background_extractor' THEN 'historical'
-    ELSE json_extract(data, '$.origin') END,
-  'status', CASE WHEN json_extract(data, '$.scope') = 'frame' THEN 'archived'
-    ELSE json_extract(data, '$.status') END
-)), '$.categoryId', '$.artifactId', '$.artifactVersionId', '$.subjectFrameId')
-FROM saved_memory_records;
+SELECT old.id,old.owner_id,old.project_id,new.data ->> '$.scope',
+  old.agent_key,new.data ->> '$.status',old.revision,old.content_hash,new.data
+FROM saved_memory_records old JOIN upgraded_memory_content new
+  ON new.entry='record' AND new.id=old.id AND new.revision=old.revision;
 CREATE TABLE memory_sources(record_id TEXT NOT NULL REFERENCES memory_records(id) ON DELETE CASCADE, revision INTEGER NOT NULL, data TEXT NOT NULL CHECK(json_valid(data))) STRICT;
 CREATE TABLE memory_revisions(record_id TEXT NOT NULL REFERENCES memory_records(id) ON DELETE CASCADE, revision INTEGER NOT NULL, content_hash TEXT NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)), PRIMARY KEY(record_id,revision)) STRICT;
 CREATE TABLE memory_review_events(id TEXT PRIMARY KEY, record_id TEXT NOT NULL REFERENCES memory_records(id) ON DELETE CASCADE, revision INTEGER NOT NULL, content_hash TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;
 CREATE TABLE memory_change_proposals(id TEXT PRIMARY KEY, record_id TEXT NOT NULL REFERENCES memory_records(id) ON DELETE CASCADE, owner_id TEXT NOT NULL, project_id TEXT, expected_revision INTEGER NOT NULL, expected_hash TEXT NOT NULL, candidate_hash TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected','stale_proposal')), data TEXT NOT NULL CHECK(json_valid(data))) STRICT;
-INSERT INTO memory_sources SELECT * FROM saved_memory_sources;
 INSERT INTO memory_review_events SELECT id,record_id,revision,content_hash,actor,action,created_at FROM saved_memory_review_events;
-INSERT INTO memory_revisions SELECT record_id,revision,content_hash,
-  json_remove(json_patch(data, json_object(
-  'scope', CASE WHEN json_extract(data, '$.scope') = 'profile' THEN 'profile' ELSE 'project' END,
-  'pinned', json('false'),
-  'sources', CASE WHEN json_extract(data, '$.scope') = 'artifact'
-    THEN json_insert(json_extract(data, '$.sources'), '$[#]', json_patch('{}', json_object(
-      'kind','artifact','locator',json_extract(data, '$.artifactId'),
-      'version',json_extract(data, '$.artifactVersionId'),'projectId',json_extract(data, '$.projectId'))))
-    ELSE json_extract(data, '$.sources') END,
-  'origin', CASE WHEN json_extract(data, '$.origin') = 'background_extractor' THEN 'historical'
-    ELSE json_extract(data, '$.origin') END,
-  'status', CASE WHEN json_extract(data, '$.scope') = 'frame' THEN 'archived'
-    ELSE json_extract(data, '$.status') END
-)), '$.categoryId', '$.artifactId', '$.artifactVersionId', '$.subjectFrameId')
-FROM saved_memory_revisions;
+INSERT INTO memory_revisions
+SELECT old.record_id,old.revision,old.content_hash,new.data
+FROM saved_memory_revisions old JOIN upgraded_memory_content new
+  ON new.entry='revision' AND new.id=old.record_id AND new.revision=old.revision;
+INSERT INTO memory_sources
+SELECT record_id,revision,source.value FROM memory_revisions, json_each(data,'$.sources') AS source;
 INSERT INTO memory_change_proposals
-SELECT id,record_id,owner_id,project_id,expected_revision,expected_hash,candidate_hash,
-  CASE WHEN status='pending' THEN 'stale_proposal' ELSE status END,
-  json_set(json_remove(data, '$.mode'), '$.candidate', json_remove(json_patch(json_extract(data,'$.candidate'), json_object(
-  'scope', CASE WHEN json_extract(json_extract(data,'$.candidate'), '$.scope') = 'profile' THEN 'profile' ELSE 'project' END,
-  'pinned', json('false'),
-  'sources', CASE WHEN json_extract(json_extract(data,'$.candidate'), '$.scope') = 'artifact'
-    THEN json_insert(json_extract(json_extract(data,'$.candidate'), '$.sources'), '$[#]', json_patch('{}', json_object(
-      'kind','artifact','locator',json_extract(json_extract(data,'$.candidate'), '$.artifactId'),
-      'version',json_extract(json_extract(data,'$.candidate'), '$.artifactVersionId'),'projectId',json_extract(json_extract(data,'$.candidate'), '$.projectId'))))
-    ELSE json_extract(json_extract(data,'$.candidate'), '$.sources') END,
-  'origin', CASE WHEN json_extract(json_extract(data,'$.candidate'), '$.origin') = 'background_extractor' THEN 'historical'
-    ELSE json_extract(json_extract(data,'$.candidate'), '$.origin') END,
-  'status', CASE WHEN json_extract(json_extract(data,'$.candidate'), '$.scope') = 'frame' THEN 'archived'
-    ELSE json_extract(json_extract(data,'$.candidate'), '$.status') END
-)), '$.categoryId', '$.artifactId', '$.artifactVersionId', '$.subjectFrameId'),
-    '$.status', CASE WHEN status='pending' THEN 'stale_proposal' ELSE status END)
-FROM saved_memory_change_proposals;
+SELECT old.id,old.record_id,old.owner_id,old.project_id,old.expected_revision,old.expected_hash,old.candidate_hash,
+  CASE WHEN old.status='pending' THEN 'stale_proposal' ELSE old.status END,
+  json_set(json_remove(old.data,'$.mode'),'$.candidate',json(new.data),
+    '$.status',CASE WHEN old.status='pending' THEN 'stale_proposal' ELSE old.status END)
+FROM saved_memory_change_proposals old JOIN upgraded_memory_content new
+  ON new.entry='proposal' AND new.id=old.id;
+DROP TABLE upgraded_memory_content;
 CREATE TABLE memory_background_runs(id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, project_id TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('dream','science_review')), logical_key TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('queued','running','completed','failed','cancelled','interrupted')), lease_until INTEGER NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)), UNIQUE(owner_id,logical_key)) STRICT;
 INSERT INTO memory_background_runs
 SELECT id,owner_id,project_id,CASE WHEN kind='dream' THEN 'dream' ELSE 'science_review' END,
@@ -122,7 +159,6 @@ DROP TABLE memory_project_settings;
 DROP TABLE memory_dream_schedules;
 DROP TABLE memory_extraction_cursors;
 DROP TABLE saved_memory_records;
-DROP TABLE saved_memory_sources;
 DROP TABLE saved_memory_revisions;
 DROP TABLE saved_memory_review_events;
 DROP TABLE saved_memory_change_proposals;
