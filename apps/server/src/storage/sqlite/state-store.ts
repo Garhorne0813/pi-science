@@ -20,6 +20,7 @@ export interface SqliteStateStoreOptions {
   queryTimeoutMs?: number;
   migrationTimeoutMs?: number;
   workerPath?: URL | string;
+  separateReader?: boolean;
   logger?: (
     level: "debug" | "warn" | "error",
     message: string,
@@ -53,6 +54,7 @@ export class SqliteStateStore {
   private readonly migrations?: Migration[];
   private readonly workerPath?: URL | string;
   private worker?: Worker;
+  private reader?: SqliteStateStore;
   private failedWorkerExit?: Promise<number>;
   private nextRequestId = 1;
   private pending = new Map<number, PendingRequest>();
@@ -64,7 +66,10 @@ export class SqliteStateStore {
   private startPromise?: Promise<void>;
   private closePromise?: Promise<void>;
 
-  constructor(private readonly options: SqliteStateStoreOptions) {
+  constructor(
+    private readonly options: SqliteStateStoreOptions,
+    private readonly readOnly = false,
+  ) {
     this.queryTimeoutMs = Math.max(1, options.queryTimeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS);
     this.migrationTimeoutMs = Math.max(
       1,
@@ -91,11 +96,11 @@ export class SqliteStateStore {
   }
 
   async get<T>(sql: string, params: SqlValue[] = []): Promise<T | null> {
-    return this.request<T | null>({ type: "get", sql, params });
+    return this.queryExecutor().request<T | null>({ type: "get", sql, params });
   }
 
   async all<T>(sql: string, params: SqlValue[] = []): Promise<T[]> {
-    return this.request<T[]>({ type: "all", sql, params });
+    return this.queryExecutor().request<T[]>({ type: "all", sql, params });
   }
 
   async run(sql: string, params: SqlValue[] = []): Promise<SqlRunResult> {
@@ -119,11 +124,18 @@ export class SqliteStateStore {
 
   async close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
-    if (!this.worker && !this.failedWorkerExit) {
+    if (!this.worker && !this.failedWorkerExit && !this.reader) {
       this.state = "closed";
       return;
     }
-    this.closePromise = this.closeWorker().finally(() => {
+    const startup = this.startPromise;
+    const shutdown = startup
+      ? startup.then(
+          () => this.closeWorker(),
+          () => this.closeWorker(),
+        )
+      : this.closeWorker();
+    this.closePromise = shutdown.finally(() => {
       this.closePromise = undefined;
     });
     return this.closePromise;
@@ -134,7 +146,7 @@ export class SqliteStateStore {
       status: this.state,
       schema_version: this.schemaVersion,
       journal_mode: this.journalMode,
-      pending_requests: this.pending.size,
+      pending_requests: this.pending.size + (this.reader?.pending.size ?? 0),
       ...(this.failure ? { error: this.failure.message, error_code: this.failure.code } : {}),
     };
   }
@@ -165,11 +177,15 @@ export class SqliteStateStore {
     await this.worker?.terminate();
   }
 
+  private queryExecutor(): SqliteStateStore {
+    return this.state === "ready" ? (this.reader ?? this) : this;
+  }
+
   private async startWorker(): Promise<void> {
     this.state = "starting";
     this.failure = undefined;
     const worker = new Worker(this.resolveWorkerPath(), {
-      workerData: { databasePath: this.options.path },
+      workerData: { databasePath: this.options.path, readOnly: this.readOnly },
       execArgv: this.workerExecArgv(),
     });
     this.worker = worker;
@@ -183,26 +199,42 @@ export class SqliteStateStore {
         this.handleWorkerFailure(new Error(`SQLite worker exited with code ${code}`));
     });
 
-    await new Promise<void>((resolve, reject) => {
-      const onReady = (message: SqliteWorkerMessage) => {
-        if (message.type !== "ready") return;
-        cleanup();
-        this.journalMode = message.journalMode;
-        resolve();
-      };
-      const onError = (error: Error) => {
-        cleanup();
-        reject(error);
-      };
-      const cleanup = () => {
-        worker.off("message", onReady);
-        worker.off("error", onError);
-      };
-      worker.on("message", onReady);
-      worker.on("error", onError);
-    });
-
     try {
+      await new Promise<void>((resolve, reject) => {
+        const onReady = (message: SqliteWorkerMessage) => {
+          if (message.type !== "ready") return;
+          cleanup();
+          this.journalMode = message.journalMode;
+          resolve();
+        };
+        const onError = (error: Error) => {
+          cleanup();
+          reject(error);
+        };
+        const onExit = (code: number) =>
+          onError(new Error(`SQLite worker exited with code ${code} before readiness`));
+        const timer = setTimeout(
+          () => onError(new SqliteStateError("SQLite worker startup timed out", "SQLITE_TIMEOUT")),
+          this.migrationTimeoutMs,
+        );
+        const cleanup = () => {
+          clearTimeout(timer);
+          worker.off("message", onReady);
+          worker.off("error", onError);
+          worker.off("exit", onExit);
+        };
+        worker.on("message", onReady);
+        worker.on("error", onError);
+        worker.on("exit", onExit);
+      });
+
+      if (this.options.path !== ":memory:" && this.journalMode !== "wal") {
+        throw new SqliteStateError("SQLite disk database requires WAL", "SQLITE_NOT_READY");
+      }
+      if (this.readOnly) {
+        this.state = "ready";
+        return;
+      }
       const migrations = this.migrations ?? (await loadMigrations());
       validateMigrations(migrations);
       const result = await this.request<{ schemaVersion: number; journalMode: string }>(
@@ -211,6 +243,15 @@ export class SqliteStateStore {
       );
       this.schemaVersion = result.schemaVersion;
       this.journalMode = result.journalMode;
+      if (this.options.separateReader && this.options.path !== ":memory:") {
+        this.reader = new SqliteStateStore(this.options, true);
+        await this.reader.start();
+      }
+      if (this.worker !== worker)
+        throw (
+          this.failure ??
+          new SqliteStateError("SQLite writer exited during startup", "SQLITE_WORKER")
+        );
       this.state = "ready";
     } catch (error) {
       const wrapped =
@@ -218,15 +259,19 @@ export class SqliteStateStore {
           ? error
           : new SqliteStateError(String(error), "SQLITE_MIGRATION", error);
       this.handleWorkerFailure(wrapped);
+      await this.reader?.close();
+      this.reader = undefined;
       throw wrapped;
     }
   }
 
   private async closeWorker(): Promise<void> {
+    const reader = this.reader;
     this.state = "closing";
     try {
+      await reader?.close();
       if (this.worker) {
-        await this.request({ type: "checkpoint" });
+        if (!this.readOnly) await this.request({ type: "checkpoint" });
         await this.request({ type: "close" });
       }
     } catch (error) {
@@ -234,6 +279,7 @@ export class SqliteStateStore {
     } finally {
       const worker = this.worker;
       this.worker = undefined;
+      this.reader = undefined;
       for (const pending of this.pending.values()) {
         clearTimeout(pending.timer);
         pending.reject(new SqliteStateError("SQLite store closed", "SQLITE_CLOSED"));
@@ -247,15 +293,19 @@ export class SqliteStateStore {
   }
 
   private request<T>(request: SqliteRequestInput, timeoutMs = this.queryTimeoutMs): Promise<T> {
-    if (
-      !this.worker ||
-      (this.state !== "ready" && this.state !== "starting" && this.state !== "closing")
-    ) {
+    const lifecycleRequest = request.type === "checkpoint" || request.type === "close";
+    const acceptsRequest =
+      this.state === "ready" ||
+      (this.state === "starting" && request.type === "migrate") ||
+      (this.state === "closing" && lifecycleRequest);
+    if (!this.worker || !acceptsRequest) {
       return Promise.reject(
         this.failure ??
           new SqliteStateError(
             "SQLite state store is not ready",
-            this.state === "closed" ? "SQLITE_CLOSED" : "SQLITE_NOT_READY",
+            this.state === "closed" || this.state === "closing"
+              ? "SQLITE_CLOSED"
+              : "SQLITE_NOT_READY",
           ),
       );
     }
@@ -267,7 +317,10 @@ export class SqliteStateStore {
           `SQLite ${request.type} request timed out after ${timeoutMs}ms`,
           "SQLITE_TIMEOUT",
         );
-        this.handleWorkerFailure(error);
+        if (this.state === "closing") {
+          this.pending.delete(id);
+          reject(error);
+        } else this.handleWorkerFailure(error);
       }, timeoutMs);
       this.pending.set(id, {
         resolve: resolve as (value: unknown) => void,

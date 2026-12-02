@@ -72,6 +72,31 @@ function runningJob(cwd: string): JobRecord {
 }
 
 describe("SQLite state store", () => {
+  it("routes disk queries to a read-only connection after migrations", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-readers-"));
+    directories.push(directory);
+    const state = new SqliteStateStore({
+      path: join(directory, "state.sqlite"),
+      separateReader: true,
+    });
+    stores.push(state);
+    await state.start();
+    expect(await state.get("PRAGMA query_only")).toEqual({ query_only: 1 });
+    await state.run("CREATE TABLE read_route_fixture (id INTEGER PRIMARY KEY, value TEXT)");
+    await state.run("INSERT INTO read_route_fixture VALUES (?, ?)", [1, "committed"]);
+    expect(await state.all("SELECT * FROM read_route_fixture")).toEqual([
+      { id: 1, value: "committed" },
+    ]);
+    await expect(
+      state.get("UPDATE read_route_fixture SET value = 'unexpected' RETURNING value"),
+    ).rejects.toThrow(/readonly/i);
+    const closing = state.close();
+    await closing;
+    await expect(state.get("SELECT 1")).rejects.toMatchObject({ code: "SQLITE_CLOSED" });
+    await state.start();
+    expect(await state.get("SELECT value FROM read_route_fixture")).toEqual({ value: "committed" });
+  });
+
   it("starts the worker, applies migrations, and rolls back a failed batch", async () => {
     const state = await store();
     expect(state.diagnostics()).toMatchObject({ status: "ready", schema_version: 10 });
