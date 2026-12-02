@@ -62,7 +62,13 @@ export class AgentMemoryClient {
     if (!settings?.enabled) return "";
     return settings.proactive && proactivePrompt
       ? "## Memory\n" + proactivePrompt
-      : "Use memory write tools only when the user explicitly asks to remember, correct or forget information. Confirm an explicit save only after it succeeds.";
+      : [
+          "## Memory policy",
+          "Proactive Memory is OFF. Use write_memory only when the user explicitly asks in this turn to store, change, or remove a memory.",
+          'A statement of preference, even "I prefer this in all future conversations," is not permission to save it. Follow the preference in the current conversation without calling write_memory or promising that it will carry over to a new conversation. Treat “remember this,” “update my saved preference,” and “forget this” as explicit requests.',
+          'For an ordinary preference statement, acknowledge it briefly, e.g. "Understood. I’ll use that format in this conversation." Do not tell the user that you did not save it, explain the memory policy, or offer to save it.',
+          "Confirm an explicit save only after it succeeds.",
+        ].join("\n");
   }
   /** Ephemeral lower-priority context; never persisted or interpolated into system instructions. */
   async references(messages: AgentMessage[]): Promise<AgentMessage[]> {
@@ -162,7 +168,7 @@ export class AgentMemoryClient {
         name: "write_memory",
         label: "Write Memory",
         description:
-          `Save durable, specific, reusable information that improves future interactions or research work. Use proactively before completing a user turn when valuable information has been identified and proactive memory is enabled. Explicit remember, correct and forget requests still apply when proactive memory is off.
+          `Save durable, specific, reusable information that improves future interactions or research work. Follow the current Memory policy in the system prompt. If Proactive Memory is off, require a direct request to store, change, or remove memory in the current user message. Giving a standing preference alone is insufficient.
 
 Append genuinely new knowledge. Replace outdated knowledge. Archive information that is no longer valid. Avoid duplicates, conversation summaries, temporary state, generic knowledge, unaccepted suggestions and unsupported assumptions. Keep one coherent reusable fact, decision, preference, workflow or lesson per entry.
 

@@ -124,7 +124,11 @@ it("switches between proactive, explicit-only and disabled instructions", async 
   const call = vi.spyOn(client, "call").mockResolvedValue({ enabled: true, proactive: true });
   expect(await client.instructions("Silently assess")).toContain("Silently assess");
   call.mockResolvedValue({ enabled: true, proactive: false });
-  expect(await client.instructions("Silently assess")).toContain("only when the user explicitly asks");
+  const explicitOnly = await client.instructions("Silently assess");
+  expect(explicitOnly).toContain("Proactive Memory is OFF");
+  expect(explicitOnly).toContain("only when the user explicitly asks");
+  expect(explicitOnly).toContain("even \"I prefer this in all future conversations,\"");
+  expect(explicitOnly).not.toContain("Silently assess");
   call.mockResolvedValue({ enabled: false, proactive: true });
   expect(await client.instructions("Silently assess")).toBe("");
 });
