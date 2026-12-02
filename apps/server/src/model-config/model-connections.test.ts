@@ -3,8 +3,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import Fastify from "fastify";
-import { registerModelConfigRoutes } from "../http/routes/model-config-routes.js";
-import { ModelResourceService } from "../model-resources/model-resource-service.js";
+import {
+  registerModelConfigRoutes,
+  type ProviderProbe,
+} from "../http/routes/model-config-routes.js";
 import type { NodeSessionService } from "../runtime/node/node-session-service.js";
 import { ModelConfigService } from "./model-config-service.js";
 import { nativeProviderViews } from "./provider-config-view.js";
@@ -12,14 +14,14 @@ import { agentModels } from "../runtime/agent/worker/agent-models.js";
 import { SettingsStore } from "../storage/settings-store.js";
 
 let root: string;
-const app = (resources = new ModelResourceService()) => {
+const app = (probe?: ProviderProbe) => {
   const server = Fastify();
   registerModelConfigRoutes(
     server,
     { reloadConfiguration: vi.fn().mockResolvedValue(undefined) } as unknown as NodeSessionService,
     new SettingsStore(),
-    resources.repository,
-    (input) => resources.testProviderConfiguration(input),
+    undefined,
+    probe,
   );
   return server;
 };
@@ -202,8 +204,9 @@ it("discovers models with stored credentials on the server without selecting or 
     },
     { source: "managed", secret: "stored-private-key" },
   );
-  const resources = new ModelResourceService();
-  const discovery = vi.spyOn(resources, "testProviderConfiguration").mockResolvedValue({
+  const discovery = vi.fn(async () => ({
+    ok: true as const,
+    health: "ready" as const,
     models: [
       {
         id: "candidate",
@@ -211,8 +214,8 @@ it("discovers models with stored credentials on the server without selecting or 
         capabilities: { context_window: 200000, max_output_tokens: 32768 },
       },
     ],
-  } as Awaited<ReturnType<ModelResourceService["testProviderConfiguration"]>>);
-  const server = app(resources);
+  }));
+  const server = app(discovery);
   try {
     const before = service.readSync();
     const response = await server.inject({
@@ -250,11 +253,12 @@ it("discovers models with stored credentials on the server without selecting or 
 
 it("discovers draft connections with managed, environment or keyless auth without persisting credentials", async () => {
   vi.stubEnv("LAB_DRAFT_MODEL_KEY", "server-env-key");
-  const resources = new ModelResourceService();
-  const discovery = vi.spyOn(resources, "testProviderConfiguration").mockResolvedValue({
+  const discovery = vi.fn(async () => ({
+    ok: true as const,
+    health: "ready" as const,
     models: [{ id: "candidate", display_name: "Candidate", capabilities: {} }],
-  } as Awaited<ReturnType<ModelResourceService["testProviderConfiguration"]>>);
-  const server = app(resources),
+  }));
+  const server = app(discovery),
     service = new ModelConfigService();
   try {
     const before = service.readSync();

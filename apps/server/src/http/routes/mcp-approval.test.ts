@@ -19,7 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { CredentialStore } from "../../model-resources/credential-store.js";
+import { CredentialStore } from "../../credentials/credential-store.js";
 import { loadProjectedServers } from "../../runtime/shared/extensions/pi-science-mcp.js";
 import { McpConnectorService } from "../../mcp/connector-service.js";
 import { AgentMcpTools } from "../../runtime/agent/worker/mcp-tools.js";

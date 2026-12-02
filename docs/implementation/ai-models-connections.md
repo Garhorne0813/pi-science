@@ -1,6 +1,6 @@
 # AI Models connection UI
 
-This change builds on PR #155 (`2df0ebd`) and retains the Agent Core Worker architecture merged in PR #115. Native Model Config remains the only configuration authority. Retired model-resource writes remain HTTP 410.
+This change builds on PR #155 (`2df0ebd`) and retains the Agent Core Worker architecture merged in PR #115. Native Model Config remains the only configuration authority. Retired model-resource routes are unregistered and return HTTP 404.
 
 ## Implemented release scope
 

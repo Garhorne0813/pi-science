@@ -5,15 +5,23 @@ import { tmpdir } from "node:os";
 import Fastify from "fastify";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { modelConfigSchema, type Endpoint, type ProviderConfig } from "@pi-science/contracts";
-import { ModelConfigMigration } from "./model-config-migration.js";
+import {
+  modelConfigSchema,
+  type Endpoint,
+  type Model,
+  type Provider,
+  type ProviderConfig,
+  type ProviderEndpointBinding,
+} from "@pi-science/contracts";
+import { ModelConfigMigration } from "./migration/model-config-migration.js";
 import { ModelConfigService, modelConfigPath } from "./model-config-service.js";
 import { ModelRegistryService } from "./model-registry-service.js";
 import { nativeProviderViews } from "./provider-config-view.js";
-import { ModelResourceService } from "../model-resources/model-resource-service.js";
+import { readLegacyState, updateLegacyState } from "./migration/legacy-fixture.js";
+import { CredentialStore } from "../credentials/credential-store.js";
 import { AgentCoreRuntimeClient } from "../runtime/agent/agent-runtime-client.js";
 import { agentModels } from "../runtime/agent/worker/agent-models.js";
-import { registerModelResourceRoutes } from "../http/routes/model-resource-routes.js";
+import { registerModelRoutes } from "../http/routes/model-config-routes.js";
 import { buildApp } from "../app/app.js";
 import { createServerModules } from "../app/server-modules.js";
 import { loadConfig } from "../config/config.js";
@@ -41,7 +49,6 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 async function legacyProvider(
-  resources: ModelResourceService,
   id: string,
   options: {
     empty?: boolean;
@@ -51,50 +58,67 @@ async function legacyProvider(
     endpoint?: Endpoint;
   } = {},
 ) {
-  const provider = await resources.createProvider({
+  const provider: Provider = {
     id,
     name: id,
+    kind: "user",
     adapter: "openai-compatible",
     auth_kind: options.keyless === false || options.ref ? "api_key" : "none",
     catalog_mode: "manual",
     enabled: true,
-  });
-  const endpoint =
-    options.endpoint ??
-    (await resources.createEndpoint({
-      name: id,
-      base_url: config.baseUrl!,
-      protocol: "openai",
-      credential_ref: options.ref,
-      enabled: true,
-      data_egress: "local",
-    }));
-  await resources.createBinding({
+    source: "user",
+  };
+  const endpoint: Endpoint = options.endpoint ?? {
+    id: `ep-${id}`,
+    name: id,
+    base_url: config.baseUrl!,
+    protocol: "openai",
+    credential_ref: options.ref ?? null,
+    enabled: true,
+    health: "unknown",
+    data_egress: "local",
+  };
+  const binding: ProviderEndpointBinding = {
+    id: `bind-${id}`,
     provider_id: provider.id,
     endpoint_id: endpoint.id,
     enabled: true,
     priority: options.priority ?? 100,
+  };
+  const models: Model[] = options.empty
+    ? []
+    : [
+        {
+          provider_id: provider.id,
+          model_id: "test",
+          display_name: `${provider.id} · test`,
+          enabled: true,
+          capabilities: {
+            reasoning: false,
+            thinking_levels: ["off"],
+            context_window: 8192,
+            max_output_tokens: 4096,
+          },
+          capability_source: "manual",
+          verified_at: null,
+          discovered_at: null,
+        },
+      ];
+  await updateLegacyState((state) => {
+    state.providers.push(provider);
+    if (!options.endpoint) state.endpoints.push(endpoint);
+    state.bindings.push(binding);
+    state.models.push(...models);
   });
-  if (!options.empty)
-    await resources.updateModel(provider.id, "test", {
-      enabled: true,
-      capabilities: {
-        reasoning: false,
-        thinking_levels: ["off"],
-        context_window: 8192,
-        max_output_tokens: 4096,
-      },
-    });
   return { provider, endpoint };
 }
-async function routeApp(resources = new ModelResourceService()) {
+async function routeApp() {
   const app = Fastify();
   apps.push(app);
-  registerModelResourceRoutes(
+  registerModelRoutes(
     app,
     { reloadConfiguration: async () => [] } as unknown as NodeSessionService,
     new SettingsStore(),
-    resources.repository,
   );
   await app.ready();
   return app;
@@ -108,11 +132,10 @@ async function bytes() {
 
 describe("review migration resource graph", () => {
   it("retains both providers sharing one endpoint without changing ownership or source files", async () => {
-    const resources = new ModelResourceService();
-    const first = await legacyProvider(resources, "user-first");
-    await legacyProvider(resources, "user-second", { endpoint: first.endpoint });
+    const first = await legacyProvider("user-first");
+    await legacyProvider("user-second", { endpoint: first.endpoint });
     const before = await bytes();
-    const migration = new ModelConfigMigration(new ModelConfigService(), resources.repository);
+    const migration = new ModelConfigMigration(new ModelConfigService());
     const plan = await migration.plan();
     expect(
       plan.providers
@@ -135,22 +158,22 @@ describe("review migration resource graph", () => {
   it.each(["provider-provider", "provider-endpoint"])(
     "retains cross-owner %s credential references",
     async (topology) => {
-      const resources = new ModelResourceService();
-      const credential = await resources.credentials.put({
+      const credentials = new CredentialStore();
+      const credential = await credentials.put({
         kind: "api_key",
         backend: "managed",
         secret: "shared-review-key",
       });
-      const a = await legacyProvider(resources, "user-a", { keyless: false });
-      await legacyProvider(resources, "user-b", { keyless: false });
-      await resources.repository.update((state) => {
+      const a = await legacyProvider("user-a", { keyless: false });
+      await legacyProvider("user-b", { keyless: false });
+      await updateLegacyState((state) => {
         state.credential_refs["user-b"] = credential.id;
         if (topology === "provider-provider") state.credential_refs["user-a"] = credential.id;
         else
           state.endpoints.find((entry) => entry.id === a.endpoint.id)!.credential_ref =
             credential.id;
       });
-      const migration = new ModelConfigMigration(new ModelConfigService(), resources.repository);
+      const migration = new ModelConfigMigration(new ModelConfigService());
       const plan = await migration.plan();
       expect(plan.providers).toEqual(
         expect.arrayContaining(
@@ -166,17 +189,17 @@ describe("review migration resource graph", () => {
     },
   );
   it("keeps MCP-owned credentials and their provider references intact during migration", async () => {
-    const resources = new ModelResourceService();
-    const credential = await resources.credentials.put({
+    const credentials = new CredentialStore();
+    const credential = await credentials.put({
       kind: "api_key",
       backend: "managed",
       secret: "mcp-shared-secret",
       owner_kind: "mcp",
       owner_id: "mcp-science",
     });
-    await legacyProvider(resources, "user-mcp", { ref: credential.id });
+    await legacyProvider("user-mcp", { ref: credential.id });
     const before = await bytes();
-    const migration = new ModelConfigMigration(new ModelConfigService(), resources.repository);
+    const migration = new ModelConfigMigration(new ModelConfigService());
     const plan = await migration.plan();
     expect(plan.providers).toContainEqual(
       expect.objectContaining({
@@ -190,7 +213,7 @@ describe("review migration resource graph", () => {
       plan.source_revision,
       plan.providers.filter((row) => row.status === "blocked").map((row) => row.provider_id),
     );
-    expect(await resources.credentials.metadata(credential.id)).toMatchObject({
+    expect(await credentials.metadata(credential.id)).toMatchObject({
       owner_kind: "mcp",
       owner_id: "mcp-science",
     });
@@ -200,10 +223,9 @@ describe("review migration resource graph", () => {
     );
   });
   it("classifies an empty custom catalog before applying a mixed healthy dataset", async () => {
-    const resources = new ModelResourceService();
-    await legacyProvider(resources, "user-empty", { empty: true });
-    await legacyProvider(resources, "user-healthy");
-    const migration = new ModelConfigMigration(new ModelConfigService(), resources.repository);
+    await legacyProvider("user-empty", { empty: true });
+    await legacyProvider("user-healthy");
+    const migration = new ModelConfigMigration(new ModelConfigService());
     const before = await bytes();
     const plan = await migration.plan();
     expect(plan.providers).toContainEqual(
@@ -232,14 +254,14 @@ describe("review migration resource graph", () => {
     );
   });
   it("retains native gateway transport and the exact destination instead of silently using builtin defaults", async () => {
-    const resources = new ModelResourceService();
     const model = builtinModels().getProvider("openai")!.getModels()[0]!;
-    const credential = await resources.credentials.put({
+    const credentials = new CredentialStore();
+    const credential = await credentials.put({
       kind: "api_key",
       backend: "managed",
       secret: "gateway-key",
     });
-    await resources.repository.update((state) => {
+    await updateLegacyState((state) => {
       state.providers.push({
         id: "openai",
         name: "OpenAI gateway",
@@ -251,21 +273,27 @@ describe("review migration resource graph", () => {
         catalog_mode: "runtime",
       });
     });
-    const endpoint = await resources.createEndpoint({
+    const endpoint: Endpoint = {
+      id: "gateway",
       name: "Gateway",
       base_url: "http://127.0.0.1:8989/vendor-proxy",
       protocol: "native",
       credential_ref: credential.id,
       enabled: true,
+      health: "unknown",
       data_egress: "local",
+    };
+    await updateLegacyState((state) => {
+      state.endpoints.push(endpoint);
+      state.bindings.push({
+        id: "bind-openai-gateway",
+        provider_id: "openai",
+        endpoint_id: endpoint.id,
+        enabled: true,
+        priority: 100,
+      });
     });
-    await resources.createBinding({
-      provider_id: "openai",
-      endpoint_id: endpoint.id,
-      enabled: true,
-      priority: 100,
-    });
-    await resources.repository.update((state) => {
+    await updateLegacyState((state) => {
       state.models.push({
         provider_id: "openai",
         model_id: model.id,
@@ -280,7 +308,7 @@ describe("review migration resource graph", () => {
         capability_source: "runtime",
       });
     });
-    const migration = new ModelConfigMigration(new ModelConfigService(), resources.repository);
+    const migration = new ModelConfigMigration(new ModelConfigService());
     const plan = await migration.plan();
     expect(plan.providers).toContainEqual(
       expect.objectContaining({
@@ -300,10 +328,9 @@ describe("review migration resource graph", () => {
     expect(await agentModels().getAvailable()).toEqual([]);
   });
   it("preserves original files and references when apply fails before the atomic commit", async () => {
-    const resources = new ModelResourceService();
-    await legacyProvider(resources, "user-failed");
+    await legacyProvider("user-failed");
     const service = new ModelConfigService();
-    const migration = new ModelConfigMigration(service, resources.repository);
+    const migration = new ModelConfigMigration(service);
     const plan = await migration.plan();
     const before = await bytes();
     vi.spyOn(service, "preflight").mockRejectedValueOnce(new Error("preflight failed"));
@@ -312,11 +339,10 @@ describe("review migration resource graph", () => {
     expect(service.readSync().revision).toBe(0);
   });
   it("rejects stale migration previews without changing bytes, credentials or revision", async () => {
-    const resources = new ModelResourceService();
-    await legacyProvider(resources, "user-stale");
-    const migration = new ModelConfigMigration(new ModelConfigService(), resources.repository);
+    await legacyProvider("user-stale");
+    const migration = new ModelConfigMigration(new ModelConfigService());
     const plan = await migration.plan();
-    await resources.repository.update((state) => {
+    await updateLegacyState((state) => {
       state.providers[0]!.name = "Changed";
     });
     const before = await bytes();
@@ -480,13 +506,13 @@ describe("native authentication projection", () => {
   it.each(["managed", "environment", "keyless", "expired-env", "removed-key"] as const)(
     "projects %s from native configuration consistently without exposing secrets",
     async (kind) => {
-      const resources = new ModelResourceService();
       const service = new ModelConfigService();
+      const credentials = new CredentialStore();
       vi.stubEnv("REVIEW_LEGACY_KEY", kind === "expired-env" ? "" : "legacy-env-secret");
       const credential =
         kind === "keyless"
           ? undefined
-          : await resources.credentials.put(
+          : await credentials.put(
               kind === "managed" || kind === "removed-key"
                 ? { kind: "api_key", backend: "managed", secret: "legacy-managed-secret" }
                 : {
@@ -502,8 +528,8 @@ describe("native authentication projection", () => {
           snapshot.credential_refs[provider.id] = credential.id;
         });
       else await service.setCredential(provider.id, 1, { source: "keyless" });
-      const app = await routeApp(resources);
-      if (kind === "removed-key") await resources.credentials.remove(credential!.id);
+      const app = await routeApp();
+      if (kind === "removed-key") await credentials.remove(credential!.id);
       const resolved = kind !== "expired-env" && kind !== "removed-key";
       const source =
         kind === "expired-env" ? "environment" : kind === "removed-key" ? "unconfigured" : kind;
@@ -575,9 +601,9 @@ describe("native authentication projection", () => {
 });
 
 it("enforces native legacy-write isolation using the full App registration order", async () => {
-  const resources = new ModelResourceService();
-  const { provider, endpoint } = await legacyProvider(resources, "user-protected");
-  const credential = await resources.credentials.put({
+  const { provider, endpoint } = await legacyProvider("user-protected");
+  const credentials = new CredentialStore();
+  const credential = await credentials.put({
     kind: "api_key",
     backend: "managed",
     secret: "protected-key",
@@ -611,7 +637,7 @@ it("enforces native legacy-write isolation using the full App registration order
     expect((await app.inject({ method: "GET", url })).statusCode).toBe(404);
     expect(await bytes()).toEqual(before);
   }
-  const bindings = resources.repository.readSync().bindings;
+  const bindings = readLegacyState().bindings;
   const calls = [
     ["PUT", "/api/settings/api-key", { provider: "openai", api_key: "new-key" }],
     ["DELETE", "/api/settings/api-key/openai", undefined],

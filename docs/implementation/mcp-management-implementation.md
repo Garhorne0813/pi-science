@@ -1132,7 +1132,7 @@ apps/server/src/http/routes/mcp-routes.ts                    new
 apps/server/src/http/runtime-boundaries.ts                   update
 apps/server/src/app/server-modules.ts                        inject service
 apps/server/src/app/app.ts                                   register routes
-apps/server/src/model-resources/credential-store.ts          owner generalization
+apps/server/src/credentials/credential-store.ts             owner generalization
 apps/server/src/runtime/pi/pi-runtime-launch.ts              add wrapper/projection
 apps/server/src/runtime/pi/extensions/pi-science-mcp.ts      new
 apps/server/src/security/mcp-health.ts                       split preflight/connect

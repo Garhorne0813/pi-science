@@ -9,7 +9,7 @@ import {
 } from "@earendil-works/pi-agent-core/node";
 import type { RuntimeSkillPolicy } from "../agent-runtime-types.js";
 import { packagedSkillsRoot } from "../runtime-config.js";
-import { CredentialStore } from "../../../model-resources/credential-store.js";
+import { CredentialStore } from "../../../credentials/credential-store.js";
 import { projectedEnvironmentNames } from "../../shared/extensions/pi-science-mcp.js";
 import { globalSkillPolicy, applySkillPolicy, overrideByName } from "./resource-policy.js";
 import type { SessionContext } from "./context.js";

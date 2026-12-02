@@ -7,17 +7,40 @@ import { afterEach, expect, it } from "vitest";
 import { builtinMcpConnectors } from "../mcp/builtin-connectors.js";
 
 const roots: string[] = [];
-afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
 
 async function run(body: string, settings: Record<string, unknown> = {}) {
-  const root = await mkdtemp(join(tmpdir(), "pi-native-web-")); roots.push(root);
-  await writeFile(join(root, "config.json"), JSON.stringify({ web_access: { provider: "exa", credential_refs: { exa: "fixture-key" }, ...settings } }));
-  const foreign = join(root, "foreign"); await mkdir(foreign);
-  await writeFile(join(foreign, "web-search.json"), JSON.stringify({ provider: "brave", braveApiKey: "foreign-key", ssrf: { allowRanges: ["127.0.0.0/8"] } }));
-  const result = await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+  const root = await mkdtemp(join(tmpdir(), "pi-native-web-"));
+  roots.push(root);
+  await writeFile(
+    join(root, "config.json"),
+    JSON.stringify({
+      web_access: { provider: "exa", credential_refs: { exa: "fixture-key" }, ...settings },
+    }),
+  );
+  const foreign = join(root, "foreign");
+  await mkdir(foreign);
+  await writeFile(
+    join(foreign, "web-search.json"),
+    JSON.stringify({
+      provider: "brave",
+      braveApiKey: "foreign-key",
+      ssrf: { allowRanges: ["127.0.0.0/8"] },
+    }),
+  );
+  const result = await promisify(execFile)(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "-e",
+      `
     import { webTools } from ${JSON.stringify(new URL("./tools.ts", import.meta.url).href)};
     import { SettingsStore } from ${JSON.stringify(new URL("../storage/settings-store.ts", import.meta.url).href)};
-    import { CredentialStore } from ${JSON.stringify(new URL("../model-resources/credential-store.ts", import.meta.url).href)};
+    import { CredentialStore } from ${JSON.stringify(new URL("../credentials/credential-store.ts", import.meta.url).href)};
     import { readFile } from "node:fs/promises";
     await new CredentialStore().put({ id: "fixture-key", kind: "api_key", backend: "managed", secret: "fixture-key" });
     const calls = [];
@@ -42,12 +65,21 @@ async function run(body: string, settings: Record<string, unknown> = {}) {
     const call = (name, params, signal) => tools.find((tool) => tool.name === name).execute("call", params, () => {}, {}, {}, { abortSignal: signal });
     const text = (value) => value.content.filter((part) => part.type === "text").map((part) => part.text).join("\\n");
     ${body}
-  `], { env: { ...process.env, PI_SCIENCE_HOME: root, PI_CODING_AGENT_DIR: foreign }, timeout: 30_000, maxBuffer: 1024 * 1024 });
+  `,
+    ],
+    {
+      env: { ...process.env, PI_SCIENCE_HOME: root, PI_CODING_AGENT_DIR: foreign },
+      timeout: 30_000,
+      maxBuffer: 1024 * 1024,
+    },
+  );
   return JSON.parse(result.stdout.split("__WEB_RESULT__").at(-1)!);
 }
 
 it("replaces the Web Access MCP connector with two native tools and real search/fetch/cache behavior", async () => {
-  expect(builtinMcpConnectors().some((connector) => connector.connector_id === "mcp_builtin_web_access")).toBe(false);
+  expect(
+    builtinMcpConnectors().some((connector) => connector.connector_id === "mcp_builtin_web_access"),
+  ).toBe(false);
   const result = await run(`
     const search = await call("web_search", { query: "scientific evidence" });
     const page = await call("web_fetch", { url: "https://93.184.216.34/page", mode: "raw" });
@@ -61,7 +93,11 @@ it("replaces the Web Access MCP connector with two native tools and real search/
   expect(result.page).toContain("Scientific evidence fixture");
   expect(result.cached).toContain("Results for:");
   expect(result.cached).toContain("web_fetch");
-  expect(result.generated).toMatchObject({ provider: "exa", ssrf: { allowRanges: [], trustEnvProxy: false }, githubClone: { enabled: false } });
+  expect(result.generated).toMatchObject({
+    provider: "exa",
+    ssrf: { allowRanges: [], trustEnvProxy: false },
+    githubClone: { enabled: false },
+  });
   expect(result.calls.some((url: string) => url.includes("brave"))).toBe(false);
 }, 35_000);
 
@@ -99,19 +135,30 @@ it("enforces settings changes on already registered tools and hides disabled too
 });
 
 it("routes both tools to DeepSeek and keeps cached pages accessible after switching providers", async () => {
-  const result = await run(`
+  const result = await run(
+    `
     const search = await call("web_search", { query: "science", numResults: 2 });
     const page = await call("web_fetch", { url: "https://93.184.216.34/page" });
     await new SettingsStore().update(config => { config.web_access.provider = "exa"; });
     const cached = await call("web_fetch", { responseId: page.details.responseId, offset: 0, limit: 200 });
     console.log("__WEB_RESULT__" + JSON.stringify({ search: text(search), page: text(page), cached: text(cached), requests, calls }));
-  `, { provider: "deepseek", credential_refs: { deepseek: "fixture-key" } });
+  `,
+    { provider: "deepseek", credential_refs: { deepseek: "fixture-key" } },
+  );
   expect(result.search).toContain("DeepSeek research");
   expect(result.page).toContain("# Markdown evidence");
   expect(result.cached).toContain("# Markdown evidence");
   expect(result.requests).toEqual([
-    { path: "/v1/tools/search", body: { query: "science", count: 2, need_content: false }, authorization: "Bearer fixture-key" },
-    { path: "/v1/tools/fetch", body: { url: "https://93.184.216.34/page" }, authorization: "Bearer fixture-key" },
+    {
+      path: "/v1/tools/search",
+      body: { query: "science", count: 2, need_content: false },
+      authorization: "Bearer fixture-key",
+    },
+    {
+      path: "/v1/tools/fetch",
+      body: { url: "https://93.184.216.34/page" },
+      authorization: "Bearer fixture-key",
+    },
   ]);
   expect(result.calls).toHaveLength(2);
 });

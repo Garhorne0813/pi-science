@@ -30,7 +30,7 @@ import {
   type McpConnectorSettingsUpdate,
   type McpToolSummary,
 } from "@pi-science/contracts";
-import { CredentialStore } from "../model-resources/credential-store.js";
+import { CredentialStore } from "../credentials/credential-store.js";
 import type { NodeSessionService } from "../runtime/node/node-session-service.js";
 import { validateConnectorOutboundUrl } from "../security/outbound-security.js";
 import { probeMcpHealth } from "../security/mcp-health.js";

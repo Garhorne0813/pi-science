@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ModelConfigService, modelConfigBackend } from "./model-config-service.js";
-import { ModelResourceRepository } from "../model-resources/model-resource-repository.js";
-import { CredentialStore } from "../model-resources/credential-store.js";
+import { updateLegacyState } from "./migration/legacy-fixture.js";
+import { CredentialStore } from "../credentials/credential-store.js";
 import { agentModels } from "../runtime/agent/worker/agent-models.js";
 import { nativeProviderViews } from "./provider-config-view.js";
 import { buildApp } from "../app/app.js";
@@ -29,7 +29,7 @@ async function appWithOldData() {
     backend: "managed",
     secret: "old-secret",
   });
-  await new ModelResourceRepository().update((state) => {
+  await updateLegacyState((state) => {
     state.credential_refs.openai = key.id;
     state.credential_refs.anthropic = key.id;
   });
@@ -189,42 +189,57 @@ it("reports shared builtin refs as blocked and requires exact explicit exclusion
   expect(await agentModels().getAvailable()).toEqual([]);
 });
 it("does not import aliases pointing at excluded resources in a mixed healthy/empty import", async () => {
-  const { ModelResourceService } = await import("../model-resources/model-resource-service.js");
-  const resources = new ModelResourceService();
   for (const id of ["user-empty", "user-healthy"]) {
-    await resources.createProvider({
-      id,
-      name: id,
-      adapter: "openai-compatible",
-      auth_kind: "none",
-      catalog_mode: "manual",
-      enabled: true,
-    });
-    const endpoint = await resources.createEndpoint({
-      name: id,
-      base_url: "http://127.0.0.1:9000/v1",
-      protocol: "openai",
-      enabled: true,
-      data_egress: "local",
-    });
-    await resources.createBinding({
-      provider_id: id,
-      endpoint_id: endpoint.id,
-      priority: 100,
-      enabled: true,
-    });
-    if (id === "user-healthy")
-      await resources.updateModel(id, "test", {
-        capabilities: { reasoning: false, thinking_levels: ["off"], context_window: 8192 },
+    await updateLegacyState((state) => {
+      state.providers.push({
+        id,
+        name: id,
+        kind: "user",
+        adapter: "openai-compatible",
+        auth_kind: "none",
+        catalog_mode: "manual",
+        enabled: true,
+        source: "user",
       });
+      state.endpoints.push({
+        id: `ep-${id}`,
+        name: id,
+        base_url: "http://127.0.0.1:9000/v1",
+        protocol: "openai",
+        credential_ref: null,
+        enabled: true,
+        health: "unknown",
+        data_egress: "local",
+      });
+      state.bindings.push({
+        id: `bind-${id}`,
+        provider_id: id,
+        endpoint_id: `ep-${id}`,
+        priority: 100,
+        enabled: true,
+      });
+      if (id === "user-healthy")
+        state.models.push({
+          provider_id: id,
+          model_id: "test",
+          display_name: `${id} · test`,
+          enabled: true,
+          capabilities: {
+            reasoning: false,
+            thinking_levels: ["off"],
+            context_window: 8192,
+            max_output_tokens: null,
+          },
+          capability_source: "manual",
+          verified_at: null,
+          discovered_at: null,
+        });
+      state.aliases[`old-${id.replace("user-", "")}/test`] = `${id}/test`;
+    });
   }
-  await resources.repository.update((state) => {
-    state.aliases["old-empty/test"] = "user-empty/test";
-    state.aliases["old-healthy/test"] = "user-healthy/test";
-  });
-  const { ModelConfigMigration } = await import("./model-config-migration.js");
+  const { ModelConfigMigration } = await import("./migration/model-config-migration.js");
   const service = new ModelConfigService(),
-    migration = new ModelConfigMigration(service, resources.repository);
+    migration = new ModelConfigMigration(service);
   const before = await bytes();
   const report = await migration.plan();
   expect(report.providers).toContainEqual(
@@ -246,10 +261,8 @@ it("does not import aliases pointing at excluded resources in a mixed healthy/em
   expect(service.readSync().legacy_providers).toEqual([]);
 });
 it("blocks builtin resource endpoints whose catalog and dispatch cannot be represented by native overrides", async () => {
-  const { ModelResourceService } = await import("../model-resources/model-resource-service.js");
-  const { ModelConfigMigration } = await import("./model-config-migration.js");
-  const resources = new ModelResourceService();
-  await resources.repository.update((state) => {
+  const { ModelConfigMigration } = await import("./migration/model-config-migration.js");
+  await updateLegacyState((state) => {
     state.providers.push({
       id: "openai",
       name: "Old gateway",
@@ -291,10 +304,7 @@ it("blocks builtin resource endpoints whose catalog and dispatch cannot be repre
       capability_source: "manual",
     });
   });
-  const report = await new ModelConfigMigration(
-    new ModelConfigService(),
-    resources.repository,
-  ).plan();
+  const report = await new ModelConfigMigration(new ModelConfigService()).plan();
   expect(report.providers).toContainEqual(
     expect.objectContaining({
       provider_id: "openai",

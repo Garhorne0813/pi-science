@@ -11,7 +11,7 @@ import { z } from "zod";
 import { AgentMcpTools } from "./mcp-tools.js";
 import { InteractionBridge } from "./interaction-bridge.js";
 import { acquireMcpCall } from "../../../mcp/call-scheduler.js";
-import { CredentialStore } from "../../../model-resources/credential-store.js";
+import { CredentialStore } from "../../../credentials/credential-store.js";
 import { normalizeToolProgress, selectToolProgressDisplay } from "@pi-science/contracts";
 
 // These SDK fixtures model policy in their synthetic snapshot. Database-backed

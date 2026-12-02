@@ -4,9 +4,9 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ModelConfigMigration } from "./model-config-migration.js";
+import { ModelConfigMigration } from "./migration/model-config-migration.js";
 import { ModelConfigService } from "./model-config-service.js";
-import { ModelResourceService } from "../model-resources/model-resource-service.js";
+import { readLegacyState, updateLegacyState } from "./migration/legacy-fixture.js";
 import { buildApp } from "../app/app.js";
 import { createServerModules } from "../app/server-modules.js";
 import { loadConfig } from "../config/config.js";
@@ -23,46 +23,51 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
-async function sourceProvider(
-  resources: ModelResourceService,
-  id: string,
-  url: string,
-  model = "test",
-) {
-  await resources.createProvider({
-    id,
-    name: id,
-    adapter: "openai-compatible",
-    auth_kind: "none",
-    catalog_mode: "manual",
-    enabled: true,
-  });
-  const accepted = new URL(url);
-  accepted.username = "";
-  accepted.password = "";
-  const endpoint = await resources.createEndpoint({
-    name: id,
-    base_url: accepted.toString(),
-    protocol: "openai",
-    enabled: true,
-    data_egress: "local",
-  });
-  await resources.repository.update((state) => {
-    state.endpoints.find((entry) => entry.id === endpoint.id)!.base_url = url;
-  });
-  await resources.createBinding({
-    provider_id: id,
-    endpoint_id: endpoint.id,
-    enabled: true,
-    priority: 100,
-  });
-  await resources.updateModel(id, model, {
-    capabilities: {
-      reasoning: false,
-      thinking_levels: ["off"],
-      context_window: 8192,
-      max_output_tokens: 4096,
-    },
+async function sourceProvider(id: string, url: string, model = "test") {
+  const endpointId = `ep-${id}`;
+  await updateLegacyState((state) => {
+    state.providers.push({
+      id,
+      name: id,
+      kind: "user",
+      adapter: "openai-compatible",
+      auth_kind: "none",
+      catalog_mode: "manual",
+      enabled: true,
+      source: "user",
+    });
+    state.endpoints.push({
+      id: endpointId,
+      name: id,
+      base_url: url,
+      protocol: "openai",
+      credential_ref: null,
+      enabled: true,
+      health: "unknown",
+      data_egress: "local",
+    });
+    state.bindings.push({
+      id: `bind-${id}`,
+      provider_id: id,
+      endpoint_id: endpointId,
+      enabled: true,
+      priority: 100,
+    });
+    state.models.push({
+      provider_id: id,
+      model_id: model,
+      display_name: `${id} · ${model}`,
+      enabled: true,
+      capabilities: {
+        reasoning: false,
+        thinking_levels: ["off"],
+        context_window: 8192,
+        max_output_tokens: 4096,
+      },
+      capability_source: "manual",
+      verified_at: null,
+      discovered_at: null,
+    });
   });
 }
 async function bytes() {
@@ -82,16 +87,15 @@ it.each([
 ])(
   "classifies incompatible native %s before committing a mixed import",
   async (_case, url, model) => {
-    const resources = new ModelResourceService();
-    await sourceProvider(resources, "user-incompatible", url, "test");
+    await sourceProvider("user-incompatible", url, "test");
     if (model === "duplicate")
-      await resources.repository.update((state) => {
+      await updateLegacyState((state) => {
         state.models.push(structuredClone(state.models[0]!));
       });
-    expect(modelResourceStateSchema.safeParse(resources.repository.readSync()).success).toBe(true);
-    await sourceProvider(resources, "user-healthy", "http://127.0.0.1:9000/v1");
+    expect(modelResourceStateSchema.safeParse(readLegacyState()).success).toBe(true);
+    await sourceProvider("user-healthy", "http://127.0.0.1:9000/v1");
     const service = new ModelConfigService(),
-      migration = new ModelConfigMigration(service, resources.repository);
+      migration = new ModelConfigMigration(service);
     const before = await bytes(),
       plan = await migration.plan();
     expect(plan.providers).toContainEqual(
@@ -150,27 +154,22 @@ it(
     };
     const modules = createServerModules(cfg, { sqliteEnabled: false }),
       app = buildApp(cfg, modules),
-      legacyResources = new ModelResourceService(),
       manager = new AgentRuntimeManager();
     try {
       const cwd = join(root, "workspace");
       await mkdir(join(cwd, ".pi-science"), { recursive: true });
       await sourceProvider(
-        legacyResources,
         "user-healthy",
         `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`,
       );
-      await legacyResources.repository.update((state) => {
+      await updateLegacyState((state) => {
         state.aliases["old-healthy/test"] = "user-healthy/test";
       });
       await writeFile(
         join(root, "config.json"),
         JSON.stringify({ model: "old-healthy/test", thinking: "off" }),
       );
-      const migration = new ModelConfigMigration(
-          new ModelConfigService(),
-          legacyResources.repository,
-        ),
+      const migration = new ModelConfigMigration(new ModelConfigService()),
         plan = await migration.plan();
       await migration.apply(0, plan.source_revision);
       const saved = await readFile(join(root, "config.json"), "utf8"),
@@ -235,19 +234,15 @@ it(
 it.each(["constructor", `user-${"a".repeat(201)}`])(
   "blocks legacy provider ID %s using the target schema rather than treating inherited names as existing",
   async (id) => {
-    const resources = new ModelResourceService();
-    await sourceProvider(resources, "user-source", "http://127.0.0.1:9000/v1");
-    await resources.repository.update((state) => {
+    await sourceProvider("user-source", "http://127.0.0.1:9000/v1");
+    await updateLegacyState((state) => {
       state.providers[0]!.id = id;
       state.models[0]!.provider_id = id;
       state.bindings[0]!.provider_id = id;
     });
-    expect(resources.repository.readSync().providers).toHaveLength(1);
-    expect(modelResourceStateSchema.safeParse(resources.repository.readSync()).success).toBe(true);
-    const plan = await new ModelConfigMigration(
-      new ModelConfigService(),
-      resources.repository,
-    ).plan();
+    expect(readLegacyState().providers).toHaveLength(1);
+    expect(modelResourceStateSchema.safeParse(readLegacyState()).success).toBe(true);
+    const plan = await new ModelConfigMigration(new ModelConfigService()).plan();
     expect(plan.providers).toContainEqual(
       expect.objectContaining({
         provider_id: id,

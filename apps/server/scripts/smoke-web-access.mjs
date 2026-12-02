@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CredentialStore } from "../dist/model-resources/credential-store.js";
+import { CredentialStore } from "../dist/credentials/credential-store.js";
 import { SettingsStore } from "../dist/storage/settings-store.js";
 import { webTools } from "../dist/web/tools.js";
 import { builtinMcpConnectors } from "../dist/mcp/builtin-connectors.js";

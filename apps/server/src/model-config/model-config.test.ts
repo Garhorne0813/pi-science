@@ -8,10 +8,11 @@ import { DEFAULT_MODEL_CONTEXT_WINDOW, modelConfigSchema } from "@pi-science/con
 import { ModelConfigService, modelConfigBackend, modelConfigPath } from "./model-config-service.js";
 import { ModelCredentialAdapter } from "./model-credential-adapter.js";
 import { ModelRegistryService } from "./model-registry-service.js";
-import { ModelConfigMigration } from "./model-config-migration.js";
-import { ModelResourceService } from "../model-resources/model-resource-service.js";
+import { ModelConfigMigration } from "./migration/model-config-migration.js";
+import { updateLegacyState } from "./migration/legacy-fixture.js";
+import { CredentialStore } from "../credentials/credential-store.js";
 import { agentModels } from "../runtime/agent/worker/agent-models.js";
-import { registerModelResourceRoutes } from "../http/routes/model-resource-routes.js";
+import { registerModelRoutes } from "../http/routes/model-config-routes.js";
 import type { NodeSessionService } from "../runtime/node/node-session-service.js";
 import { SettingsStore } from "../storage/settings-store.js";
 
@@ -207,58 +208,76 @@ describe("native model configuration", () => {
     expect(service.readSync().revision).toBe(1);
   });
   it("retains complex alias routes, backs up old files and does not rewrite legacy state", async () => {
-    const resources = new ModelResourceService();
-    const provider = await resources.createProvider({
-      name: "Complex",
-      adapter: "openai-compatible",
-      auth_kind: "none",
-      catalog_mode: "manual",
-      enabled: true,
-    });
-    const endpoint = await resources.createEndpoint({
-      name: "Local",
-      base_url: "http://127.0.0.1:9876/v1",
-      protocol: "openai",
-      enabled: true,
-      data_egress: "local",
-    });
-    await resources.createBinding({
-      provider_id: provider.id,
-      endpoint_id: endpoint.id,
-      enabled: true,
-      priority: 100,
-      model_aliases: { test: "upstream" },
-    });
-    await resources.updateModel(provider.id, "test", {
-      enabled: true,
-      capabilities: { context_window: 8192 },
+    const providerId = "user-complex";
+    await updateLegacyState((state) => {
+      state.providers.push({
+        id: providerId,
+        name: "Complex",
+        kind: "user",
+        adapter: "openai-compatible",
+        auth_kind: "none",
+        catalog_mode: "manual",
+        enabled: true,
+        source: "user",
+      });
+      state.endpoints.push({
+        id: "ep-local",
+        name: "Local",
+        base_url: "http://127.0.0.1:9876/v1",
+        protocol: "openai",
+        credential_ref: null,
+        enabled: true,
+        health: "unknown",
+        data_egress: "local",
+      });
+      state.bindings.push({
+        id: "bind-complex",
+        provider_id: providerId,
+        endpoint_id: "ep-local",
+        enabled: true,
+        priority: 100,
+        model_aliases: { test: "upstream" },
+      });
+      state.models.push({
+        provider_id: providerId,
+        model_id: "test",
+        display_name: "Complex · test",
+        enabled: true,
+        capabilities: {
+          reasoning: false,
+          thinking_levels: ["off"],
+          context_window: 8192,
+          max_output_tokens: null,
+        },
+        capability_source: "manual",
+        verified_at: null,
+        discovered_at: null,
+      });
     });
     const before = await readFile(join(root, "model-resources.json"), "utf8");
-    const migration = new ModelConfigMigration(new ModelConfigService(), resources.repository);
+    const migration = new ModelConfigMigration(new ModelConfigService());
     const plan = await migration.plan();
-    expect(plan.providers.find((row) => row.provider_id === provider.id)).toMatchObject({
+    expect(plan.providers.find((row) => row.provider_id === providerId)).toMatchObject({
       status: "blocked",
       reasons: expect.arrayContaining(["binding_policy"]),
     });
     await expect(migration.apply(0, plan.source_revision)).rejects.toMatchObject({
       code: "import_blocked",
     });
-    const report = await migration.apply(0, plan.source_revision, [provider.id]);
+    const report = await migration.apply(0, plan.source_revision, [providerId]);
     expect(await readFile(join(report.backup, "model-resources.json"), "utf8")).toBe(before);
     expect(await readFile(join(root, "model-resources.json"), "utf8")).toBe(before);
     const registry = new ModelRegistryService().compile();
-    expect(registry.getModel(provider.id, "test")).toBeUndefined();
+    expect(registry.getModel(providerId, "test")).toBeUndefined();
   });
   it("keeps native HTTP reads pure, rejects stale edits and hides managed keys", async () => {
     vi.stubEnv("PI_SCIENCE_MODEL_CONFIG_BACKEND", "pi_ai_v1");
     const app = Fastify();
     const reload = vi.fn().mockResolvedValue([]);
-    const resources = new ModelResourceService();
-    registerModelResourceRoutes(
+    registerModelRoutes(
       app,
       { reloadConfiguration: reload } as unknown as NodeSessionService,
       new SettingsStore(),
-      resources.repository,
     );
     try {
       expect((await app.inject("/api/model-config")).json().revision).toBe(0);
@@ -341,48 +360,61 @@ it("keeps text, thinking and tool stream events equivalent across Worker and con
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
     const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
-    const resources = new ModelResourceService();
-    const provider = await resources.createProvider({
-      id: "user-lab",
-      name: "Lab",
-      adapter: "openai-compatible",
-      auth_kind: "api_key",
-      catalog_mode: "manual",
-      enabled: true,
-    });
-    const credential = await resources.credentials.put({
+    const providerId = "user-lab";
+    const credential = await new CredentialStore().put({
       kind: "api_key",
       backend: "managed",
       secret: "route-secret",
     });
-    const endpoint = await resources.createEndpoint({
-      name: "Lab",
-      base_url: baseUrl,
-      protocol: "openai",
-      credential_ref: credential.id,
-      enabled: true,
-      data_egress: "local",
-    });
-    await resources.createBinding({
-      provider_id: provider.id,
-      endpoint_id: endpoint.id,
-      enabled: true,
-      priority: 100,
-    });
-    await resources.updateModel(provider.id, "test", {
-      enabled: true,
-      capabilities: {
-        reasoning: true,
-        thinking_levels: ["off", "high"],
-        context_window: 8192,
-        max_output_tokens: 4096,
-      },
+    await updateLegacyState((state) => {
+      state.providers.push({
+        id: providerId,
+        name: "Lab",
+        kind: "user",
+        adapter: "openai-compatible",
+        auth_kind: "api_key",
+        catalog_mode: "manual",
+        enabled: true,
+        source: "user",
+      });
+      state.endpoints.push({
+        id: "ep-user-lab",
+        name: "Lab",
+        base_url: baseUrl,
+        protocol: "openai",
+        credential_ref: credential.id,
+        enabled: true,
+        health: "unknown",
+        data_egress: "local",
+      });
+      state.bindings.push({
+        id: "bind-user-lab",
+        provider_id: providerId,
+        endpoint_id: "ep-user-lab",
+        enabled: true,
+        priority: 100,
+      });
+      state.models.push({
+        provider_id: providerId,
+        model_id: "test",
+        display_name: "Lab · test",
+        enabled: true,
+        capabilities: {
+          reasoning: true,
+          thinking_levels: ["off", "high"],
+          context_window: 8192,
+          max_output_tokens: 4096,
+        },
+        capability_source: "manual",
+        verified_at: null,
+        discovered_at: null,
+      });
     });
     expect(await agentModels().getAvailable()).toEqual([]);
     const service = new ModelConfigService();
     await service.createProvider(
       0,
-      provider.id,
+      providerId,
       {
         api: "openai-completions",
         baseUrl,
@@ -410,7 +442,7 @@ it("keeps text, thinking and tool stream events equivalent across Worker and con
     const traces = [];
     for (const registry of [agentModels(), native]) {
       const stream = registry.streamSimple(
-        registry.getModel(provider.id, "test")!,
+        registry.getModel(providerId, "test")!,
         { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
         { reasoning: "high" },
       );
@@ -489,12 +521,11 @@ it("migrates builtin credentials without Provider rows and keeps the available c
     backend: "managed",
     secret: "builtin-test-secret",
   });
-  const resources = new ModelResourceService();
-  await resources.repository.update((state) => {
+  await updateLegacyState((state) => {
     state.credential_refs.openai = "builtin-key";
   });
   expect(await agentModels().getAvailable()).toEqual([]);
-  const migration = new ModelConfigMigration(service, resources.repository);
+  const migration = new ModelConfigMigration(service);
   const plan = await migration.plan();
   expect(plan.providers).toContainEqual(
     expect.objectContaining({ provider_id: "openai", status: "migrated" }),
@@ -533,45 +564,59 @@ it("pins private-network restrictions in Worker settings without expanding the e
 });
 
 it("preserves non-reasoning Thinking maps when converting a simple custom provider", async () => {
-  const resources = new ModelResourceService();
-  const provider = await resources.createProvider({
-    id: "user-simple",
-    name: "Simple",
-    adapter: "openai-compatible",
-    auth_kind: "none",
-    catalog_mode: "manual",
-    enabled: true,
-  });
-  const endpoint = await resources.createEndpoint({
-    name: "Simple",
-    base_url: config.providers.lab.baseUrl,
-    protocol: "openai",
-    enabled: true,
-    data_egress: "local",
-  });
-  await resources.createBinding({
-    provider_id: provider.id,
-    endpoint_id: endpoint.id,
-    enabled: true,
-    priority: 100,
-  });
-  await resources.updateModel(provider.id, "test", {
-    enabled: true,
-    capabilities: {
-      reasoning: false,
-      thinking_levels: ["off"],
-      context_window: 8192,
-      max_output_tokens: 4096,
-    },
+  const providerId = "user-simple";
+  await updateLegacyState((state) => {
+    state.providers.push({
+      id: providerId,
+      name: "Simple",
+      kind: "user",
+      adapter: "openai-compatible",
+      auth_kind: "none",
+      catalog_mode: "manual",
+      enabled: true,
+      source: "user",
+    });
+    state.endpoints.push({
+      id: "ep-simple",
+      name: "Simple",
+      base_url: config.providers.lab.baseUrl!,
+      protocol: "openai",
+      credential_ref: null,
+      enabled: true,
+      health: "unknown",
+      data_egress: "local",
+    });
+    state.bindings.push({
+      id: "bind-simple",
+      provider_id: providerId,
+      endpoint_id: "ep-simple",
+      enabled: true,
+      priority: 100,
+    });
+    state.models.push({
+      provider_id: providerId,
+      model_id: "test",
+      display_name: "Simple · test",
+      enabled: true,
+      capabilities: {
+        reasoning: false,
+        thinking_levels: ["off"],
+        context_window: 8192,
+        max_output_tokens: 4096,
+      },
+      capability_source: "manual",
+      verified_at: null,
+      discovered_at: null,
+    });
   });
   expect(await agentModels().getAvailable()).toEqual([]);
-  const migration = new ModelConfigMigration(new ModelConfigService(), resources.repository);
+  const migration = new ModelConfigMigration(new ModelConfigService());
   const plan = await migration.plan();
   expect(plan.providers).toContainEqual(
-    expect.objectContaining({ provider_id: provider.id, status: "migrated" }),
+    expect.objectContaining({ provider_id: providerId, status: "migrated" }),
   );
   await migration.apply(0, plan.source_revision);
-  expect(new ModelRegistryService().compile().getModel(provider.id, "test")).toMatchObject({
+  expect(new ModelRegistryService().compile().getModel(providerId, "test")).toMatchObject({
     reasoning: false,
     thinkingLevelMap: { off: null },
   });

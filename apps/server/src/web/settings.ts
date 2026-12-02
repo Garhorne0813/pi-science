@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CredentialStore } from "../model-resources/credential-store.js";
+import { CredentialStore } from "../credentials/credential-store.js";
 import { configPath, writeJsonAtomic } from "../storage/persistence.js";
 import { SettingsStore, type SettingsData } from "../storage/settings-store.js";
 
