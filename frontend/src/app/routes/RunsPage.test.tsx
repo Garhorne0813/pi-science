@@ -6,7 +6,7 @@ import type { ExecutionRecord } from "@pi-science/contracts";
 import i18n from "../../i18n";
 import { queryClient } from "../../lib/client/query-client";
 import { useRuntimeStore } from "../../lib/agent-runtime";
-import { runsKey } from "../../lib/runs";
+import { invalidateRuns } from "../../lib/runs";
 import { sessionKey } from "../../lib/client/session-key";
 import { useUiStore } from "../../lib/ui";
 import { RunsPage } from "./RunsPage";
@@ -350,7 +350,7 @@ it("reports a missing explicit execution without substituting other executions",
   expect(listRequests()).toEqual([]);
 });
 
-it("refreshes loaded pages and their session counts without duplicating rows", async () => {
+it("keeps Load more in flight when a live update refreshes the history", async () => {
   records = Array.from({ length: 52 }, (_, index) => ({
     ...toolExecution,
     execution_id: `exec-${index}`,
@@ -359,18 +359,29 @@ it("refreshes loaded pages and their session counts without duplicating rows", a
   }));
   show("/workspace/%2Fworkspace/runs?session_id=B");
   expect(await screen.findByText("1 running execution")).toBeVisible();
+
+  let releasePage!: () => void;
+  const heldPage = new Promise<void>((resolve) => { releasePage = resolve; });
+  const respond = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementationOnce(async (input) => {
+    const response = await respond(input);
+    await heldPage;
+    return response;
+  });
   fireEvent.click(screen.getByRole("button", { name: "Load more" }));
-  expect(await screen.findByText("Task 51")).toBeVisible();
+  await waitFor(() => expect(listRequests().at(-1)?.searchParams.get("offset")).toBe("50"));
 
   records = [
-    { ...toolExecution, execution_id: "recently-added", request: { title: "New execution" } },
+    { ...toolExecution, execution_id: "recently-added", request: { title: "New execution" }, status: "succeeded" },
     ...records.map((run) => ({ ...run, status: "succeeded" as const })),
   ];
-  await queryClient.invalidateQueries({ queryKey: runsKey("/workspace") });
+  const refresh = invalidateRuns("/workspace");
+  releasePage();
+  await refresh;
 
   expect(await screen.findByText("New execution")).toBeVisible();
   expect(screen.getByText("53 recorded executions")).toBeVisible();
-  expect(screen.getByText("1 running execution")).toBeVisible();
+  expect(screen.queryByText("1 running execution")).toBeNull();
   expect(screen.getByText("Task 51")).toBeVisible();
   expect(screen.getAllByText("Task 49")).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();

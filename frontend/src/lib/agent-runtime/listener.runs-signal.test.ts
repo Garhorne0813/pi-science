@@ -71,7 +71,7 @@ describe("execution invalidation on the conversation stream", () => {
     });
     await flushSignal();
     expect(invalidate).toHaveBeenCalledTimes(1);
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: runsKey(CWD) });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: runsKey(CWD) }, { cancelRefetch: false });
   });
 
   it("invalidates when a tool execution settles", async () => {
@@ -96,7 +96,7 @@ describe("execution invalidation on the conversation stream", () => {
     await flushSignal();
     // Settling a turn also invalidates the workspace file list, so this pins the
     // runs key itself rather than the total number of invalidations.
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: runsKey(CWD) });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: runsKey(CWD) }, { cancelRefetch: false });
   });
 
   it("does not invalidate for the streaming updates between those boundaries", async () => {
@@ -150,7 +150,7 @@ describe("execution invalidation on the conversation stream", () => {
     FakeEventSource.instances.at(-1)!.open();
     await flushSignal();
     expect(invalidate).toHaveBeenCalledTimes(1);
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: runsKey(CWD) });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: runsKey(CWD) }, { cancelRefetch: false });
   });
 
   it("invalidates after a server-declared stream gap", async () => {

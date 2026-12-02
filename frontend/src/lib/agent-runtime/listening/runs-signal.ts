@@ -1,6 +1,5 @@
 import type { PiScienceEvent } from "../../client/pi-science-client";
-import { queryClient } from "../../client/query-client";
-import { runsKey } from "../../runs";
+import { invalidateRuns } from "../../runs";
 import { runtimeStore } from "../store-access";
 
 const RUNS_SIGNAL_DEBOUNCE_MS = 150;
@@ -12,7 +11,7 @@ let runsSignalTimer: ReturnType<typeof setTimeout> | null = null;
 export function signalRunsForCurrentWorkspace(): void {
   runsSignalTimer ??= setTimeout(() => {
     runsSignalTimer = null;
-    void queryClient.invalidateQueries({ queryKey: runsKey(runtimeStore.getState().cwd) });
+    void invalidateRuns(runtimeStore.getState().cwd);
   }, RUNS_SIGNAL_DEBOUNCE_MS);
 }
 

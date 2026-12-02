@@ -1,8 +1,21 @@
 import { infiniteQueryOptions } from "@tanstack/react-query";
 import type { ExecutionLog, ExecutionRecord } from "@pi-science/contracts";
 import { apiRequest } from "../client/api";
+import { queryClient } from "../client/query-client";
 
 export const runsKey = (...selector: string[]) => ["runs", ...selector];
+
+export async function invalidateRuns(cwd: string) {
+  const pendingHistory = queryClient.getQueryCache().findAll({
+    queryKey: runsKey(cwd, "history"),
+    type: "active",
+    fetchStatus: "fetching",
+  });
+  // An execution event can arrive while Load more is appending a page.
+  // Refresh the history after that request settles so the new page is retained.
+  if (pendingHistory.length) await Promise.allSettled(pendingHistory.map((query) => query.promise));
+  await queryClient.invalidateQueries({ queryKey: runsKey(cwd) }, { cancelRefetch: false });
+}
 
 interface RunsFilters {
   session_id: string;
