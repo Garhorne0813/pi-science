@@ -15,7 +15,7 @@ import type {
 } from "../runtime/kernel/node-kernel-manager.js";
 import { modelConfigSnapshotSchema } from "@pi-science/contracts";
 import { ModelConfigService } from "../model-config/model-config-service.js";
-import { InMemorySqliteStateStore } from "../storage/sqlite/state-store.js";
+import { InMemorySqliteStateStore, SqliteStateStore } from "../storage/sqlite/state-store.js";
 
 const openApps: Array<{ close(): Promise<unknown> }> = [];
 
@@ -161,6 +161,36 @@ describe("Node control plane", () => {
     const response = await app.inject({ method: "GET", url: "/internal/ready" });
     expect(response.statusCode).toBe(503);
     expect(response.json()).toMatchObject({ status: "not_ready", sqlite: { status: "failed" } });
+  });
+
+  it("becomes unready if the SQLite disk reader exits and recovers after restart", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pi-science-reader-app-"));
+    const stateStore = new SqliteStateStore({
+      path: join(root, "state.sqlite"),
+      separateReader: true,
+    });
+    const settings = config("http://127.0.0.1:1");
+    const app = buildApp(
+      settings,
+      createServerModules(settings, { sqliteEnabled: true, stateStore }),
+    );
+    const ready = () => app.inject({ method: "GET", url: "/internal/ready" });
+    try {
+      expect((await ready()).statusCode).toBe(200);
+      await stateStore.crashForTest("reader");
+      const response = await ready();
+      expect(response.statusCode).toBe(503);
+      expect(response.json()).toMatchObject({ status: "not_ready", sqlite: { status: "failed" } });
+      await expect(stateStore.start()).rejects.toThrow(/worker exited/i);
+
+      await stateStore.close();
+      await stateStore.start();
+      expect((await ready()).statusCode).toBe(200);
+      expect(await stateStore.get("PRAGMA query_only")).toEqual({ query_only: 1 });
+    } finally {
+      await app.close();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("owns health without a Python scientific worker", async () => {

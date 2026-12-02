@@ -5,7 +5,7 @@ import {
 } from "../../runtime/artifacts/artifact-content-store.js";
 import { appendJsonLine, workspaceFile } from "../persistence.js";
 import { ExecutionRepository } from "../../runtime/executions/execution-repository.js";
-import { copyFile, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -96,6 +96,78 @@ describe("SQLite state store", () => {
     await state.start();
     expect(await state.get("SELECT value FROM read_route_fixture")).toEqual({ value: "committed" });
   });
+
+  it("reads committed snapshots while the writer is gated and drains work on close", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-isolation-"));
+    directories.push(directory);
+    const state = new SqliteStateStore({
+      path: join(directory, "state.sqlite"),
+      separateReader: true,
+      workerPath: new URL("./test-fixtures/gated-worker.ts", import.meta.url),
+    });
+    stores.push(state);
+    await state.start();
+    await state.run("CREATE TABLE snapshot_fixture (value TEXT NOT NULL)");
+    await state.run("INSERT INTO snapshot_fixture VALUES ('committed')");
+    await state.run("BEGIN IMMEDIATE");
+    await state.run("INSERT INTO snapshot_fixture VALUES ('uncommitted')");
+
+    const releaseRollback = join(directory, "release-rollback");
+    const rollback = state.run("ROLLBACK /* gate */", [releaseRollback]);
+    try {
+      expect(await state.all("SELECT value FROM snapshot_fixture")).toEqual([
+        { value: "committed" },
+      ]);
+      expect(state.diagnostics().pending_requests).toBe(1);
+    } finally {
+      await writeFile(releaseRollback, "");
+      await rollback;
+    }
+    expect(await state.all("SELECT value FROM snapshot_fixture")).toEqual([{ value: "committed" }]);
+
+    const releaseInsert = join(directory, "release-insert");
+    const insert = state.run("INSERT INTO snapshot_fixture VALUES ('drained') /* gate */", [
+      releaseInsert,
+    ]);
+    const read = state.get("SELECT value FROM snapshot_fixture");
+    const close = state.close();
+    try {
+      await expect(read).resolves.toEqual({ value: "committed" });
+      await expect(state.get("SELECT 1")).rejects.toMatchObject({ code: "SQLITE_CLOSED" });
+    } finally {
+      await writeFile(releaseInsert, "");
+      await Promise.all([insert, close]);
+    }
+    await state.start();
+    expect(await state.all("SELECT value FROM snapshot_fixture ORDER BY rowid")).toEqual([
+      { value: "committed" },
+      { value: "drained" },
+    ]);
+  }, 20_000);
+
+  it("fails the disk store closed when its reader times out and recovers on restart", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-reader-timeout-"));
+    directories.push(directory);
+    const state = new SqliteStateStore({
+      path: join(directory, "state.sqlite"),
+      separateReader: true,
+      queryTimeoutMs: 1_000,
+      workerPath: new URL("./test-fixtures/gated-worker.ts", import.meta.url),
+    });
+    stores.push(state);
+    await state.start();
+    await expect(state.get("SELECT 1 /* stall */")).rejects.toMatchObject({
+      code: "SQLITE_TIMEOUT",
+    });
+    expect(state.diagnostics()).toMatchObject({ status: "failed", error_code: "SQLITE_TIMEOUT" });
+    await expect(state.run("CREATE TABLE unavailable (id INTEGER)")).rejects.toMatchObject({
+      code: "SQLITE_TIMEOUT",
+    });
+    await expect(state.start()).rejects.toMatchObject({ code: "SQLITE_TIMEOUT" });
+    await state.close();
+    await state.start();
+    expect(await state.get("SELECT 1 AS value")).toEqual({ value: 1 });
+  }, 20_000);
 
   it("starts the worker, applies migrations, and rolls back a failed batch", async () => {
     const state = await store();

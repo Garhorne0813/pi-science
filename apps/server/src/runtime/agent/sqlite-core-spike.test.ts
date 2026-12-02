@@ -10,7 +10,7 @@ import {
   type Value,
 } from "@earendil-works/pi-agent-core";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
-import { normalizeContext } from "@earendil-works/pi-ai";
+import { normalizeContext, type AssistantMessage, type UserMessage } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -111,7 +111,9 @@ function statsFor(entries: Entry[]) {
   };
 }
 
-async function verifySqliteCore(useDeepSeek: boolean): Promise<void> {
+async function verifySqliteCore(
+  makeAssistant: (user: UserMessage) => AssistantMessage | Promise<AssistantMessage>,
+): Promise<void> {
   const directory = await mkdtemp(join(tmpdir(), "pi-science-core-spike-"));
   const options = { path: join(directory, "state.sqlite"), separateReader: true };
   const store = new SqliteStateStore(options);
@@ -154,31 +156,14 @@ async function verifySqliteCore(useDeepSeek: boolean): Promise<void> {
     const side = await session.createBranch("side", first, context);
     const sideTip = await side.appendCustomEntry("checkpoint", { text: "side branch" }, context);
     const mainTip = await main.appendCustomEntry("checkpoint", { text: "main branch" }, context);
-    let assistantId: string | undefined;
-    if (useDeepSeek) {
-      const model = builtinModels().getModel("deepseek", "deepseek-flash");
-      const apiKey = process.env.DEEPSEEK_API_KEY;
-      if (model?.api !== "openai-completions" || !apiKey)
-        throw new Error("DeepSeek Flash and DEEPSEEK_API_KEY are required");
-      const userMessage = {
-        role: "user" as const,
-        content: "Reply with the single word SQLite.",
-        timestamp: Date.now(),
-      };
-      await side.appendMessage(userMessage, context);
-      const assistant = await streamSimple(
-        { ...model, api: "openai-completions" },
-        normalizeContext({ messages: [userMessage] }),
-        {
-          apiKey,
-          maxTokens: 32,
-          maxRetries: 0,
-          signal: AbortSignal.timeout(30_000),
-        },
-      ).result();
-      expect(assistant.stopReason).toBe("stop");
-      assistantId = await side.appendMessage(assistant, context);
-    }
+    const user: UserMessage = {
+      role: "user",
+      content: "Reply with the single word SQLite.",
+      timestamp: 1000,
+    };
+    const userId = await side.appendMessage(user, context);
+    const assistant = await makeAssistant(user);
+    const assistantId = await side.appendMessage(assistant, context);
     await session.close(context);
     await store.close();
 
@@ -194,9 +179,7 @@ async function verifySqliteCore(useDeepSeek: boolean): Promise<void> {
       fixtureStorage(reopenedStore, scope, saved.id),
     );
     expect(await (await reopened.branch("main", context))?.getTipId(context)).toBe(mainTip);
-    expect(await (await reopened.branch("side", context))?.getTipId(context)).toBe(
-      assistantId ?? sideTip,
-    );
+    expect(await (await reopened.branch("side", context))?.getTipId(context)).toBe(assistantId);
     expect(await reopened.getEntry(first, context)).toMatchObject({
       id: first,
       parentId: null,
@@ -206,13 +189,25 @@ async function verifySqliteCore(useDeepSeek: boolean): Promise<void> {
     });
     expect(await reopened.getEntry(mainTip, context)).toMatchObject({ parentId: first });
     expect(await reopened.getEntry(sideTip, context)).toMatchObject({ parentId: first });
-    if (assistantId) {
-      expect(await reopened.getEntry(assistantId, context)).toMatchObject({
-        type: "message",
-        message: { role: "assistant", model: "deepseek-flash", stopReason: "stop" },
-      });
-      expect((await reopened.getStats(context)).messageCount).toBe(2);
+    expect(await reopened.getEntry(userId, context)).toMatchObject({
+      id: userId,
+      type: "message",
+      parentId: sideTip,
+    });
+    expect(await reopened.getEntry(assistantId, context)).toMatchObject({
+      id: assistantId,
+      type: "message",
+      parentId: userId,
+    });
+    const savedEntries = await reopened.getEntries([userId, assistantId], context);
+    for (const [id, message] of [
+      [userId, user],
+      [assistantId, assistant],
+    ] as const) {
+      const entry = savedEntries.get(id);
+      expect(entry?.type === "message" ? entry.message : undefined).toEqual(message);
     }
+    expect((await reopened.getStats(context)).messageCount).toBe(2);
     await reopened.close(context);
   } finally {
     await store.close();
@@ -221,14 +216,40 @@ async function verifySqliteCore(useDeepSeek: boolean): Promise<void> {
   }
 }
 
-it("reopens real Core entries and independent branch tips through the SQLite writer", async () => {
-  await verifySqliteCore(false);
+it("reopens Core messages, custom entries and independent branch tips from SQLite", async () => {
+  await verifySqliteCore(() => ({
+    role: "assistant",
+    content: [{ type: "text", text: "SQLite" }],
+    api: "openai-completions",
+    provider: "fixture",
+    model: "offline",
+    usage: statsFor([]).usage,
+    stopReason: "stop",
+    timestamp: 2000,
+  }));
 });
 
 it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
   "persists and reopens a real DeepSeek Flash response as a Core message",
   async () => {
-    await verifySqliteCore(true);
+    const model = builtinModels().getModel("deepseek", "deepseek-flash");
+    const apiKey = process.env.DEEPSEEK_API_KEY;
+    if (model?.api !== "openai-completions" || !apiKey)
+      throw new Error("DeepSeek Flash and DEEPSEEK_API_KEY are required");
+    await verifySqliteCore(async (user) => {
+      const assistant = await streamSimple(
+        { ...model, api: "openai-completions" },
+        normalizeContext({ messages: [user] }),
+        {
+          apiKey,
+          maxTokens: 32,
+          maxRetries: 0,
+          signal: AbortSignal.timeout(30_000),
+        },
+      ).result();
+      expect(assistant).toMatchObject({ model: "deepseek-flash", stopReason: "stop" });
+      return assistant;
+    });
   },
   45_000,
 );

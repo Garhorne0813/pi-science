@@ -55,6 +55,7 @@ export class SqliteStateStore {
   private readonly workerPath?: URL | string;
   private worker?: Worker;
   private reader?: SqliteStateStore;
+  private notifyFailure?: (failure: SqliteStateError) => void;
   private failedWorkerExit?: Promise<number>;
   private nextRequestId = 1;
   private pending = new Map<number, PendingRequest>();
@@ -95,10 +96,13 @@ export class SqliteStateStore {
     return this.startPromise;
   }
 
+  /** Await the write acknowledgement before issuing a dependent read. Disk readers
+   * have their own queue and snapshot. Use a writer command for transaction-local reads. */
   async get<T>(sql: string, params: SqlValue[] = []): Promise<T | null> {
     return this.queryExecutor().request<T | null>({ type: "get", sql, params });
   }
 
+  /** Uses the same acknowledgement and snapshot contract as get(). */
   async all<T>(sql: string, params: SqlValue[] = []): Promise<T[]> {
     return this.queryExecutor().request<T[]>({ type: "all", sql, params });
   }
@@ -172,9 +176,11 @@ export class SqliteStateStore {
   }
 
   /** Terminates the worker so failure and readiness recovery can be exercised. */
-  async crashForTest(): Promise<void> {
+  async crashForTest(role: "writer" | "reader" = "writer"): Promise<void> {
     if (process.env.NODE_ENV !== "test") throw new Error("crashForTest is only available in tests");
-    await this.worker?.terminate();
+    const worker = role === "reader" ? this.reader?.worker : this.worker;
+    if (!worker) throw new Error(`SQLite ${role} is not running`);
+    await worker.terminate();
   }
 
   private queryExecutor(): SqliteStateStore {
@@ -244,8 +250,20 @@ export class SqliteStateStore {
       this.schemaVersion = result.schemaVersion;
       this.journalMode = result.journalMode;
       if (this.options.separateReader && this.options.path !== ":memory:") {
-        this.reader = new SqliteStateStore(this.options, true);
-        await this.reader.start();
+        const reader = new SqliteStateStore({ ...this.options, logger: undefined }, true);
+        reader.notifyFailure = (failure) => {
+          if (this.reader === reader) {
+            this.handleWorkerFailure(
+              new SqliteStateError(
+                `SQLite reader failed: ${failure.message}`,
+                failure.code,
+                failure,
+              ),
+            );
+          }
+        };
+        this.reader = reader;
+        await reader.start();
       }
       if (this.worker !== worker)
         throw (
@@ -352,7 +370,7 @@ export class SqliteStateStore {
   }
 
   private handleWorkerFailure(error: unknown): void {
-    if (this.state === "closed" || this.state === "closing") return;
+    if (this.state === "closed" || this.state === "closing" || this.state === "failed") return;
     const classified =
       error instanceof SqliteStateError
         ? error
@@ -373,6 +391,7 @@ export class SqliteStateStore {
     // A failed migration can leave the worker holding the database on Windows.
     // Keep its exit promise so close() can wait before the caller removes it.
     if (worker) this.failedWorkerExit = worker.terminate();
+    this.notifyFailure?.(classified);
   }
 
   private resolveWorkerPath(): URL | string {
