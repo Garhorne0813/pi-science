@@ -71,7 +71,10 @@ export function createServerModules(
     options.sqliteEnabled ?? (configuredSqlite === "1" || process.env.NODE_ENV !== "test");
   const stateStore =
     options.stateStore ??
-    new SqliteStateStore({ path: sqliteEnabled ? configPath("state.sqlite") : ":memory:" });
+    new SqliteStateStore({
+      path: sqliteEnabled ? configPath("state.sqlite") : ":memory:",
+      separateReader: sqliteEnabled,
+    });
   const workspaces = new WorkspaceRepository(stateStore);
   const environmentRepository = new EnvironmentRepository(stateStore);
   const jobRepository = new JobRepository(stateStore, workspaces);

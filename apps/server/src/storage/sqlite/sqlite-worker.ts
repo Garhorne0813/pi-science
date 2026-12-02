@@ -22,7 +22,12 @@ const databasePath = String(
 );
 if (!databasePath) throw new Error("SQLite worker database path is missing");
 
-const database = new DatabaseSync(databasePath, { timeout: 5_000, allowExtension: false });
+const readOnly = workerData.readOnly === true;
+const database = new DatabaseSync(databasePath, {
+  readOnly,
+  timeout: 5_000,
+  allowExtension: false,
+});
 // Match JSONL behavior for Unicode search and imported timestamp formats.
 database.function("execution_timestamp", { deterministic: true }, (value) => {
   const timestamp = typeof value === "string" ? Date.parse(value) : NaN;
@@ -33,9 +38,9 @@ database.function("execution_matches_search", { deterministic: true }, (json, ne
   const record = parseExecutionRecord(json);
   return record && executionMatchesSearch(record, needle) ? 1 : 0;
 });
-database.exec(
-  "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;",
-);
+database.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY;");
+if (readOnly) database.exec("PRAGMA query_only = ON");
+else database.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL");
 const journalMode = String(
   (database.prepare("PRAGMA journal_mode").get() as { journal_mode?: unknown } | undefined)
     ?.journal_mode ?? "unknown",
