@@ -11,8 +11,9 @@ export function quantile(sorted, q) {
 }
 
 /**
- * Summarize numeric samples with explicit small-sample p95 caveat (R26).
- * p95 requires >= 20 independent runs for a minimally stable upper-tail estimate.
+ * Summarize numeric samples with explicit nearest-rank p95 sample-size caveat (R26).
+ * At n = 20, nearest-rank p95 is the 19th order statistic and remains noisy compared
+ * to median/IQR; use median/IQR as the primary CI gate and report sample limitations.
  */
 export function summarize(samples, digits = 2) {
   if (!samples || samples.length === 0) return { n: 0 };
@@ -36,7 +37,12 @@ export function summarize(samples, digits = 2) {
     min: round(s[0]),
     max: round(s[n - 1]),
     p95: round(p95),
-    p95Reliable: n >= 20,
+    p95Method: "nearest-rank",
+    p95MinSamplesMet: n >= 20,
+    p95SampleCaveat:
+      n < 20
+        ? "n < 20: insufficient sample size for tail estimation; compare median/IQR only"
+        : "nearest-rank order statistic; prefer median/IQR as primary CI gate",
     raw: samples.map(round),
   };
 }

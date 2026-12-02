@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Search, X } from "lucide-react";
 import {
   Table,
@@ -64,34 +64,47 @@ export function TablePreview({ table }: { table: TableData }) {
     );
   }, [columnKeys, normalizedFilter, rowRecords]);
 
-  // Pre-parse exact decimal sort keys once per numeric column (Schwartzian
-  // transform) so sorting avoids repeated regex parsing while preserving full
-  // arbitrary-precision scientific ordering.
-  const parsedNumericByColumn = useMemo(() => {
-    const byColumn = new Map<string, WeakMap<TableRowRecord, ParsedNumericTableCellValue>>();
-    for (let index = 0; index < columnKeys.length; index += 1) {
-      if (!numeric[index]) continue;
-      const key = columnKeys[index]!;
-      const colCache = new WeakMap<TableRowRecord, ParsedNumericTableCellValue>();
-      for (const record of rowRecords) {
-        colCache.set(record, parseNumericTableCellValue(record[key]));
+  // Lazily parse and cache exact decimal sort keys per numeric column on first
+  // sort access so wide scientific matrices pay zero upfront O(R*C) parse cost
+  // at mount while still avoiding repeated regex parsing across comparisons.
+  const numericKeyCaches = useMemo(
+    () => ({
+      records: rowRecords,
+      byColumn: new Map<string, WeakMap<TableRowRecord, ParsedNumericTableCellValue>>(),
+    }),
+    [rowRecords],
+  );
+
+  const getParsedNumericCell = useCallback(
+    (key: string, record: TableRowRecord): ParsedNumericTableCellValue => {
+      let colCache = numericKeyCaches.byColumn.get(key);
+      if (!colCache) {
+        colCache = new WeakMap<TableRowRecord, ParsedNumericTableCellValue>();
+        numericKeyCaches.byColumn.set(key, colCache);
       }
-      byColumn.set(key, colCache);
-    }
-    return byColumn;
-  }, [columnKeys, numeric, rowRecords]);
+      if (colCache.has(record)) {
+        return colCache.get(record) ?? null;
+      }
+      const parsed = parseNumericTableCellValue(record[key]);
+      colCache.set(record, parsed);
+      return parsed;
+    },
+    [numericKeyCaches],
+  );
 
   const comparators = useMemo(() => {
     const map: Record<string, TableSortComparator<TableRowRecord>> = {};
-    for (const [key, colCache] of parsedNumericByColumn.entries()) {
+    for (let index = 0; index < columnKeys.length; index += 1) {
+      if (!numeric[index]) continue;
+      const key = columnKeys[index]!;
       map[key] = (a, b) =>
         compareParsedNumericTableCellValues(
-          colCache.has(a) ? (colCache.get(a) ?? null) : parseNumericTableCellValue(a[key]),
-          colCache.has(b) ? (colCache.get(b) ?? null) : parseNumericTableCellValue(b[key]),
+          getParsedNumericCell(key, a),
+          getParsedNumericCell(key, b),
         );
     }
     return map;
-  }, [parsedNumericByColumn]);
+  }, [columnKeys, getParsedNumericCell, numeric]);
 
   const { sortedData, sort, sortConfig } = useTableSortableState<TableRowRecord>({
     data: filteredRecords,
@@ -107,18 +120,17 @@ export function TablePreview({ table }: { table: TableData }) {
     const columnIndex = columnKeys.indexOf(activeSortKey);
     if (columnIndex < 0) return sortedData;
     const isNumeric = numeric[columnIndex] ?? false;
-    const colCache = isNumeric ? parsedNumericByColumn.get(activeSortKey) : undefined;
     const present: TableRowRecord[] = [];
     const missing: TableRowRecord[] = [];
     for (const record of sortedData) {
       const raw = record[activeSortKey];
       const isMissing = isNumeric
-        ? !(colCache?.has(record) ? colCache.get(record) : parseNumericTableCellValue(raw))
+        ? !getParsedNumericCell(activeSortKey, record)
         : (raw ?? "").trim() === "";
       (isMissing ? missing : present).push(record);
     }
     return missing.length > 0 ? [...present, ...missing] : sortedData;
-  }, [activeSortKey, columnKeys, numeric, parsedNumericByColumn, sortedData]);
+  }, [activeSortKey, columnKeys, getParsedNumericCell, numeric, sortedData]);
 
   const columns = useMemo<TableColumn<TableRowRecord>[]>(
     () =>
