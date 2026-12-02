@@ -6,7 +6,8 @@ import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { ModelConfigService } from "../../model-config/model-config-service.js";
 import { readJson, configPath, writeJsonAtomic } from "../../storage/persistence.js";
-import { executionRepository } from "../executions/execution-repository.js";
+import { SqliteStateStore } from "../../storage/sqlite/state-store.js";
+import { ExecutionRepository } from "../executions/execution-repository.js";
 import { workspacePolicy } from "../sandbox/policy.js";
 import { prepareSandbox, launcherPath } from "../sandbox/process.js";
 import { AgentRuntimeManager } from "./agent-runtime-manager.js";
@@ -171,11 +172,17 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
     const root = resolve("../../.runtime/live-tests");
     await mkdir(root, { recursive: true });
     const cwd = await mkdtemp(join(root, "deepseek-"));
+    const home = await mkdtemp(join(root, "deepseek-state-"));
     const savedHome = process.env.PI_SCIENCE_HOME;
     const savedMode = process.env.PI_SCIENCE_EXECUTION_MODE;
-    process.env.PI_SCIENCE_HOME = join(cwd, ".settings");
+    process.env.PI_SCIENCE_HOME = home;
     process.env.PI_SCIENCE_EXECUTION_MODE = "required";
-    const manager = new AgentRuntimeManager();
+    const stateStore = new SqliteStateStore({
+      path: configPath("state.sqlite"),
+      separateReader: true,
+    });
+    const executionRepository = new ExecutionRepository(stateStore);
+    const manager = new AgentRuntimeManager(undefined, executionRepository);
     const requests: RequestEvidence[] = [];
     let gateway: Awaited<ReturnType<typeof officialGateway>> | undefined;
     let passed = false;
@@ -207,6 +214,7 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
       } finally {
         await prepared.cleanup();
       }
+      await stateStore.start();
       await mkdir(join(cwd, ".pi-science"), { recursive: true });
       await writeFile(join(cwd, ".pi-science/protected"), "LIVE_TEST_PROTECTED");
       await mkdir(join(cwd, ".pi/agents"), { recursive: true });
@@ -326,6 +334,7 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
       passed = true;
     } finally {
       await manager.shutdownAll();
+      await stateStore.close();
       if (gateway) {
         gateway.server.closeAllConnections();
         await new Promise<void>((resolveClose) => gateway!.server.close(() => resolveClose()));
@@ -356,6 +365,7 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
       if (savedMode === undefined) delete process.env.PI_SCIENCE_EXECUTION_MODE;
       else process.env.PI_SCIENCE_EXECUTION_MODE = savedMode;
       await rm(cwd, { recursive: true, force: true });
+      await rm(home, { recursive: true, force: true });
     }
   },
   360_000,

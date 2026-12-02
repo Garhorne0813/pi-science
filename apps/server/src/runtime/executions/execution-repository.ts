@@ -73,7 +73,7 @@ export interface ExecutionQuery {
 export class ExecutionRepository {
   constructor(private readonly store?: SqliteStateStore) {}
 
-  // App and Worker callers share their managed store. Standalone callers open
+  // Server callers share their managed store. Standalone callers open
   // the same durable database for the duration of the operation.
   private async withStore<T>(operation: (store: SqliteStateStore) => Promise<T>): Promise<T> {
     if (this.store) return operation(this.store);
@@ -229,11 +229,19 @@ export class ExecutionRepository {
     return row ? parseExecutionRecord(row.record_json) : null;
   }
 
-  async start(cwd: string, input: StartExecutionInput): Promise<ExecutionRecord> {
+  async start(
+    cwd: string,
+    input: StartExecutionInput,
+    options?: { requireNew?: boolean },
+  ): Promise<ExecutionRecord> {
     const executionId = input.execution_id ?? `exec_${randomUUID().replaceAll("-", "")}`;
     return this.withStore(async (store) => {
       const record = executionRecordFromStart(cwd, executionId, input);
       const result = await store.run(...statementArgs(executionRecordInsert(record)));
+      if (options?.requireNew && Number(result.changes) === 0)
+        throw new Error(
+          "Bash invocation already recorded; inspect its result before issuing a new invocation",
+        );
       const saved = await this.readRecord(store, cwd, executionId);
       if (!saved) throw new Error(`Execution start was not persisted: ${executionId}`);
       if (Number(result.changes) > 0)

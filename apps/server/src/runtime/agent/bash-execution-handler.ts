@@ -1,0 +1,61 @@
+import { executionIdFor, type ExecutionRepository } from "../executions/execution-repository.js";
+import type { RequestBashExecution } from "./worker/execution-contract.js";
+
+interface ExecutionOwner {
+  cwd: string;
+  sessionId: string;
+  candidateId?: string;
+}
+
+export function bindBashExecutions(
+  repository: Pick<ExecutionRepository, "get" | "start" | "finish">,
+  owner: ExecutionOwner,
+): RequestBashExecution {
+  return async (operation) => {
+    const { operationId, invocationId } = operation;
+    const id = executionIdFor("bash", owner.sessionId, operationId, invocationId);
+    if (operation.action === "start") {
+      await repository.start(
+        owner.cwd,
+        {
+          execution_id: id,
+          kind: "tool",
+          surface: "local",
+          producer: "bash",
+          correlation: {
+            session_id: owner.sessionId,
+            operation_id: operationId,
+            tool_call_id: invocationId,
+            ...(owner.candidateId ? { candidate_id: owner.candidateId } : {}),
+          },
+          request: operation.request,
+          runtime: operation.runtime,
+        },
+        { requireNew: true },
+      );
+      return true;
+    }
+    const record = await repository.get(owner.cwd, id);
+    if (
+      record &&
+      (record.kind !== "tool" ||
+        record.producer !== "bash" ||
+        record.correlation.session_id !== owner.sessionId ||
+        record.correlation.operation_id !== operationId ||
+        record.correlation.tool_call_id !== invocationId ||
+        record.correlation.candidate_id !== owner.candidateId)
+    )
+      throw new Error("Execution record does not belong to this invocation");
+    if (operation.action === "exists") return record !== null;
+    if (!record) throw new Error("Execution admission record is missing");
+    const saved = await repository.finish(owner.cwd, id, {
+      producer: "bash",
+      status: operation.status,
+      result: operation.result,
+      files: operation.files,
+      artifacts: operation.artifacts,
+    });
+    if (!saved) throw new Error("Execution settlement record is missing");
+    return true;
+  };
+}

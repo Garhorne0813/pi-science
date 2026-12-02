@@ -10,7 +10,19 @@ import { EventEmitter } from "node:events";
 import { runtimeApprovalQueue } from "./approval-queue.js";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { configPath } from "../../storage/persistence.js";
+import { SqliteStateError } from "../../storage/sqlite/errors.js";
+import { bindBashExecutions } from "./bash-execution-handler.js";
+import {
+  executionRepository,
+  type ExecutionRepository,
+} from "../executions/execution-repository.js";
+import {
+  checkExecutionRequestSize,
+  MAX_EXECUTION_REQUESTS,
+  type ExecutionRequest,
+  type ExecutionResponse,
+  type RequestBashExecution,
+} from "./worker/execution-contract.js";
 import { AgentRuntimeExitedError, AgentRuntimeTimeoutError } from "./agent-runtime-errors.js";
 import type { AgentRuntime, RuntimeResult, RuntimeSkillPolicy } from "./agent-runtime-types.js";
 import {
@@ -180,6 +192,8 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   private closed = false;
   private currentSessionId = "";
   private stderrTail = "";
+  private handleExecution?: RequestBashExecution;
+  private readonly executionRequests = new Set<string>();
   private readonly environmentRequests = new Map<string, AbortController>();
   private readonly approvalLeases = new Map<
     string,
@@ -209,6 +223,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     options: AgentRuntimeStartOptions,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     handleEnvironment?: HandleEnvironmentOperation,
+    executions: ExecutionRepository = executionRepository,
   ): Promise<AgentCoreRuntimeClient> {
     // Bind all Worker callers (sessions, titles, research and subagents) at one
     // trusted boundary. Parent tasks may retain their already validated revision.
@@ -235,7 +250,6 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     const launch = {
       ...options,
       environmentOperations: !!environmentOperations,
-      executionDatabasePath: options.executionDatabasePath ?? configPath("state.sqlite"),
       settings: {
         ...options.settings,
         modelConfigBackend: backend,
@@ -270,7 +284,16 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
           : undefined;
       if (typeof sessionId !== "string" || !sessionId)
         throw new Error("agent runtime returned no session ID");
+      if (options.sessionId && options.sessionId !== sessionId)
+        throw new Error("agent runtime returned an unexpected session ID");
       client.currentSessionId = sessionId;
+      if (!options.allowedTools || options.allowedTools.includes("bash")) {
+        client.handleExecution = bindBashExecutions(executions, {
+          cwd: client.cwd,
+          sessionId,
+          candidateId: options.sandboxCandidateId,
+        });
+      }
       client.startupMsValue = Date.now() - forkedAt;
       if (!options.deferActivation) {
         const activated = await client.sendCommand("activate");
@@ -412,6 +435,10 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       return;
     }
     const value = decoded.data;
+    if (value.type === "execution_request") {
+      void this.handleExecutionRequest(value);
+      return;
+    }
     if (value.type === "environment_cancel") {
       this.environmentRequests.get(value.id)?.abort();
       return;
@@ -473,7 +500,6 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     }
     if (value.type === "runtime_event") this.emit("event", value.event);
     if (value.type === "fatal") this.emit("stderr", value.error);
-    if (value.type === "ready") this.currentSessionId = value.sessionId;
     if (value.type !== "result") return;
     const pending = this.pending.get(value.requestId);
     if (!pending) return;
@@ -483,6 +509,33 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       this.emit("malformed", `invalid result for ${pending.command}`);
       pending.reject(new Error(`invalid agent worker result for ${pending.command}`));
     } else pending.resolve(value.result);
+  }
+
+  private async handleExecutionRequest({ id, operation }: ExecutionRequest): Promise<void> {
+    if (this.closed || this.executionRequests.has(id)) return;
+    let result: ExecutionResponse["result"];
+    if (this.executionRequests.size >= MAX_EXECUTION_REQUESTS) {
+      result = { error: "Execution storage is overloaded" };
+    } else {
+      this.executionRequests.add(id);
+      try {
+        if (!this.handleExecution)
+          throw new Error("Execution storage is unavailable for this session");
+        checkExecutionRequestSize(operation);
+        result = { value: await this.handleExecution(operation) };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const unknown =
+          operation.action !== "exists" &&
+          error instanceof SqliteStateError &&
+          error.code === "SQLITE_TIMEOUT";
+        result = { error: unknown ? `${message}; outcome unknown` : message };
+      } finally {
+        this.executionRequests.delete(id);
+      }
+    }
+    if (!this.closed)
+      await this.send({ type: "execution_result", id, result }).catch(() => undefined);
   }
 
   private handleExit(code: number | null, signal: NodeJS.Signals | null, cause?: Error): void {
