@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../../i18n";
@@ -25,6 +25,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const region of document.querySelectorAll("[data-astryx-live-region]")) {
+    region.textContent = "";
+  }
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -256,5 +259,49 @@ describe("conversation menu actions", () => {
     release(jsonResponse({ ok: true, title: "Renamed" }));
     expect(await screen.findByRole("button", { name: "Manage conversation: Renamed" })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("mounts zero closed menus at rest and keeps trigger DOM identity across open and Escape close", async () => {
+    vi.stubGlobal("fetch", vi.fn());
+    renderList();
+
+    expect(screen.queryByRole("menu")).toBeNull();
+    const triggerBefore = screen.getByRole("button", { name: "Manage conversation: Alpha" });
+    expect(triggerBefore).toHaveAttribute("aria-haspopup", "menu");
+    expect(triggerBefore).toHaveAttribute("aria-expanded", "false");
+
+    triggerBefore.focus();
+    fireEvent.keyDown(triggerBefore, { key: "Enter" });
+    const menu = await screen.findByRole("menu");
+    expect(triggerBefore).toHaveAttribute("aria-expanded", "true");
+    expect(within(menu).getByRole("menuitem", { name: "Rename conversation" })).toHaveFocus();
+
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(within(menu).getByRole("menuitem", { name: "Regenerate title with AI" })).toHaveFocus();
+    fireEvent.keyDown(menu, { key: "End" });
+    expect(within(menu).getByRole("menuitem", { name: "Delete conversation" })).toHaveFocus();
+    fireEvent.keyDown(menu, { key: "Home" });
+    expect(within(menu).getByRole("menuitem", { name: "Rename conversation" })).toHaveFocus();
+
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    const triggerAfter = screen.getByRole("button", { name: "Manage conversation: Alpha" });
+    expect(triggerAfter).toBe(triggerBefore);
+    await waitFor(() => expect(triggerAfter).toHaveFocus());
+  });
+
+  it("closes the shared menu automatically if the active session is removed", async () => {
+    vi.stubGlobal("fetch", vi.fn());
+    renderList();
+
+    await openMenu("Alpha");
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+
+    act(() => {
+      useRuntimeStore.setState({
+        sessions: [{ id: "session-b", cwd, name: "Beta" }],
+      });
+    });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   });
 });
