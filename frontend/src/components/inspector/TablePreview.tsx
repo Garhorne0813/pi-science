@@ -16,9 +16,10 @@ import {
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/ui";
 import {
-  compareNumericTableCellValues,
+  compareParsedNumericTableCellValues,
   isNumericTableColumn,
   parseNumericTableCellValue,
+  type ParsedNumericTableCellValue,
 } from "./table-values";
 
 // Shared tabular preview: first row of data is the header (csv and xlsx alike).
@@ -63,15 +64,34 @@ export function TablePreview({ table }: { table: TableData }) {
     );
   }, [columnKeys, normalizedFilter, rowRecords]);
 
-  const comparators = useMemo(() => {
-    const map: Record<string, TableSortComparator<TableRowRecord>> = {};
+  // Pre-parse exact decimal sort keys once per numeric column (Schwartzian
+  // transform) so sorting avoids repeated regex parsing while preserving full
+  // arbitrary-precision scientific ordering.
+  const parsedNumericByColumn = useMemo(() => {
+    const byColumn = new Map<string, WeakMap<TableRowRecord, ParsedNumericTableCellValue>>();
     for (let index = 0; index < columnKeys.length; index += 1) {
       if (!numeric[index]) continue;
       const key = columnKeys[index]!;
-      map[key] = (a, b) => compareNumericTableCellValues(a[key], b[key]);
+      const colCache = new WeakMap<TableRowRecord, ParsedNumericTableCellValue>();
+      for (const record of rowRecords) {
+        colCache.set(record, parseNumericTableCellValue(record[key]));
+      }
+      byColumn.set(key, colCache);
+    }
+    return byColumn;
+  }, [columnKeys, numeric, rowRecords]);
+
+  const comparators = useMemo(() => {
+    const map: Record<string, TableSortComparator<TableRowRecord>> = {};
+    for (const [key, colCache] of parsedNumericByColumn.entries()) {
+      map[key] = (a, b) =>
+        compareParsedNumericTableCellValues(
+          colCache.has(a) ? (colCache.get(a) ?? null) : parseNumericTableCellValue(a[key]),
+          colCache.has(b) ? (colCache.get(b) ?? null) : parseNumericTableCellValue(b[key]),
+        );
     }
     return map;
-  }, [columnKeys, numeric]);
+  }, [parsedNumericByColumn]);
 
   const { sortedData, sort, sortConfig } = useTableSortableState<TableRowRecord>({
     data: filteredRecords,
@@ -87,15 +107,18 @@ export function TablePreview({ table }: { table: TableData }) {
     const columnIndex = columnKeys.indexOf(activeSortKey);
     if (columnIndex < 0) return sortedData;
     const isNumeric = numeric[columnIndex] ?? false;
+    const colCache = isNumeric ? parsedNumericByColumn.get(activeSortKey) : undefined;
     const present: TableRowRecord[] = [];
     const missing: TableRowRecord[] = [];
     for (const record of sortedData) {
       const raw = record[activeSortKey];
-      const isMissing = isNumeric ? !parseNumericTableCellValue(raw) : (raw ?? "").trim() === "";
+      const isMissing = isNumeric
+        ? !(colCache?.has(record) ? colCache.get(record) : parseNumericTableCellValue(raw))
+        : (raw ?? "").trim() === "";
       (isMissing ? missing : present).push(record);
     }
     return missing.length > 0 ? [...present, ...missing] : sortedData;
-  }, [activeSortKey, columnKeys, numeric, sortedData]);
+  }, [activeSortKey, columnKeys, numeric, parsedNumericByColumn, sortedData]);
 
   const columns = useMemo<TableColumn<TableRowRecord>[]>(
     () =>
