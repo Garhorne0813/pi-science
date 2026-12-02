@@ -76,7 +76,12 @@ function effectiveConfig(requested?: Partial<PiConfig>): PiConfig {
 export class NodeSessionService {
   private readonly agentCore: AgentCoreSessionService;
   private readonly citationsAutoVerify = new CitationAutoVerifyService();
-  private scienceReview?: (cwd: string, sessionId: string, turnId: string, status: string) => Promise<void>;
+  private scienceReview?: (
+    cwd: string,
+    sessionId: string,
+    turnId: string,
+    status: string,
+  ) => Promise<void>;
   configureScienceReview(handler: NonNullable<NodeSessionService["scienceReview"]>) {
     this.scienceReview = handler;
   }
@@ -104,8 +109,9 @@ export class NodeSessionService {
       settled: (cwd, sessionId, turnId, status) => {
         this.citationsAutoVerify.schedule(cwd, sessionId, turnId, this.log);
         if (this.scienceReview)
-          void this.scienceReview(cwd, sessionId, turnId, status)
-            .catch((error) => this.log("warn", String(error)));
+          void this.scienceReview(cwd, sessionId, turnId, status).catch((error) =>
+            this.log("warn", String(error)),
+          );
       },
       stats: async (cwd, sessionId, counters) => {
         const checkpoint = await loadSessionStats(cwd, sessionId).catch(() => null);

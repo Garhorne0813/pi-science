@@ -157,17 +157,28 @@ export async function queueScienceReview(
 ) {
   const bound = await memory.context(cwd, "user", sessionId);
   const messages = await memory.sessions.messages(bound.cwd, sessionId);
-  const latest = messages.findLast((message) =>
-    message.role === "assistant" && message.presentationRole !== "intermediate" &&
-    (!turnId || (message.turnStatus === "completed" &&
-      (message.turnId === turnId || message.runId === turnId))),
+  const latest = messages.findLast(
+    (message) =>
+      message.role === "assistant" &&
+      message.presentationRole !== "intermediate" &&
+      (!turnId ||
+        (message.turnStatus === "completed" &&
+          (message.turnId === turnId || message.runId === turnId))),
   );
-  const text = latest?.content.map((part) => typeof part.text === "string" ? part.text : "").join("\n").trim();
+  const text = latest?.content
+    .map((part) => (typeof part.text === "string" ? part.text : ""))
+    .join("\n")
+    .trim();
   if (!latest || !text || !isReportTurn(text))
-    return memory.command(bound.context, "run.skip", { kind: "science_review", reason: "no_report" });
+    return memory.command(bound.context, "run.skip", {
+      kind: "science_review",
+      reason: "no_report",
+    });
   const evidence = await buildScienceEvidence(bound.cwd, text, sessionId, memory.executions);
   return background.enqueueScienceReview(
-    bound.context, bound.cwd, { id: latest.id, role: latest.role, text: text.slice(0, 2600) },
+    bound.context,
+    bound.cwd,
+    { id: latest.id, role: latest.role, text: text.slice(0, 2600) },
     evidence.slice(0, 1400),
   );
 }

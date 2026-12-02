@@ -8,10 +8,7 @@ import { SqliteStateStore } from "../storage/sqlite/state-store.js";
 import { WorkspaceRepository } from "../storage/sqlite/repositories/workspace-repository.js";
 import { MemoryService } from "./service.js";
 import type { MemoryContext } from "./schema.js";
-let root: string,
-  store: SqliteStateStore,
-  memory: MemoryService,
-  ctx: MemoryContext;
+let root: string, store: SqliteStateStore, memory: MemoryService, ctx: MemoryContext;
 const content = (body = "User prefers concise replies", title = "Reply style") => ({
   scope: "project" as const,
   kind: "preference" as const,
@@ -71,7 +68,8 @@ it("preserves terminal run states and makes cancellation idempotent", async () =
   expect(await call("run.cancel", { id: r.id })).toEqual(cancelled);
 });
 it("bounds Agent search previews while keeping full read and human pagination", async () => {
-  for (let n = 0; n < 30; n++) await call("write", { content: content(`User prefers concise replies (${n})`) });
+  for (let n = 0; n < 30; n++)
+    await call("write", { content: content(`User prefers concise replies (${n})`) });
   const agent = { ...ctx, actor: "agent" as const };
   const result = await call("agent.search", { q: "reply" }, agent);
   expect(result.records.length).toBeGreaterThan(0);
@@ -80,7 +78,9 @@ it("bounds Agent search previews while keeping full read and human pagination", 
   expect(result.truncated).toBe(true);
   expect(result.records[0].body).toBeUndefined();
   expect(result.records[0].sources).toBeUndefined();
-  expect((await call("read", { id: result.records[0].id }, agent)).record.body).toContain("User prefers concise replies");
+  expect((await call("read", { id: result.records[0].id }, agent)).record.body).toContain(
+    "User prefers concise replies",
+  );
   expect((await call("browse")).total).toBe(30);
 });
 it("includes matching unpinned Profile and Project records", async () => {
@@ -438,7 +438,8 @@ it("reuses same-turn ranking and validates current evidence and edits", async ()
   const path = join(root, "figure.txt");
   await writeFile(path, "one");
   const raw = {
-    ...content("Use concise replies"), pinned: true,
+    ...content("Use concise replies"),
+    pinned: true,
     sources: [{ kind: "file", locator: "figure.txt" }],
   };
   const validated = await memory.validateContent(root, ctx, raw);
@@ -447,16 +448,30 @@ it("reuses same-turn ranking and validates current evidence and edits", async ()
   const agent = { ...ctx, actor: "agent" as const, sessionId: "session" };
   const input = { q: "anything", turnKey: "turn" };
   const first = await memory.recall(root, agent, input);
-  expect(first.records).toEqual([{
-    id: record!.id, scope: "project", body: raw.body, evidenceLevel: "user_stated", reviewStatus: "not_required",
-  }]);
+  expect(first.records).toEqual([
+    {
+      id: record!.id,
+      scope: "project",
+      body: raw.body,
+      evidenceLevel: "user_stated",
+      reviewStatus: "not_required",
+    },
+  ]);
   expect(await memory.recall(root, agent, input)).toEqual(first);
-  expect(execute.mock.calls.filter(([command]) => (command as { action: string }).action === "recall")).toHaveLength(1);
+  expect(
+    execute.mock.calls.filter(([command]) => (command as { action: string }).action === "recall"),
+  ).toHaveLength(1);
   await writeFile(path, "two");
   expect((await memory.recall(root, agent, input)).records).toEqual([]);
   const { record: stale } = await memory.command(ctx, "read", { id: record!.id });
   expect(stale.status).toBe("needs_review");
-  await memory.command(ctx, "delete", { id: stale.id, expectedRevision: stale.revision, contentHash: stale.contentHash });
+  await memory.command(ctx, "delete", {
+    id: stale.id,
+    expectedRevision: stale.revision,
+    contentHash: stale.contentHash,
+  });
   expect((await memory.recall(root, agent, input)).records).toEqual([]);
-  expect(execute.mock.calls.filter(([command]) => (command as { action: string }).action === "recall")).toHaveLength(2);
+  expect(
+    execute.mock.calls.filter(([command]) => (command as { action: string }).action === "recall"),
+  ).toHaveLength(2);
 });

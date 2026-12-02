@@ -391,7 +391,9 @@ it("exposes notebook revision and kernel guidance in model-visible tool descript
 });
 
 it("binds ID-free memory writes to the actual user message on each turn", async () => {
-  const calls = vi.spyOn(AgentMemoryClient.prototype, "call").mockResolvedValue({ records: [], enabled: true, proactive: true });
+  const calls = vi
+    .spyOn(AgentMemoryClient.prototype, "call")
+    .mockResolvedValue({ records: [], enabled: true, proactive: true });
   const { instance, parts } = await runtime(undefined, {
     allowedTools: ["write_memory"],
     env: { PI_SCIENCE_BACKEND_URL: "http://127.0.0.1:1", PI_SCIENCE_INTERNAL_TOKEN: "fixture" },
@@ -2169,7 +2171,9 @@ it("rejects new admission until an aborted discovery has finished cleanup", asyn
 
 it("queries from durable prompt, steer and follow-up messages in delivery order", async () => {
   const memory = vi.spyOn(AgentMemoryClient.prototype, "call").mockResolvedValue({
-    records: [], enabled: true, proactive: true,
+    records: [],
+    enabled: true,
+    proactive: true,
   });
   const { instance, parts } = await runtime(undefined, {
     env: { PI_SCIENCE_BACKEND_URL: "http://127.0.0.1:1", PI_SCIENCE_INTERNAL_TOKEN: "fixture" },
@@ -2196,13 +2200,20 @@ it("queries from durable prompt, steer and follow-up messages in delivery order"
     expect(await instance.command("prompt", { message: first })).toMatchObject({ success: true });
     await vi.waitFor(() => expect(requests).toHaveLength(1));
     expect(await instance.command("steer", { message: steer })).toMatchObject({ success: true });
-    expect(await instance.command("follow_up", { message: followUp })).toMatchObject({ success: true });
+    expect(await instance.command("follow_up", { message: followUp })).toMatchObject({
+      success: true,
+    });
   } finally {
     release?.();
   }
-  await vi.waitFor(() => {
-    const queries = memory.mock.calls.flatMap(([action, input]) => action === "recall" ? [(input as { q: string }).q] : []);
-    expect(queries).toEqual([first, steer, followUp]);
-    expect(requests).toHaveLength(3);
-  }, { timeout: 10000 });
+  await vi.waitFor(
+    () => {
+      const queries = memory.mock.calls.flatMap(([action, input]) =>
+        action === "recall" ? [(input as { q: string }).q] : [],
+      );
+      expect(queries).toEqual([first, steer, followUp]);
+      expect(requests).toHaveLength(3);
+    },
+    { timeout: 10000 },
+  );
 }, 15000);

@@ -24,7 +24,10 @@ const content = (body = "用户偏好中文回答", kind = "preference", scope =
   title: "Language preference",
   body,
   evidenceLevel: "user_stated",
-  sources: kind === "finding" ? [{ kind: "file", locator: "result.csv" }] : [{ kind: "message", locator: "session-a@message-a" }],
+  sources:
+    kind === "finding"
+      ? [{ kind: "file", locator: "result.csv" }]
+      : [{ kind: "message", locator: "session-a@message-a" }],
 });
 async function settings(update: (s: MemorySettings) => void) {
   const prev = await call("settings");
@@ -88,9 +91,18 @@ describe("unified worker transactions", () => {
       status: "active",
       reviewStatus: "not_required",
     });
-    const disguised = (await call("write", {
-      content: { ...content("用户认为模型显著优于基线"), sources: [{ kind: "file", locator: "study.csv" }] },
-    }, agent)).record;
+    const disguised = (
+      await call(
+        "write",
+        {
+          content: {
+            ...content("用户认为模型显著优于基线"),
+            sources: [{ kind: "file", locator: "study.csv" }],
+          },
+        },
+        agent,
+      )
+    ).record;
     expect(disguised.status).toBe("pending_review");
     expect((await call("recall", { q: "模型" })).records).toEqual([]);
     await expect(
@@ -246,7 +258,10 @@ it("browses all authorized matches beyond legacy caps before sorting and paging"
   const inserted: MemoryRecord[] = [];
   for (let n = 0; n < 230; n++) {
     const c = {
-      ...content(`User prefers concise reply formatting for report ${n}`, n % 3 === 0 ? "workflow" : "preference"),
+      ...content(
+        `User prefers concise reply formatting for report ${n}`,
+        n % 3 === 0 ? "workflow" : "preference",
+      ),
       title: "Reply style",
     };
     let r = (await call("write", { content: c })).record as MemoryRecord;
@@ -308,7 +323,9 @@ it("browses all authorized matches beyond legacy caps before sorting and paging"
     .reverse();
   const filtered = await call("browse", filters);
   expect(filtered.total).toBe(expected.length);
-  expect(filtered.records.map((r: MemoryRecord) => r.id)).toEqual(expected.slice(0, 100).map((r) => r.id));
+  expect(filtered.records.map((r: MemoryRecord) => r.id)).toEqual(
+    expected.slice(0, 100).map((r) => r.id),
+  );
   expect(await call("browse", { q: "NoSuchMemory" })).toMatchObject({
     records: [],
     total: 0,
@@ -334,101 +351,225 @@ it("uses the same subject for normalized deduplication without losing units or i
   const evidence = [{ kind: "file", locator: "study-a.csv" }];
   const finding = { ...content("Measured 12 μM for GeneA", "finding"), sources: evidence };
   const first = (await call("write", { content: finding }, agent)).record;
-  const equivalent = (await call("write", {
-    content: { ...finding, body: "  " + finding.body, sources: [{ kind: "run", locator: "later-run" }] },
-  }, agent)).record;
+  const equivalent = (
+    await call(
+      "write",
+      {
+        content: {
+          ...finding,
+          body: "  " + finding.body,
+          sources: [{ kind: "run", locator: "later-run" }],
+        },
+      },
+      agent,
+    )
+  ).record;
   expect(equivalent.id).toBe(first.id);
-  for (const body of ["Measured 12 μM for geneA", "Measured 1.2 μM for GeneA", "Measured 12 μM for GeneA at 30 °C"])
-    expect((await call("write", { content: { ...finding, body } }, agent)).record.id).not.toBe(first.id);
+  for (const body of [
+    "Measured 12 μM for geneA",
+    "Measured 1.2 μM for GeneA",
+    "Measured 12 μM for GeneA at 30 °C",
+  ])
+    expect((await call("write", { content: { ...finding, body } }, agent)).record.id).not.toBe(
+      first.id,
+    );
   const other = { ...agent, projectId: "project-b" };
   expect((await call("write", { content: finding }, other)).record.id).not.toBe(first.id);
-  await expect(call("write", { content: {
-    ...finding, body: "Another result", sources: [{ kind: "message", locator: "session-a@request" }],
-  } }, agent)).rejects.toMatchObject({ kind: "invalid_input" });
+  await expect(
+    call(
+      "write",
+      {
+        content: {
+          ...finding,
+          body: "Another result",
+          sources: [{ kind: "message", locator: "session-a@request" }],
+        },
+      },
+      agent,
+    ),
+  ).rejects.toMatchObject({ kind: "invalid_input" });
 });
 
 it("recalls applicable core memory and only related unpinned records", async () => {
-  const writeRecord = async (value: Record<string, unknown>) => (await call("write", { content: value })).record;
-  const core = await writeRecord({ ...content("Reply in Chinese", "preference", "profile"), pinned: true });
-  const profile = await writeRecord(content("Plot defaults use a colorblind palette", "workflow", "profile"));
-  const unrelated = await writeRecord(content("Format tables in Markdown", "preference", "profile"));
+  const writeRecord = async (value: Record<string, unknown>) =>
+    (await call("write", { content: value })).record;
+  const core = await writeRecord({
+    ...content("Reply in Chinese", "preference", "profile"),
+    pinned: true,
+  });
+  const profile = await writeRecord(
+    content("Plot defaults use a colorblind palette", "workflow", "profile"),
+  );
+  const unrelated = await writeRecord(
+    content("Format tables in Markdown", "preference", "profile"),
+  );
   const project = await writeRecord(content("Plot output uses SVG", "decision"));
-  const pending = await writeRecord({ ...content("The result is reproducible", "finding"), pinned: true });
-  expect((await call("recall", { q: "hello" }, agent)).records.map((record: MemoryRecord) => record.id)).toEqual([core.id]);
-  const ids = (await call("recall", { q: "plot palette output" }, agent)).records.map((record: MemoryRecord) => record.id);
+  const pending = await writeRecord({
+    ...content("The result is reproducible", "finding"),
+    pinned: true,
+  });
+  expect(
+    (await call("recall", { q: "hello" }, agent)).records.map((record: MemoryRecord) => record.id),
+  ).toEqual([core.id]);
+  const ids = (await call("recall", { q: "plot palette output" }, agent)).records.map(
+    (record: MemoryRecord) => record.id,
+  );
   expect(ids[0]).toBe(core.id);
   expect(new Set(ids.slice(1))).toEqual(new Set([profile.id, project.id]));
   expect(ids).not.toContain(unrelated.id);
   expect(ids).not.toContain(pending.id);
-  expect((await call("recall", { q: "plot palette output" }, { ...agent, projectId: "project-b" }))
-    .records.map((record: MemoryRecord) => record.id)).toEqual([core.id, profile.id]);
+  expect(
+    (
+      await call("recall", { q: "plot palette output" }, { ...agent, projectId: "project-b" })
+    ).records.map((record: MemoryRecord) => record.id),
+  ).toEqual([core.id, profile.id]);
 });
 
 it("moves a record between subjects and restores archived pending records without adopting them", async () => {
   const pending = await write("Observed a dataset-specific difference", "finding");
-  const archived = (await call("archive.batch", {
-    records: [{ id: pending.id, expectedRevision: pending.revision, contentHash: pending.contentHash }],
-  })).records[0];
-  const restored = (await call("restore", {
-    id: archived.id, expectedRevision: archived.revision, contentHash: archived.contentHash,
-  })).record;
+  const archived = (
+    await call("archive.batch", {
+      records: [
+        { id: pending.id, expectedRevision: pending.revision, contentHash: pending.contentHash },
+      ],
+    })
+  ).records[0];
+  const restored = (
+    await call("restore", {
+      id: archived.id,
+      expectedRevision: archived.revision,
+      contentHash: archived.contentHash,
+    })
+  ).record;
   expect(restored).toMatchObject({ status: "pending_review", reviewStatus: "pending" });
   const current = await write();
-  const moved = (await call("write", {
-    id: current.id, expectedRevision: current.revision, contentHash: current.contentHash,
-    operation: "replace", content: content(current.body, current.kind, "profile"),
-  })).record;
+  const moved = (
+    await call("write", {
+      id: current.id,
+      expectedRevision: current.revision,
+      contentHash: current.contentHash,
+      operation: "replace",
+      content: content(current.body, current.kind, "profile"),
+    })
+  ).record;
   expect(moved.id).toBe(current.id);
   expect(moved.projectId).toBeUndefined();
-  expect((await call("read", { id: current.id }, { ...user, projectId: "project-b" })).record.scope).toBe("profile");
+  expect(
+    (await call("read", { id: current.id }, { ...user, projectId: "project-b" })).record.scope,
+  ).toBe("profile");
   expect((await call("history", { id: current.id })).revisions).toHaveLength(2);
 });
 
 it("allows explicit writes with proactive memory off and user management with memory disabled", async () => {
-  await settings((value) => { value.proactive = false; });
+  await settings((value) => {
+    value.proactive = false;
+  });
   const record = await write();
-  await settings((value) => { value.enabled = false; });
+  await settings((value) => {
+    value.enabled = false;
+  });
   expect((await call("recall", { q: "中文" }, agent)).records).toEqual([]);
-  await expect(call("agent.search", { q: "中文" }, agent)).rejects.toMatchObject({ kind: "conflict" });
+  await expect(call("agent.search", { q: "中文" }, agent)).rejects.toMatchObject({
+    kind: "conflict",
+  });
   await expect(call("read", { id: record.id }, agent)).rejects.toMatchObject({ kind: "conflict" });
-  await expect(call("write", { content: content("User prefers English") }, agent)).rejects.toMatchObject({ kind: "conflict" });
-  expect((await call("write", { content: content("User prefers English") })).record.status).toBe("active");
-  await call("delete", { id: record.id, expectedRevision: record.revision, contentHash: record.contentHash });
+  await expect(
+    call("write", { content: content("User prefers English") }, agent),
+  ).rejects.toMatchObject({ kind: "conflict" });
+  expect((await call("write", { content: content("User prefers English") })).record.status).toBe(
+    "active",
+  );
+  await call("delete", {
+    id: record.id,
+    expectedRevision: record.revision,
+    contentHash: record.contentHash,
+  });
 });
 
 it("migrates the v10 database without discarding scientific records, evidence or approved hashes", async () => {
   const { loadMigrations } = await import("../storage/sqlite/migrations.js");
   const migrations = await loadMigrations();
   const path = join(root, "pre-proactive.sqlite");
-  const legacy = new SqliteStateStore({ path, migrations: migrations.filter((item) => item.version <= 10) });
+  const legacy = new SqliteStateStore({
+    path,
+    migrations: migrations.filter((item) => item.version <= 10),
+  });
   stores.push(legacy);
   await legacy.start();
-  const evidence = { kind: "file", locator: "original.csv", projectId: user.projectId, digest: "a".repeat(64) };
-  async function seed(id: string, scope: string, fields: Record<string, unknown>, sources = [evidence]) {
+  const evidence = {
+    kind: "file",
+    locator: "original.csv",
+    projectId: user.projectId,
+    digest: "a".repeat(64),
+  };
+  async function seed(
+    id: string,
+    scope: string,
+    fields: Record<string, unknown>,
+    sources = [evidence],
+  ) {
     const value = {
       ...content("Observed measurement with original units", "finding", scope),
       ...fields,
-      id, ownerId: user.ownerId, projectId: user.projectId, sources,
-      origin: "background_extractor", status: "active", revision: 1, contentHash: "original-hash",
-      reviewRequired: true, reviewStatus: "approved", approvedContentHash: "original-hash",
-      createdAt: 1000, updatedAt: 1000,
+      id,
+      ownerId: user.ownerId,
+      projectId: user.projectId,
+      sources,
+      origin: "background_extractor",
+      status: "active",
+      revision: 1,
+      contentHash: "original-hash",
+      reviewRequired: true,
+      reviewStatus: "approved",
+      approvedContentHash: "original-hash",
+      createdAt: 1000,
+      updatedAt: 1000,
     };
     await legacy.run("INSERT INTO memory_records VALUES(?,?,?,?,?,?,?,?,?,?)", [
-      id, user.ownerId, user.projectId, scope, scope === "frame" ? "session-old" : null, null,
-      value.status, value.revision, value.contentHash, JSON.stringify(value),
+      id,
+      user.ownerId,
+      user.projectId,
+      scope,
+      scope === "frame" ? "session-old" : null,
+      null,
+      value.status,
+      value.revision,
+      value.contentHash,
+      JSON.stringify(value),
     ]);
-    await legacy.run("INSERT INTO memory_revisions VALUES(?,?,?,?)", [id, 1, value.contentHash, JSON.stringify(value)]);
-    for (const source of sources) await legacy.run("INSERT INTO memory_sources VALUES(?,?,?)", [id, 1, JSON.stringify(source)]);
+    await legacy.run("INSERT INTO memory_revisions VALUES(?,?,?,?)", [
+      id,
+      1,
+      value.contentHash,
+      JSON.stringify(value),
+    ]);
+    for (const source of sources)
+      await legacy.run("INSERT INTO memory_sources VALUES(?,?,?)", [id, 1, JSON.stringify(source)]);
     await legacy.run("INSERT INTO memory_review_events VALUES(?,?,?,?,?,?,?,?)", [
-      id + "-approval", id, 1, value.contentHash, user.ownerId, "approve", "smart", 1000,
+      id + "-approval",
+      id,
+      1,
+      value.contentHash,
+      user.ownerId,
+      "approve",
+      "smart",
+      1000,
     ]);
   }
   await seed("science", "project", {});
   const artifact = { ...evidence, kind: "artifact", locator: "plot", version: "2" };
-  await seed("artifact", "artifact", { artifactId: "plot" }, [artifact, artifact, { ...artifact, digest: "" }]);
+  await seed("artifact", "artifact", { artifactId: "plot" }, [
+    artifact,
+    artifact,
+    { ...artifact, digest: "" },
+  ]);
   await seed("unverified", "artifact", { artifactId: "missing", artifactVersionId: "1" });
   await seed("frame", "frame", { subjectFrameId: "session-old" });
-  await legacy.run("INSERT INTO memory_settings VALUES(?,?,?)", [user.ownerId, 7, '{"enabled":false,"extraction":{"enabled":true}}']);
+  await legacy.run("INSERT INTO memory_settings VALUES(?,?,?)", [
+    user.ownerId,
+    7,
+    '{"enabled":false,"extraction":{"enabled":true}}',
+  ]);
   await legacy.close();
   const upgraded = new SqliteStateStore({ path });
   stores.push(upgraded);
@@ -437,49 +578,82 @@ it("migrates the v10 database without discarding scientific records, evidence or
     upgraded.memory<any>({ action, context: user, input });
   expect(await command("settings")).toEqual({ enabled: false, proactive: true, revision: 7 });
   expect((await command("read", { id: "science" })).record).toMatchObject({
-    id: "science", pinned: false, scope: "project", status: "active", approvedContentHash: "original-hash",
+    id: "science",
+    pinned: false,
+    scope: "project",
+    status: "active",
+    approvedContentHash: "original-hash",
     sources: [evidence],
   });
   expect((await command("history", { id: "science" })).reviews).toHaveLength(1);
   expect((await command("read", { id: "artifact" })).record).toMatchObject({
-    scope: "project", status: "active", approvedContentHash: "original-hash", sources: [artifact],
+    scope: "project",
+    status: "active",
+    approvedContentHash: "original-hash",
+    sources: [artifact],
   });
   expect((await command("read", { id: "unverified" })).record).toMatchObject({
-    status: "needs_review", reviewRequired: true, reviewStatus: "stale",
+    status: "needs_review",
+    reviewRequired: true,
+    reviewStatus: "stale",
     sources: [evidence, { kind: "artifact", locator: "missing", version: "1" }],
   });
-  expect((await command("read", { id: "frame" })).record).toMatchObject({ scope: "project", status: "archived" });
+  expect((await command("read", { id: "frame" })).record).toMatchObject({
+    scope: "project",
+    status: "archived",
+  });
   for (const id of ["artifact", "unverified"]) {
-    const rows = await upgraded.all<{ data: string }>("SELECT data FROM memory_sources WHERE record_id=? AND revision=1 ORDER BY rowid", [id]);
+    const rows = await upgraded.all<{ data: string }>(
+      "SELECT data FROM memory_sources WHERE record_id=? AND revision=1 ORDER BY rowid",
+      [id],
+    );
     const { record } = await command("read", { id });
     expect(rows.map((row) => JSON.parse(row.data))).toEqual(record.sources);
     expect((await command("history", { id })).revisions[0].sources).toEqual(record.sources);
   }
   await mkdir(join(root, ".pi-science"));
-  await writeFile(join(root, ".pi-science", "artifacts.jsonl"),
-    JSON.stringify({ artifact_id: "plot", version: 2, sha256: artifact.digest }) + "\n");
-  await command("settings.update", { expectedRevision: 7, settings: { enabled: true, proactive: true } });
-  const service = new MemoryService(upgraded, new WorkspaceRepository(upgraded),
-    { findPath: async () => null, messages: async () => [] }, { get: async () => null, list: async () => [] });
+  await writeFile(
+    join(root, ".pi-science", "artifacts.jsonl"),
+    JSON.stringify({ artifact_id: "plot", version: 2, sha256: artifact.digest }) + "\n",
+  );
+  await command("settings.update", {
+    expectedRevision: 7,
+    settings: { enabled: true, proactive: true },
+  });
+  const service = new MemoryService(
+    upgraded,
+    new WorkspaceRepository(upgraded),
+    { findPath: async () => null, messages: async () => [] },
+    { get: async () => null, list: async () => [] },
+  );
   const recalled = await service.recall(root, user, { q: "original units" });
   expect(recalled.records.map((row) => row.id)).toContain("artifact");
   expect((await command("read", { id: "artifact" })).record.status).toBe("active");
   expect(await upgraded.all("PRAGMA foreign_key_check")).toEqual([]);
 });
 
-
 it("adopts a content proposal without reverting a subsequent pin", async () => {
   const record = await write("Observed a dataset-specific difference", "finding");
-  const version = { id: record.id, expectedRevision: record.revision, contentHash: record.contentHash };
+  const version = {
+    id: record.id,
+    expectedRevision: record.revision,
+    contentHash: record.contentHash,
+  };
   await call("approve", version);
   const { proposal } = await call("write", {
-    ...version, operation: "replace", content: content("Observed a dataset-specific effect", "finding"),
+    ...version,
+    operation: "replace",
+    content: content("Observed a dataset-specific effect", "finding"),
   });
   await call("pin", { ...version, pinned: true });
   await call("approve", {
-    proposalId: proposal.id, expectedRevision: proposal.expectedRevision, contentHash: proposal.contentHash,
+    proposalId: proposal.id,
+    expectedRevision: proposal.expectedRevision,
+    contentHash: proposal.contentHash,
   });
   expect((await call("read", { id: record.id })).record).toMatchObject({
-    body: "Observed a dataset-specific effect", pinned: true, status: "active",
+    body: "Observed a dataset-specific effect",
+    pinned: true,
+    status: "active",
   });
 });

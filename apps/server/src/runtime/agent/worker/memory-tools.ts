@@ -19,8 +19,7 @@ export class AgentMemoryClient {
     private session?: Pick<Session, "getValue" | "getEntry">,
   ) {}
   async call(action: string, input: unknown, signal?: AbortSignal) {
-    if (!this.url || !this.secret)
-      throw new Error("Memory service is unavailable");
+    if (!this.url || !this.secret) throw new Error("Memory service is unavailable");
     const response = await fetch(this.url + "/api/memory/agent/" + action, {
       method: "POST",
       headers: {
@@ -29,7 +28,8 @@ export class AgentMemoryClient {
         "x-memory-grant": memoryGrant(this.cwd, this.sessionId, this.secret),
       },
       body: JSON.stringify(input),
-      signal: signal ?? AbortSignal.timeout(action === "recall" || action === "settings" ? 2000 : 10000),
+      signal:
+        signal ?? AbortSignal.timeout(action === "recall" || action === "settings" ? 2000 : 10000),
     });
     const result = (await response.json()) as {
       error?: string;
@@ -41,9 +41,13 @@ export class AgentMemoryClient {
     return result;
   }
   private async messageSource(invocation: AgentHarnessToolInvocation, context: Context) {
-    const state = (await this.session?.getValue(operationState(invocation.operationId), context))?.value;
-    if (state?.at !== "tools" || state.batch.turnId !== invocation.turnId ||
-      !state.batch.calls.some(call => call.resultEntryId === invocation.invocationId)) {
+    const state = (await this.session?.getValue(operationState(invocation.operationId), context))
+      ?.value;
+    if (
+      state?.at !== "tools" ||
+      state.batch.turnId !== invocation.turnId ||
+      !state.batch.calls.some((call) => call.resultEntryId === invocation.invocationId)
+    ) {
       throw new Error("Memory write has no active conversation source");
     }
     // Anchor to this tool batch, never the mutable branch tip or a model-supplied ID.
@@ -77,15 +81,23 @@ export class AgentMemoryClient {
       const userMessages = messages.filter((message) => message.role === "user").slice(-3);
       const user = userMessages.at(-1);
       if (!user) return messages;
-      const texts = userMessages.map((message) => typeof message.content === "string"
-        ? message.content
-        : message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n"));
+      const texts = userMessages.map((message) =>
+        typeof message.content === "string"
+          ? message.content
+          : message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+      );
       const current = texts.at(-1) ?? "";
       const terms = tokens(current);
-      const referring = /\b(?:continue|previous|that|this|same|it)\b|继续|之前|这个|那个|刚才|上述/i.test(current);
-      const prior = (terms.length > 0 && terms.length < 3) || (referring && terms.length <= 6)
-        ? texts.slice(0, -1).reverse().map((text) => tokens(text).slice(0, 10).join(" ")).join(" ")
-        : "";
+      const referring =
+        /\b(?:continue|previous|that|this|same|it)\b|继续|之前|这个|那个|刚才|上述/i.test(current);
+      const prior =
+        (terms.length > 0 && terms.length < 3) || (referring && terms.length <= 6)
+          ? texts
+              .slice(0, -1)
+              .reverse()
+              .map((text) => tokens(text).slice(0, 10).join(" "))
+              .join(" ")
+          : "";
       const q = [current.slice(0, 300), prior.slice(0, 190)].join(" ").trim();
       const result = await this.call("recall", { q, turnKey: String(user.timestamp) });
       if (!result.records?.length) return messages;
@@ -112,20 +124,14 @@ export class AgentMemoryClient {
   }
   tools(): AgentHarnessTool<{ env: NodeExecutionEnv }>[] {
     const source = Type.Object({
-      kind: Type.Union(
-        ["run", "artifact", "file", "memory"].map((v) =>
-          Type.Literal(v),
-        ),
-      ),
+      kind: Type.Union(["run", "artifact", "file", "memory"].map((v) => Type.Literal(v))),
       locator: Type.String(),
       projectId: Type.Optional(Type.String()),
       version: Type.Optional(Type.String()),
       digest: Type.Optional(Type.String()),
     });
     const content = Type.Object({
-      scope: Type.Union(
-        ["profile", "project"].map((v) => Type.Literal(v)),
-      ),
+      scope: Type.Union(["profile", "project"].map((v) => Type.Literal(v))),
       kind: Type.Union(
         [
           "preference",
@@ -160,15 +166,13 @@ export class AgentMemoryClient {
       {
         name: "read_memory",
         label: "Read Memory",
-        description:
-          "Read a memory record, sources and its review status by ID.",
+        description: "Read a memory record, sources and its review status by ID.",
         parameters: Type.Object({ id: Type.String() }),
       },
       {
         name: "write_memory",
         label: "Write Memory",
-        description:
-          `Save durable, specific, reusable information that improves future interactions or research work. Follow the current Memory policy in the system prompt. If Proactive Memory is off, require a direct request to store, change, or remove memory in the current user message. Giving a standing preference alone is insufficient.
+        description: `Save durable, specific, reusable information that improves future interactions or research work. Follow the current Memory policy in the system prompt. If Proactive Memory is off, require a direct request to store, change, or remove memory in the current user message. Giving a standing preference alone is insufficient.
 
 Append genuinely new knowledge. Replace outdated knowledge. Archive information that is no longer valid. Avoid duplicates, conversation summaries, temporary state, generic knowledge, unaccepted suggestions and unsupported assumptions. Keep one coherent reusable fact, decision, preference, workflow or lesson per entry.
 
@@ -198,17 +202,25 @@ The runtime binds the originating user message. Never supply message or session 
             throw new Error("Memory content is required");
           const supplied = content as Record<string, unknown>;
           const sources = supplied.sources ?? [];
-          if (!Array.isArray(sources) || sources.some(source => !source ||
-            typeof source !== "object" || !["run", "artifact", "file", "memory"].includes(source.kind)))
-            throw new Error("Message/session sources are runtime-owned; omit them from write_memory");
-          content = { ...supplied, sources: [await this.messageSource(invocation, context), ...sources] };
+          if (
+            !Array.isArray(sources) ||
+            sources.some(
+              (source) =>
+                !source ||
+                typeof source !== "object" ||
+                !["run", "artifact", "file", "memory"].includes(source.kind),
+            )
+          )
+            throw new Error(
+              "Message/session sources are runtime-owned; omit them from write_memory",
+            );
+          content = {
+            ...supplied,
+            sources: [await this.messageSource(invocation, context), ...sources],
+          };
         }
         const result = await this.call(
-          def.name === "search_memory"
-            ? "search"
-            : def.name === "read_memory"
-              ? "read"
-              : "write",
+          def.name === "search_memory" ? "search" : def.name === "read_memory" ? "read" : "write",
           {
             ...input,
             ...(def.name === "write_memory"

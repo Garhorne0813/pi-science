@@ -291,14 +291,19 @@ it("preserves a pin applied after a content editor opened", async () => {
   const version = { expectedRevision: original.revision, contentHash: original.contentHash };
   const pinned = await request("PATCH", `/records/${original.id}`, { ...version, pinned: true });
   expect(pinned.json().record).toMatchObject({
-    pinned: true, revision: original.revision, contentHash: original.contentHash,
+    pinned: true,
+    revision: original.revision,
+    contentHash: original.contentHash,
   });
 
   const edited = await request("PATCH", `/records/${original.id}`, {
-    ...version, content: content("Use brief replies for summaries"),
+    ...version,
+    content: content("Use brief replies for summaries"),
   });
   expect(edited.statusCode).toBe(200);
   expect(edited.json().record).toMatchObject({
-    pinned: true, body: "Use brief replies for summaries", revision: original.revision + 1,
+    pinned: true,
+    body: "Use brief replies for summaries",
+    revision: original.revision + 1,
   });
 });

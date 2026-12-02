@@ -494,11 +494,14 @@ class Transaction {
               : r.status === i.status)) &&
         (!automatic || (!r.pinned && this.recallable(r))),
     );
-    const rawQuery = String(i.q ?? "").trim().toLowerCase();
+    const rawQuery = String(i.q ?? "")
+      .trim()
+      .toLowerCase();
     const query = tokens(rawQuery).slice(0, 64);
     if (!query.length) {
       if (automatic) return [];
-      return rows.filter((r) => !rawQuery || (r.title + " " + r.body).toLowerCase().includes(rawQuery))
+      return rows
+        .filter((r) => !rawQuery || (r.title + " " + r.body).toLowerCase().includes(rawQuery))
         .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
         .slice(0, unbounded ? undefined : 200);
     }
@@ -934,8 +937,7 @@ class Transaction {
       case "run.retry": {
         this.user();
         const r = this.runRecord(i.id);
-        if (!this.canRetry(r))
-          throw new MemoryError("conflict", "Run cannot be retried");
+        if (!this.canRetry(r)) throw new MemoryError("conflict", "Run cannot be retried");
         r.attempts = (r.attempts ?? 1) + 1;
         r.tokens = 0;
         r.costUsd = 0;
