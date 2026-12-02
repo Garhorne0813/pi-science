@@ -5,13 +5,11 @@ export function parseInput<S extends z.ZodType>(
   schema: S,
   input: unknown,
   message = "Invalid request",
-  fields?: string[],
 ): z.output<S> {
   const result = schema.safeParse(input);
   if (!result.success)
     throw new ApplicationError("invalid_input", "invalid_request", message, {
       issues: result.error.issues,
-      fields: fields ?? result.error.issues.map((issue) => issue.path.join(".")),
     });
   return result.data;
 }

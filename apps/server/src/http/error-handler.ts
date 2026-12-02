@@ -1,4 +1,3 @@
-import type { ApiErrorResponse } from "@pi-science/contracts";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { ApplicationError } from "../modules/application-error.js";
 import { applicationErrorStatus } from "./application-error.js";
@@ -29,51 +28,6 @@ export const defaultErrorHandler: HttpErrorHandler = function (error, request, r
             : "internal server error",
     request_id: request.id,
   });
-};
-
-export function sendJobError(
-  request: FastifyRequest,
-  reply: FastifyReply,
-  status: number,
-  code: string,
-  message: string,
-  fields?: string[],
-) {
-  const body: ApiErrorResponse = {
-    error: { code, message, ...(fields ? { fields } : {}) },
-    request_id: request.id,
-  };
-  return reply.code(status).send(body);
-}
-
-export const jobErrorHandler: HttpErrorHandler = (error, request, reply) => {
-  if (
-    error instanceof ApplicationError &&
-    ((error.code === "workspace_invalid" && error.kind === "forbidden") ||
-      (error.code === "invalid_request" &&
-        error.kind === "invalid_input" &&
-        error.details &&
-        "fields" in Object(error.details)))
-  ) {
-    const fields = (error.details as { fields?: string[] } | undefined)?.fields;
-    return sendJobError(
-      request,
-      reply,
-      applicationErrorStatus(error),
-      error.code,
-      error.message,
-      fields,
-    );
-  }
-  const status = typeof error.statusCode === "number" ? error.statusCode : 500;
-  request.log.error({ err: error }, "Job request failed");
-  return sendJobError(
-    request,
-    reply,
-    status,
-    status >= 500 ? "internal_error" : status === 429 ? "rate_limited" : "invalid_request",
-    status >= 500 ? "internal server error" : error.message,
-  );
 };
 
 export function sendMcpError(reply: FastifyReply, error: ApplicationError) {
