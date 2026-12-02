@@ -195,8 +195,10 @@ describe("ProjectsPage loading", () => {
     const client = renderPage();
     await screen.findByRole("link", { name: "Open Project 01" });
 
-    // Zero closed menus in DOM at rest across 40 project cards.
-    expect(document.querySelectorAll('[role="menu"]')).toHaveLength(0);
+    // Zero closed action menus across 40 project cards at rest (the single
+    // page-level Astryx sort DropdownMenu keeps only its hidden popover shell).
+    expect(screen.queryAllByRole("menu")).toHaveLength(0);
+    expect(document.querySelectorAll('article [role="menu"], article [popover]')).toHaveLength(0);
     expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(0);
 
     const trigger = screen.getByRole("button", { name: "Manage Project 01" });
@@ -207,7 +209,7 @@ describe("ProjectsPage loading", () => {
     trigger.focus();
     fireEvent.keyDown(trigger, { key: "ArrowDown" });
     const menu = await screen.findByRole("menu", { name: "Manage Project 01" });
-    expect(document.querySelectorAll('[role="menu"]')).toHaveLength(1);
+    expect(screen.getAllByRole("menu")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Manage Project 01" })).toBe(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
 
