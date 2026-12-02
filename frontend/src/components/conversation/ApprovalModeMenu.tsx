@@ -126,7 +126,6 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
         placement="above"
         alignment="start"
         menuWidth={320}
-        className="w-80 max-w-[calc(100vw-32px)]"
         renderTrigger={(triggerProps) => (
           <button
             {...triggerProps}
@@ -140,8 +139,8 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
             <span className="truncate max-lg:hidden">{statusLabel}</span>
           </button>
         )}
-        header={<div className="w-80 max-w-[calc(100vw-32px)] px-2 py-1 text-xs text-muted">{zh ? "当前会话的审批方式" : "Approval policy for this conversation"}</div>}
-        footer={<div className="w-80 max-w-[calc(100vw-32px)] px-2 py-1.5 text-[11px] text-muted">{zh ? "新模式用于之后的工具调用；需要撤销权限或重绑内核时会重置运行环境。任务进行中不可切换。" : "New calls use the selected policy. Revoking permissions or rebinding kernels may reset the runtime. Stop active tasks first."}</div>}
+        header={<div className="px-2 py-1 text-xs text-muted">{zh ? "当前会话的审批方式" : "Approval policy for this conversation"}</div>}
+        footer={<div className="px-2 py-1.5 text-[11px] text-muted">{zh ? "新模式用于之后的工具调用；需要撤销权限或重绑内核时会重置运行环境。任务进行中不可切换。" : "New calls use the selected policy. Revoking permissions or rebinding kernels may reset the runtime. Stop active tasks first."}</div>}
       >
         {(["ask", "auto", "full"] as const).map((mode) => {
           const ItemIcon = icons[mode];

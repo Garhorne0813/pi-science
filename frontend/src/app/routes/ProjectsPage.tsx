@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { FolderOpen, Plus, Loader2, MessageSquare, FolderInput, Pin, PinOff, Pencil, Trash2, Activity, Search, Grid2X2, LayoutList, ArrowRight, Clock3, X, Settings, MoreHorizontal } from "lucide-react";
-import { usePopover } from "@astryxdesign/core/Popover";
+import { DropdownMenuDivider, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { ToggleButton, ToggleButtonGroup } from "@astryxdesign/core/ToggleButton";
 import { cn, useUiStore } from "../../lib/ui";
 import { SettingsSelectMenu } from "../../components/settings/SettingsSelectMenu";
@@ -16,6 +16,7 @@ import { timeAgo } from "../../lib/shared";
 import { workspacePathLeaf } from "../../lib/workspace";
 import { randomIdSuffix } from "../../lib/client/random-id";
 import { Modal } from "../../components/ui/Modal";
+import { AnchoredDropdownMenu } from "../../components/ui/overlays/AnchoredDropdownMenu";
 import { usePointerClickSuppression } from "../../components/ui/overlays/usePointerClickSuppression";
 
 interface Workspace {
@@ -80,7 +81,6 @@ export function ProjectsPage() {
   const dirInputRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
-  const cardMenuId = useId();
   const [openCardMenu, setOpenCardMenu] = useState<{ path: string; focusMode: "first" | "last" | "container" } | null>(null);
   const cardTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const activeCardAnchorRef = useRef<HTMLButtonElement | null>(null);
@@ -306,7 +306,6 @@ export function ProjectsPage() {
           w={w}
           {...{ pinned, togglePin, editingName, setEditingName, editValue, setEditValue, handleRename, handleDelete, nameInputRef, navigate, timeAgo, viewMode }}
           sharedMenu={{
-            menuId: cardMenuId,
             isOpen: openCardMenu?.path === w.path,
             armClickSuppression: cardClickSuppression.arm,
             consumeClickSuppression: cardClickSuppression.consume,
@@ -507,34 +506,46 @@ export function ProjectsPage() {
         </div>
       </div>
       {openCardMenu && openMenuWorkspace && (
-        <SharedProjectActionMenu
+        <AnchoredDropdownMenu
           key={openCardMenu.path}
-          menuId={cardMenuId}
           anchorRef={activeCardAnchorRef}
           focusMode={openCardMenu.focusMode}
           ariaLabel={t("projects.manage", { name: openMenuWorkspace.name })}
-          labels={{
-            rename: t("projects.rename"),
-            viewRuns: t("runs.viewAll"),
-            delete: t("projects.deleteTitle"),
-          }}
+          placement="below"
+          alignment="end"
+          menuWidth={208}
           onClose={closeCardMenu}
-          onRename={(e) => {
-            e.stopPropagation();
-            setOpenCardMenu(null);
-            setEditingName(openMenuWorkspace.path);
-            setEditValue(openMenuWorkspace.name);
-            setTimeout(() => nameInputRef.current?.focus(), 50);
-          }}
-          onViewRuns={() => {
-            setOpenCardMenu(null);
-            navigate("/workspace/" + encodeURIComponent(openMenuWorkspace.path) + "/runs");
-          }}
-          onDelete={() => {
-            setOpenCardMenu(null);
-            void handleDelete(openMenuWorkspace.path);
-          }}
-        />
+        >
+          <DropdownMenuItem
+            icon={<Pencil size={14} />}
+            label={t("projects.rename")}
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpenCardMenu(null);
+              setEditingName(openMenuWorkspace.path);
+              setEditValue(openMenuWorkspace.name);
+              setTimeout(() => nameInputRef.current?.focus(), 50);
+            }}
+          />
+          <DropdownMenuItem
+            icon={<Activity size={14} />}
+            label={t("runs.viewAll")}
+            onClick={() => {
+              setOpenCardMenu(null);
+              navigate("/workspace/" + encodeURIComponent(openMenuWorkspace.path) + "/runs");
+            }}
+          />
+          <DropdownMenuDivider />
+          <DropdownMenuItem
+            variant="destructive"
+            icon={<Trash2 size={14} />}
+            label={t("projects.deleteTitle")}
+            onClick={() => {
+              setOpenCardMenu(null);
+              void handleDelete(openMenuWorkspace.path);
+            }}
+          />
+        </AnchoredDropdownMenu>
       )}
       {createDialogOpen && <Modal title={t("projects.createTitle")} onClose={() => { if (!creating) setCreateDialogOpen(false); }} footer={<div className="flex justify-end gap-2"><button type="button" disabled={creating} onClick={() => setCreateDialogOpen(false)} className="min-h-9 rounded-input border border-border px-3 text-ui-caption text-text hover:bg-surface-hover disabled:opacity-40">{t("common.cancel")}</button><button type="button" disabled={creating || !createName.trim()} onClick={() => void handleCreate()} className="min-h-9 rounded-input bg-accent-fill px-3 text-ui-caption font-medium text-accent-fg disabled:opacity-40">{creating ? <Loader2 size={14} className="animate-spin" /> : t("projects.createAction")}</button></div>}>
         <label className="block text-ui-caption font-medium text-text" htmlFor="new-project-name">{t("projects.nameLabel")}</label>
@@ -560,7 +571,6 @@ function workspaceIconTone(seed: string): string {
 }
 
 interface SharedCardMenuBinding {
-  menuId: string;
   isOpen: boolean;
   armClickSuppression: (key: string, pointerId?: number) => void;
   consumeClickSuppression: (key: string) => boolean;
@@ -588,13 +598,11 @@ export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingNam
   const { t } = useTranslation();
   const isPinned = pinned.has(w.path);
   const isList = viewMode === "list";
-  const localMenuId = useId();
   const [localMenuFocus, setLocalMenuFocus] = useState<"first" | "last" | "container" | null>(null);
   const localTriggerRef = useRef<HTMLButtonElement | null>(null);
   const localClickSuppression = usePointerClickSuppression();
 
   const isMenuOpen = sharedMenu ? sharedMenu.isOpen : localMenuFocus !== null;
-  const activeMenuId = sharedMenu ? sharedMenu.menuId : localMenuId;
   const armClickSuppression = sharedMenu ? sharedMenu.armClickSuppression : localClickSuppression.arm;
   const consumeClickSuppression = sharedMenu ? sharedMenu.consumeClickSuppression : localClickSuppression.consume;
 
@@ -676,7 +684,6 @@ export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingNam
           aria-label={t("projects.manage", { name: w.name })}
           aria-haspopup="menu"
           aria-expanded={isMenuOpen}
-          aria-controls={isMenuOpen ? activeMenuId : undefined}
           onPointerDown={(event) => {
             // Native popover="auto" light-dismisses on pointerdown before click
             // arrives; arm interaction-scoped suppression so a genuine toggle
@@ -715,160 +722,41 @@ export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingNam
           <MoreHorizontal size={16} aria-hidden="true" />
         </button>
         {!sharedMenu && localMenuFocus !== null && (
-          <SharedProjectActionMenu
-            menuId={localMenuId}
+          <AnchoredDropdownMenu
             anchorRef={localTriggerRef}
             focusMode={localMenuFocus}
             ariaLabel={t("projects.manage", { name: w.name })}
-            labels={{
-              rename: t("projects.rename"),
-              viewRuns: t("runs.viewAll"),
-              delete: t("projects.deleteTitle"),
-            }}
+            placement="below"
+            alignment="end"
+            menuWidth={208}
             onClose={closeLocalMenu}
-            onRename={startEdit}
-            onViewRuns={() => {
-              setLocalMenuFocus(null);
-              navigate("/workspace/" + encodeURIComponent(w.path) + "/runs");
-            }}
-            onDelete={() => {
-              setLocalMenuFocus(null);
-              void handleDelete(w.path);
-            }}
-          />
+          >
+            <DropdownMenuItem
+              icon={<Pencil size={14} />}
+              label={t("projects.rename")}
+              onClick={startEdit}
+            />
+            <DropdownMenuItem
+              icon={<Activity size={14} />}
+              label={t("runs.viewAll")}
+              onClick={() => {
+                setLocalMenuFocus(null);
+                navigate("/workspace/" + encodeURIComponent(w.path) + "/runs");
+              }}
+            />
+            <DropdownMenuDivider />
+            <DropdownMenuItem
+              variant="destructive"
+              icon={<Trash2 size={14} />}
+              label={t("projects.deleteTitle")}
+              onClick={() => {
+                setLocalMenuFocus(null);
+                void handleDelete(w.path);
+              }}
+            />
+          </AnchoredDropdownMenu>
         )}
       </div>
     </article>
-  );
-}
-
-const PROJECT_MENU_ITEM_CLASS =
-  "flex w-full items-center gap-2 rounded-small px-2.5 py-1.5 text-left text-ui-label text-text outline-none transition-colors hover:bg-surface-hover focus-visible:bg-surface-hover";
-
-function SharedProjectActionMenu({
-  menuId,
-  anchorRef,
-  focusMode,
-  ariaLabel,
-  labels,
-  onClose,
-  onRename,
-  onViewRuns,
-  onDelete,
-}: {
-  menuId: string;
-  anchorRef: RefObject<HTMLButtonElement | null>;
-  focusMode: "first" | "last" | "container";
-  ariaLabel: string;
-  labels: { rename: string; viewRuns: string; delete: string };
-  onClose: (restoreFocus: boolean) => void;
-  onRename: (event: { stopPropagation(): void }) => void;
-  onViewRuns: (event: { stopPropagation(): void }) => void;
-  onDelete: (event: { stopPropagation(): void }) => void;
-}) {
-  const menuRef = useRef<HTMLDivElement>(null);
-  const closedByActionRef = useRef(false);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  const popover = usePopover({
-    anchorRef,
-    role: "none",
-    hasSurface: false,
-    padding: 0,
-    hasAutoFocus: false,
-    hasCloseButton: false,
-    hasLightDismiss: true,
-    hasEscapeDismiss: true,
-    onHide: () => {
-      if (closedByActionRef.current) return;
-      const active = document.activeElement;
-      const movedElsewhere =
-        active instanceof HTMLElement &&
-        active !== document.body &&
-        active !== anchorRef.current &&
-        !menuRef.current?.contains(active);
-      onCloseRef.current(!movedElsewhere);
-    },
-  });
-  const { isOpen, show } = popover;
-
-  useEffect(() => {
-    if (!isOpen) show();
-  }, [isOpen, show]);
-
-  useEffect(() => {
-    const menu = menuRef.current;
-    if (!menu) return;
-    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-    if (focusMode === "first") items[0]?.focus();
-    else if (focusMode === "last") items[items.length - 1]?.focus();
-    else menu.focus();
-  }, [focusMode, isOpen]);
-
-  const moveFocus = (delta: number | "first" | "last") => {
-    const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
-    if (items.length === 0) return;
-    if (delta === "first") { items[0].focus(); return; }
-    if (delta === "last") { items[items.length - 1].focus(); return; }
-    const activeIndex = document.activeElement instanceof HTMLButtonElement ? items.indexOf(document.activeElement) : -1;
-    const nextIndex = activeIndex === -1
-      ? (delta > 0 ? 0 : items.length - 1)
-      : (activeIndex + delta + items.length) % items.length;
-    items[nextIndex].focus();
-  };
-
-  const runAction = (action: (event: { stopPropagation(): void }) => void) => (event: MouseEvent<HTMLButtonElement>) => {
-    closedByActionRef.current = true;
-    action(event);
-  };
-
-  return popover.render(
-    <div
-      ref={menuRef}
-      id={menuId}
-      role="menu"
-      aria-label={ariaLabel}
-      tabIndex={-1}
-      className="ui-popover z-[130] w-[160px] rounded-card p-1 text-ui-label text-text outline-none"
-      onKeyDown={(event) => {
-        if (event.key === "ArrowDown") {
-          event.preventDefault();
-          moveFocus(1);
-        } else if (event.key === "ArrowUp") {
-          event.preventDefault();
-          moveFocus(-1);
-        } else if (event.key === "Home") {
-          event.preventDefault();
-          moveFocus("first");
-        } else if (event.key === "End") {
-          event.preventDefault();
-          moveFocus("last");
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          closedByActionRef.current = true;
-          onClose(true);
-        } else if (event.key === "Tab") {
-          closedByActionRef.current = true;
-          onClose(false);
-        }
-      }}
-    >
-      <button type="button" role="menuitem" className={PROJECT_MENU_ITEM_CLASS} onClick={runAction(onRename)}>
-        <Pencil size={14} aria-hidden="true" className="shrink-0" />
-        <span className="min-w-0 flex-1 truncate">{labels.rename}</span>
-      </button>
-      <button type="button" role="menuitem" className={PROJECT_MENU_ITEM_CLASS} onClick={runAction(onViewRuns)}>
-        <Activity size={14} aria-hidden="true" className="shrink-0" />
-        <span className="min-w-0 flex-1 truncate">{labels.viewRuns}</span>
-      </button>
-      <div role="separator" className="my-1 border-t border-faint" />
-      <button type="button" role="menuitem" className={cn(PROJECT_MENU_ITEM_CLASS, "text-error-text")} onClick={runAction(onDelete)}>
-        <Trash2 size={14} aria-hidden="true" className="shrink-0" />
-        <span className="min-w-0 flex-1 truncate">{labels.delete}</span>
-      </button>
-    </div>,
-    { placement: "below", alignment: "end", offset: 4 },
   );
 }
