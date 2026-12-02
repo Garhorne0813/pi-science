@@ -18,12 +18,7 @@ import {
 } from "../../runtime/workspace/compute-probe.js";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { FastifyInstance, FastifyReply } from "fastify";
-import {
-  configPath,
-  readJson,
-  workspaceFile,
-  writeJsonAtomic,
-} from "../../storage/persistence.js";
+import { configPath, readJson, workspaceFile, writeJsonAtomic } from "../../storage/persistence.js";
 import { sessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import {
   catalog as skillCatalog,
