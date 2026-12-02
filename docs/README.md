@@ -21,13 +21,7 @@
 - [UI style reference](ui/deepseek-harness-reference.md)
 - [Session persistence](agent-core-session-conversion.md)
 - [Performance baselines](performance/)
-- [RFCs](rfcs/) — proposals for architectural decisions
 
-## Implementation and history
+## Implementation
 
-- [Implementation documents](implementation/README.md) cover feature internals, design decisions, reviews and validation.
-- [Archive](archive/README.md) holds historical PRDs, handoffs and integration notes.
-
-Keep supported behavior and operational guides in the main directory. Use
-`implementation/` for feature internals and development records, and
-`archive/` for superseded proposals and handoffs.
+- [Implementation documents](implementation/README.md) cover feature internals and validation.
