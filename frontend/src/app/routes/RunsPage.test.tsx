@@ -6,7 +6,7 @@ import type { ExecutionRecord } from "@pi-science/contracts";
 import i18n from "../../i18n";
 import { queryClient } from "../../lib/client/query-client";
 import { useRuntimeStore } from "../../lib/agent-runtime";
-import { invalidateRuns } from "../../lib/runs";
+import { invalidateRuns, runQuery } from "../../lib/runs";
 import { sessionKey } from "../../lib/client/session-key";
 import { useUiStore } from "../../lib/ui";
 import { RunsPage } from "./RunsPage";
@@ -17,7 +17,10 @@ vi.mock("../../lib/workspace", async (importOriginal) => ({
 }));
 
 vi.mock("../../lib/runs/execution-events", () => ({
-  subscribeExecutionInvalidation: () => () => undefined,
+  subscribeExecutionInvalidation: (_cwd: string, options: { onConnectionChange: (connected: boolean) => void }) => {
+    options.onConnectionChange(true);
+    return () => undefined;
+  },
 }));
 
 vi.mock("../../components/feedback/feedback-context", () => ({
@@ -341,6 +344,39 @@ it("shows a sessionless direct execution without listing executions or offering 
   expect(await screen.findByRole("heading", { name: "node train.js" })).toBeVisible();
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(screen.queryByRole("button", { name: "Ask Agent" })).toBeNull();
+  expect(listRequests()).toEqual([]);
+});
+
+it("refreshes a cached direct execution when the completion event arrives during a stale read", async () => {
+  records = [{ ...jobExecution, status: "running", ended_at: undefined, result: {} }];
+  show("/workspace/%2Fworkspace/runs?execution=exec_job");
+  const detail = await screen.findByRole("region", { name: "Execution details" });
+  expect(within(detail).getByText("Running")).toBeVisible();
+  await within(detail).findByText("recorded stderr");
+
+  let releaseRead!: () => void;
+  const heldRead = new Promise<void>((resolve) => { releaseRead = resolve; });
+  const respond = fetchMock.getMockImplementation()!;
+  const readStarted = vi.fn();
+  fetchMock.mockImplementationOnce(async (input) => {
+    const response = await respond(input);
+    readStarted();
+    await heldRead;
+    return response;
+  });
+  const staleRefresh = queryClient.refetchQueries({ queryKey: runQuery("/workspace", "exec_job").queryKey });
+  await waitFor(() => expect(readStarted).toHaveBeenCalledOnce());
+
+  records = [{ ...jobExecution, status: "succeeded", result: { exit_code: 0 } }];
+  const completion = invalidateRuns("/workspace");
+  try {
+    expect(await within(detail).findByText("Succeeded")).toBeVisible();
+  } finally {
+    releaseRead();
+    await Promise.all([staleRefresh, completion]);
+  }
+  expect(within(detail).getByText("Succeeded")).toBeVisible();
+  expect(within(detail).queryByText("Running")).toBeNull();
   expect(listRequests()).toEqual([]);
 });
 

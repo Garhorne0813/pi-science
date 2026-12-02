@@ -6,15 +6,21 @@ import { queryClient } from "../client/query-client";
 export const runsKey = (...selector: string[]) => ["runs", ...selector];
 
 export async function invalidateRuns(cwd: string) {
-  const pendingHistory = queryClient.getQueryCache().findAll({
-    queryKey: runsKey(cwd, "history"),
-    type: "active",
-    fetchStatus: "fetching",
+  const queryKey = runsKey(cwd);
+  const historyFilter = { queryKey: runsKey(cwd, "history") };
+  const otherRefresh = queryClient.invalidateQueries({
+    queryKey,
+    predicate: (query) => query.queryKey[queryKey.length] !== "history",
   });
-  // An execution event can arrive while Load more is appending a page.
-  // Refresh the history after that request settles so the new page is retained.
+
+  const history = queryClient.getQueryCache().findAll(historyFilter);
+  if (!history.length) return otherRefresh;
+
+  // Let pagination finish before refreshing the loaded pages. Other queries
+  // refresh immediately so an older response cannot swallow a completion event.
+  const pendingHistory = history.filter((query) => query.isActive() && query.state.fetchStatus === "fetching");
   if (pendingHistory.length) await Promise.allSettled(pendingHistory.map((query) => query.promise));
-  await queryClient.invalidateQueries({ queryKey: runsKey(cwd) }, { cancelRefetch: false });
+  await Promise.all([otherRefresh, queryClient.invalidateQueries(historyFilter, { cancelRefetch: false })]);
 }
 
 interface RunsFilters {
