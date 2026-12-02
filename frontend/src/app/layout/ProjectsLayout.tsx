@@ -28,12 +28,14 @@ const SidebarMainArea = lazy(() => import("../../components/sidebar/SidebarMainA
 // The settings bundle (dialog + tabs) only loads on first open.
 const SettingsDialog = lazy(() => import("../../components/settings/SettingsDialog").then((m) => ({ default: m.SettingsDialog })));
 
-type InspectorTabsModule = { default: typeof import("../../components/inspector/InspectorTabs").InspectorTabs };
+type InspectorTabsComponent = typeof import("../../components/inspector/InspectorTabs").InspectorTabs;
+type InspectorTabsProps = React.ComponentProps<InspectorTabsComponent>;
+type InspectorTabsModule = { default: InspectorTabsComponent };
 type FileTreePaneComponent = typeof import("../../components/inspector/PreviewFileTreePane").PreviewFileTreePane;
 
 const INSPECTOR_LOAD_TIMEOUT_MS = 15_000;
 let inspectorTabsModule: Promise<InspectorTabsModule> | null = null;
-let resolvedInspectorTabs: InspectorTabsModule["default"] | null = null;
+let resolvedInspectorTabs: InspectorTabsComponent | null = null;
 
 function loadInspectorTabs(): Promise<InspectorTabsModule> {
   if (!inspectorTabsModule) {
@@ -70,6 +72,32 @@ function loadInspectorTabs(): Promise<InspectorTabsModule> {
 }
 
 const InitialInspectorTabs = lazy(loadInspectorTabs);
+
+/**
+ * Lock the InspectorTabs component type for the lifetime of one mounted preview
+ * instance inside a stable `<Suspense>` tree. When preload finished before the
+ * preview opened, `TabsComponent` starts as the concrete module (zero Suspense
+ * throttle); when opening raced ahead of preload, `TabsComponent` stays the
+ * lazy wrapper across subsequent parent re-renders so open tabs, drafts, and
+ * focus are never remounted.
+ */
+function InspectorTabsHost({
+  lazyTabs,
+  fallback,
+  ...props
+}: InspectorTabsProps & {
+  lazyTabs: React.LazyExoticComponent<InspectorTabsComponent>;
+  fallback: React.ReactNode;
+}) {
+  const [TabsComponent] = useState<React.ComponentType<InspectorTabsProps>>(
+    () => resolvedInspectorTabs ?? lazyTabs,
+  );
+  return (
+    <Suspense fallback={fallback}>
+      <TabsComponent {...props} />
+    </Suspense>
+  );
+}
 import { useTranslation } from "react-i18next";
 import { conversationSessionId } from "../../lib/conversation/session-route";
 import { rememberLastConversation } from "../../lib/conversation/last-conversation";
@@ -387,32 +415,16 @@ export function ProjectsLayout() {
                     </div>
                   )}
                 >
-                  {resolvedInspectorTabs ? (
-                    (() => {
-                      const ReadyInspectorTabs = resolvedInspectorTabs;
-                      return (
-                        <ReadyInspectorTabs
-                          tabs={inspectorTabs}
-                          activeTabId={activeInspectorTabId}
-                          cwd={activeCwd || undefined}
-                          sessionId={activeConversationSessionId}
-                          reserveControls={showPreviewControls}
-                          showFileTreeToggle={supportsFileTree}
-                        />
-                      );
-                    })()
-                  ) : (
-                    <Suspense fallback={<div className="flex h-full items-center justify-center text-sm text-muted">{t("inspector.loading")}</div>}>
-                      <LazyInspectorTabs
-                        tabs={inspectorTabs}
-                        activeTabId={activeInspectorTabId}
-                        cwd={activeCwd || undefined}
-                        sessionId={activeConversationSessionId}
-                        reserveControls={showPreviewControls}
-                        showFileTreeToggle={supportsFileTree}
-                      />
-                    </Suspense>
-                  )}
+                  <InspectorTabsHost
+                    lazyTabs={LazyInspectorTabs}
+                    fallback={<div className="flex h-full items-center justify-center text-sm text-muted">{t("inspector.loading")}</div>}
+                    tabs={inspectorTabs}
+                    activeTabId={activeInspectorTabId}
+                    cwd={activeCwd || undefined}
+                    sessionId={activeConversationSessionId}
+                    reserveControls={showPreviewControls}
+                    showFileTreeToggle={supportsFileTree}
+                  />
                 </ErrorBoundary>
               </div>
             )}

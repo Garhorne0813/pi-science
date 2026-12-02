@@ -760,7 +760,11 @@ function TableView({ filename, text }: { filename: string; text: string }) {
   const table = useMemo(() => parseTableFile(filename, text), [filename, text]);
   const [view, setView] = useState<"table" | "chart">("table");
   const chartable = canChart(table);
-  const LoadedTablePreview = getLoadedTablePreview();
+  // Lock the component reference for this TableView instance inside a stable
+  // `<Suspense>` tree: preloaded opens render synchronously without hitting
+  // React 19's 300ms fallback throttle, while a cold open that started via
+  // LazyTablePreview never swaps component types or remounts on parent updates.
+  const [TablePreviewComponent] = useState(() => getLoadedTablePreview() ?? LazyTablePreview);
   return (
     <div className="flex h-full flex-col">
       {chartable && (
@@ -778,11 +782,9 @@ function TableView({ filename, text }: { filename: string; text: string }) {
       <div data-testid="table-preview-scroller" className="min-h-0 flex-1 overflow-auto">
         {view === "chart" && chartable ? (
           <TableChart table={table} />
-        ) : LoadedTablePreview ? (
-          <LoadedTablePreview table={table} />
         ) : (
           <Suspense fallback={null}>
-            <LazyTablePreview table={table} />
+            <TablePreviewComponent table={table} />
           </Suspense>
         )}
       </div>
