@@ -934,7 +934,7 @@ class Transaction {
       case "run.retry": {
         this.user();
         const r = this.runRecord(i.id);
-        if (r.status !== "failed" || (r.attempts ?? 1) >= 3)
+        if (!this.canRetry(r))
           throw new MemoryError("conflict", "Run cannot be retried");
         r.attempts = (r.attempts ?? 1) + 1;
         r.tokens = 0;
@@ -1178,13 +1178,20 @@ class Transaction {
       i.costUsd >= 0
     );
   }
+  private canRetry(run: Record<string, any>) {
+    if (run.status !== "failed" || (run.attempts ?? 1) >= 3) return false;
+    return run.kind === "dream"
+      ? Array.isArray(run.records) && run.records.length > 0
+      : Array.isArray(run.messages) && run.messages.length > 0 && typeof run.evidence === "string";
+  }
+
   private withUsage(r: Record<string, any>) {
     if (r.status === "skipped") return r;
     const usage = this.one(
       "SELECT COALESCE(SUM(CASE WHEN state='settled' THEN tokens ELSE 0 END),0) measuredTokens,COALESCE(SUM(CASE WHEN state='estimated' THEN tokens ELSE 0 END),0) estimatedTokens,COALESCE(SUM(reserved_tokens),0) reservedTokens,COALESCE(SUM(CASE WHEN state='settled' THEN cost_usd ELSE 0 END),0) measuredCostUsd,COALESCE(SUM(CASE WHEN state='estimated' THEN cost_usd ELSE 0 END),0) estimatedCostUsd,COALESCE(SUM(reserved_cost_usd),0) reservedCostUsd FROM memory_run_usage WHERE run_id=?",
       r.id,
     );
-    return { ...r, usage };
+    return { ...r, retryable: this.canRetry(r), usage };
   }
   private reconcileUsage() {
     const now = Date.now();

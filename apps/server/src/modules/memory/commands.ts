@@ -111,6 +111,7 @@ export interface MemoryRun {
   leaseToken?: string;
   sessionId?: string;
   resolvedModel?: string;
+  retryable?: boolean;
   records?: MemoryRecord[];
   messages?: Array<{ id: string; role: string; text: string }>;
   error?: string;

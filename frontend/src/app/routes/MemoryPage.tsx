@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import type { MemoryBrowseResult, MemoryContent, MemoryRecord } from "@pi-science/contracts";
+import type { MemoryBrowseResult, MemoryRecord } from "@pi-science/contracts";
 import { useFeedback } from "../../components/feedback/feedback-context";
 import { WorkspacePage, WorkspacePageHeader } from "../../components/layout/WorkspacePage";
 import {
@@ -12,7 +12,7 @@ import {
   type MemoryFilter,
 } from "../../components/memory/MemoryBrowseControls";
 import { MemoryDialog } from "../../components/memory/MemoryDialog";
-import { MemoryEditor } from "../../components/memory/MemoryEditor";
+import { MemoryEditor, type MemoryDraft } from "../../components/memory/MemoryEditor";
 import { MemoryHistory, type MemoryHistoryData } from "../../components/memory/MemoryHistory";
 import { MemoryRecordCard } from "../../components/memory/MemoryRecordCard";
 import { MemoryReviewRecord } from "../../components/memory/MemoryReviewRecord";
@@ -157,7 +157,7 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
     }
   }
 
-  async function save(content: MemoryContent, record?: MemoryRecord, proposal?: Proposal) {
+  async function save(content: MemoryDraft, record?: MemoryRecord, proposal?: Proposal) {
     const result = proposal
       ? await mutate(`/dream/proposals/${proposal.id}`, "PATCH", {
           ...proposalVersion(proposal),
@@ -427,7 +427,6 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
             <MemoryEditor
               key={proposal.id}
               record={editing.proposal.candidate}
-              allowPin={false}
               cwd={cwd}
               projectId={projectId}
               busy={busy}

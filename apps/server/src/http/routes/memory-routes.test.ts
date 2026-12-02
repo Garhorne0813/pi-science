@@ -283,3 +283,22 @@ it("returns validated browse metadata and current proposal content independently
     expect((await request("GET", "/records?" + query)).statusCode).toBe(400);
   expect((await request("GET", `/records/${first.id}`)).statusCode).toBe(200);
 });
+
+it("preserves a pin applied after a content editor opened", async () => {
+  const created = await request("POST", "/records", { content: content("Use concise replies") });
+  const original = created.json().record;
+  expect(original.pinned).toBe(false);
+  const version = { expectedRevision: original.revision, contentHash: original.contentHash };
+  const pinned = await request("PATCH", `/records/${original.id}`, { ...version, pinned: true });
+  expect(pinned.json().record).toMatchObject({
+    pinned: true, revision: original.revision, contentHash: original.contentHash,
+  });
+
+  const edited = await request("PATCH", `/records/${original.id}`, {
+    ...version, content: content("Use brief replies for summaries"),
+  });
+  expect(edited.statusCode).toBe(200);
+  expect(edited.json().record).toMatchObject({
+    pinned: true, body: "Use brief replies for summaries", revision: original.revision + 1,
+  });
+});

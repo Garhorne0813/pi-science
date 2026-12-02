@@ -140,3 +140,21 @@ it.each(["record", "proposal"])("keeps the original %s CAS while refreshing an o
   });
   expect(screen.getByRole("textbox", { name: "Body" })).toHaveValue("Original draft edit");
 });
+
+it("preserves a concurrent pin while saving a content-only draft", async () => {
+  record = { ...initial, kind: "preference", status: "active", pinned: false };
+  const client = mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  const editor = screen.getByRole("textbox", { name: "Body" });
+  fireEvent.change(editor, { target: { value: "Use concise summaries" } });
+
+  record = { ...record, pinned: true };
+  await act(async () => { await client.refetchQueries({ queryKey: ["memory", "proj"] }); });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+  expect(await screen.findByRole("button", { name: "Use concise summaries" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Unpin" })).toHaveAttribute("aria-pressed", "true");
+  const patch = requests.find((item) => item.method === "PATCH")?.body;
+  expect(patch).toMatchObject({ expectedRevision: initial.revision, contentHash: initial.contentHash });
+  expect(patch?.content).not.toHaveProperty("pinned");
+});

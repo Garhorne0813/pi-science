@@ -16,9 +16,10 @@ const kinds = [
   "decision",
 ] as const;
 
+export type MemoryDraft = Omit<MemoryContent, "pinned"> & { pinned?: boolean };
+
 export function MemoryEditor({
   record,
-  allowPin = true,
   cwd,
   projectId,
   busy,
@@ -26,11 +27,10 @@ export function MemoryEditor({
   cancel,
 }: {
   record?: MemoryRecord;
-  allowPin?: boolean;
   cwd: string;
   projectId?: string;
   busy: boolean;
-  save: (content: MemoryContent) => void;
+  save: (content: MemoryDraft) => void;
   cancel: () => void;
 }) {
   const { t } = useTranslation();
@@ -39,7 +39,7 @@ export function MemoryEditor({
   const [title, setTitle] = useState(record?.title ?? "");
   const [scope, setScope] = useState<MemoryContent["scope"]>(record?.scope ?? "project");
   const [kind, setKind] = useState<MemoryContent["kind"]>(record?.kind ?? "reference");
-  const [pinned, setPinned] = useState(record?.pinned ?? false);
+  const [pinned, setPinned] = useState(false);
   const [sources, setSources] = useState(record?.sources ?? []);
   const [fileQuery, setFileQuery] = useState("");
   const files = useQuery({
@@ -54,7 +54,7 @@ export function MemoryEditor({
       body: body.trim(),
       scope,
       kind,
-      pinned,
+      ...(!record ? { pinned } : {}),
       sources,
       evidenceLevel:
         record?.evidenceLevel ??
@@ -112,7 +112,7 @@ export function MemoryEditor({
       </div>
       <details className="space-y-2 text-ui-label">
         <summary className="cursor-pointer text-muted">{t("memory.advanced")}</summary>
-        {allowPin && (
+        {!record && (
           <label className="flex items-center gap-2">
             <input
               type="checkbox"

@@ -107,3 +107,65 @@ it("skips a Dream target that became stale after collection", async () => {
   expect((await service.command(context, "history", { id: original.id })).revisions).toHaveLength(1);
   expect((await service.command(context, "reviews")).proposals).toEqual([]);
 });
+
+it("keeps migrated failed runs visible without replaying stripped Dream or Science Review inputs", async () => {
+  const { loadMigrations } = await import("../storage/sqlite/migrations.js");
+  const path = join(cwd, "legacy-runs.sqlite");
+  const migrations = await loadMigrations();
+  const legacy = new SqliteStateStore({ path, migrations: migrations.filter((item) => item.version <= 10) });
+  await legacy.start();
+  try {
+    for (const [id, kind, input] of [
+      ["legacy-dream", "dream", { records: [{ id: "record", body: "Old snapshot" }] }],
+      ["legacy-review", "extraction", { purpose: "science_review", messages: [{ text: "Old report" }], evidence: "Old evidence" }],
+    ] as const) {
+      await legacy.run("INSERT INTO memory_dream_runs VALUES(?,?,?,?,?,?,?,?)", [
+        id, context.ownerId, context.projectId, kind, id, "failed", 0,
+        JSON.stringify({ id, kind, cwd, status: "failed", createdAt: 1000, error: "Provider failed", ...input }),
+      ]);
+    }
+  } finally {
+    await legacy.close();
+  }
+
+  const upgraded = new SqliteStateStore({ path });
+  const upgradedMemory = new MemoryService(upgraded, new WorkspaceRepository(upgraded), service.sessions, service.executions);
+  const upgradedBackground = new MemoryBackground(upgradedMemory, { hasActiveOperations: async () => false }, { list: async () => [] }, model);
+  try {
+    await upgraded.start();
+    expect((await upgradedMemory.command(context, "runs")).runs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "legacy-dream", kind: "dream", status: "failed", retryable: false }),
+      expect.objectContaining({ id: "legacy-review", kind: "science_review", status: "failed", retryable: false }),
+    ]));
+    for (const id of ["legacy-dream", "legacy-review"]) {
+      await expect(upgradedBackground.retry(context, cwd, id)).rejects.toMatchObject({ kind: "conflict" });
+      expect(await upgradedMemory.command(context, "run.get", { id })).toMatchObject({
+        status: "failed", error: "Provider failed", retryable: false,
+      });
+    }
+    await upgradedBackground.tick();
+    expect(model).not.toHaveBeenCalled();
+  } finally {
+    await upgradedBackground.stop();
+    await upgraded.close();
+  }
+});
+
+it("retries a failed run whose original inputs are retained", async () => {
+  await service.command(context, "write", { content });
+  model.mockRejectedValueOnce(new Error("Transient provider failure"));
+  const run = await background.enqueue(context, cwd);
+  await vi.waitFor(async () => {
+    expect(await service.command(context, "run.get", { id: run.id })).toMatchObject({
+      status: "failed", retryable: true,
+    });
+  });
+  await background.retry(context, cwd, run.id);
+  await vi.waitFor(async () => {
+    expect(await service.command(context, "run.get", { id: run.id })).toMatchObject({
+      status: "completed", retryable: false,
+    });
+  });
+  expect(model).toHaveBeenCalledTimes(2);
+  expect(model.mock.calls[1]?.[0]).toBe(model.mock.calls[0]?.[0]);
+});

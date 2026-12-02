@@ -8,6 +8,7 @@ export type MemoryRun = {
   createdAt: number;
   error?: string;
   reason?: string;
+  retryable?: boolean;
   results?: unknown[];
 };
 
@@ -54,7 +55,7 @@ export function MemoryRunCard({
             {t("memory.stop")}
           </button>
         )}
-        {run.status === "failed" && (
+        {run.retryable && (
           <button type="button" className={memoryButton} disabled={busy} onClick={retry}>
             {t("memory.retry")}
           </button>

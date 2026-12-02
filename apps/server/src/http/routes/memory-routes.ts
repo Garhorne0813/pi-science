@@ -7,7 +7,7 @@ import { ZodError } from "zod";
 import { MemoryService, verifyMemoryGrant, LOCAL_OWNER } from "../../memory/service.js";
 import type { MemoryBackground } from "../../memory/background.js";
 import type { NodeSessionService } from "../../runtime/node/node-session-service.js";
-import { MemoryError } from "../../memory/schema.js";
+import { MemoryError, type MemoryContext } from "../../memory/schema.js";
 import { pickContent } from "../../memory/repository.js";
 export function registerMemoryRoutes(
   app: FastifyInstance,
@@ -66,6 +66,12 @@ export function registerMemoryRoutes(
     });
   const body = (req: FastifyRequest) => (req.body ?? {}) as Record<string, unknown>;
   const id = (req: FastifyRequest) => (req.params as { id: string }).id;
+  const validateWriteContent = async (cwd: string, context: MemoryContext, input: unknown) => {
+    const content = await memory.validateContent(cwd, context, input);
+    const supplied = input as { pinned?: unknown } | undefined;
+    // The content schema defaults pins at creation. An omitted pin must stay omitted on edits.
+    return supplied?.pinned === undefined ? { ...content, pinned: undefined } : content;
+  };
   route("GET", "/summary", async (_, ctx) => {
     const { total } = await memory.command(ctx.context, "browse", {
       pageSize: 1,
@@ -99,7 +105,7 @@ export function registerMemoryRoutes(
       ...patch,
       id: id(req),
       operation: "replace",
-      content: await memory.validateContent(ctx.cwd, ctx.context, patch.content),
+      content: await validateWriteContent(ctx.cwd, ctx.context, patch.content),
     });
   });
   route("POST", "/records/:id/archive", async (req, ctx) =>
@@ -199,11 +205,8 @@ export function registerMemoryRoutes(
         "Memory is disabled. Enable Settings → Memory before saving memories.",
       );
     const b = body(req);
-    if (b.operation !== "archive") {
-      const supplied = b.content as { pinned?: unknown } | undefined;
-      const content = await memory.validateContent(ctx.cwd, ctx.context, supplied);
-      b.content = supplied?.pinned === undefined ? { ...content, pinned: undefined } : content;
-    }
+    if (b.operation !== "archive")
+      b.content = await validateWriteContent(ctx.cwd, ctx.context, b.content);
     return memory.command(ctx.context, "write", b);
   });
 }
