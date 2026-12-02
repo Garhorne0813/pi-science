@@ -3,9 +3,9 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/ui";
-import { FeedbackContext, type ConfirmOptions, type ToastTone } from "./feedback-context";
+import { FeedbackContext, type ConfirmOptions, type ToastTone, type ToastAction } from "./feedback-context";
 
-type Toast = { id: number; message: string; tone: ToastTone };
+type Toast = { id: number; message: string; tone: ToastTone; action?: ToastAction };
 
 export function FeedbackProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
@@ -13,10 +13,10 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [confirmation, setConfirmation] = useState<(ConfirmOptions & { resolve: (value: boolean) => void }) | null>(null);
 
-  const toast = useCallback((message: string, tone: ToastTone = "info") => {
+  const toast = useCallback((message: string, tone: ToastTone = "info", action?: ToastAction) => {
     const id = ++nextId.current;
-    setToasts((current) => [...current, { id, message, tone }]);
-    globalThis.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), 3500);
+    setToasts((current) => [...current, { id, message, tone, action }]);
+    globalThis.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), action ? 8000 : 3500);
   }, []);
 
   const confirm = useCallback((options: ConfirmOptions) => new Promise<boolean>((resolve) => {
@@ -60,6 +60,10 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
             <div key={item.id} className={cn("ui-popover pointer-events-auto flex items-start gap-2.5 rounded-card px-3.5 py-3 text-ui-label", item.tone === "error" ? "border-error/30 text-error-text" : item.tone === "success" ? "border-ok/30 text-ok-text" : "text-text")}>
               <Icon size={16} className="mt-0.5 shrink-0" />
               <span className="min-w-0 flex-1 leading-5">{item.message}</span>
+              {item.action && <button type="button" className="shrink-0 font-medium underline" onClick={() => {
+                setToasts((current) => current.filter((toastItem) => toastItem.id !== item.id));
+                item.action?.onClick();
+              }}>{item.action.label}</button>}
               <button type="button" aria-label={t("common.close")} onClick={() => setToasts((current) => current.filter((toastItem) => toastItem.id !== item.id))} className="flex h-6 w-6 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-hover hover:text-text"><X size={14} /></button>
             </div>
           );

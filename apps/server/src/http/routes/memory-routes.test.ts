@@ -225,14 +225,14 @@ it("keeps user-owned AGENTS.md independent of Memory and exports history", async
   expect(await readFile(join(cwd, "PROJECT.md"), "utf8")).toBe("# Legacy user document\n");
 });
 
-it("loads and saves owner-wide Memory settings without a project or a phantom schedule", async () => {
+it("loads and saves owner-wide Memory settings without a project", async () => {
   const global = await app.inject({
     method: "GET",
     url: "/api/memory/settings",
   });
   expect(global.statusCode).toBe(200);
   const { revision, ...settings } = global.json();
-  settings.review.mode = "all_manual";
+  settings.proactive = false;
   const saved = await app.inject({
     method: "PATCH",
     url: "/api/memory/settings",
@@ -241,21 +241,8 @@ it("loads and saves owner-wide Memory settings without a project or a phantom sc
   expect(saved.statusCode).toBe(200);
   expect((await request("GET", "/settings")).json()).toMatchObject({
     revision: revision + 1,
-    review: { mode: "all_manual" },
+    proactive: false,
   });
-  expect(
-    await modules.stateStore.get(
-      "SELECT COUNT(*) count FROM memory_dream_schedules WHERE project_id='' OR cwd=''",
-    ),
-  ).toEqual({ count: 0 });
-});
-it("registers project scheduling without extending idle time on repeated reads", async () => {
-  await request("GET", "/records");
-  await modules.stateStore.run("UPDATE memory_dream_schedules SET last_interaction=1");
-  await request("GET", "/records");
-  expect(
-    await modules.stateStore.get("SELECT last_interaction FROM memory_dream_schedules"),
-  ).toEqual({ last_interaction: 1 });
 });
 
 it("returns validated browse metadata and current proposal content independently of the page", async () => {

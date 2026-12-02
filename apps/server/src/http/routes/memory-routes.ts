@@ -73,6 +73,7 @@ export function registerMemoryRoutes(
     const reviews = await memory.command(ctx.context, "reviews");
     return {
       count: total,
+      projectId: ctx.context.projectId,
       pendingCount: reviews.records.length + reviews.proposals.length,
       enabled: (await memory.command(ctx.context, "settings")).enabled,
     };
@@ -90,20 +91,29 @@ export function registerMemoryRoutes(
       content: await memory.validateContent(ctx.cwd, ctx.context, body(req).content),
     }),
   );
-  route("PATCH", "/records/:id", async (req, ctx) =>
-    memory.command(ctx.context, "write", {
-      ...body(req),
+  route("PATCH", "/records/:id", async (req, ctx) => {
+    const patch = body(req);
+    if (patch.content === undefined)
+      return memory.command(ctx.context, "pin", parseMemoryInput("pin", { ...patch, id: id(req) }));
+    return memory.command(ctx.context, "write", {
+      ...patch,
       id: id(req),
       operation: "replace",
-      content: await memory.validateContent(ctx.cwd, ctx.context, body(req).content),
-    }),
-  );
+      content: await memory.validateContent(ctx.cwd, ctx.context, patch.content),
+    });
+  });
   route("POST", "/records/:id/archive", async (req, ctx) =>
-    memory.command(ctx.context, "write", {
-      ...body(req),
-      id: id(req),
-      operation: "remove",
-    }),
+    memory.command(ctx.context, "write", { ...body(req), id: id(req), operation: "archive" }),
+  );
+  route("POST", "/records/:id/restore", async (req, ctx) =>
+    memory.command(
+      ctx.context,
+      "restore",
+      parseMemoryInput("restore", { ...body(req), id: id(req) }),
+    ),
+  );
+  route("POST", "/records/archive", async (req, ctx) =>
+    memory.command(ctx.context, "archive.batch", parseMemoryInput("archive.batch", body(req))),
   );
   route("DELETE", "/records/:id", async (req, ctx) =>
     memory.command(
@@ -129,63 +139,42 @@ export function registerMemoryRoutes(
   route("GET", "/dream/proposals", async (_, ctx) => ({
     proposals: (await memory.command(ctx.context, "reviews")).proposals,
   }));
+  route("PATCH", "/dream/proposals/:id", async (req, ctx) =>
+    memory.command(
+      ctx.context,
+      "proposal.update",
+      parseMemoryInput("proposal.update", {
+        ...body(req),
+        proposalId: id(req),
+        content: await memory.validateContent(ctx.cwd, ctx.context, body(req).content),
+      }),
+    ),
+  );
   for (const action of ["accept", "reject"] as const)
     route("POST", "/dream/proposals/:id/" + action, async (req, ctx) => {
       if (action === "accept") {
         const proposals = (await memory.command(ctx.context, "reviews")).proposals;
         const proposal = proposals.find((p: { id: string }) => p.id === id(req));
         if (!proposal) throw new MemoryError("not_found", "Proposal not found");
-        await memory.validateContent(ctx.cwd, ctx.context, pickContent(proposal.candidate), {
-          requirePinnedMemory: true,
-        });
+        if (proposal.candidate.status !== "archived")
+          await memory.validateContent(ctx.cwd, ctx.context, pickContent(proposal.candidate), {
+            requirePinnedMemory: true,
+          });
       }
       return memory.command(ctx.context, action === "accept" ? "approve" : "reject", {
         ...body(req),
         proposalId: id(req),
       });
     });
-  route("GET", "/settings", async (_, ctx) => {
-    if (ctx.cwd) await memory.command(ctx.context, "touch", { cwd: ctx.cwd });
-    return memory.command(ctx.context, "settings");
-  });
-  route("PATCH", "/settings", async (req, ctx) => {
-    if (ctx.cwd) await memory.command(ctx.context, "touch", { cwd: ctx.cwd });
-    return memory.command(
-      ctx.context,
-      "settings.update",
-      parseMemoryInput("settings.update", body(req)),
-    );
-  });
-  route("GET", "/project-settings", async (_, ctx) =>
-    memory.command(ctx.context, "project.settings"),
-  );
-  route("PATCH", "/project-settings", async (req, ctx) =>
-    memory.command(
-      ctx.context,
-      "project.settings.update",
-      parseMemoryInput("project.settings.update", body(req)),
-    ),
-  );
-  route("GET", "/categories", async (_, ctx) => memory.command(ctx.context, "categories"));
-  route("POST", "/categories", async (req, ctx) =>
-    memory.command(ctx.context, "category.write", parseMemoryInput("category.write", body(req))),
+  route("GET", "/settings", async (_, ctx) => memory.command(ctx.context, "settings"));
+  route("PATCH", "/settings", async (req, ctx) =>
+    memory.command(ctx.context, "settings.update", parseMemoryInput("settings.update", body(req))),
   );
   route("GET", "/background-runs", async (_, ctx) => memory.command(ctx.context, "runs"));
-  route("POST", "/dream/run", async (req, ctx) => {
-    const b = body(req);
-    return background.enqueue(ctx.context, ctx.cwd, "dream", {
-      forceScan: b.forceScan === true,
-      confirmedForceScan: b.confirmedForceScan === true,
-    });
-  });
-  route("POST", "/extraction/run", async (req, ctx) => {
-    const sessionId = String(body(req).sessionId ?? "");
-    const bound = await memory.context(ctx.cwd, "user", sessionId);
-    await memory.command(bound.context, "touch", { cwd: ctx.cwd });
-    return background.enqueue(bound.context, ctx.cwd, "extraction", {
-      sessionId,
-    });
-  });
+  route("POST", "/dream/run", async (_, ctx) => background.enqueue(ctx.context, ctx.cwd));
+  route("POST", "/dream/runs/:id/apply", async (req, ctx) =>
+    memory.command(ctx.context, "run.apply", { id: id(req) }),
+  );
   route("POST", "/dream/runs/:id/cancel", async (req, ctx) =>
     memory.command(ctx.context, "run.cancel", { id: id(req) }),
   );
@@ -193,6 +182,7 @@ export function registerMemoryRoutes(
     background.retry(ctx.context, ctx.cwd, id(req)),
   );
   route("GET", "/export", async (_, ctx) => memory.command(ctx.context, "export"));
+  route("POST", "/agent/settings", async (_, ctx) => memory.command(ctx.context, "settings"));
   route("POST", "/agent/search", async (req, ctx) =>
     memory.command(ctx.context, "agent.search", body(req)),
   );
@@ -209,8 +199,11 @@ export function registerMemoryRoutes(
         "Memory is disabled. Enable Settings → Memory before saving memories.",
       );
     const b = body(req);
-    if (b.operation !== "remove")
-      b.content = await memory.validateContent(ctx.cwd, ctx.context, b.content);
+    if (b.operation !== "archive") {
+      const supplied = b.content as { pinned?: unknown } | undefined;
+      const content = await memory.validateContent(ctx.cwd, ctx.context, supplied);
+      b.content = supplied?.pinned === undefined ? { ...content, pinned: undefined } : content;
+    }
     return memory.command(ctx.context, "write", b);
   });
 }

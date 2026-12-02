@@ -1,10 +1,11 @@
 import { createContext, useContext } from "react";
 
 export type ToastTone = "success" | "error" | "info";
+export type ToastAction = { label: string; onClick: () => void };
 export type ConfirmOptions = { title: string; message: string; confirmLabel?: string; destructive?: boolean };
 
 export interface FeedbackApi {
-  toast: (message: string, tone?: ToastTone) => void;
+  toast: (message: string, tone?: ToastTone, action?: ToastAction) => void;
   confirm: (options: ConfirmOptions) => Promise<boolean>;
 }
 

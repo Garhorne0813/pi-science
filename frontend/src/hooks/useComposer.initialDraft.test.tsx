@@ -20,8 +20,6 @@ function Harness() {
   const composer = useComposer({
     cwd: "/w",
     selectedModel: "m",
-    reviewingProject: false,
-    setReviewNotice: () => undefined,
     research: { mode: null, setMode: vi.fn() },
     onSend: undefined,
   });

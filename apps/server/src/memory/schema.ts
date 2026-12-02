@@ -5,6 +5,7 @@ export {
   contentSchema,
   settingsSchema,
   memoryBrowseQuerySchema,
+  memoryReference,
 } from "@pi-science/contracts";
 export type {
   MemoryContent,
@@ -17,45 +18,33 @@ export class MemoryError extends ApplicationError {
     super(kind, `memory_${kind}`, message, undefined, options);
   }
 }
+const stopWords = new Set(
+  "a an and are as at be by can do for from had has have how i in is it me of on or please so that the their them then there these this to up use was we were what when where which who will with work would you your continue previous same next task thanks hello okay ok".split(
+    " ",
+  ),
+);
+const hanStop =
+  /(?:请问|帮我|请你|我们|你们|他们|继续|之前|工作|这个|那个|这些|那些|一下|可以|怎么|如何|什么|一个|以及|已经|然后|谢谢|你好|好的|任务|是否|的|了|呢|吗)/gu;
+
 export function tokens(text: string): string[] {
-  const lower = text.toLowerCase();
-  const words: string[] = lower.match(/[a-z0-9_./:-]+/g) ?? [];
-  for (const match of lower.matchAll(/[\p{Script=Han}]+/gu)) {
-    const chars = [...match[0]];
-    words.push(...chars);
-    for (let i = 0; i < chars.length - 1; i++) words.push(chars[i]! + chars[i + 1]!);
+  const words = text.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  const terms: string[] = words.filter((word) => !stopWords.has(word) && word.length > 1);
+  for (const [han] of text.replace(hanStop, " ").matchAll(/[\p{Script=Han}]+/gu)) {
+    const chars = [...han];
+    for (let i = 0; i + 1 < chars.length; i++) terms.push(chars[i]! + chars[i + 1]!);
   }
-  return [...new Set(words)];
+  return [...new Set(terms)];
 }
-// Automatic acceptance is a closed grammar of presentation preferences. Unknown
-// wording (including scientific instructions disguised as preferences) is reviewed.
+
+// Wording and provenance matter in addition to the label. Decisions about what
+// to do are distinct from claims about what was found or what the data prove.
 export function scientific(c: MemoryContent): boolean {
-  if (!["preference", "workflow"].includes(c.kind)) return true;
-  const title = c.title.trim().toLowerCase();
-  const titles = new Set([
-    "preference",
-    "language preference",
-    "reply language",
-    "response language",
-    "answer language",
-    "reply style",
-    "response style",
-    "response format",
-    "format preference",
-    "theme preference",
-    "ui theme",
-    "语言偏好",
-    "回复语言",
-    "回答语言",
-    "回复风格",
-    "回复格式",
-    "界面主题",
-  ]);
-  if (!titles.has(title)) return true;
-  const body = c.body.trim().replace(/[。.!]$/, "");
-  const english =
-    /^(?:user prefers?|i prefer|prefer|please use|use|always use|default to) (?:chinese|simplified chinese|traditional chinese|english|(?:chinese|english) (?:replies|responses|answers)|(?:concise|brief|detailed) (?:replies|responses|answers|reply formatting)|(?:dark|light) (?:mode|theme)|(?:markdown|plain text)(?: (?:replies|responses|format))?|(?:bullet|numbered) lists)$/i;
-  const chinese =
-    /^(?:用户偏好|我偏好|请使用|默认使用|使用)(?:中文(?:回答|回复)?|简体中文|繁体中文|英文(?:回答|回复)?|英语|深色界面|浅色界面|(?:会话内)?简洁表达|简洁回复|详细回复|Markdown格式|纯文本回复|项目符号列表|编号列表)$/i;
-  return !english.test(body) && !chinese.test(body);
+  if (c.kind === "finding" || c.kind === "observation" || c.evidenceLevel === "inferred")
+    return true;
+  const text = c.title + "\n" + c.body;
+  const findings =
+    /\b(?:hypothes\w*|statistically|significantly|correlat\w*|outperform\w*|proves?|demonstrates?|findings?|results? (?:show|suggest|confirm)|evidence (?:shows?|suggests?))\b|假设|推断|显著|相关性|因果|(?:实验|结果)(?:表明|显示|发现|证实)|证明|证实|优于/iu;
+  const measurements =
+    /\d\s*°\s*[CF]\b|\b(?:p[ -]?value|binds? (?:to )?(?:(?:the )?(?:receptor|protein|ligand)|DNA|RNA)|inhibit\w*|cures?|gene expression|expression levels|efficac\w*|(?:increas|reduc|decreas)\w* (?:by|the risk|expression))\b|细胞培养|抑制|结合受体|疗效|(?:提高|降低|增加|减少)[^。\n]{0,20}[%％]/iu;
+  return findings.test(text) || measurements.test(text);
 }

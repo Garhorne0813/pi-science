@@ -22,7 +22,7 @@ const content = (body = "用户偏好中文回答", kind = "preference", scope =
   title: "Language preference",
   body,
   evidenceLevel: "user_stated",
-  sources: [{ kind: "message", locator: "session-a@message-a" }],
+  sources: kind === "finding" ? [{ kind: "file", locator: "result.csv" }] : [{ kind: "message", locator: "session-a@message-a" }],
 });
 async function settings(update: (s: MemorySettings) => void) {
   const prev = await call("settings");
@@ -51,7 +51,7 @@ describe("unified worker transactions", () => {
   it("restores a consistent snapshot containing records, revisions and review policy", async () => {
     const r = await write();
     await settings((s) => {
-      s.review.mode = "all_manual";
+      s.proactive = false;
     });
     const path = join(root, "backup.sqlite");
     await store.backup(path);
@@ -66,10 +66,10 @@ describe("unified worker transactions", () => {
       }),
     ).toMatchObject({ record: { body: r.body, contentHash: r.contentHash } });
     expect(await restored.memory({ action: "settings", context: user, input: {} })).toMatchObject({
-      review: { mode: "all_manual" },
+      proactive: false,
     });
   });
-  it("defaults to Memory with automatic recall and smart review while keeping background features off", async () => {
+  it("defaults to enabled and proactive without bypassing scientific review", async () => {
     const fresh = new SqliteStateStore({ path: ":memory:" });
     stores.push(fresh);
     await fresh.start();
@@ -80,16 +80,15 @@ describe("unified worker transactions", () => {
     });
     expect(s).toMatchObject({
       enabled: true,
-      recall: { enabled: true },
-      review: { mode: "smart" },
-      extraction: { enabled: false },
-      dream: { enabled: false },
+      proactive: true,
     });
     expect(await write()).toMatchObject({
       status: "active",
       reviewStatus: "not_required",
     });
-    const disguised = await write("用户认为模型显著优于基线", "preference");
+    const disguised = (await call("write", {
+      content: { ...content("用户认为模型显著优于基线"), sources: [{ kind: "file", locator: "study.csv" }] },
+    }, agent)).record;
     expect(disguised.status).toBe("pending_review");
     expect((await call("recall", { q: "模型" })).records).toEqual([]);
     await expect(
@@ -103,15 +102,6 @@ describe("unified worker transactions", () => {
         agent,
       ),
     ).rejects.toMatchObject({ kind: "forbidden" });
-  });
-  it("all_manual queues agent writes while direct user editing low-risk facts remains immediate", async () => {
-    await settings((s) => {
-      s.review.mode = "all_manual";
-      s.dream.updatePolicy = "auto_low_risk";
-    });
-    expect((await call("settings")).dream.updatePolicy).toBe("suggest_only");
-    expect((await write()).status).toBe("pending_review");
-    expect((await write(undefined, undefined, user)).status).toBe("active");
   });
   it("binds approval to content hash and revision, preserving old scientific versions until CAS approval", async () => {
     const r = await write("Observed model performance depends on the dataset", "finding");
@@ -163,16 +153,14 @@ describe("unified worker transactions", () => {
     expect((await call("history", { id: r.id })).revisions).toHaveLength(2);
   });
   it("rejecting proposed edits preserves current record; concurrent proposals cannot overwrite the winner", async () => {
-    const r = await write();
-    await settings((s) => {
-      s.review.mode = "all_manual";
-    });
+    const r = await write("Observed dataset outcome", "finding");
+    await call("approve", { id: r.id, expectedRevision: r.revision, contentHash: r.contentHash });
     const input = {
       operation: "replace",
       id: r.id,
       expectedRevision: r.revision,
       contentHash: r.contentHash,
-      content: content("用户偏好英文回答"),
+      content: content("Observed a different dataset outcome", "finding"),
     };
     const p = (await call("write", input, agent)).proposal;
     await call("reject", {
@@ -195,54 +183,6 @@ describe("unified worker transactions", () => {
         contentHash: b.contentHash,
       }),
     ).rejects.toMatchObject({ kind: "conflict" });
-  });
-  it("enforces scope, category, Chinese recall, approval filters and hard-delete cleanup", async () => {
-    const r = await write();
-    const category = await call("category.write", {
-      name: "Hidden",
-      autoRecall: false,
-    });
-    await call(
-      "write",
-      { content: { ...content("用户偏好简体中文"), categoryId: category.id } },
-      agent,
-    );
-    const profile = (
-      await call("write", { content: content("用户偏好深色界面", "preference", "profile") }, agent)
-    ).record;
-    const frame = (
-      await call(
-        "write",
-        {
-          content: {
-            ...content("用户偏好会话内简洁表达", "preference", "frame"),
-            subjectFrameId: "session-a",
-          },
-        },
-        agent,
-      )
-    ).record;
-    expect(
-      new Set((await call("recall", { q: "中文" })).records.map((r: MemoryRecord) => r.id)),
-    ).toEqual(new Set([r.id, profile.id]));
-    const other = { ...agent, projectId: "project-b" };
-    expect((await call("list", {}, other)).records.map((r: MemoryRecord) => r.id)).toEqual([
-      profile.id,
-    ]);
-    await expect(call("read", { id: r.id }, other)).rejects.toMatchObject({
-      kind: "not_found",
-    });
-    await call("frame.delete", { sessionId: "session-a" });
-    await expect(call("read", { id: frame.id })).rejects.toMatchObject({
-      kind: "not_found",
-    });
-    await call("delete", {
-      id: r.id,
-      expectedRevision: r.revision,
-      contentHash: r.contentHash,
-    });
-    expect(await store.all("SELECT * FROM memory_revisions WHERE record_id=?", [r.id])).toEqual([]);
-    expect(await store.all("SELECT * FROM memory_fts WHERE record_id=?", [r.id])).toEqual([]);
   });
   it("serializes competing writers across separate SQLite workers and survives restart", async () => {
     const r = await write();
@@ -276,92 +216,11 @@ describe("unified worker transactions", () => {
     ).rejects.toMatchObject({ kind: "conflict" });
     expect((await call("list")).records).toHaveLength(1);
   });
-  it("re-evaluates review mode at background commit; cursor and writes are atomic; cancellation blocks late results", async () => {
-    await settings((s) => {
-      s.extraction.enabled = true;
-    });
-    const r = await call("run.enqueue", {
-      kind: "extraction",
-      logicalKey: "extract-1",
-      sessionId: "session-a",
-      messageIds: ["message-a"],
-      watermark: 3,
-      deadline: Date.now() + 60000,
-    });
-    const claim = await call("run.claim", { id: r.id });
-    await settings((s) => {
-      s.review.mode = "all_manual";
-    });
-    const result = await call("run.finish", {
-      id: r.id,
-      leaseToken: claim.leaseToken,
-      outputs: [
-        {
-          content: {
-            ...content(),
-            sources: [{ kind: "message", locator: "message-a" }],
-          },
-        },
-      ],
-      tokens: 30,
-      costUsd: 0.01,
-    });
-    expect(result.results[0].record.status).toBe("pending_review");
-    expect(await call("cursor", { sessionId: "session-a" })).toBe(3);
-    const next = await call("run.enqueue", {
-      kind: "extraction",
-      logicalKey: "extract-2",
-      sessionId: "session-a",
-      messageIds: ["message-a"],
-      watermark: 6,
-      deadline: Date.now() + 60000,
-    });
-    const c = await call("run.claim", { id: next.id });
-    await call("run.cancel", { id: next.id });
-    await expect(
-      call("run.finish", {
-        id: next.id,
-        leaseToken: c.leaseToken,
-        outputs: [],
-        tokens: 0,
-        costUsd: 0,
-      }),
-    ).rejects.toMatchObject({ kind: "conflict" });
-    expect(await call("cursor", { sessionId: "session-a" })).toBe(3);
-  });
-  it("forged sources roll back both new facts and extraction cursor", async () => {
-    await settings((s) => {
-      s.extraction.enabled = true;
-    });
-    const r = await call("run.enqueue", {
-      kind: "extraction",
-      logicalKey: "forged",
-      sessionId: "session-a",
-      messageIds: ["real"],
-      watermark: 3,
-      deadline: Date.now() + 60000,
-    });
-    const c = await call("run.claim", { id: r.id });
-    await expect(
-      call("run.finish", {
-        id: r.id,
-        leaseToken: c.leaseToken,
-        outputs: [{ content: content() }],
-        tokens: 1,
-        costUsd: 0,
-      }),
-    ).rejects.toMatchObject({ kind: "invalid_input" });
-    expect(await call("cursor", { sessionId: "session-a" })).toBe(0);
-    expect((await call("list")).records).toEqual([]);
-  });
 });
 
 it("clears derived run snapshots on hard deletion and preserves idempotent deletion tombstones", async () => {
   const input = { content: content(), operationKey: "cached-write" };
   const record = (await call("write", input, agent)).record;
-  await settings((s) => {
-    s.dream.enabled = true;
-  });
   const run = await call("run.enqueue", {
     kind: "dream",
     logicalKey: "snapshot",
@@ -380,58 +239,20 @@ it("clears derived run snapshots on hard deletion and preserves idempotent delet
   expect(await call("write", input, agent)).toEqual({ deleted: true });
   expect((await call("list")).records).toEqual([]);
 });
-it("project-level recall can only tighten the global recall policy", async () => {
-  await write();
-  await call("project.settings.update", { autoRecall: false });
-  expect((await call("recall", { q: "中文" })).records).toEqual([]);
-  await call("project.settings.update", { autoRecall: true });
-  expect((await call("recall", { q: "中文" })).records).toHaveLength(1);
-  await settings((s) => {
-    s.recall.enabled = false;
-  });
-  expect((await call("recall", { q: "中文" })).records).toEqual([]);
-});
-
-it("deduplicates extraction and sends conflicting preferences to review without changing the active fact", async () => {
-  const original = await write();
-  const extractor = { ...agent, actor: "extractor" as const };
-  const duplicate = await call(
-    "write",
-    {
-      content: {
-        ...content(),
-        sources: [{ kind: "message", locator: "session-a@message-b" }],
-      },
-    },
-    extractor,
-  );
-  expect(duplicate).toMatchObject({
-    record: { id: original.id },
-    duplicate: true,
-  });
-  const changed = await call("write", { content: content("用户偏好英文回答") }, extractor);
-  expect(changed.proposal.status).toBe("pending");
-  expect((await call("read", { id: original.id })).record.body).toBe(original.body);
-});
 
 it("browses all authorized matches beyond legacy caps before sorting and paging", async () => {
-  const category = await call("category.write", {
-    name: "Replies",
-    autoRecall: true,
-  });
   const inserted: MemoryRecord[] = [];
   for (let n = 0; n < 230; n++) {
     const c = {
-      ...content("User prefers concise reply formatting", n % 3 === 0 ? "workflow" : "preference"),
+      ...content(`User prefers concise reply formatting for report ${n}`, n % 3 === 0 ? "workflow" : "preference"),
       title: "Reply style",
-      ...(n % 2 === 0 ? { categoryId: category.id } : {}),
     };
     let r = (await call("write", { content: c })).record as MemoryRecord;
     if (n % 10 === 0)
       r = (
         await call("write", {
           id: r.id,
-          operation: "remove",
+          operation: "archive",
           expectedRevision: r.revision,
           contentHash: r.contentHash,
         })
@@ -447,45 +268,45 @@ it("browses all authorized matches beyond legacy caps before sorting and paging"
     { content: { ...content(), title: "Reply style" } },
     { ...user, projectId: "other-project" },
   );
+  const available = inserted.filter((record) => record.status === "active");
   const first = await call("browse", {});
   expect(first).toMatchObject({
-    total: 230,
+    total: 207,
     page: 1,
     pageSize: 20,
-    totalPages: 12,
+    totalPages: 11,
     sort: "updated_desc",
   });
   expect(first.records.map((r: MemoryRecord) => r.id)).toEqual(
-    inserted.slice(0, 20).map((r) => r.id),
+    available.slice(0, 20).map((r) => r.id),
   );
   const pages = await Promise.all(
-    Array.from({ length: 12 }, (_, n) =>
+    Array.from({ length: 11 }, (_, n) =>
       call("browse", { q: "reply", page: n + 1, sort: "created_desc" }),
     ),
   );
-  expect(pages.every((p) => p.total === 230)).toBe(true);
+  expect(pages.every((p) => p.total === 207)).toBe(true);
   const ids = pages.flatMap((p) => p.records.map((r: MemoryRecord) => r.id));
-  expect(ids).toEqual([...inserted].reverse().map((r) => r.id));
-  expect(new Set(ids).size).toBe(230);
+  expect(ids).toEqual([...available].reverse().map((r) => r.id));
+  expect(new Set(ids).size).toBe(207);
   expect(await call("browse", { page: 999 })).toMatchObject({
-    page: 12,
-    totalPages: 12,
+    page: 11,
+    totalPages: 11,
   });
   const filters = {
     q: "reply",
     scope: "project",
     kind: "preference",
     status: "active",
-    categoryId: category.id,
     sort: "created_desc",
     pageSize: 100,
   };
   const expected = inserted
-    .filter((r) => r.kind === "preference" && r.status === "active" && r.categoryId === category.id)
+    .filter((r) => r.kind === "preference" && r.status === "active")
     .reverse();
   const filtered = await call("browse", filters);
   expect(filtered.total).toBe(expected.length);
-  expect(filtered.records.map((r: MemoryRecord) => r.id)).toEqual(expected.map((r) => r.id));
+  expect(filtered.records.map((r: MemoryRecord) => r.id)).toEqual(expected.slice(0, 100).map((r) => r.id));
   expect(await call("browse", { q: "NoSuchMemory" })).toMatchObject({
     records: [],
     total: 0,
@@ -506,3 +327,119 @@ it("browses all authorized matches beyond legacy caps before sorting and paging"
   // This integration case performs hundreds of durable SQLite transactions;
   // native Windows runners need more than Vitest's five-second unit-test default.
 }, 30_000);
+
+it("uses the same subject for normalized deduplication without losing units or identifier case", async () => {
+  const evidence = [{ kind: "file", locator: "study-a.csv" }];
+  const finding = { ...content("Measured 12 μM for GeneA", "finding"), sources: evidence };
+  const first = (await call("write", { content: finding }, agent)).record;
+  const equivalent = (await call("write", {
+    content: { ...finding, body: "  " + finding.body, sources: [{ kind: "run", locator: "later-run" }] },
+  }, agent)).record;
+  expect(equivalent.id).toBe(first.id);
+  for (const body of ["Measured 12 μM for geneA", "Measured 1.2 μM for GeneA", "Measured 12 μM for GeneA at 30 °C"])
+    expect((await call("write", { content: { ...finding, body } }, agent)).record.id).not.toBe(first.id);
+  const other = { ...agent, projectId: "project-b" };
+  expect((await call("write", { content: finding }, other)).record.id).not.toBe(first.id);
+  await expect(call("write", { content: {
+    ...finding, body: "Another result", sources: [{ kind: "message", locator: "session-a@request" }],
+  } }, agent)).rejects.toMatchObject({ kind: "invalid_input" });
+});
+
+it("recalls applicable core memory and only related unpinned records", async () => {
+  const writeRecord = async (value: Record<string, unknown>) => (await call("write", { content: value })).record;
+  const core = await writeRecord({ ...content("Reply in Chinese", "preference", "profile"), pinned: true });
+  const profile = await writeRecord(content("Plot defaults use a colorblind palette", "workflow", "profile"));
+  const unrelated = await writeRecord(content("Format tables in Markdown", "preference", "profile"));
+  const project = await writeRecord(content("Plot output uses SVG", "decision"));
+  const pending = await writeRecord({ ...content("The result is reproducible", "finding"), pinned: true });
+  expect((await call("recall", { q: "hello" }, agent)).records.map((record: MemoryRecord) => record.id)).toEqual([core.id]);
+  const ids = (await call("recall", { q: "plot palette output" }, agent)).records.map((record: MemoryRecord) => record.id);
+  expect(ids[0]).toBe(core.id);
+  expect(new Set(ids.slice(1))).toEqual(new Set([profile.id, project.id]));
+  expect(ids).not.toContain(unrelated.id);
+  expect(ids).not.toContain(pending.id);
+  expect((await call("recall", { q: "plot palette output" }, { ...agent, projectId: "project-b" }))
+    .records.map((record: MemoryRecord) => record.id)).toEqual([core.id, profile.id]);
+});
+
+it("moves a record between subjects and restores archived pending records without adopting them", async () => {
+  const pending = await write("Observed a dataset-specific difference", "finding");
+  const archived = (await call("archive.batch", {
+    records: [{ id: pending.id, expectedRevision: pending.revision, contentHash: pending.contentHash }],
+  })).records[0];
+  const restored = (await call("restore", {
+    id: archived.id, expectedRevision: archived.revision, contentHash: archived.contentHash,
+  })).record;
+  expect(restored).toMatchObject({ status: "pending_review", reviewStatus: "pending" });
+  const current = await write();
+  const moved = (await call("write", {
+    id: current.id, expectedRevision: current.revision, contentHash: current.contentHash,
+    operation: "replace", content: content(current.body, current.kind, "profile"),
+  })).record;
+  expect(moved.id).toBe(current.id);
+  expect(moved.projectId).toBeUndefined();
+  expect((await call("read", { id: current.id }, { ...user, projectId: "project-b" })).record.scope).toBe("profile");
+  expect((await call("history", { id: current.id })).revisions).toHaveLength(2);
+});
+
+it("allows explicit writes with proactive memory off and user management with memory disabled", async () => {
+  await settings((value) => { value.proactive = false; });
+  const record = await write();
+  await settings((value) => { value.enabled = false; });
+  expect((await call("recall", { q: "中文" }, agent)).records).toEqual([]);
+  await expect(call("agent.search", { q: "中文" }, agent)).rejects.toMatchObject({ kind: "conflict" });
+  await expect(call("read", { id: record.id }, agent)).rejects.toMatchObject({ kind: "conflict" });
+  await expect(call("write", { content: content("User prefers English") }, agent)).rejects.toMatchObject({ kind: "conflict" });
+  expect((await call("write", { content: content("User prefers English") })).record.status).toBe("active");
+  await call("delete", { id: record.id, expectedRevision: record.revision, contentHash: record.contentHash });
+});
+
+it("migrates the v10 database without discarding scientific records, evidence or approved hashes", async () => {
+  const { loadMigrations } = await import("../storage/sqlite/migrations.js");
+  const migrations = await loadMigrations();
+  const path = join(root, "pre-proactive.sqlite");
+  const legacy = new SqliteStateStore({ path, migrations: migrations.filter((item) => item.version <= 10) });
+  stores.push(legacy);
+  await legacy.start();
+  const evidence = { kind: "file", locator: "original.csv", projectId: user.projectId, digest: "a".repeat(64) };
+  async function seed(id: string, scope: string, fields: Record<string, unknown>) {
+    const value = {
+      ...content("Observed measurement with original units", "finding", scope),
+      ...fields,
+      id, ownerId: user.ownerId, projectId: user.projectId, sources: [evidence],
+      origin: "background_extractor", status: "active", revision: 1, contentHash: "original-hash",
+      reviewRequired: true, reviewStatus: "approved", approvedContentHash: "original-hash",
+      createdAt: 1000, updatedAt: 1000,
+    };
+    await legacy.run("INSERT INTO memory_records VALUES(?,?,?,?,?,?,?,?,?,?)", [
+      id, user.ownerId, user.projectId, scope, scope === "frame" ? "session-old" : null, null,
+      value.status, value.revision, value.contentHash, JSON.stringify(value),
+    ]);
+    await legacy.run("INSERT INTO memory_revisions VALUES(?,?,?,?)", [id, 1, value.contentHash, JSON.stringify(value)]);
+    await legacy.run("INSERT INTO memory_sources VALUES(?,?,?)", [id, 1, JSON.stringify(evidence)]);
+    await legacy.run("INSERT INTO memory_review_events VALUES(?,?,?,?,?,?,?,?)", [
+      id + "-approval", id, 1, value.contentHash, user.ownerId, "approve", "smart", 1000,
+    ]);
+  }
+  await seed("science", "project", {});
+  await seed("artifact", "artifact", { artifactId: "plot", artifactVersionId: "2" });
+  await seed("frame", "frame", { subjectFrameId: "session-old" });
+  await legacy.run("INSERT INTO memory_settings VALUES(?,?,?)", [user.ownerId, 7, '{"enabled":false,"extraction":{"enabled":true}}']);
+  await legacy.close();
+  const upgraded = new SqliteStateStore({ path });
+  stores.push(upgraded);
+  await upgraded.start();
+  const command = (action: string, input: Record<string, unknown> = {}) =>
+    upgraded.memory<any>({ action, context: user, input });
+  expect(await command("settings")).toEqual({ enabled: false, proactive: true, revision: 7 });
+  expect((await command("read", { id: "science" })).record).toMatchObject({
+    id: "science", pinned: false, scope: "project", status: "active", approvedContentHash: "original-hash",
+    sources: [evidence],
+  });
+  expect((await command("history", { id: "science" })).reviews).toHaveLength(1);
+  expect((await command("read", { id: "artifact" })).record).toMatchObject({
+    scope: "project", sources: [evidence, { kind: "artifact", locator: "plot", version: "2" }],
+  });
+  expect((await command("read", { id: "frame" })).record).toMatchObject({ scope: "project", status: "archived" });
+  expect(await upgraded.all("PRAGMA foreign_key_check")).toEqual([]);
+});

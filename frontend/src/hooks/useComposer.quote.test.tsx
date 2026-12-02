@@ -23,8 +23,6 @@ function Harness() {
     cwd: "/w",
     conversationKey: "s1",
     selectedModel: "m",
-    reviewingProject: false,
-    setReviewNotice: () => undefined,
     research: { mode: null, setMode: () => undefined },
   });
   return <button type="button" onClick={() => void composer.handleSend().catch(() => undefined)}>send</button>;

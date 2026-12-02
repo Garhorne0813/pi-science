@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { MemoryRecord } from "@pi-science/contracts";
 import { MemoryProposalDiff } from "./MemoryProposalDiff";
 import { MemorySources } from "./MemorySources";
-import { memoryButton, type MemoryCategory } from "./memory-ui";
+import { memoryButton } from "./memory-ui";
 import { formatDateTime } from "../../i18n/format";
 export type MemoryHistoryData = {
   revisions: MemoryRecord[];
@@ -18,20 +18,16 @@ export type MemoryHistoryData = {
 export function MemoryHistory({
   data,
   current,
-  categories,
   cwd,
   onOpenSource,
 }: {
   data: MemoryHistoryData;
   current: MemoryRecord;
-  categories: MemoryCategory[];
   cwd: string;
   onOpenSource?: () => void;
 }) {
   const { t } = useTranslation();
-  const versions = [...(data.revisions ?? [])].sort(
-    (a, b) => b.revision - a.revision,
-  );
+  const versions = [...(data.revisions ?? [])].sort((a, b) => b.revision - a.revision);
   const [selected, set] = useState(versions[0]?.revision);
   const [compare, setCompare] = useState(false);
   const r = versions.find((v) => v.revision === selected);
@@ -47,7 +43,7 @@ export function MemoryHistory({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return (
-    <div className="grid h-[min(70vh,680px)] min-h-0 grid-cols-[220px_minmax(0,1fr)]">
+    <div className="grid h-[min(70vh,680px)] min-h-0 grid-cols-[minmax(85px,1fr)_minmax(0,3fr)]">
       <aside
         aria-label={t("memory.historyVersions")}
         className="overflow-y-auto border-r border-faint bg-surface-2/40 p-3"
@@ -113,15 +109,12 @@ export function MemoryHistory({
               <MemoryProposalDiff
                 current={previous}
                 candidate={r}
-                categories={categories}
                 cwd={cwd}
                 onOpenSource={onOpenSource}
               />
             ) : (
               <>
-                <p className="whitespace-pre-wrap break-words text-ui-label leading-6">
-                  {r.body}
-                </p>
+                <p className="whitespace-pre-wrap break-words text-ui-label leading-6">{r.body}</p>
                 <dl className="grid grid-cols-2 gap-3 rounded-card bg-surface-2/40 p-4 text-ui-caption">
                   <div>
                     <dt className="text-muted">{t("memory.kind")}</dt>
@@ -141,24 +134,23 @@ export function MemoryHistory({
               </>
             )}
             <section className="space-y-2 border-t border-faint pt-4">
-              <h4 className="text-ui-label font-medium">
-                {t("memory.reviewEvents")}
-              </h4>
+              <h4 className="text-ui-label font-medium">{t("memory.reviewEvents")}</h4>
               {data.reviews
                 .filter((e) => e.revision === r.revision)
                 .map((event, index) => (
                   <p key={index} className="text-ui-caption text-muted">
                     {formatDateTime(event.created_at)} ·{" "}
-                    {event.actor === "local-owner"
-                      ? t("memory.localOwner")
-                      : event.actor}{" "}
-                    ·{" "}
+                    {event.actor === "local-owner" ? t("memory.localOwner") : event.actor} ·{" "}
                     {t(
                       event.action.startsWith("approve")
                         ? "memory.eventApproved"
                         : event.action.startsWith("reject")
                           ? "memory.eventRejected"
-                          : "memory.eventChanged",
+                          : event.action.startsWith("archive")
+                            ? "memory.eventArchived"
+                            : event.action === "restore"
+                              ? "memory.eventRestored"
+                              : "memory.eventChanged",
                     )}
                   </p>
                 ))}
@@ -171,11 +163,7 @@ export function MemoryHistory({
           <summary className="cursor-pointer text-ui-caption text-muted">
             {t("memory.advancedData")}
           </summary>
-          <button
-            type="button"
-            className={memoryButton + " my-3"}
-            onClick={exportJson}
-          >
+          <button type="button" className={memoryButton + " my-3"} onClick={exportJson}>
             {t("memory.export")}
           </button>
           <pre className="whitespace-pre-wrap break-all text-ui-caption text-muted">

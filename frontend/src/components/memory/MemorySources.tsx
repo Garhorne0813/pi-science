@@ -105,6 +105,12 @@ export function MemorySources({
                   {t("memory.openSourceSession")}
                 </a>
               )}
+            {cwd && projectId && (!s.projectId || s.projectId === projectId) && s.kind === "run" && (
+              <a target="_blank" rel="noopener noreferrer" className="mt-2 inline-flex min-h-8 items-center text-link hover:underline"
+                href={`/workspace/${encodeURIComponent(cwd)}/runs?execution=${encodeURIComponent(s.locator)}`}>
+                {t("memory.openSourceRun")}
+              </a>
+            )}
             {cwd &&
               projectId &&
               (!s.projectId || s.projectId === projectId) &&

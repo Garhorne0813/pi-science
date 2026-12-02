@@ -8,15 +8,6 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Composer controls respond to the conversation pane itself. The preview can
-   resize or move without changing the viewport, so a viewport media query
-   would not reflect the actual space available to the composer. */
-@container (max-width: 800px) {
-  .composer-review-label {
-    display: none;
-  }
-}
-
 .sidebar-tab-list { container-type: inline-size; }
 
 /* The file drop affordance belongs at the bottom of the available tree space.

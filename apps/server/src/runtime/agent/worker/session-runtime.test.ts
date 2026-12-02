@@ -391,13 +391,14 @@ it("exposes notebook revision and kernel guidance in model-visible tool descript
 });
 
 it("binds ID-free memory writes to the actual user message on each turn", async () => {
-  const calls = vi.spyOn(AgentMemoryClient.prototype, "call").mockResolvedValue({ records: [] });
+  const calls = vi.spyOn(AgentMemoryClient.prototype, "call").mockResolvedValue({ records: [], enabled: true, proactive: true });
   const { instance, parts } = await runtime(undefined, {
     allowedTools: ["write_memory"],
     env: { PI_SCIENCE_BACKEND_URL: "http://127.0.0.1:1", PI_SCIENCE_INTERNAL_TOKEN: "fixture" },
     skillPolicy: { mode: "none" },
   });
   vi.spyOn(parts.models, "streamSimple").mockImplementation((model, request) => {
+    expect(systemText(normalizeContext(request))).toContain("Before completing each user turn");
     const done = normalizeContext(request).messages.at(-1)?.role === "toolResult";
     const message: AssistantMessage = {
       role: "assistant",
@@ -411,7 +412,7 @@ it("binds ID-free memory writes to the actual user message on each turn", async 
               arguments: {
                 operation: "append",
                 content: {
-                  scope: "frame",
+                  scope: "profile",
                   kind: "preference",
                   title: "Role",
                   body: "用户是算法工程师",
@@ -452,7 +453,7 @@ it("binds ID-free memory writes to the actual user message on each turn", async 
     );
     expect(calls.mock.calls.filter(([action]) => action === "write").at(-1)?.[1]).toMatchObject({
       content: {
-        subjectFrameId: instance.sessionId,
+        scope: "profile",
         sources: [{ kind: "message", locator: `${instance.sessionId}@${user!.id}` }],
       },
     });
@@ -1221,7 +1222,7 @@ describe("agent-core worker mutations", () => {
         });
         const prompt = requests.at(-1)!;
         expect(prompt.startsWith(base)).toBe(true);
-        expect(prompt).toContain('"prompt_version":"3"');
+        expect(prompt).toContain('"prompt_version":"4"');
         expect(prompt).not.toContain("Explicit invocation only");
         expect(prompt).not.toContain("Private skill body.");
         if (names.length) {
@@ -2165,3 +2166,43 @@ it("rejects new admission until an aborted discovery has finished cleanup", asyn
   }
   expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
 });
+
+it("queries from durable prompt, steer and follow-up messages in delivery order", async () => {
+  const memory = vi.spyOn(AgentMemoryClient.prototype, "call").mockResolvedValue({
+    records: [], enabled: true, proactive: true,
+  });
+  const { instance, parts } = await runtime(undefined, {
+    env: { PI_SCIENCE_BACKEND_URL: "http://127.0.0.1:1", PI_SCIENCE_INTERNAL_TOKEN: "fixture" },
+    skillPolicy: { mode: "none" },
+  });
+  const requests = captureRequests(parts);
+  const provider = vi.mocked(parts.models.streamSimple);
+  const respond = provider.getMockImplementation()!;
+  let release: (() => void) | undefined;
+  provider.mockImplementationOnce((...args) => {
+    const result = respond(...args);
+    const paused = createAssistantMessageEventStream();
+    release = () => {
+      void (async () => {
+        for await (const event of result) paused.push(event);
+      })();
+    };
+    return paused;
+  });
+  const first = "Compare weather station readings";
+  const steer = "Prioritize thermometer calibration";
+  const followUp = "Summarize barometer measurement variance";
+  try {
+    expect(await instance.command("prompt", { message: first })).toMatchObject({ success: true });
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(await instance.command("steer", { message: steer })).toMatchObject({ success: true });
+    expect(await instance.command("follow_up", { message: followUp })).toMatchObject({ success: true });
+  } finally {
+    release?.();
+  }
+  await vi.waitFor(() => {
+    const queries = memory.mock.calls.flatMap(([action, input]) => action === "recall" ? [(input as { q: string }).q] : []);
+    expect(queries).toEqual([first, steer, followUp]);
+    expect(requests).toHaveLength(3);
+  }, { timeout: 10000 });
+}, 15000);

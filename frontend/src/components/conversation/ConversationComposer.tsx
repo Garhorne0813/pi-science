@@ -3,9 +3,8 @@ import { previewUrl } from "../../lib/files";
 import { McpDiagnosticsNotice } from "./McpDiagnosticsNotice";
 import { ApprovalModeMenu } from "./ApprovalModeMenu";
 import { lazy, Suspense, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { ArrowDown, ArrowUp, File, FolderOpen, Loader2, Plus, Sparkles, Square, X } from "lucide-react";
+import { ArrowDown, ArrowUp, File, FolderOpen, Plus, Square, X } from "lucide-react";
 import type { QueuedMessage, SessionStats } from "../../lib/client/pi-science-client";
 import type { useComposer } from "../../hooks/useComposer";
 import type { useModelConfig } from "../../hooks/useModelConfig";
@@ -45,9 +44,6 @@ export interface ConversationComposerProps {
   working: boolean;
   promptDeliveryNotice: "pending" | "indeterminate" | "storage_unavailable" | null;
   interactionPending: boolean;
-  reviewingProject: boolean;
-  reviewNotice: string | null;
-  autoReviewOn: boolean;
   modelControlsDisabled: boolean;
   showWelcome: boolean;
   showScrollDown: boolean;
@@ -55,16 +51,14 @@ export interface ConversationComposerProps {
   model: ModelState;
   research: ResearchState;
   onScrollToBottom: () => void;
-  onReview: () => void;
   onAbort: () => Promise<unknown>;
   onRemoveWorkspaceReference: (cwd: string, path: string, conversationKey?: string | null) => void;
 }
 
 /** The composer seat is kept separate from the route so streamed transcript
  * updates do not make the page's orchestration code own every control detail. */
-export function ConversationComposer({ workspaceCwd, status, activeSessionId, sessionStats, contextTokens, contextWindow, contextPercent, compactionEnabled, compactionThresholdPercent, working, promptDeliveryNotice, interactionPending, reviewingProject, reviewNotice, autoReviewOn, modelControlsDisabled, showWelcome, showScrollDown, composer, model, research, onScrollToBottom, onReview, onAbort, onRemoveWorkspaceReference }: ConversationComposerProps) {
+export function ConversationComposer({ workspaceCwd, status, activeSessionId, sessionStats, contextTokens, contextWindow, contextPercent, compactionEnabled, compactionThresholdPercent, working, promptDeliveryNotice, interactionPending, modelControlsDisabled, showWelcome, showScrollDown, composer, model, research, onScrollToBottom, onAbort, onRemoveWorkspaceReference }: ConversationComposerProps) {
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const { toast } = useFeedback();
   const openSettings = useUiStore((s) => s.openSettings);
   const { input, setInput, files, setFiles, workspaceReferences } = composer;
@@ -298,7 +292,8 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
           )}
           {quote && <MessageQuoteCard quote={quote} onRemove={() => clearQuote(quote.source)} />}
           {model.modelError && <p role="alert" className="mx-3 my-2 break-words rounded-input border border-error/30 bg-error/5 px-3 py-2 text-ui-body text-error-text">{model.modelError}<button type="button" className="ml-3 underline" onClick={() => openSettings(workspaceCwd, "models")}>{t("settings.models.title")}</button></p>}
-          {reviewNotice && <p role="status" className="mx-3 my-2 break-words text-ui-label text-muted">{reviewNotice}</p>}
+
+          {composer.commandNotice && <p role="status" className="mx-3 my-2 break-words text-ui-label text-muted">{composer.commandNotice}</p>}
 
           <MentionComposer
             cwd={workspaceCwd}
@@ -324,29 +319,7 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
               >
                 <Plus size={15} />
               </button>
-              <ApprovalModeMenu cwd={workspaceCwd} sessionId={activeSessionId} disabled={working || interactionPending || reviewingProject} />
-              {autoReviewOn ? (
-                <button
-                  type="button"
-                  onClick={() => navigate(`/workspace/${encodeURIComponent(workspaceCwd)}/memory`)}
-                  className="flex min-h-7 items-center gap-1 rounded-input border border-ok/40 bg-ok/10 px-2 py-1 text-xs text-ok-text hover:bg-ok/15"
-                >
-                  <Sparkles size={13} />
-                  {t("conversation.autoReviewOn")}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  aria-label={t("conversation.review")}
-                  onClick={onReview}
-                  disabled={working || interactionPending || reviewingProject}
-                  className="flex min-h-7 items-center gap-1 rounded-input px-2 py-1 text-xs text-muted hover:bg-surface-2 hover:text-text disabled:cursor-wait disabled:opacity-50"
-                  title={t("conversation.reviewTitle")}
-                >
-                  {reviewingProject ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-                  <span className="composer-review-label">{t("conversation.review")}</span>
-                </button>
-              )}
+              <ApprovalModeMenu cwd={workspaceCwd} sessionId={activeSessionId} disabled={working || interactionPending} />
             </div>
             <input ref={composer.fileInputRef} type="file" multiple className="hidden" onChange={composer.handleFilePick} />
             {/* The trailing controls give up horizontal space before they leave the
@@ -388,10 +361,10 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
                       aria-label={t("conversation.sendToQueue")}
                       title={t("conversation.queueSendHint")}
                       onClick={() => { void composer.handleSend().catch(() => undefined); }}
-                      disabled={model.configuringModel || interactionPending || reviewingProject || !model.selectedModel}
+                      disabled={model.configuringModel || interactionPending || !model.selectedModel}
                       className={cn(
                         "flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform,opacity] duration-fast ease-standard",
-                        (model.selectedModel && !model.configuringModel && !interactionPending && !reviewingProject) ? "bg-accent-fill text-accent-fg shadow-sm hover:opacity-90 active:scale-95" : "cursor-default bg-surface-2 text-muted",
+                        (model.selectedModel && !model.configuringModel && !interactionPending) ? "bg-accent-fill text-accent-fg shadow-sm hover:opacity-90 active:scale-95" : "cursor-default bg-surface-2 text-muted",
                       )}
                     >
                       <ArrowUp size={16} />
@@ -407,10 +380,10 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
                   type="button"
                   aria-label={t("conversation.sendMessage")}
                   onClick={() => { void composer.handleSend().catch(() => undefined); }}
-                  disabled={working || model.configuringModel || interactionPending || !model.selectedModel || reviewingProject || (!activeSessionId && status === "connecting") || !canSend}
+                  disabled={working || model.configuringModel || interactionPending || !model.selectedModel || (!activeSessionId && status === "connecting") || !canSend}
                   className={cn(
                     "flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform,opacity] duration-fast ease-standard",
-                    (model.selectedModel && !model.configuringModel && !interactionPending && !reviewingProject && (activeSessionId || status !== "connecting") && canSend) ? "bg-accent-fill text-accent-fg shadow-sm hover:opacity-90 active:scale-95" : "cursor-default bg-surface-2 text-muted",
+                    (model.selectedModel && !model.configuringModel && !interactionPending && (activeSessionId || status !== "connecting") && canSend) ? "bg-accent-fill text-accent-fg shadow-sm hover:opacity-90 active:scale-95" : "cursor-default bg-surface-2 text-muted",
                   )}
                 >
                   <ArrowUp size={16} />

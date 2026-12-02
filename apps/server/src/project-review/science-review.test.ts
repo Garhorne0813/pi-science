@@ -128,15 +128,15 @@ describe("buildScienceEvidence", () => {
 describe("scienceReviewPrompt", () => {
   it("instructs the four integrity checks and embeds evidence", () => {
     const prompt = scienceReviewPrompt(
-      excerpt,
+      excerpt.messages,
       "Verified citation evidence:\n- doi:10.1/x [verified] Paper",
     );
     expect(prompt).toContain("Claims vs execution");
     expect(prompt).toContain("Numbers vs sources");
     expect(prompt).toContain("Citations vs claims");
     expect(prompt).toContain("Plan completion");
-    expect(prompt).toContain("<evidence>");
+    expect(prompt).toContain('"evidence":');
     expect(prompt).toContain("doi:10.1/x");
-    expect(prompt).toContain("Return ONLY a JSON array");
+    expect(prompt).toContain("Return a JSON array");
   });
 });

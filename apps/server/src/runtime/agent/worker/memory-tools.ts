@@ -8,9 +8,9 @@ import type {
 } from "@earendil-works/pi-agent-core/node";
 import { operationState } from "@earendil-works/pi-agent-core/harness/session";
 import type { Context } from "@earendil-works/pi-agent-core/harness/context";
+import { tokens } from "../../../memory/schema.js";
 import { memoryGrant } from "../../../memory/service.js";
 export class AgentMemoryClient {
-  query = "";
   constructor(
     private cwd: string,
     private sessionId: string,
@@ -29,11 +29,13 @@ export class AgentMemoryClient {
         "x-memory-grant": memoryGrant(this.cwd, this.sessionId, this.secret),
       },
       body: JSON.stringify(input),
-      signal: signal ?? AbortSignal.timeout(10000),
+      signal: signal ?? AbortSignal.timeout(action === "recall" || action === "settings" ? 2000 : 10000),
     });
     const result = (await response.json()) as {
       error?: string;
       records?: unknown[];
+      enabled?: boolean;
+      proactive?: boolean;
     };
     if (!response.ok) throw new Error(result.error ?? "Memory request failed");
     return result;
@@ -55,11 +57,31 @@ export class AgentMemoryClient {
     }
     throw new Error("Memory write has no user message source");
   }
+  async instructions(proactivePrompt?: string) {
+    const settings = await this.call("settings", {}).catch(() => undefined);
+    if (!settings?.enabled) return "";
+    return settings.proactive && proactivePrompt
+      ? "## Memory\n" + proactivePrompt
+      : "Use memory write tools only when the user explicitly asks to remember, correct or forget information. Confirm an explicit save only after it succeeds.";
+  }
   /** Ephemeral lower-priority context; never persisted or interpolated into system instructions. */
   async references(messages: AgentMessage[]): Promise<AgentMessage[]> {
     let payload: unknown;
     try {
-      const result = await this.call("recall", { q: this.query });
+      const userMessages = messages.filter((message) => message.role === "user").slice(-3);
+      const user = userMessages.at(-1);
+      if (!user) return messages;
+      const texts = userMessages.map((message) => typeof message.content === "string"
+        ? message.content
+        : message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n"));
+      const current = texts.at(-1) ?? "";
+      const terms = tokens(current);
+      const referring = /\b(?:continue|previous|that|this|same|it)\b|继续|之前|这个|那个|刚才|上述/i.test(current);
+      const prior = (terms.length > 0 && terms.length < 3) || (referring && terms.length <= 6)
+        ? texts.slice(0, -1).reverse().map((text) => tokens(text).slice(0, 10).join(" ")).join(" ")
+        : "";
+      const q = [current.slice(0, 300), prior.slice(0, 190)].join(" ").trim();
+      const result = await this.call("recall", { q, turnKey: String(user.timestamp) });
       if (!result.records?.length) return messages;
       payload = { records: result.records };
     } catch {
@@ -96,7 +118,7 @@ export class AgentMemoryClient {
     });
     const content = Type.Object({
       scope: Type.Union(
-        ["profile", "project", "artifact", "frame"].map((v) => Type.Literal(v)),
+        ["profile", "project"].map((v) => Type.Literal(v)),
       ),
       kind: Type.Union(
         [
@@ -115,9 +137,7 @@ export class AgentMemoryClient {
         ["user_stated", "observed", "inferred"].map((v) => Type.Literal(v)),
       ),
       sources: Type.Optional(Type.Array(source)),
-      artifactId: Type.Optional(Type.String()),
-      artifactVersionId: Type.Optional(Type.String()),
-      categoryId: Type.Optional(Type.String()),
+      pinned: Type.Optional(Type.Boolean()),
     });
     return [
       {
@@ -142,12 +162,18 @@ export class AgentMemoryClient {
         name: "write_memory",
         label: "Write Memory",
         description:
-          "Append a short durable fact or propose replacing/archiving a record. The runtime automatically attaches the current user message as provenance and binds frame scope to this session: never supply or guess message/session IDs. Optional sources are additional existing files, runs, artifacts or memories. Record only explicitly stated facts as user_stated; do not expand a user's identity into assumed preferences. No hard deletion or approval. Replace/remove require the current revision and contentHash. Research claims always require human review. If Memory is disabled, tell the user to enable Settings → Memory; do not work around it with files.",
+          `Save durable, specific, reusable information that improves future interactions or research work. Use proactively before completing a user turn when valuable information has been identified and proactive memory is enabled. Explicit remember, correct and forget requests still apply when proactive memory is off.
+
+Append genuinely new knowledge. Replace outdated knowledge. Archive information that is no longer valid. Avoid duplicates, conversation summaries, temporary state, generic knowledge, unaccepted suggestions and unsupported assumptions. Keep one coherent reusable fact, decision, preference, workflow or lesson per entry.
+
+Use profile scope for cross-project knowledge and project scope for project-specific knowledge. Pin only broadly applicable preferences and persistent constraints. Preserve evidence, units, conditions and limitations. Never save credentials or secrets. For findings, attach actual run, file or artifact evidence.
+
+The runtime binds the originating user message. Never supply message or session IDs. Do not use user_stated for inferences. Replace and archive require the current revision and contentHash. Scientific conclusions require version-bound human review. When Memory is disabled, use Settings → Memory to enable it. Confirm a save only when explicitly requested and successful.`,
         parameters: Type.Object({
           operation: Type.Union([
             Type.Literal("append"),
             Type.Literal("replace"),
-            Type.Literal("remove"),
+            Type.Literal("archive"),
           ]),
           content: Type.Optional(content),
           id: Type.Optional(Type.String()),
@@ -161,7 +187,7 @@ export class AgentMemoryClient {
       execute: async (id, params, _update, _ctx, invocation, context) => {
         const input = params as Record<string, unknown>;
         let content = input.content;
-        if (def.name === "write_memory" && input.operation !== "remove") {
+        if (def.name === "write_memory" && input.operation !== "archive") {
           if (!content || typeof content !== "object" || Array.isArray(content))
             throw new Error("Memory content is required");
           const supplied = content as Record<string, unknown>;
@@ -169,8 +195,7 @@ export class AgentMemoryClient {
           if (!Array.isArray(sources) || sources.some(source => !source ||
             typeof source !== "object" || !["run", "artifact", "file", "memory"].includes(source.kind)))
             throw new Error("Message/session sources are runtime-owned; omit them from write_memory");
-          content = { ...supplied, sources: [await this.messageSource(invocation, context), ...sources],
-            ...(supplied.scope === "frame" ? { subjectFrameId: this.sessionId } : {}) };
+          content = { ...supplied, sources: [await this.messageSource(invocation, context), ...sources] };
         }
         const result = await this.call(
           def.name === "search_memory"
@@ -183,7 +208,7 @@ export class AgentMemoryClient {
             ...(def.name === "write_memory"
               ? {
                   operationKey: `agent:${this.sessionId}:${invocation.operationId}:${id}`,
-                  ...(input.operation === "remove" ? {} : { content }),
+                  ...(input.operation === "archive" ? {} : { content }),
                 }
               : {}),
           },

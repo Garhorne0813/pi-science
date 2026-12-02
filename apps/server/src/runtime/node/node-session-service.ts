@@ -76,12 +76,9 @@ function effectiveConfig(requested?: Partial<PiConfig>): PiConfig {
 export class NodeSessionService {
   private readonly agentCore: AgentCoreSessionService;
   private readonly citationsAutoVerify = new CitationAutoVerifyService();
-  private memoryHooks?: {
-    settled: (cwd: string, sessionId: string, turnId: string, status: string) => Promise<void>;
-    deleted: (cwd: string, sessionId: string) => Promise<void>;
-  };
-  configureMemory(hooks: NonNullable<NodeSessionService["memoryHooks"]>) {
-    this.memoryHooks = hooks;
+  private scienceReview?: (cwd: string, sessionId: string, turnId: string, status: string) => Promise<void>;
+  configureScienceReview(handler: NonNullable<NodeSessionService["scienceReview"]>) {
+    this.scienceReview = handler;
   }
 
   private readonly statsProjector = new SessionStatsProjector();
@@ -106,9 +103,8 @@ export class NodeSessionService {
       },
       settled: (cwd, sessionId, turnId, status) => {
         this.citationsAutoVerify.schedule(cwd, sessionId, turnId, this.log);
-        if (this.memoryHooks)
-          void this.memoryHooks
-            .settled(cwd, sessionId, turnId, status)
+        if (this.scienceReview)
+          void this.scienceReview(cwd, sessionId, turnId, status)
             .catch((error) => this.log("warn", String(error)));
       },
       stats: async (cwd, sessionId, counters) => {
@@ -412,7 +408,6 @@ export class NodeSessionService {
     // Deletion can still finish cleanup for a tombstoned ID after a restart.
     const result = await this.agentCore.delete(cwd, sessionId);
     if (result.success || result.code === "not_found") {
-      if (this.memoryHooks) await this.memoryHooks.deleted(cwd, sessionId);
       return { success: true };
     }
     return result;

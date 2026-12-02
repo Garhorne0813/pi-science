@@ -23,7 +23,7 @@ export function useMemorySummary(cwd: string) {
   return useQuery({
     queryKey: ["memory", cwd, "summary"],
     queryFn: () =>
-      memoryRequest<{ pendingCount: number; enabled: boolean }>(
+      memoryRequest<{ pendingCount: number; enabled: boolean; projectId: string }>(
         cwd,
         "/summary",
       ),

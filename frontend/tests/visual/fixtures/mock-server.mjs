@@ -238,7 +238,7 @@ async function handleApi(req, res, url) {
   if(method==='GET'&&pathname==='/api/memory/records')return json(res,200,{records:[]});
   if(method==='GET'&&pathname==='/api/memory/reviews')return json(res,200,{records:[],proposals:[]});
   if(method==='GET'&&pathname==='/api/memory/background-runs')return json(res,200,{runs:[]});
-  if(method==='GET'&&pathname==='/api/memory/settings')return json(res,200,{enabled:false,revision:0,review:{mode:'smart',scientificClaimsRequireHuman:true},recall:{enabled:true,maxItemsPerTurn:6,maxProfileItems:12,maxTokensPerTurn:2500},extraction:{enabled:false,model:'inherit',minMessages:3},dream:{enabled:false,mode:'manual',allowedWindow:{enabled:true,start:'00:00',end:'06:00',timeZone:'UTC'},requireIdle:true,idleMinutes:30,minNewItems:3,oncePerWindow:true,intervalHours:24,minIntervalHours:24,maxRuntimeMinutes:10,updatePolicy:'suggest_only',model:'inherit'},budget:{dailyTokens:30000,perRunTokens:6000,dailyCostUsd:1}});
+  if(method==='GET'&&pathname==='/api/memory/settings')return json(res,200,{enabled:true,proactive:true,revision:0});
   if(method==='GET'&&pathname==='/api/project/archives')return json(res,200,{archives:[]});
   if (method === "GET" && pathname === "/api/executions") {
     log();
