@@ -187,11 +187,11 @@ function sendButton(): HTMLElement {
   return screen.getByLabelText("Send message");
 }
 
-function renderPage(search = "") {
+function renderPage(search = "", sessionId = SESSION_ID) {
   return render(
     <QueryClientProvider client={queryClient}>
       <FeedbackContext.Provider value={{ toast: vi.fn(), confirm: async () => true }}>
-        <MemoryRouter initialEntries={[`/workspace/${CWD}/session/${SESSION_ID}${search}`]}>
+        <MemoryRouter initialEntries={[`/workspace/${CWD}/session/${sessionId}${search}`]}>
           <Routes>
             {/* The app mounts WorkspaceProvider around the route tree (app/router.tsx). */}
             <Route path="/workspace/:cwd/session/:sessionId" element={<WorkspaceProvider><LiveSessionPage /></WorkspaceProvider>} />
@@ -304,6 +304,7 @@ beforeEach(() => {
     pendingQuestionnaire: null,
     fileRevision: 0,
     draft: "",
+    sessionDrafts: {},
     connect: vi.fn(async () => undefined),
     disconnect: vi.fn(),
     sendPrompt: vi.fn(async (): Promise<string | null> => null),
@@ -355,7 +356,7 @@ describe("composer send-failure restore", () => {
     await screen.findByTestId("model-control");
     expect(screen.getByTestId("model-control")).toHaveAttribute("data-model", "prov/m1");
 
-    act(() => { useRuntimeStore.getState().setDraft("start a new conversation"); });
+    act(() => { fireEvent.change(textarea(), { target: { value: "start a new conversation" } }); });
     fireEvent.click(sendButton());
 
     await waitFor(() => expect(sendPrompt).toHaveBeenCalledWith("start a new conversation"));
@@ -368,7 +369,7 @@ describe("composer send-failure restore", () => {
 
     act(() => {
       useUiStore.getState().addWorkspaceReference({ cwd: CWD, path: "data/a.csv", name: "a.csv", isDir: false });
-      useRuntimeStore.getState().setDraft("hello");
+      fireEvent.change(textarea(), { target: { value: "hello" } });
     });
     fireEvent.click(sendButton());
 
@@ -377,7 +378,7 @@ describe("composer send-failure restore", () => {
     expect(sendPrompt.mock.calls[0][0]).toContain("<workspace_references>");
     expect(sendPrompt.mock.calls[0][0]).toContain("hello");
 
-    await waitFor(() => expect(useRuntimeStore.getState().draft).toBe("hello"));
+    await waitFor(() => expect(textarea()).toHaveValue("hello"));
     expect(useUiStore.getState().workspaceReferences).toEqual([
       { cwd: CWD, path: "data/a.csv", name: "a.csv", isDir: false },
     ]);
@@ -392,22 +393,22 @@ describe("composer send-failure restore", () => {
 
     act(() => {
       useUiStore.getState().addWorkspaceReference({ cwd: CWD, path: "data/a.csv", name: "a.csv", isDir: false });
-      useRuntimeStore.getState().setDraft("first attempt");
+      fireEvent.change(textarea(), { target: { value: "first attempt" } });
     });
     fireEvent.click(sendButton());
 
     await waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
-    expect(useRuntimeStore.getState().draft).toBe("");
+    expect(textarea()).toHaveValue("");
     expect(useUiStore.getState().workspaceReferences).toEqual([]);
 
-    act(() => { useRuntimeStore.getState().setDraft("typed while sending"); });
+    act(() => { fireEvent.change(textarea(), { target: { value: "typed while sending" } }); });
     await act(async () => {
       rejectSend(new Error("network down"));
       await pending.catch(() => undefined);
     });
 
     expect(useUiStore.getState().workspaceReferences).toEqual([]);
-    expect(useRuntimeStore.getState().draft).toBe("typed while sending");
+    expect(textarea()).toHaveValue("typed while sending");
   });
 });
 
@@ -428,7 +429,7 @@ describe("conversation without workflow shortcuts", () => {
     useUiStore.getState().addWorkspaceReference({ cwd: CWD, path: "methods/results.csv", name: "results.csv", isDir: false });
     renderWorkspaceLanding();
     await screen.findByTestId("model-control");
-    act(() => { useRuntimeStore.getState().setDraft("Compare method A and method B"); });
+    act(() => { fireEvent.change(textarea(), { target: { value: "Compare method A and method B" } }); });
     fireEvent.click(sendButton());
 
     await waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
@@ -457,7 +458,7 @@ describe("conversation without workflow shortcuts", () => {
     useRuntimeStore.setState({ sendPrompt });
     renderWorkspaceLanding();
     await screen.findByTestId("model-control");
-    act(() => { useRuntimeStore.getState().setDraft("/skill:auto-research Minimize model latency"); });
+    act(() => { fireEvent.change(textarea(), { target: { value: "/skill:auto-research Minimize model latency" } }); });
     fireEvent.click(sendButton());
 
     await waitFor(() => expect(sendPrompt).toHaveBeenCalledWith("/skill:auto-research Minimize model latency"));
@@ -471,7 +472,7 @@ describe("IME composition Enter guard", () => {
     const sendPrompt = vi.fn(async (_message: string): Promise<string | null> => null);
     useRuntimeStore.setState({ sendPrompt });
     await renderReady();
-    act(() => { useRuntimeStore.getState().setDraft("你好"); });
+    act(() => { fireEvent.change(textarea(), { target: { value: "你好" } }); });
     const input = textarea();
 
     // 1. Browser-reported composition (nativeEvent.isComposing).
@@ -500,7 +501,7 @@ describe("IME composition Enter guard", () => {
     const sendPrompt = vi.fn(async (_message: string): Promise<string | null> => null);
     useRuntimeStore.setState({ sendPrompt });
     await renderReady();
-    act(() => { useRuntimeStore.getState().setDraft("multi"); });
+    act(() => { fireEvent.change(textarea(), { target: { value: "multi" } }); });
 
     fireEvent.keyDown(textarea(), { key: "Enter", shiftKey: true });
     expect(sendPrompt).not.toHaveBeenCalled();
@@ -581,7 +582,7 @@ describe("turn-completion effects", () => {
     fireEvent.click(suggestion);
 
     // Draft filled, nothing dispatched.
-    await waitFor(() => expect(useRuntimeStore.getState().draft).toBe("plot residuals"));
+    await waitFor(() => expect(textarea()).toHaveValue("plot residuals"));
     expect(sendPrompt).not.toHaveBeenCalled();
     // Composer textarea gains focus after picking a suggestion.
     expect(document.activeElement).toBe(textarea());
@@ -610,7 +611,7 @@ describe("turn-completion effects", () => {
     expect(chips.previousElementSibling).not.toBeNull();
     expect(chips.parentElement?.textContent).toContain("Answer body.");
 
-    act(() => { useRuntimeStore.getState().setDraft("My next question"); });
+    act(() => { fireEvent.change(textarea(), { target: { value: "My next question" } }); });
     fireEvent.keyDown(textarea(), { key: "Enter" });
     await waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
     expect(screen.queryByLabelText("Suggested follow-ups")).toBeNull();
@@ -738,7 +739,7 @@ describe("model change optimistic rollback", () => {
 describe("slash-command dispatcher", () => {
   it("keeps the slash draft when Escape closes the command menu", async () => {
     await renderReady();
-    act(() => { useRuntimeStore.getState().setDraft("/"); });
+    act(() => { fireEvent.change(textarea(), { target: { value: "/" } }); });
 
     expect(screen.getByRole("listbox")).toBeInTheDocument();
     // Escape is handled on the textarea, not on window: the composer must not eat keys that
@@ -749,15 +750,17 @@ describe("slash-command dispatcher", () => {
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   });
 
-  it("clears the composer draft when the conversation changes", async () => {
+  it("keeps the composer draft in its own conversation", async () => {
+    const original = await renderReady();
+    fireEvent.change(textarea(), { target: { value: "/skill:review" } });
+    original.unmount();
+
+    const other = renderPage("", "s2");
+    expect(textarea()).toHaveValue("");
+    other.unmount();
+
     await renderReady();
-    act(() => { useRuntimeStore.getState().setDraft("/skill:review"); });
     expect(textarea()).toHaveValue("/skill:review");
-
-    act(() => { useRuntimeStore.setState({ activeSessionId: "s2" }); });
-
-    await waitFor(() => expect(textarea()).toHaveValue(""));
-    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   });
 
   it("discovers skills on a cold new conversation and preserves its draft", async () => {
@@ -768,7 +771,7 @@ describe("slash-command dispatcher", () => {
     useRuntimeStore.setState({ activeSessionId: null, createNewSession: create });
     renderWorkspaceLanding();
     expect(create).not.toHaveBeenCalled();
-    act(() => { useRuntimeStore.getState().setDraft("/skill:rev"); });
+    act(() => { fireEvent.change(textarea(), { target: { value: "/skill:rev" } }); });
     await waitFor(() => expect(screen.getByRole("listbox")).toHaveTextContent("/skill:review"));
     expect(textarea()).toHaveValue("/skill:rev");
     fireEvent.keyDown(textarea(), { key: "Tab" });
@@ -780,7 +783,7 @@ describe("slash-command dispatcher", () => {
     const sendPrompt = vi.fn(async (_message: string): Promise<string | null> => null);
     useRuntimeStore.setState({ sendPrompt });
     await renderReady();
-    act(() => { useRuntimeStore.getState().setDraft("/compact"); });
+    act(() => { fireEvent.change(textarea(), { target: { value: "/compact" } }); });
 
     fireEvent.click(sendButton());
 
@@ -791,7 +794,7 @@ describe("slash-command dispatcher", () => {
     expect(String(compactCall[0])).toBe(`/api/sessions/${SESSION_ID}/compact?cwd=${CWD}`);
     expect((compactCall[1] as RequestInit).method).toBe("POST");
     expect(sendPrompt).not.toHaveBeenCalled();
-    expect(useRuntimeStore.getState().draft).toBe("");
+    expect(textarea()).toHaveValue("");
   });
 
   it("/export opens the selected session format without sending a prompt", async () => {
@@ -799,7 +802,7 @@ describe("slash-command dispatcher", () => {
     useRuntimeStore.setState({ sendPrompt });
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     await renderReady();
-    act(() => { useRuntimeStore.getState().setDraft("/export jsonl"); });
+    act(() => { fireEvent.change(textarea(), { target: { value: "/export jsonl" } }); });
 
     fireEvent.click(sendButton());
 
@@ -809,7 +812,7 @@ describe("slash-command dispatcher", () => {
       "noopener,noreferrer",
     ));
     expect(sendPrompt).not.toHaveBeenCalled();
-    expect(useRuntimeStore.getState().draft).toBe("");
+    expect(textarea()).toHaveValue("");
     open.mockRestore();
   });
 
@@ -817,13 +820,13 @@ describe("slash-command dispatcher", () => {
     const sendPrompt = vi.fn(async (_message: string): Promise<string | null> => null);
     useRuntimeStore.setState({ sendPrompt });
     await renderReady();
-    act(() => { useRuntimeStore.getState().setDraft("/xyz do a thing"); });
+    act(() => { fireEvent.change(textarea(), { target: { value: "/xyz do a thing" } }); });
 
     fireEvent.click(sendButton());
 
     await waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
     expect(sendPrompt.mock.calls[0][0]).toBe("/xyz do a thing");
-    expect(useRuntimeStore.getState().draft).toBe("");
+    expect(textarea()).toHaveValue("");
   });
 });
 
@@ -1102,16 +1105,18 @@ describe("header settings entry", () => {
     expect(screen.queryByRole("button", { name: "Settings" })).not.toBeInTheDocument();
   });
 
-  it("does not render the duplicate execution history button in the header", async () => {
+  it("opens session history from the conversation header", async () => {
     await renderReady();
-    expect(within(screen.getByRole("banner")).queryByRole("button", { name: "Session executions" })).not.toBeInTheDocument();
-    expect(screen.queryByText("Execution ledger")).not.toBeInTheDocument();
+    const button = screen.getByRole("button", { name: /executions? in this session/ });
+    fireEvent.click(button);
+    expect(await screen.findByText("Execution ledger")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Send message")).not.toBeInTheDocument();
   });
 
   it("still opens the execution ledger from the view query parameter", async () => {
     renderPage("?view=runs");
     expect(await screen.findByText("Execution ledger")).toBeInTheDocument();
-    expect(within(screen.getByRole("banner")).queryByRole("button", { name: "Session executions" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /executions? in this session/ })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Send message")).not.toBeInTheDocument();
   });
 });
@@ -1392,7 +1397,7 @@ function stubCommands(...commands: Array<Record<string, unknown>>) {
 }
 
 async function typeDraft(value: string) {
-  await act(async () => { useRuntimeStore.getState().setDraft(value); });
+  fireEvent.change(textarea(), { target: { value } });
 }
 
 /** Attach one file through the composer's picker and wait for its chip. */
@@ -1510,7 +1515,7 @@ describe("route-level completion lifecycle", () => {
 
     fireEvent.click(sendButton());
 
-    await waitFor(() => expect(useRuntimeStore.getState().draft).toBe("/compact"));
+    await waitFor(() => expect(textarea()).toHaveValue("/compact"));
     expect(create).not.toHaveBeenCalled();
     expect(sendPrompt).not.toHaveBeenCalled();
     expect(toast).toHaveBeenCalledWith(expect.stringContaining("existing conversation"), "error");
@@ -1562,7 +1567,7 @@ describe("route-level completion lifecycle", () => {
       // Accepting a candidate only rewrites the draft: the prompt count stays at zero.
       await waitFor(() => expect(textarea()).toHaveValue("/summarize"));
       expect(sendPrompt).not.toHaveBeenCalled();
-      expect(useRuntimeStore.getState().draft).toBe("/summarize");
+      expect(textarea()).toHaveValue("/summarize");
       expect(screen.queryByRole("listbox")).toBeNull();
     });
 

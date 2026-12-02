@@ -1,6 +1,7 @@
 import { useFeedback } from "../../components/feedback/feedback-context";
 import { WorkspacePage, WorkspacePageHeader } from "../../components/layout/WorkspacePage";
 import { ErrorState, EmptyState } from "../../components/ui/controls";
+import { ProjectArchives } from "../../components/memory/ProjectArchives";
 import { MemoryDialog } from "../../components/memory/MemoryDialog";
 import { MemoryReviewRecord } from "../../components/memory/MemoryReviewRecord";
 import { MemoryEditor } from "../../components/memory/MemoryEditor";
@@ -18,7 +19,7 @@ import {
   MemoryProposalDiff,
 } from "../../components/memory/MemoryProposalDiff";
 import { Plus, Download, Settings2 } from "lucide-react";
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -53,7 +54,11 @@ const control = memoryButton;
 export function MemoryPage() {
   const { cwd = "" } = useParams();
   const { t } = useTranslation();
-  const { confirm } = useFeedback();
+  const { confirm, toast } = useFeedback();
+  const [showArchives, setShowArchives] = useState(false);
+  const reportArchiveError = useCallback((message: string | null) => {
+    if (message) toast(message, "error");
+  }, [toast]);
   const client = useQueryClient();
   const [organizationOpen, setOrganizationOpen] = useState(false);
   const [tab, setTab] = useState("records");
@@ -268,7 +273,13 @@ export function MemoryPage() {
   return (
     <WorkspacePage>
       <div className="space-y-3">
-        <WorkspacePageHeader className="max-sm:flex-row max-sm:justify-between max-sm:gap-3 max-sm:pb-3" title={t("memory.title")} actions={<button className={control} aria-label={t("memory.openSettings")} onClick={() => openSettings(cwd, "memory")}><Settings2 size={16} className="sm:hidden" /><span className="hidden sm:inline">{t("memory.openSettings")}</span></button>} />
+        <WorkspacePageHeader className="max-sm:flex-row max-sm:justify-between max-sm:gap-3 max-sm:pb-3" title={t("memory.title")} actions={<>
+          <button type="button" className={control} aria-expanded={showArchives} onClick={() => setShowArchives((open) => !open)}>
+            {t("memory.archives")}
+          </button>
+          <button className={control} aria-label={t("memory.openSettings")} onClick={() => openSettings(cwd, "memory")}><Settings2 size={16} className="sm:hidden" /><span className="hidden sm:inline">{t("memory.openSettings")}</span></button>
+        </>} />
+        {showArchives && <ProjectArchives cwd={cwd} onError={reportArchiveError} />}
         <nav
           className="grid grid-cols-3 gap-1 border-b border-faint sm:flex sm:flex-wrap sm:gap-2"
           aria-label={t("memory.sections")}

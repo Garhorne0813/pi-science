@@ -29,6 +29,8 @@ export const executionStatusSchema = z.enum([
   "lost",
 ]);
 
+export const EXECUTION_ERROR_STATUSES = ["failed", "timed_out", "interrupted", "lost"] as const;
+
 export const executionEventTypeSchema = z.enum([
   "execution.started",
   "execution.completed",
@@ -135,11 +137,6 @@ export const executionListResponseSchema = z.object({
   offset: z.number().int().nonnegative().optional(),
   limit: z.number().int().positive().optional(),
   status_counts: z.record(z.string(), z.number().int().nonnegative()).optional(),
-  completed_duration_ms: z.number().nonnegative().optional(),
-  completed_duration_count: z.number().int().nonnegative().optional(),
-  target_offset: z.number().int().nonnegative().nullable().optional(),
-  target_in_scope: z.boolean().optional(),
-  target_matches: z.boolean().optional(),
 });
 
 export const executionLogResponseSchema = z.object({
@@ -158,4 +155,5 @@ export type ExecutionCorrelation = z.infer<typeof executionCorrelationSchema>;
 export type ExecutionFileEvidence = z.infer<typeof executionFileEvidenceSchema>;
 export type ExecutionArtifactRef = z.infer<typeof executionArtifactRefSchema>;
 export type ExecutionEvent = z.infer<typeof executionEventSchema>;
+export type ExecutionLog = z.infer<typeof executionLogResponseSchema>;
 export type ExecutionRecord = z.infer<typeof executionRecordSchema>;

@@ -18,6 +18,8 @@ vi.mock("../components/feedback/feedback-context", () => ({ useFeedback: () => (
 vi.mock("../lib/client/api", () => ({ apiRequest: vi.fn(async () => undefined) }));
 vi.mock("../lib/files", () => ({ injectWorkspaceReferences: (message: string) => message }));
 
+const sessionDraftKey = "/w\0s1";
+
 function Harness() {
   const composer = useComposer({
     cwd: "/w",
@@ -47,7 +49,7 @@ beforeEach(() => {
     cwd: "/w",
     working: false,
     activeSessionId: "s1",
-    draft: "",
+    sessionDrafts: {},
     model: "m",
     sendPrompt: vi.fn(async (): Promise<string | null> => "s1"),
   });
@@ -58,7 +60,7 @@ afterEach(() => { cleanup(); });
 describe("useComposer with a pending quote", () => {
   it("sends the full quoted text with its source role and the user's question", async () => {
     fileQuote();
-    useRuntimeStore.setState({ draft: "why twice?" });
+    useRuntimeStore.getState().setDraft("why twice?", sessionDraftKey);
     render(<Harness />);
 
     fireEvent.click(screen.getByRole("button", { name: "send" }));
@@ -72,7 +74,7 @@ describe("useComposer with a pending quote", () => {
     const built = buildMessageQuote({ source: { workspaceCwd: "/w", sessionId: "s1", blockId: "u7", role: "user" }, messageText: "Read the log" });
     if (!built) throw new Error("expected a quote");
     useMessageQuoteStore.setState({ quotes: { "/w\u0000s1": built } });
-    useRuntimeStore.setState({ draft: "and then?" });
+    useRuntimeStore.getState().setDraft("and then?", sessionDraftKey);
     render(<Harness />);
 
     fireEvent.click(screen.getByRole("button", { name: "send" }));
@@ -84,7 +86,7 @@ describe("useComposer with a pending quote", () => {
 
   it("clears the quote once the send is accepted", async () => {
     fileQuote();
-    useRuntimeStore.setState({ draft: "why twice?" });
+    useRuntimeStore.getState().setDraft("why twice?", sessionDraftKey);
     render(<Harness />);
 
     fireEvent.click(screen.getByRole("button", { name: "send" }));
@@ -105,18 +107,18 @@ describe("useComposer with a pending quote", () => {
 
   it("restores the quote and the draft when the send fails", async () => {
     const quote = fileQuote();
-    useRuntimeStore.setState({ draft: "why twice?", sendPrompt: vi.fn(async () => { throw new Error("offline"); }) });
+    useRuntimeStore.setState({ sessionDrafts: { [sessionDraftKey]: "why twice?" }, sendPrompt: vi.fn(async () => { throw new Error("offline"); }) });
     render(<Harness />);
 
     fireEvent.click(screen.getByRole("button", { name: "send" }));
 
-    await waitFor(() => expect(useRuntimeStore.getState().draft).toBe("why twice?"));
+    await waitFor(() => expect(useRuntimeStore.getState().sessionDrafts[sessionDraftKey]).toBe("why twice?"));
     expect(useMessageQuoteStore.getState().quotes).toEqual({ "/w\u0000s1": quote });
   });
 
   it("does not let a slash command swallow the quote", async () => {
     fileQuote();
-    useRuntimeStore.setState({ draft: "/compact" });
+    useRuntimeStore.getState().setDraft("/compact", sessionDraftKey);
     render(<Harness />);
 
     fireEvent.click(screen.getByRole("button", { name: "send" }));
@@ -130,7 +132,7 @@ describe("useComposer with a pending quote", () => {
     const built = buildMessageQuote({ source: { workspaceCwd: "/w", sessionId: "other", blockId: "a9", role: "agent" }, messageText: "Elsewhere" });
     if (!built) throw new Error("expected a quote");
     useMessageQuoteStore.setState({ quotes: { "/w\u0000other": built } });
-    useRuntimeStore.setState({ draft: "hello" });
+    useRuntimeStore.getState().setDraft("hello", sessionDraftKey);
     render(<Harness />);
 
     fireEvent.click(screen.getByRole("button", { name: "send" }));
@@ -142,13 +144,13 @@ describe("useComposer with a pending quote", () => {
 
   it("keeps the draft when the user writes after sending", async () => {
     fileQuote();
-    useRuntimeStore.setState({ draft: "why twice?" });
+    useRuntimeStore.getState().setDraft("why twice?", sessionDraftKey);
     render(<Harness />);
 
     fireEvent.click(screen.getByRole("button", { name: "send" }));
     await waitFor(() => expect(useRuntimeStore.getState().sendPrompt).toHaveBeenCalledTimes(1));
 
-    act(() => { useRuntimeStore.setState({ draft: "a new question" }); });
+    act(() => { useRuntimeStore.getState().setDraft("a new question", sessionDraftKey); });
     expect(useMessageQuoteStore.getState().quotes).toEqual({});
   });
 });

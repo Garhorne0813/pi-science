@@ -21,6 +21,7 @@ it("pins the eager Rail static-import allowlist", () => {
     ...[...source.matchAll(RE_EXPORT)].map((match) => match[1]),
   ].sort();
   expect(valueImports).toEqual([
+    "../../lib/conversation/session-route",
     "../../lib/memory",
     "../../lib/ui",
     "../settings/settings-loading",

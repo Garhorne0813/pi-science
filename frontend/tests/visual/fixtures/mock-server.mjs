@@ -244,7 +244,11 @@ async function handleApi(req, res, url) {
     log();
     const sessionId = searchParams.get("session_id");
     const executions = sessionId === VISUAL_SESSION ? FIXTURES.executions : [];
-    return json(res, 200, { executions, total: executions.length, filtered_total: executions.length, offset: 0, limit: 50 });
+    const limit = Number(searchParams.get("limit") ?? 100);
+    const offset = Number(searchParams.get("offset") ?? 0);
+    const status_counts = {};
+    for (const run of executions) status_counts[run.status] = (status_counts[run.status] ?? 0) + 1;
+    return json(res, 200, { executions: executions.slice(offset, offset + limit), total: executions.length, filtered_total: executions.length, offset, limit, status_counts });
   }
   if (method === "GET" && pathname === "/api/executions/events") {
     log();

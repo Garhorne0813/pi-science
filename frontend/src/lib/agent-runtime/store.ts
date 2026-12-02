@@ -46,6 +46,7 @@ export const useRuntimeStore = create<RuntimeState>((set, get) => ({
   queuePaused: false,
 
   draft: "",
+  sessionDrafts: {},
 
   ...createRuntimeActions(set, get),
 }));

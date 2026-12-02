@@ -1,184 +1,181 @@
 import AxeBuilder from "@axe-core/playwright";
 import { test, expect, type Page } from "@playwright/test";
+import type { ExecutionRecord } from "@pi-science/contracts";
 import { VISUAL_CWD, VISUAL_SESSION } from "./fixtures/data.mjs";
 
 const root = `/workspace/${encodeURIComponent(VISUAL_CWD)}`;
-
-  const records = Array.from({ length: 125 }, (_, index) => ({
-    schema_version: 1, execution_id: `exec-${index}`, kind: "tool", surface: "pi", status: index === 1 ? "failed" : "succeeded",
-    workspace_id: VISUAL_CWD, producer: "fixture-observer",
-    created_at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
-    started_at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
-    ended_at: new Date(Date.UTC(2026, 0, 1, 0, index, 90)).toISOString(),
-    correlation: index % 3 === 0 ? {} : { session_id: index % 3 === 1 ? VISUAL_SESSION : "other-session" },
-    request: { tool: `analysis-${index}` }, result: index === 1 ? { error: "Recorded failure" } : { output_preview: "Recorded tool output" },
-    runtime: { model: "fixture" }, files: { read: [], written: [] }, artifacts: [],
-  })).reverse();
-
-async function installRuns(page: Page) {
-  await page.route("**/api/executions?*", async (route) => {
-    const params = new URL(route.request().url()).searchParams;
-    const scoped = records.filter((run) => !params.get("session_id") || run.correlation.session_id === params.get("session_id"));
-    const filtered = scoped.filter((run) => (!params.get("search") || run.request.tool.includes(params.get("search")!)) &&
-      (!params.get("kind") || run.kind === params.get("kind")) && (!params.get("status") || run.status === params.get("status")) &&
-      (!params.get("from") || Date.parse(run.ended_at) >= Date.parse(params.get("from")!)) && (!params.get("to") || Date.parse(run.started_at) <= Date.parse(params.get("to")!)));
-    const targetIndex = filtered.findIndex((run) => run.execution_id === params.get("target_id"));
-    const offset = Number(params.get("offset") ?? 0);
-    await route.fulfill({ json: { executions: filtered.slice(offset, offset + 50), total: scoped.length, filtered_total: filtered.length, offset, limit: 50,
-      status_counts: { succeeded: scoped.filter((run) => run.status === "succeeded").length, failed: scoped.filter((run) => run.status === "failed").length },
-      completed_duration_ms: scoped.length * 90_000, target_offset: targetIndex >= 0 ? Math.floor(targetIndex / 50) * 50 : null,
-      target_matches: targetIndex >= 0, target_in_scope: scoped.some((run) => run.execution_id === params.get("target_id")) } });
-  });
-  await page.route("**/api/executions/*/logs?*", (route) => route.fulfill({ json: { stdout: "Recorded tool output", stderr: "", source: "preview", complete: false } }));
-  await page.route(/\/api\/executions\/[^/]+\?/, async (route) => {
-    const id = new URL(route.request().url()).pathname.split("/").at(-1);
-    const record = records.find((run) => run.execution_id === id);
-    await route.fulfill({ status: record ? 200 : 404, json: record || { error: "Execution not found" } });
-  });
-}
-
-test("execution history scopes, paginates, and links timeline details @accessibility", async ({ page }, testInfo) => {
-  test.skip(!["desktop-light", "mobile"].includes(testInfo.project.name), "Desktop and narrow-screen coverage");
-  await installRuns(page);
-  await page.goto(`${root}/runs?session_id=${VISUAL_SESSION}`);
-  await expect(page.getByRole("button", { name: "Execution scope: Current session" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Execution timeline", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator("header").getByText(/Markdown rendering demo/)).toBeVisible();
-  await expect(page.getByLabel("Group by session")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /analysis-124/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /analysis-123/ })).toHaveCount(0);
-  await page.getByRole("button", { name: /^Execution scope:/ }).click();
-  await page.getByRole("menuitemradio", { name: "Entire workspace" }).click();
-  await expect(page.getByRole("button", { name: /analysis-123/ })).toBeVisible();
-  await page.getByRole("button", { name: "Next", exact: true }).click();
-  await expect(page.getByRole("button", { name: /analysis-74\b/ })).toBeVisible();
-  await page.getByLabel("Search executions").fill("analysis-0");
-  await expect(page.getByRole("button", { name: /analysis-0\b/ })).toBeVisible();
-  await page.getByRole("button", { name: "Execution timeline", exact: true }).click();
-  await page.getByRole("button", { name: /analysis-0/ }).click();
-  await expect(page.getByRole("button", { name: "Ask AI to attempt reproduction" })).toBeVisible();
-  await page.getByRole("tab", { name: "Output", exact: true }).click();
-  await expect(page.getByText("Recorded tool output", { exact: true })).toBeVisible();
-  if (testInfo.project.name === "mobile") {
-    await page.getByRole("button", { name: "Back to executions" }).click();
-  }
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
-  expect(overflow).toBe(false);
-  // Let the responsive detail-pane transition settle before measuring contrast.
-  await page.waitForTimeout(300);
-  const results = await new AxeBuilder({ page }).analyze();
-  expect(results.violations.filter((v) => v.impact === "critical" || v.impact === "serious")).toEqual([]);
+const other = "visual-session-2";
+const record = (index: number): ExecutionRecord => ({
+  schema_version: 1, execution_id: `exec-${index}`, kind: "tool", surface: "pi",
+  status: index === 0 ? "failed" : index === 1 ? "cancelled" : "succeeded",
+  workspace_id: VISUAL_CWD, producer: "fixture-observer",
+  created_at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+  started_at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+  ended_at: new Date(Date.UTC(2026, 0, 1, 0, index, 90)).toISOString(),
+  correlation: { session_id: other },
+  request: { tool: "analyze", title: `Analysis ${index}`, input: { source: `analysis-${index}` } },
+  result: index === 0 ? { error: "Recorded failure", exit_code: 1 } : {},
+  runtime: { model: "fixture" },
+  files: { read: [], written: [] }, artifacts: [],
 });
+const historical = Array.from({ length: 125 }, (_, index) => record(index)).reverse();
+const labLog = `Recorded tool output\n${"long-output".repeat(1_000)}${"\ncontinued".repeat(80)}`;
 
-for (const [position, id] of [[75, "exec-50"], [125, "exec-0"]] as const) {
-  test(`historical execution ${position} survives reload, mode changes and locating its page`, async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name !== "desktop-light", "Historical navigation coverage");
-    await installRuns(page);
-    await page.goto(`${root}/runs?execution=${id}&view=timeline`);
-    const detail = page.getByRole("region", { name: "Execution details" });
-    await expect(detail.getByRole("heading", { name: `analysis-${id.slice(5)}`, exact: true })).toBeVisible();
-    await expect(page.getByText(/outside the current page/)).toBeVisible();
-    await page.getByRole("button", { name: "List", exact: true }).click();
-    await page.reload();
-    await expect(detail.getByRole("heading", { name: `analysis-${id.slice(5)}`, exact: true })).toBeVisible();
-    await expect(page).toHaveURL(new RegExp(`execution=${id}`));
-    await page.getByRole("button", { name: "Go to execution page" }).click();
-    await expect(page).toHaveURL(new RegExp(`offset=${Math.floor((position - 1) / 50) * 50}`));
-    await expect(page.getByRole("button", { name: new RegExp(`analysis-${id.slice(5)}\\b`) })).toBeVisible();
-    await page.goBack();
-    await expect(page).not.toHaveURL(/offset=/);
-    await expect(detail.getByRole("heading", { name: `analysis-${id.slice(5)}`, exact: true })).toBeVisible();
-  });
-}
-
-test("timeline zoom, collapsed workspace groups and keyboard selection remain usable", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== "desktop-light", "Timeline interaction coverage");
-  await installRuns(page);
-  const listRequests: string[] = [];
+async function installRuns(page: Page, records = historical) {
+  const requests: URL[] = [];
   page.on("request", (request) => {
-    if (new URL(request.url()).pathname === "/api/executions") listRequests.push(request.url());
+    const url = new URL(request.url());
+    if (url.pathname.startsWith("/api/executions")) requests.push(url);
   });
-  await page.goto(`${root}/runs?view=timeline`);
-  await expect(page.getByTestId("timeline-exec-124")).toBeVisible();
-  await expect(page.locator("time")).not.toHaveCount(2);
-  await page.getByRole("button", { name: "Zoom in" }).click();
-  await expect(page.getByTestId("timeline-canvas")).toHaveCSS("width", /px$/);
-  await expect(page.getByText("2×", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Zoom in" }).click();
-  await expect(page.getByText("4×", { exact: true })).toBeVisible();
-  const timeline = page.getByRole("region", { name: "Execution timeline" });
-  const otherGroup = timeline.getByRole("button", { name: /other-session/ });
-  await otherGroup.click();
-  const requestCount = listRequests.length;
-  expect(requestCount).toBe(1);
-  for (const id of [121, 118, 124]) {
-    const row = timeline.getByRole("button", { name: new RegExp(`analysis-${id}\\b`) });
-    await row.click();
-    await expect(row).toHaveAttribute("aria-current", "true");
-    await expect(page.getByRole("region", { name: "Execution details" }).getByRole("heading", { name: `analysis-${id}`, exact: true })).toBeVisible();
-    await expect(page.getByText("4×", { exact: true })).toBeVisible();
-    await expect(otherGroup).toHaveAttribute("aria-expanded", "false");
-    expect(listRequests).toHaveLength(requestCount);
-  }
-  await page.getByRole("button", { name: "Fit range" }).click();
-  const group = page.getByRole("region", { name: "Execution timeline" }).getByRole("button", { name: /Markdown rendering demo/ });
-  await group.click();
-  await expect(page.getByTestId("timeline-exec-124")).toHaveCount(0);
-  await group.click();
-  const row = page.getByRole("button", { name: /analysis-124\b/ });
-  await row.focus();
-  await page.keyboard.press("Enter");
-  await expect(row).toHaveAttribute("aria-current", "true");
-});
-
-test("long concurrent, zero and unknown intervals stay readable @accessibility", async ({ page }, testInfo) => {
-  test.skip(!["desktop-light", "mobile"].includes(testInfo.project.name), "Timeline edge coverage");
-  await page.clock.install({ time: new Date("2026-01-03T00:00:00Z") });
-  const base = records[0]!;
-  const edge = [
-    { ...base, execution_id: "long", kind: "job", status: "running", started_at: "2026-01-01T00:00:00Z", ended_at: undefined, request: { command: ["python", "research_pipeline.py", "--input", "data/large-expression-matrix.csv"] } },
-    { ...base, execution_id: "failed", kind: "job", status: "failed", started_at: "2026-01-01T09:00:00Z", ended_at: "2026-01-01T10:00:00Z", request: { command: ["python", "a_very_long_evaluation_command.py", "--input", "data/a_very_long_input_filename_that_should_wrap_on_small_screens.csv"] }, result: { error: "Input data unavailable" } },
-    { ...base, execution_id: "zero", started_at: "2026-01-01T12:00:00Z", ended_at: "2026-01-01T12:00:00Z", request: { tool: "zero-duration check" } },
-    { ...base, execution_id: "unknown", started_at: undefined, ended_at: undefined, correlation: {}, request: { tool: "unknown-time execution" } },
-  ];
-  await page.route("**/api/executions?*", (route) => route.fulfill({ json: { executions: edge, total: 4, filtered_total: 4, status_counts: { succeeded: 2, failed: 1, running: 1 }, completed_duration_ms: 3_600_000, completed_duration_count: 2 } }));
+  await page.route("**/api/executions?*", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const scoped = records.filter((run) => run.correlation.session_id === params.get("session_id"));
+    const search = params.get("search");
+    const filtered = scoped.filter((run) =>
+      (!search || JSON.stringify(run.request).includes(search)) &&
+      (params.get("only_errors") !== "true" || run.status === "failed"),
+    );
+    const limit = Number(params.get("limit") ?? 100);
+    const offset = Number(params.get("offset") ?? 0);
+    const status_counts: Record<string, number> = {};
+    for (const run of scoped) status_counts[run.status] = (status_counts[run.status] ?? 0) + 1;
+    return route.fulfill({ json: { executions: filtered.slice(offset, offset + limit), total: scoped.length, filtered_total: filtered.length, status_counts, offset, limit } });
+  });
+  await page.route("**/api/executions/*/logs?*", (route) => route.fulfill({ json: { stdout: labLog, stderr: "Recorded stderr", source: "preview", complete: false } }));
   await page.route(/\/api\/executions\/[^/]+\?/, (route) => {
     const id = new URL(route.request().url()).pathname.split("/").at(-1);
-    return route.fulfill({ json: edge.find((run) => run.execution_id === id) });
+    const execution = records.find((run) => run.execution_id === id);
+    return route.fulfill({ status: execution ? 200 : 404, json: execution ?? { error: "Execution not found" } });
   });
-  await page.goto(`${root}/runs?view=timeline&execution=failed`);
-  if (testInfo.project.name === "mobile") await page.getByRole("button", { name: "Back to executions" }).click();
-  await expect(page.getByTestId("timeline-zero")).toBeVisible();
-  await expect(page.getByText("Timing unavailable", { exact: true })).toBeVisible();
-  await expect(page.getByLabel("Execution timeline").getByText(/Running/)).toBeVisible();
-  const unknown = page.getByRole("button", { name: /unknown-time execution/ });
-  await unknown.click();
-  await expect(page.getByRole("heading", { name: "unknown-time execution" })).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
-  await page.waitForTimeout(300);
+  return requests;
+}
+
+test("conversation-scoped history, append pagination, and inline evidence @accessibility", async ({ page }, testInfo) => {
+  test.skip(!["desktop-light", "mobile"].includes(testInfo.project.name), "Desktop and narrow-screen coverage");
+  const requests = await installRuns(page);
+  const otherSessionRequests: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith(`/api/sessions/${other}/`)) otherSessionRequests.push(pathname);
+  });
+  await page.goto(`${root}/session/${VISUAL_SESSION}?view=runs`);
+  await expect(page.getByText("No executions to show")).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Conversation" })).toHaveValue(VISUAL_SESSION);
+  expect(new Set(requests.filter((url) => url.pathname === "/api/executions").map((url) => url.searchParams.get("session_id")))).toEqual(new Set([VISUAL_SESSION]));
+
+  await page.getByRole("combobox", { name: "Conversation" }).selectOption(other);
+  await expect(page.getByText("125 recorded executions")).toBeVisible();
+  expect(otherSessionRequests).toEqual([]);
+  await expect(page.getByRole("button", { name: /Analysis 124/ })).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("region", { name: "Execution details" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Load more" }).click();
+  await expect(page.getByRole("button", { name: /Analysis 25\b/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Analysis 124/ })).toBeAttached();
+  await page.getByRole("searchbox", { name: "Search executions" }).fill("analysis-0");
+  await page.getByRole("checkbox", { name: "Only errors" }).check();
+  expect(requests.some((url) => url.pathname.endsWith("/logs"))).toBe(false);
+  await page.getByRole("button", { name: /Analysis 0\b/ }).click();
+
+  const detail = page.getByRole("region", { name: "Execution details" });
+  await expect(detail.getByText("Incomplete log · Recorded preview")).toBeVisible();
+  await expect(detail.getByRole("button", { name: "Copy stdout" })).toBeVisible();
+  await expect.poll(() => detail.getByLabel("stdout", { exact: true }).evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  await expect(page.getByRole("tab")).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
   const results = await new AxeBuilder({ page }).analyze();
   expect(results.violations.filter((v) => v.impact === "critical" || v.impact === "serious")).toEqual([]);
+
+  await page.getByRole("link", { name: "Back to conversation" }).click();
+  await expect(page).toHaveURL(`${root}/session/${VISUAL_SESSION}`);
 });
 
+test("an explicit historical run opens in its actual session and remains unique after loading its page", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "Deep-link coverage");
+  const requests = await installRuns(page);
+  await page.goto(`${root}/runs?session_id=${VISUAL_SESSION}&execution=exec-0`);
+  const detail = page.getByRole("region", { name: "Execution details" });
+  await expect(detail.getByRole("heading", { name: "Analysis 0" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Conversation" })).toHaveValue(other);
+  await page.getByRole("button", { name: "Load more" }).click();
+  await expect(page.getByRole("button", { name: /Analysis 25\b/ })).toBeVisible();
+  await page.getByRole("button", { name: "Load more" }).click();
+  await expect(page.getByRole("button", { name: "Load more" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Analysis 0\b/ })).toHaveCount(1);
+  expect(requests.filter((url) => url.pathname === "/api/executions").every((url) => url.searchParams.get("session_id") === other)).toBe(true);
+});
 
-test("base64 commands stay compact in list and timeline while details retain evidence", async ({ page }, testInfo) => {
-  test.skip(!["desktop-light", "mobile"].includes(testInfo.project.name), "Long command coverage");
-  const command = ["python", "draw.py", "--image", `data:image/png;base64,${"iVBORw0KGgoAAAANSUhEUg".repeat(2_000)}`];
-  const run = { ...records[0]!, kind: "job", request: { command }, result: { output_preview: command[3] } };
-  await page.route("**/api/executions?*", (route) => route.fulfill({ json: { executions: [run], total: 1, filtered_total: 1 } }));
-  await page.goto(`${root}/runs?view=list`);
-  for (const view of ["list", "timeline"]) {
-    if (view === "timeline") await page.getByRole("button", { name: "Execution timeline", exact: true }).click();
-    const pane = page.getByRole("region", { name: view === "list" ? "Execution ledger" : "Execution timeline" });
-    const row = pane.getByRole("button", { name: /python draw\.py --image/ });
-    await expect(row).toBeVisible();
-    expect((await pane.textContent())!.length).toBeLessThan(1_000);
-    expect(await pane.locator("[title]").evaluateAll((elements) => elements.every((el) => (el.getAttribute("title")?.length ?? 0) < 500))).toBe(true);
-    expect(await row.evaluate((el) => el.getBoundingClientRect().height)).toBeLessThan(180);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
-    await row.click();
-    const detail = page.getByRole("region", { name: "Execution details" });
-    await expect(detail.locator("pre").first()).toHaveText(command.join(" "));
-    if (testInfo.project.name === "mobile") await page.getByRole("button", { name: "Back to executions" }).click();
-  }
+test("file provenance links straight to a historical execution", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "Provenance entry coverage");
+  await installRuns(page);
+  const path = "analysis/report.md";
+  await page.route("**/api/provenance/versions/**", (route) => route.fulfill({
+    json: { path, versions: [{ path, version: 2, ts: 1_760_000_000, tool: "analyze", sessionId: other, executionId: "exec-0", content: "Captured evidence" }] },
+  }));
+  await page.goto(`${root}/session/${VISUAL_SESSION}`);
+  await page.locator("#workspace-context-panel").getByRole("button", { name: "Files", exact: true }).click();
+  const tree = page.getByRole("region", { name: "Workspace file tree" });
+  await tree.getByRole("button", { name: "analysis", exact: true }).click();
+  await tree.getByRole("button", { name: "report.md", exact: true }).click();
+  await page.getByRole("button", { name: "Version history" }).click();
+  await page.getByRole("button", { name: "exec-0", exact: true }).click();
+  await expect(page).toHaveURL(`${root}/runs?execution=exec-0`);
+  await expect(page.getByRole("combobox", { name: "Conversation" })).toHaveValue(other);
+  await expect(page.getByRole("region", { name: "Execution details" }).getByRole("heading", { name: "Analysis 0" })).toBeVisible();
+  await page.getByRole("link", { name: "Back to conversation" }).click();
+  await expect(page).toHaveURL(`${root}/session/${VISUAL_SESSION}`);
+});
+
+test("Ask Agent opens the owning conversation with its original draft and no send", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "Draft and navigation coverage");
+  await installRuns(page);
+  const prompts: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/prompt")) prompts.push(request.url());
+  });
+  const composer = page.getByRole("combobox", { name: "Message", exact: true });
+  await page.goto(`${root}/session/${other}`);
+  await composer.fill("B's unsent draft");
+  await page.getByRole("button", { name: "1 failed execution in this session" }).click();
+  await expect(page.getByRole("heading", { name: "Executions", exact: true })).toBeVisible();
+  await page.getByRole("combobox", { name: "Conversation" }).selectOption(VISUAL_SESSION);
+  await page.getByRole("link", { name: "Back to conversation" }).click();
+  await expect(composer).toHaveValue("B's unsent draft");
+
+  // Move from B to A without a reload so the existing draft remains in memory.
+  await page.getByRole("button", { name: "Markdown rendering demo", exact: true }).click();
+  await expect(page).toHaveURL(`${root}/session/${VISUAL_SESSION}`);
+  await composer.fill("A's unsent draft");
+  await page.getByRole("button", { name: "0 executions in this session" }).click();
+  await page.getByRole("combobox", { name: "Conversation" }).selectOption(other);
+  await page.getByRole("searchbox", { name: "Search executions" }).fill("analysis-0");
+  await page.getByRole("button", { name: /Analysis 0\b/ }).click();
+  await expect(page.getByText("Incomplete log · Recorded preview")).toBeVisible();
+  await page.getByRole("button", { name: "Ask Agent" }).click();
+  await expect(page).toHaveURL(`${root}/session/${other}`);
+  await expect(composer).toHaveValue(/^B's unsent draft\n\nPlease analyze[\s\S]+exec-0[\s\S]+Recorded failure/);
+  expect(prompts).toEqual([]);
+});
+
+test("sessionless direct evidence with long command and log stays inside the viewport", async ({ page }, testInfo) => {
+  test.skip(!["desktop-light", "mobile"].includes(testInfo.project.name), "Long evidence coverage");
+  const long = `data:image/png;base64,${"iVBORw0KGgoAAAANSUhEUg".repeat(2_000)}`;
+  const command = ["python", "draw.py", "--image", long];
+  const run: ExecutionRecord = { ...record(0), kind: "job", correlation: {}, request: { command }, result: { output_preview: long } };
+  const requests = await installRuns(page, [run]);
+  await page.goto(`${root}/runs?execution=exec-0`);
+  const detail = page.getByRole("region", { name: "Execution details" });
+  await expect(detail.getByLabel("Recorded command", { exact: true })).toHaveText(`python draw.py --image '${long}'`);
+  await expect(detail.getByLabel("stdout", { exact: true })).toContainText("Recorded tool output");
+  await expect(detail.getByRole("button", { name: "Ask Agent" })).toHaveCount(0);
+  expect(requests.some((url) => url.pathname === "/api/executions")).toBe(false);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+});
+
+test("historical research archives are reachable from Memory", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "Archive entry coverage");
+  await page.goto(`${root}/memory`);
+  const archiveRequest = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/project/archives");
+  await page.getByRole("button", { name: "Historical research archives" }).click();
+  await archiveRequest;
+  await expect(page.getByRole("button", { name: "Historical research archives" })).toHaveAttribute("aria-expanded", "true");
 });

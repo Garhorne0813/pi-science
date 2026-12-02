@@ -395,19 +395,17 @@ describe("Node control plane", () => {
       isolated: true,
       execution_id: expect.stringMatching(/^exec_/),
     });
-    const executions = await app.inject({
+    const execution = await app.inject({
       method: "GET",
-      url: `/api/executions?cwd=${encodeURIComponent(workspace)}`,
+      url: `/api/executions/${response.json().execution_id}?cwd=${encodeURIComponent(workspace)}`,
     });
-    expect(executions.json().executions).toEqual([
-      expect.objectContaining({
-        execution_id: response.json().execution_id,
-        kind: "kernel_cell",
-        surface: "python",
-        status: "succeeded",
-        request: expect.objectContaining({ code: "1+1", notebook_id: "default" }),
-      }),
-    ]);
+    expect(execution.json()).toMatchObject({
+      execution_id: response.json().execution_id,
+      kind: "kernel_cell",
+      surface: "python",
+      status: "succeeded",
+      request: { code: "1+1", notebook_id: "default" },
+    });
     await rm(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }, 30_000);
 

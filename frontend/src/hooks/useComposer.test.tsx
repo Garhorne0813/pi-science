@@ -25,6 +25,8 @@ vi.mock("../lib/files", async (importOriginal) => ({
   injectWorkspaceReferences: (message: string) => message,
 }));
 
+const sessionDraftKey = "/w\0s1";
+
 function Harness({
   onSend,
   researchMode,
@@ -60,6 +62,7 @@ beforeEach(() => {
     working: false,
     activeSessionId: null,
     draft: "",
+    sessionDrafts: {},
     model: "m",
     sendPrompt: vi.fn(async (): Promise<string | null> => null),
   });
@@ -108,7 +111,7 @@ describe("useComposer failed-send ownership", () => {
     expect(sendPrompt.mock.calls[0]).toEqual(["@data/protein.csv original\n\n[Attached files: original.txt]"]);
     act(() => {
       if (changed === "draft") { result.current.setInput("new"); result.current.setInput(""); }
-      if (changed === "runtime draft") { useRuntimeStore.getState().setDraft("new"); useRuntimeStore.getState().setDraft(""); }
+      if (changed === "runtime draft") { useRuntimeStore.getState().setDraft("new", sessionDraftKey); useRuntimeStore.getState().setDraft("", sessionDraftKey); }
       if (changed === "entities") { result.current.setEntities([{ id: "new", kind: "mention", name: "worker", start: 0, end: 7 }]); result.current.setEntities([]); }
       if (changed === "attachments") { result.current.setFiles([new File(["new"], "new.txt")]); result.current.setFiles([]); }
       if (changed === "references") { useUiStore.getState().addWorkspaceReference({ cwd: "/w", path: "data/new.csv", name: "new.csv", isDir: false }); useUiStore.getState().clearWorkspaceReferences("/w"); }
@@ -178,7 +181,7 @@ describe("useComposer failed-send ownership", () => {
 describe("useComposer onSend", () => {
   it("shows and consumes only references owned by the current conversation", async () => {
     const sendPrompt = vi.fn(async (): Promise<string | null> => "s1");
-    useRuntimeStore.setState({ sendPrompt, draft: "compare" });
+    useRuntimeStore.setState({ sendPrompt, sessionDrafts: { [sessionDraftKey]: "compare" } });
     useUiStore.setState({ workspaceReferences: [
       { cwd: "/w", conversationKey: "s1", path: "data/a.csv", name: "a.csv", isDir: false },
       { cwd: "/w", conversationKey: "s2", path: "data/b.csv", name: "b.csv", isDir: false },
@@ -287,11 +290,11 @@ describe("useComposer onSend", () => {
 
   it("uses the research starter only for the first message in an existing session", async () => {
     const sendPrompt = vi.fn(async () => "s1");
-    useRuntimeStore.setState({ activeSessionId: "s1", draft: "Explore evidence", sendPrompt });
+    useRuntimeStore.setState({ activeSessionId: "s1", sessionDrafts: { [sessionDraftKey]: "Explore evidence" }, sendPrompt });
     render(<Harness conversationKey="s1" researchMode="research_loop" />);
     fireEvent.click(screen.getByRole("button", { name: "send" }));
     await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledWith("/skill:auto-research [Workflow: research_loop]\nExplore evidence"));
-    act(() => useRuntimeStore.setState({ draft: "Explain the result" }));
+    act(() => useRuntimeStore.getState().setDraft("Explain the result", sessionDraftKey));
     fireEvent.click(screen.getByRole("button", { name: "send" }));
     await vi.waitFor(() => expect(sendPrompt).toHaveBeenLastCalledWith("Explain the result"));
     expect(sendPrompt).toHaveBeenCalledTimes(2);
@@ -299,10 +302,10 @@ describe("useComposer onSend", () => {
 
   it("restores the research starter when a failed dispatch restores its draft", async () => {
     const sendPrompt = vi.fn().mockRejectedValueOnce(new Error("rejected")).mockResolvedValue("s1");
-    useRuntimeStore.setState({ activeSessionId: "s1", draft: "Explore evidence", sendPrompt });
+    useRuntimeStore.setState({ activeSessionId: "s1", sessionDrafts: { [sessionDraftKey]: "Explore evidence" }, sendPrompt });
     render(<Harness conversationKey="s1" researchMode="research_loop" />);
     fireEvent.click(screen.getByRole("button", { name: "send" }));
-    await vi.waitFor(() => expect(useRuntimeStore.getState().draft).toBe("Explore evidence"));
+    await vi.waitFor(() => expect(useRuntimeStore.getState().sessionDrafts[sessionDraftKey]).toBe("Explore evidence"));
     fireEvent.click(screen.getByRole("button", { name: "send" }));
     await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(2));
     expect(sendPrompt).toHaveBeenLastCalledWith("/skill:auto-research [Workflow: research_loop]\nExplore evidence");
@@ -344,7 +347,7 @@ describe("useComposer running send", () => {
   function renderRunningComposer() {
     const sendSteer = vi.fn(async () => undefined);
     const enqueueMessage = vi.fn(async () => undefined);
-    useRuntimeStore.setState({ activeSessionId: "s1", working: true, draft: "keep going", sendSteer, enqueueMessage });
+    useRuntimeStore.setState({ activeSessionId: "s1", working: true, sessionDrafts: { [sessionDraftKey]: "keep going" }, sendSteer, enqueueMessage });
     const hook = renderHook(() =>
       useComposer({
         cwd: "/w",
@@ -407,6 +410,6 @@ describe("useComposer running send", () => {
     act(() => result.current.handleKeyDown(key({ ctrlKey: true })));
     await vi.waitFor(() => expect(sendSteer).toHaveBeenCalledWith("too late", expect.any(String)));
     expect(enqueueMessage).not.toHaveBeenCalled();
-    expect(useRuntimeStore.getState().draft).toBe("too late");
+    expect(useRuntimeStore.getState().sessionDrafts[sessionDraftKey]).toBe("too late");
   });
 });

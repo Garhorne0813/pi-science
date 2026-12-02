@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { Activity, FolderOpen, Inbox, MessageSquare, Settings, SquarePen, type LucideIcon } from "lucide-react";
 import { cn, useUiStore } from "../../lib/ui";
+import { conversationSessionId } from "../../lib/conversation/session-route";
 import { useMemorySummary } from "../../lib/memory";
 import { Icon } from "../ui/Icon";
 import { preloadSettingsContent } from "../settings/settings-loading";
@@ -26,8 +27,8 @@ function RailLabel({ label }: { label: string }) {
 function RailGlyph({ icon, count }: { icon: LucideIcon; count?: number }) {
   return <span className="relative flex h-primary w-primary shrink-0 items-center justify-center"><Icon icon={icon} size="md" />{!!count && <span aria-hidden="true" className="absolute right-0.5 top-0.5 flex h-[var(--rail-badge-size)] min-w-[var(--rail-badge-size)] items-center justify-center rounded-full bg-accent-fill px-1 text-ui-micro font-semibold tabular-nums text-accent-fg ring-2 ring-sidebar">{count}</span>}</span>;
 }
-function RailLink({ to, icon, label, current, count, onNavigate }: { to: string; icon: LucideIcon; label: string; current: boolean; count?: number; onNavigate?: () => void }) {
-  return <Link to={to} title={label} aria-label={label} aria-current={current ? "page" : undefined} onClick={() => { onNavigate?.(); closeSidebarOnNarrow(); }} className={cn(railBox, current && currentBox)}><RailGlyph icon={icon} count={count} /><RailLabel label={label} /></Link>;
+function RailLink({ to, icon, label, current, count, onNavigate, state }: { to: string; icon: LucideIcon; label: string; current: boolean; count?: number; onNavigate?: () => void; state?: { currentSessionId: string } }) {
+  return <Link to={to} state={state} title={label} aria-label={label} aria-current={current ? "page" : undefined} onClick={() => { onNavigate?.(); closeSidebarOnNarrow(); }} className={cn(railBox, current && currentBox)}><RailGlyph icon={icon} count={count} /><RailLabel label={label} /></Link>;
 }
 function KnowledgeRailLink({ cwd, current }: { cwd: string; current: boolean }) {
   const { t } = useTranslation();
@@ -44,9 +45,7 @@ export function WorkspaceRail({ cwd, toggleRef, onExpand }: { cwd: string | null
   const setCollapsed = useUiStore(state => state.setContextPanelCollapsed);
   const settingsOpen = useUiStore(state => state.settingsOpen);
   const newConversation = useNewWorkspaceConversation(cwd);
-  const sessionMatch = location.pathname.match(/\/session\/([^/]+)/);
-  const sessionId = sessionMatch ? decodeURIComponent(sessionMatch[1]) : new URLSearchParams(location.search).get("session_id");
-  const runsSearch = sessionId ? `?${new URLSearchParams({ session_id: sessionId })}` : "";
+  const currentSessionId = conversationSessionId(location.pathname);
   const root = cwd ? `/workspace/${encodeURIComponent(cwd)}` : "";
   // The slot stays rail-width; the nav itself grows above the context panel on hover.
   return <div data-workspace-rail-slot className="relative z-[70] h-full w-[var(--rail-width-mobile)] shrink-0 md:w-[var(--rail-width)]">
@@ -60,7 +59,7 @@ export function WorkspaceRail({ cwd, toggleRef, onExpand }: { cwd: string | null
           <div aria-hidden="true" className="my-1 h-px w-6 shrink-0 bg-border/70" />
           <RailLink to={root} icon={MessageSquare} label={t("sidebar.conversations")} current={section === "conversations"} onNavigate={() => useWorkspaceSidebar.getState().showConversations(cwd)} />
           <KnowledgeRailLink cwd={cwd} current={section === "memory"} />
-          <RailLink to={`${root}/runs${runsSearch}`} icon={Activity} label={t("sidebar.runs")} current={section === "runs"} />
+          <RailLink to={`${root}/runs`} state={currentSessionId ? { currentSessionId } : undefined} icon={Activity} label={t("sidebar.runs")} current={section === "runs"} />
         </>}
       </div>
       <div className="flex w-full shrink-0 flex-col items-center gap-1.5 px-2 pt-2">
