@@ -145,6 +145,68 @@ describe("SQLite state store", () => {
     ]);
   }, 20_000);
 
+  it("drains a gated write past its query deadline once shutdown starts", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-drain-deadline-"));
+    directories.push(directory);
+    const state = new SqliteStateStore({
+      path: join(directory, "state.sqlite"),
+      queryTimeoutMs: 1_000,
+      workerPath: new URL("./test-fixtures/gated-worker.ts", import.meta.url),
+    });
+    stores.push(state);
+    await state.start();
+    await state.run("CREATE TABLE drain_fixture (value TEXT NOT NULL)");
+    const release = join(directory, "release");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const insert = state.run("INSERT INTO drain_fixture VALUES ('acknowledged') /* gate */", [
+      release,
+    ]);
+    const acknowledged = expect(insert).resolves.toMatchObject({ changes: 1 });
+    // Attach a handler now so a regression cannot leave a temporarily unhandled rejection.
+    void acknowledged.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(500);
+    const close = state.close();
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(state.diagnostics().pending_requests).toBe(2);
+    } finally {
+      try {
+        await writeFile(release, "");
+        await Promise.all([acknowledged, close]);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+    await state.start();
+    expect(await state.all("SELECT value FROM drain_fixture")).toEqual([{ value: "acknowledged" }]);
+  }, 20_000);
+
+  it("terminates a gated writer at the shutdown deadline and reports its outcome as unknown", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-shutdown-timeout-"));
+    directories.push(directory);
+    const state = new SqliteStateStore({
+      path: join(directory, "state.sqlite"),
+      queryTimeoutMs: 1_000,
+      workerPath: new URL("./test-fixtures/gated-worker.ts", import.meta.url),
+    });
+    stores.push(state);
+    await state.start();
+    await state.run("CREATE TABLE drain_fixture (value TEXT NOT NULL)");
+    const release = join(directory, "release");
+    const insert = state.run("INSERT INTO drain_fixture VALUES ('unacknowledged') /* gate */", [
+      release,
+    ]);
+    const close = state.close();
+    await expect(insert).rejects.toMatchObject({
+      code: "SQLITE_TIMEOUT",
+      message: expect.stringContaining("outcome unknown"),
+    });
+    await writeFile(release, "");
+    await close;
+    await state.start();
+    expect(await state.all("SELECT value FROM drain_fixture")).toEqual([]);
+  }, 20_000);
+
   it("fails the disk store closed when its reader times out and recovers on restart", async () => {
     const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-reader-timeout-"));
     directories.push(directory);

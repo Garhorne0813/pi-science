@@ -286,6 +286,11 @@ export class SqliteStateStore {
   private async closeWorker(): Promise<void> {
     const reader = this.reader;
     this.state = "closing";
+    // Once shutdown starts, accepted requests drain in FIFO order. The lifecycle
+    // requests carry the deadlines so a statement cannot time out independently
+    // and then execute while the worker is still draining.
+    for (const pending of this.pending.values()) clearTimeout(pending.timer);
+    let shutdownError: SqliteStateError | undefined;
     try {
       await reader?.close();
       if (this.worker) {
@@ -293,20 +298,39 @@ export class SqliteStateStore {
         await this.request({ type: "close" });
       }
     } catch (error) {
+      shutdownError =
+        error instanceof SqliteStateError
+          ? error
+          : new SqliteStateError(String(error), classifySqliteError(error), error);
       this.logger?.("warn", "SQLite worker close failed", { error: String(error) });
     } finally {
       const worker = this.worker;
       this.worker = undefined;
       this.reader = undefined;
-      for (const pending of this.pending.values()) {
-        clearTimeout(pending.timer);
-        pending.reject(new SqliteStateError("SQLite store closed", "SQLITE_CLOSED"));
-      }
+      const unacknowledged = [...this.pending.values()];
       this.pending.clear();
-      if (worker) await worker.terminate();
-      await this.failedWorkerExit;
-      this.failedWorkerExit = undefined;
-      this.state = "closed";
+      try {
+        if (worker) await worker.terminate();
+        await this.failedWorkerExit;
+      } finally {
+        this.failedWorkerExit = undefined;
+        this.state = "closed";
+        for (const pending of unacknowledged) {
+          clearTimeout(pending.timer);
+          const mutates =
+            pending.type === "run" ||
+            pending.type === "batch" ||
+            pending.type === "memory" ||
+            pending.type === "backup";
+          pending.reject(
+            new SqliteStateError(
+              `SQLite ${pending.type} was not acknowledged before shutdown${mutates ? "; outcome unknown" : ""}`,
+              shutdownError?.code ?? "SQLITE_CLOSED",
+              shutdownError,
+            ),
+          );
+        }
+      }
     }
   }
 
