@@ -1,9 +1,12 @@
+import { recordProvenance } from "../../runtime/artifacts/provenance.js";
+import { workspaceErrorHandler } from "../error-handler.js";
+import { requireQueryWorkspace } from "../workspace-context.js";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { provenanceRecordSchema, type ProvenanceRecord } from "@pi-science/contracts";
+import { provenanceRecordSchema } from "@pi-science/contracts";
 import {
   appendJsonLine,
   appendJsonLineUnlocked,
@@ -17,7 +20,7 @@ import {
   diffArtifactVersions,
   type DiffableManifest,
 } from "../../runtime/artifacts/artifact-diff.js";
-import { resolveWorkspaceFile, validateWorkspaceCwd } from "../../security/workspace-security.js";
+import { resolveWorkspaceFile } from "../../security/workspace-security.js";
 import { registerArtifactContentRoutes } from "./artifact-content-routes.js";
 
 interface Artifact {
@@ -47,21 +50,6 @@ async function hashFile(path: string): Promise<{ sha256: string; size: number }>
   return { sha256: hash.digest("hex"), size };
 }
 
-function q(request: { query: unknown }, key: string, fallback = "."): string {
-  const value = (request.query as Record<string, unknown>)[key];
-  return typeof value === "string" && value ? value : fallback;
-}
-async function ws(
-  request: { query: unknown },
-  reply: { code: (status: number) => { send: (body: unknown) => unknown } },
-): Promise<string | null> {
-  try {
-    return await validateWorkspaceCwd(q(request, "cwd"));
-  } catch (error) {
-    reply.code(403).send({ error: String(error) });
-    return null;
-  }
-}
 function mime(path: string): string {
   const table: Record<string, string> = {
     ".json": "application/json",
@@ -87,45 +75,17 @@ function kind(path: string, contentType: string): string {
   return "file";
 }
 
-export async function recordProvenance(
-  cwd: string,
-  body: Record<string, unknown>,
-): Promise<ProvenanceRecord> {
-  const path = String(body.path ?? "");
-  return withFileWriteLock(workspaceFile(cwd, "provenance.jsonl"), async () => {
-    const records = await readJsonLines<ProvenanceRecord>(workspaceFile(cwd, "provenance.jsonl"));
-    const version =
-      records
-        .filter((record) => record.path === path)
-        .reduce((max, record) => Math.max(max, record.version), 0) + 1;
-    const content = typeof body.content === "string" ? body.content : undefined;
-    const record = provenanceRecordSchema.parse({
-      path,
-      version,
-      ts: Date.now() / 1000,
-      tool: String(body.tool ?? "unknown"),
-      sessionId: String(body.session_id ?? body.sessionId ?? ""),
-      ...(body.tool_call_id ? { toolCallId: String(body.tool_call_id) } : {}),
-      ...(body.model ? { model: String(body.model) } : {}),
-      ...(content !== undefined
-        ? {
-            contentHash: createHash("sha256").update(content).digest("hex").slice(0, 16),
-            content: content.slice(0, 100_000),
-          }
-        : {}),
-      ...(body.diff ? { diff: String(body.diff) } : {}),
-      ...(body.execution_id ? { executionId: String(body.execution_id) } : {}),
-    });
-    await appendJsonLineUnlocked(workspaceFile(cwd, "provenance.jsonl"), record);
-    return record;
+export function registerArtifactRoutes(app: FastifyInstance): void {
+  registerArtifactContentRoutes(app);
+  void app.register(async (scope) => {
+    scope.setErrorHandler(workspaceErrorHandler);
+    registerRoutes(scope);
   });
 }
 
-export function registerArtifactRoutes(app: FastifyInstance): void {
-  registerArtifactContentRoutes(app);
-  app.get("/api/artifacts", async (request, reply) => {
-    const cwd = await ws(request, reply);
-    if (!cwd) return;
+function registerRoutes(app: FastifyInstance): void {
+  app.get("/api/artifacts", async (request) => {
+    const cwd = await requireQueryWorkspace(request.query);
     const query = request.query as { artifact_id?: string; limit?: string };
     const all = await readJsonLines<Artifact>(workspaceFile(cwd, "artifacts.jsonl"));
     const filtered = query.artifact_id
@@ -136,8 +96,7 @@ export function registerArtifactRoutes(app: FastifyInstance): void {
     };
   });
   app.post("/api/artifacts/publish", async (request, reply) => {
-    const cwd = await ws(request, reply);
-    if (!cwd) return;
+    const cwd = await requireQueryWorkspace(request.query);
     const body = (request.body ?? {}) as Record<string, unknown>;
     const path = String(body.path ?? "");
     let target: string;
@@ -213,8 +172,7 @@ export function registerArtifactRoutes(app: FastifyInstance): void {
   app.get<{ Params: { artifact_id: string } }>(
     "/api/artifacts/:artifact_id",
     async (request, reply) => {
-      const cwd = await ws(request, reply);
-      if (!cwd) return;
+      const cwd = await requireQueryWorkspace(request.query);
       const query = request.query as { version?: string };
       const rows = (await readJsonLines<Artifact>(workspaceFile(cwd, "artifacts.jsonl"))).filter(
         (item) => item.artifact_id === request.params.artifact_id,
@@ -229,8 +187,7 @@ export function registerArtifactRoutes(app: FastifyInstance): void {
   // chat links and prose references resolve to the published version that
   // existed when they were opened, never to whatever the live file is now.
   app.get<{ Params: { path: string } }>("/api/artifacts/by-path/*", async (request, reply) => {
-    const cwd = await ws(request, reply);
-    if (!cwd) return;
+    const cwd = await requireQueryWorkspace(request.query);
     const query = request.query as { version?: string };
     const path = (
       (request.params as { path?: string; "*"?: string }).path ??
@@ -250,8 +207,7 @@ export function registerArtifactRoutes(app: FastifyInstance): void {
   app.get<{ Params: { artifact_id: string } }>(
     "/api/artifacts/:artifact_id/diff",
     async (request, reply) => {
-      const cwd = await ws(request, reply);
-      if (!cwd) return;
+      const cwd = await requireQueryWorkspace(request.query);
       const query = request.query as { from?: string; to?: string };
       const rows = (await readJsonLines<Artifact>(workspaceFile(cwd, "artifacts.jsonl"))).filter(
         (item) => item.artifact_id === request.params.artifact_id,
@@ -273,8 +229,7 @@ export function registerArtifactRoutes(app: FastifyInstance): void {
     },
   );
   app.post("/api/artifacts/verify", async (request, reply) => {
-    const cwd = await ws(request, reply);
-    if (!cwd) return;
+    const cwd = await requireQueryWorkspace(request.query);
     const body = (request.body ?? {}) as Record<string, unknown>;
     const rows = await readJsonLines<Artifact>(workspaceFile(cwd, "artifacts.jsonl"));
     const item = rows
@@ -357,9 +312,8 @@ export function registerArtifactRoutes(app: FastifyInstance): void {
     };
   });
 
-  app.get("/api/provenance", async (request, reply) => {
-    const cwd = await ws(request, reply);
-    if (!cwd) return;
+  app.get("/api/provenance", async (request) => {
+    const cwd = await requireQueryWorkspace(request.query);
     const query = request.query as { path?: string; session_id?: string; limit?: string };
     let records = (await readJsonLines<unknown>(workspaceFile(cwd, "provenance.jsonl"))).flatMap(
       (record) => {
@@ -376,9 +330,8 @@ export function registerArtifactRoutes(app: FastifyInstance): void {
       total: records.length,
     };
   });
-  app.get<{ Params: { path: string } }>("/api/provenance/versions/*", async (request, reply) => {
-    const cwd = await ws(request, reply);
-    if (!cwd) return;
+  app.get<{ Params: { path: string } }>("/api/provenance/versions/*", async (request) => {
+    const cwd = await requireQueryWorkspace(request.query);
     const path = (
       (request.params as { path?: string; "*"?: string }).path ??
       (request.params as { "*"?: string })["*"] ??
@@ -392,16 +345,14 @@ export function registerArtifactRoutes(app: FastifyInstance): void {
     );
     return { path, versions: records };
   });
-  app.post("/api/provenance/record", async (request, reply) => {
-    const cwd = await ws(request, reply);
-    if (!cwd) return;
+  app.post("/api/provenance/record", async (request) => {
+    const cwd = await requireQueryWorkspace(request.query);
     const query = request.query as Record<string, unknown>;
     const body = (request.body ?? {}) as Record<string, unknown>;
     return recordProvenance(cwd, { ...query, ...body });
   });
-  app.post("/api/provenance/capture", async (request, reply) => {
-    const cwd = await ws(request, reply);
-    if (!cwd) return;
+  app.post("/api/provenance/capture", async (request) => {
+    const cwd = await requireQueryWorkspace(request.query);
     const hash = createHash("sha256")
       .update(`${process.version}:${process.platform}`)
       .digest("hex")
@@ -423,8 +374,7 @@ export function registerArtifactRoutes(app: FastifyInstance): void {
     };
   });
   app.get<{ Params: { hash: string } }>("/api/provenance/env/:hash", async (request, reply) => {
-    const cwd = await ws(request, reply);
-    if (!cwd) return;
+    const cwd = await requireQueryWorkspace(request.query);
     if (!/^[0-9a-f]{16}$/.test(request.params.hash))
       return reply.code(400).send({ error: "Invalid environment lockfile hash" });
     try {

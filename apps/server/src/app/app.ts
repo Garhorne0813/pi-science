@@ -1,10 +1,9 @@
-import { ApplicationError } from "../modules/application-error.js";
-import { applicationErrorStatus } from "../http/application-error.js";
+import { defaultErrorHandler } from "../http/error-handler.js";
 import { registerMemoryRoutes } from "../http/routes/memory-routes.js";
 import { ModelConfigService } from "../model-config/model-config-service.js";
 import cors from "@fastify/cors";
 import rateLimit from "@fastify/rate-limit";
-import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance } from "fastify";
 import { randomUUID } from "node:crypto";
 import { gatewayHealthSchema } from "@pi-science/contracts";
 import type { ServerConfig } from "../config/config.js";
@@ -22,7 +21,8 @@ import { registerModelRoutes } from "../http/routes/model-config-routes.js";
 import { registerExecutionRoutes } from "../http/routes/execution-routes.js";
 import { registerKernelExecutionRoutes } from "../http/routes/kernel-execution-routes.js";
 import { registerNotebookRoutes } from "../http/routes/notebook-routes.js";
-import { registerCatalogRoutes, knownWorkspacePaths } from "../http/routes/catalog-routes.js";
+import { knownWorkspacePaths } from "../runtime/workspace/workspace-catalog.js";
+import { registerCatalogRoutes } from "../http/routes/catalog-routes.js";
 import { registerCitationRoutes } from "../http/routes/citation-routes.js";
 
 import { registerProjectRoutes } from "../http/routes/project-routes.js";
@@ -137,26 +137,7 @@ export function buildApp(
     return payload;
   });
 
-  app.setErrorHandler((error: FastifyError, request, reply) => {
-    const statusCode =
-      error instanceof ApplicationError
-        ? applicationErrorStatus(error)
-        : error.code === "FST_ERR_CTP_BODY_TOO_LARGE"
-          ? 413
-          : (error.statusCode ?? 500);
-    app.log.error({ err: error, requestId: request.id, path: request.url }, "request failed");
-    return reply.code(statusCode).send({
-      error:
-        statusCode === 413
-          ? "request body too large"
-          : statusCode === 429
-            ? "rate limit exceeded"
-            : statusCode < 500
-              ? error.message
-              : "internal server error",
-      request_id: request.id,
-    });
-  });
+  app.setErrorHandler(defaultErrorHandler);
 
   app.get("/internal/live", async () => ({
     status: "ok",

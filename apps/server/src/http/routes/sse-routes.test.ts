@@ -88,8 +88,23 @@ describe("SSE session existence fallback", () => {
       method: "GET",
       url: `/api/sessions/ghost/events?cwd=${encodeURIComponent(workspace)}`,
     });
+    const cursor = await app.inject({
+      method: "GET",
+      url: `/api/sessions/ghost/events/cursor?cwd=${encodeURIComponent(workspace)}`,
+    });
+    expect(cursor.statusCode).toBe(404);
+    expect(cursor.json()).toEqual({ error: "session not found in this workspace" });
     expect(response.statusCode).toBe(200);
-    expect(response.body).toContain("session not found in this workspace");
+    expect(response.headers["content-type"]).toContain("text/event-stream");
+    expect(response.body).toMatch(/^event: error\n/);
+    const data = response.body.split("\n").find((line) => line.startsWith("data: "));
+    expect(JSON.parse(data!.slice("data: ".length))).toEqual({
+      type: "error",
+      sessionId: "ghost",
+      message: "session not found in this workspace",
+      code: "not_found",
+      terminal: true,
+    });
     await app.close();
     rmSync(workspace, { recursive: true, force: true });
   });

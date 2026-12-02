@@ -49,6 +49,7 @@ export function registerProjectRoutes(
   });
 }
 
+// Preserve Fastify's native 403 response when the project routes are used standalone.
 async function projectWorkspace(value: string) {
   try {
     return await validateWorkspaceCwd(value);

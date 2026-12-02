@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { request as httpRequest } from "node:http";
 import { AgentSessionRegistry } from "../runtime/agent/agent-session-registry.js";
 import { sessionFixturePath, writeSessionFixture } from "../support/session-test-fixture.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -342,7 +344,16 @@ describe("Node control plane", () => {
       );
     }
 
-    expect(responses.filter((response) => response.statusCode === 429)).toHaveLength(1);
+    expect(responses.slice(0, 30).map((response) => response.statusCode)).toEqual(
+      Array(30).fill(400),
+    );
+    const limited = responses[30]!;
+    expect(limited.statusCode).toBe(429);
+    expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0);
+    expect(limited.json()).toEqual({
+      error: { code: "rate_limited", message: expect.any(String) },
+      request_id: expect.any(String),
+    });
   });
 
   it("stays healthy without any upstream runtime", async () => {
@@ -617,6 +628,66 @@ describe("Node control plane", () => {
     });
     await rm(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }, 30_000);
+
+  it.each(["execute", "execute-stream"])(
+    "interrupts %s on disconnect and finalizes the persisted execution",
+    async (endpoint) => {
+      const root = await mkdtemp(join(tmpdir(), "pi-kernel-disconnect-"));
+      const cwd = await realpath(root);
+      await mkdir(join(cwd, ".pi-science"));
+      vi.stubEnv("PI_SCIENCE_HOME", join(cwd, "state"));
+      const modules = kernelModules();
+      const fallback = new AbortController();
+      let executionSignal: AbortSignal | undefined;
+      const kernels = {
+        ...fakeKernels,
+        async execute(options: KernelExecuteOptions) {
+          executionSignal = options.abortSignal;
+          const signal = AbortSignal.any([fallback.signal, options.abortSignal!]);
+          if (!signal.aborted) await once(signal, "abort");
+          return fakeKernels.execute({ ...options, code: "kernel-interrupted" });
+        },
+      } as NodeKernelManager;
+      const app = buildApp(config("http://127.0.0.1:1"), { ...modules, kernels });
+      try {
+        const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+        const client = httpRequest(
+          `${origin}/api/kernels/${endpoint}?${new URLSearchParams({ cwd })}`,
+          { method: "POST", headers: { "content-type": "application/json" } },
+          (response) => response.resume(),
+        );
+        client.on("error", () => undefined);
+        try {
+          client.end(JSON.stringify({ language: "python", code: "pending cell" }));
+          await vi.waitFor(() => expect(executionSignal).toBeDefined(), { timeout: 10_000 });
+          const [running] = await modules.executions.list(cwd);
+          expect(running).toMatchObject({ status: "running", kind: "kernel_cell" });
+          client.destroy();
+          await vi.waitFor(
+            async () => {
+              expect(executionSignal?.reason).toMatchObject({
+                message: "Kernel client disconnected",
+              });
+              const [finished] = await modules.executions.list(cwd);
+              expect(finished).toMatchObject({
+                execution_id: running?.execution_id,
+                status: "interrupted",
+                result: { error: "KeyboardInterrupt", stdout_preview: "partial\n" },
+              });
+            },
+            { timeout: 10_000 },
+          );
+        } finally {
+          client.destroy();
+          fallback.abort();
+        }
+      } finally {
+        await app.close();
+        await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
+    },
+    30_000,
+  );
 
   // App setup and execution-evidence I/O need the same 30 s budget as neighboring integration cases.
   // The asserted 1,000 ms kernel deadline remains independent of the test runner timeout.
