@@ -65,8 +65,8 @@ describe("AgentCoreEventAdapter", () => {
         }),
       ),
     ).toEqual([
-      { type: "compaction.error", runId: "compact", message: "summary failed" },
-      { type: "runtime.error", runId: "compact", message: "summary failed" },
+      { type: "compaction.error", runId: "compact", message: "The model request failed" },
+      { type: "runtime.error", runId: "compact", message: "The model request failed" },
     ]);
   });
   it("does not duplicate the lifecycle start when recovery also emits run_resume", () => {
@@ -175,7 +175,7 @@ describe("AgentCoreEventAdapter", () => {
       ),
     ).toEqual([
       { type: "operation.started", runId: "run-2", turnId: "run-2" },
-      { type: "runtime.error", runId: "run-2", message: "missing key" },
+      { type: "runtime.error", runId: "run-2", message: "The model request failed" },
       { type: "operation.settled", runId: "run-2", status: "failed" },
     ]);
   });
@@ -215,7 +215,7 @@ describe("AgentCoreEventAdapter", () => {
         runId: "run",
         step: "turn-1",
         attempt: 2,
-        message: "Connection error.",
+        message: "Upstream service unavailable",
       },
     ]);
     expect(
@@ -259,7 +259,7 @@ describe("AgentCoreEventAdapter", () => {
         }),
       ),
     ).toEqual([
-      { type: "runtime.error", runId: "run", message: "Provider is not configured: deepseek" },
+      { type: "runtime.error", runId: "run", message: "Authentication failed" },
       { type: "operation.settled", runId: "run", status: "failed" },
     ]);
   });

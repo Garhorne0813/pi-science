@@ -35,7 +35,7 @@ import {
   writeJsonAtomic,
 } from "../../storage/persistence.js";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
-import { sessionRepository } from "../../runtime/node/session-repository.js";
+import { sessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import {
   catalog as skillCatalog,
   getSkillContent,

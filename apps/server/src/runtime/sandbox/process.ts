@@ -34,7 +34,9 @@ export async function prepareSandbox(
   installation?: RuntimeInstallation,
   scopedEnvironment: Record<string, string> = {},
   approvalIdentity?: { cwd: string; sessionId: string; contextId?: string },
+  signal?: AbortSignal,
 ): Promise<PreparedSandbox> {
+  signal?.throwIfAborted();
   const networkGrants =
     policy.scope === "workspace" && (policy.profile === "analysis" || policy.profile === "mcp")
       ? { path: networkGrantsPath(), profile: policy.profile }
@@ -75,7 +77,9 @@ export async function prepareSandbox(
       }),
       dependencies,
       installation,
+      signal,
     );
+    signal?.throwIfAborted();
     const lifecycleTag = `pi-science.lifecycle.${randomUUID()}`;
     const deniedLifecycleTag = `pi-science.lifecycle.${randomUUID()}`;
     if (process.platform === "darwin")
@@ -141,6 +145,7 @@ export async function prepareSandbox(
       `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(launcherPath)} ${shellQuote(manifest)} "$@"\n`,
       { mode: 0o700 },
     );
+    signal?.throwIfAborted();
     // srt's own temporary/proxy state is separate from the code's scratch directory.
     return {
       manifest,

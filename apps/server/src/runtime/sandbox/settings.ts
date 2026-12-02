@@ -47,7 +47,9 @@ export async function processSettings(
   policy: SandboxPolicy,
   dependencies: string[],
   installation = runtimeInstallation(),
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   requireSandboxPlatform();
   if (
     (policy.scope === "candidate" || policy.scope === "confined") &&
@@ -121,8 +123,10 @@ export async function processSettings(
       [...new Set([...policy.readPaths, ...policy.writePaths])],
       CREDENTIAL_NAMES,
       [permissionRoot, ...readPolicy.protectedRoots, ...policy.denyPaths],
+      { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : undefined },
     )
   ).paths.map(literal);
+  signal?.throwIfAborted();
   return {
     network: {
       allowedDomains: policy.network.mode === "allowlist" ? policy.network.allowedDomains : [],

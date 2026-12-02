@@ -7,7 +7,7 @@ import { canonicalDirectory, isWithin, protectedPaths, workspacePolicy } from ".
 
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>();
-  return { ...actual, lstat: vi.fn(actual.lstat), readdir: vi.fn(actual.readdir) };
+  return { ...actual, lstat: vi.fn(actual.lstat), opendir: vi.fn(actual.opendir) };
 });
 
 const roots: string[] = [];
@@ -125,7 +125,7 @@ it("fails closed when directory enumeration or metadata inspection fails", async
     Object.assign(new Error("metadata unavailable"), { code: "EACCES" }),
   );
   await expect(protectedPaths(root)).rejects.toThrow("metadata unavailable");
-  vi.mocked(fs.readdir).mockRejectedValueOnce(new Error("directory unavailable"));
+  vi.mocked(fs.opendir).mockRejectedValueOnce(new Error("directory unavailable"));
   await expect(protectedPaths(root)).rejects.toThrow("directory unavailable");
 });
 
@@ -134,10 +134,15 @@ it.each([false, true])(
   async (nested) => {
     const root = await fixture();
     await mkdir(join(root, "child"));
-    const entries = await fs.readdir(root, { withFileTypes: true });
-    if (nested) vi.mocked(fs.readdir).mockResolvedValueOnce(Array(1).fill(entries[0]));
-    // Only the count is needed: the guard must reject before inspecting entries.
-    vi.mocked(fs.readdir).mockResolvedValueOnce(Array(nested ? 100_000 : 100_001).fill(entries[0]));
+    const directory = (count: number) =>
+      ({
+        async *[Symbol.asyncIterator]() {
+          for (let index = 0; index < count; index += 1) yield { name: "child" };
+        },
+      }) as unknown as Awaited<ReturnType<typeof fs.opendir>>;
+    if (nested) vi.mocked(fs.opendir).mockResolvedValueOnce(directory(1));
+    // Only the names are needed: the guard rejects before metadata inspection.
+    vi.mocked(fs.opendir).mockResolvedValueOnce(directory(nested ? 100_000 : 100_001));
     await expect(protectedPaths(root)).rejects.toThrow("Workspace too large");
   },
 );

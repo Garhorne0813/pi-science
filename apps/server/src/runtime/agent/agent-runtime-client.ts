@@ -85,6 +85,7 @@ const SYSTEM_ENV_KEYS = [
   "PI_SCIENCE_SANDBOX_SOCAT",
   "PI_SCIENCE_SANDBOX_RIPGREP",
   "PI_SCIENCE_SANDBOX_BWRAP",
+  "PI_SCIENCE_SANDBOX_CA_FILE",
   "HTTP_PROXY",
   "HTTPS_PROXY",
   "ALL_PROXY",
@@ -298,20 +299,23 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     type: K,
     params?: CommandParams<K>,
     timeoutMs?: number,
+    signal?: AbortSignal,
   ): Promise<CommandResult<K>>;
   sendCommand(
     type: string,
     params?: Record<string, unknown>,
     timeoutMs?: number,
+    signal?: AbortSignal,
   ): Promise<RuntimeResult>;
   sendCommand(
     type: string,
     params: Record<string, unknown> = {},
     timeoutMs = this.timeoutMs,
+    signal?: AbortSignal,
   ): Promise<RuntimeResult> {
     const decoded = decodeCommand(type, params);
     return decoded.ok
-      ? this.request({ type: "command", ...decoded.value }, type, timeoutMs)
+      ? this.request({ type: "command", ...decoded.value }, type, timeoutMs, signal)
       : Promise.resolve(decoded.result);
   }
 
@@ -349,21 +353,33 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     command: WorkerRequest,
     label: string,
     timeoutMs = this.timeoutMs,
+    signal?: AbortSignal,
   ): Promise<RuntimeResult> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     if (this.closed) return Promise.reject(new AgentRuntimeExitedError("agent worker is closed"));
     const requestId = randomUUID();
     return new Promise<RuntimeResult>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const finish = (callback: () => void) => {
         this.pending.delete(requestId);
-        reject(new AgentRuntimeTimeoutError(label, timeoutMs));
-      }, timeoutMs);
-      this.pending.set(requestId, { command: label, resolve, reject, timer });
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        callback();
+      };
+      // Abort stops the local wait. Once sent, the Worker can still accept the command.
+      const abort = () => finish(() => reject(signal?.reason));
+      const timer = setTimeout(
+        () => finish(() => reject(new AgentRuntimeTimeoutError(label, timeoutMs))),
+        timeoutMs,
+      );
+      this.pending.set(requestId, {
+        command: label,
+        timer,
+        resolve: (result) => finish(() => resolve(result)),
+        reject: (error) => finish(() => reject(error)),
+      });
+      signal?.addEventListener("abort", abort, { once: true });
       void this.send({ ...command, requestId } as WorkerCommand).catch((error: Error) => {
-        const pending = this.pending.get(requestId);
-        if (!pending) return;
-        this.pending.delete(requestId);
-        clearTimeout(pending.timer);
-        reject(error);
+        this.pending.get(requestId)?.reject(error);
       });
     });
   }

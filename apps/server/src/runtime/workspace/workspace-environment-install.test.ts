@@ -157,22 +157,28 @@ it("binds complete pip revisions, rejects stale approvals, and restores the prev
         packages: [pkg],
         expectedRevisionId: revision,
       });
-    const [first, stale] = await Promise.allSettled([
-      install("sympy", "rev_base"),
-      install("pint", "rev_base"),
-    ]);
-    if (first.status !== "fulfilled") throw first.reason;
-    expect(stale).toMatchObject({
+    const requested = ["sympy", "pint"] as const;
+    const results = await Promise.allSettled(requested.map((pkg) => install(pkg, "rev_base")));
+    expect(results.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const winnerIndex = results.findIndex((result) => result.status === "fulfilled");
+    const first = results[winnerIndex];
+    if (first?.status !== "fulfilled" || !first.value.revision_id)
+      throw new Error("Missing winning revision");
+    const winningPackage = requested[winnerIndex]!;
+    const losingPackage = requested[1 - winnerIndex]!;
+    expect(first.value.pip_packages).toEqual([winningPackage]);
+    expect(results[1 - winnerIndex]).toMatchObject({
       status: "rejected",
       reason: expect.objectContaining({ message: expect.stringContaining("changed") }),
     });
-    const second = await install("pint", first.value.revision_id!);
-    expect(second.pip_packages).toEqual(["sympy", "pint"]);
+    const second = await install(losingPackage, first.value.revision_id);
+    expect(second.pip_packages).toEqual([winningPackage, losingPackage]);
     expect(await repository.get(second.revision_id!)).toMatchObject({
-      pip_packages: ["sympy", "pint"],
+      pip_packages: [winningPackage, losingPackage],
       resolved_python_packages: ["numpy==2.2.0", "pint==1.0", "sympy==1.0"],
       pip_wheels: expect.arrayContaining([
-        expect.objectContaining({ name: "sympy", sha256: "b".repeat(64) }),
+        expect.objectContaining({ name: winningPackage, sha256: "b".repeat(64) }),
+        expect.objectContaining({ name: losingPackage, sha256: "b".repeat(64) }),
       ]),
       integrity_snapshot: [expect.stringContaining("conda-meta/")],
     });

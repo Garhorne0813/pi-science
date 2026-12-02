@@ -8,9 +8,9 @@ const first = "8fd824aa-51d3-4f63-839c-09e021b7970b";
 const queued = (overrides: Record<string, unknown> = {}) => ({
   id: first, text: "then summarize", status: "queued", created_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z", ...overrides,
 });
-const queueResponse = (entries: Array<Record<string, unknown>>, paused = false, pausedReason?: string) => jsonResponse({
+const queueResponse = (entries: Array<Record<string, unknown>>, paused = false) => jsonResponse({
   ok: true,
-  queue: { session_id: "session-1", paused, ...(pausedReason ? { paused_reason: pausedReason } : {}), entries, updated_at: "2026-01-01T00:00:00.000Z" },
+  queue: { session_id: "session-1", paused, entries, updated_at: "2026-01-01T00:00:00.000Z" },
 });
 
 function ready(overrides: Record<string, unknown> = {}) {
@@ -94,13 +94,13 @@ describe("follow-up queue actions", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes(`/queue/${first}/dispatch`))
-        return jsonResponse({ ok: true, status: "indeterminate", error_code: "steer_unconfirmed", entry: queued({ status: "dispatched", error_code: "indeterminate" }) });
-      if (url.includes("/queue?")) return queueResponse([queued({ status: "dispatched", error_code: "indeterminate" })]);
+        return jsonResponse({ ok: true, status: "indeterminate", error_code: "steer_unconfirmed", entry: queued({ status: "indeterminate", error_code: "indeterminate" }) });
+      if (url.includes("/queue?")) return queueResponse([queued({ status: "indeterminate", error_code: "indeterminate" })]);
       return jsonResponse({});
     }));
     ready();
     await expect(useRuntimeStore.getState().dispatchQueuedMessage(first)).resolves.toBe("indeterminate");
-    expect(useRuntimeStore.getState().queuedMessages[0]).toMatchObject({ status: "dispatched", error_code: "indeterminate" });
+    expect(useRuntimeStore.getState().queuedMessages[0]).toMatchObject({ status: "indeterminate", error_code: "indeterminate" });
   });
 
   it("retries a failed message and refreshes the queue", async () => {

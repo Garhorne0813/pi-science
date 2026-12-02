@@ -4,6 +4,7 @@ import type { EventPublishGuard, SseEventRecord } from "../event-store.js";
 export type SubscriberAbandonReason = "delivery_failed" | "replay_backlog_overflow";
 
 export type SubscribeOptions = {
+  beforeReplayRecord?: () => Promise<void>;
   signal?: AbortSignal;
   onAbandon?: (reason: SubscriberAbandonReason) => void;
 };
@@ -11,6 +12,7 @@ export type SubscribeOptions = {
 export type Subscriber = {
   ready: boolean;
   pending: SseEventRecord[];
+  pendingBytes: number;
   delivered: Set<string>;
   cancelled: boolean;
   deliver: (record: SseEventRecord) => unknown;
@@ -25,7 +27,12 @@ export type EventStore = {
     event: SseEventRecord,
     guard: EventPublishGuard,
   ) => Promise<boolean>;
-  readAfter(cwd: string, sessionId: string, lastEventId?: string | null): Promise<SseEventRecord[]>;
+  readAfter(
+    cwd: string,
+    sessionId: string,
+    lastEventId?: string | null,
+    replayLimit?: number,
+  ): Promise<SseEventRecord[]>;
   nextSequence?: (cwd: string, sessionId: string) => Promise<number>;
 };
 

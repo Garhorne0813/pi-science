@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Fastify from "fastify";
 import { catalogToolCommands, expandUserPath, registerCatalogRoutes } from "./catalog-routes.js";
 import { ensureProject } from "../../project/project-registry.js";
-import { sessionRepository } from "../../runtime/node/session-repository.js";
+import { sessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import { userHome } from "../../support/platform-utils.js";
 
 describe("catalog route platform defaults", () => {

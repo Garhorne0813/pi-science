@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { listWorkspaceSessions } from "./workspace-session-identity.js";
+import { listWorkspaceSessions, useCurrentSessionHeaders } from "./workspace-session-identity.js";
 import { boundedToolDetails } from "../node/message-details.js";
 import { join } from "node:path";
 import {
@@ -20,12 +20,62 @@ import { readProject } from "../../project/project-registry.js";
 import { metadataRoot } from "../../storage/persistence.js";
 import type { SessionStats } from "@pi-science/contracts";
 import { appliedRuntimeSettings, contextUsage } from "./agent-runtime-settings.js";
-import type {
-  SessionInfoRecord,
-  SessionMessagePage,
-  SessionMessageRecord,
-  SessionUserMessageIndexEntry,
-} from "../node/session-repository.js";
+export interface SessionInfoRecord {
+  id: string;
+  cwd: string;
+  project_id: string | null;
+  name: null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface SessionMessageRecord {
+  id: string;
+  role: string;
+  /** Explicit client send identity persisted on the original Pi user message. */
+  client_message_id?: string;
+  content: Array<Record<string, unknown>>;
+  toolCallId?: string;
+  toolName?: string;
+  isError?: boolean;
+  timestamp?: string | null;
+  /** Tool-specific metadata persisted by the agent runtime (e.g. rpiv-todo's task
+   *  snapshot). Forwarded to the frontend so read-only panels can rebuild
+   *  tool state without live events. Capped: oversized details are dropped. */
+  details?: unknown;
+  presentation?: Record<string, unknown>;
+  presentationRole?: "intermediate" | "final";
+  turnStatus?: "completed" | "declined" | "aborted" | "failed";
+  turnStartedAt?: string;
+  turnEndedAt?: string;
+  turnId?: string;
+  runId?: string;
+  itemId?: string;
+  parentItemId?: string;
+  revision?: number;
+  sequence?: number;
+  classificationSource?: "explicit" | "legacy_inferred" | "unknown";
+}
+
+export interface SessionMessagePage {
+  messages: SessionMessageRecord[];
+  next_cursor: string | null;
+  has_more: boolean;
+  snapshot_version: string;
+}
+
+export interface SessionUserMessageIndexEntry {
+  id: string;
+  text: string;
+  timestamp: string | null;
+  /** Cursor just after this message; passing it as `before` includes this message in a page. */
+  before: string;
+}
+
+export interface SessionDeliveryEvidence {
+  durableMessageId: string;
+  contentSha256?: string;
+}
 
 const context = BACKGROUND_CONTEXT;
 const PAGE_SIZE = 50;
@@ -166,29 +216,22 @@ async function projectMessages(
 /** Read-only projection of AgentHarness v4 sessions into the existing browser history protocol. */
 export class AgentSessionRepository {
   private readonly registry = new AgentSessionRegistry();
-  private async withRepo<T>(
-    cwd: string,
-    read: (repo: JsonlSessionRepo) => Promise<T>,
-    readOnly = true,
-  ): Promise<T> {
+  private async withRepo<T>(cwd: string, read: (repo: JsonlSessionRepo) => Promise<T>): Promise<T> {
     const environment = new NodeExecutionEnv({ cwd });
-    if (readOnly) {
-      const readTextFile = environment.readTextFile.bind(environment);
-      environment.readTextFile = async (path, ctx) => {
-        const result = await readTextFile(path, ctx);
-        // Agent Core repairs a torn JSONL tail on open. A projection can catch
-        // a live Worker's append midway; trim only the read snapshot so opening
-        // history never truncates the writer's transaction on disk.
-        if (!result.ok || !path.endsWith(".jsonl") || result.value.endsWith("\n")) return result;
-        const headerEnd = result.value.indexOf("\n");
-        if (headerEnd < 0 || JSON.parse(result.value.slice(0, headerEnd)).v !== 4) return result;
-        return { ...result, value: result.value.slice(0, result.value.lastIndexOf("\n") + 1) };
-      };
-    }
-    const repo = new JsonlSessionRepo({
-      fileSystem: environment,
-      sessionsRoot: join(metadataRoot(cwd), "agent-sessions"),
-    });
+    const readTextFile = environment.readTextFile.bind(environment);
+    environment.readTextFile = async (path, ctx) => {
+      const result = await readTextFile(path, ctx);
+      // Agent Core repairs a torn JSONL tail on open. A projection can catch
+      // a live Worker's append midway; trim only the read snapshot so opening
+      // history never truncates the writer's transaction on disk.
+      if (!result.ok || !path.endsWith(".jsonl") || result.value.endsWith("\n")) return result;
+      const headerEnd = result.value.indexOf("\n");
+      if (headerEnd < 0 || JSON.parse(result.value.slice(0, headerEnd)).v !== 4) return result;
+      return { ...result, value: result.value.slice(0, result.value.lastIndexOf("\n") + 1) };
+    };
+    const sessionsRoot = join(metadataRoot(cwd), "agent-sessions");
+    useCurrentSessionHeaders(environment, sessionsRoot);
+    const repo = new JsonlSessionRepo({ fileSystem: environment, sessionsRoot });
     try {
       return await read(repo);
     } finally {
@@ -204,60 +247,6 @@ export class AgentSessionRepository {
   ): Promise<JsonlSessionMetadata | undefined> {
     if ((await this.registry.get(cwd, sessionId))?.state === "deleted") return undefined;
     return (await listWorkspaceSessions(repo, cwd)).find((item) => item.id === sessionId);
-  }
-
-  async upgradeLegacy(
-    cwd: string,
-    sessionId: string,
-    source: string,
-    messageIds: string[],
-  ): Promise<void> {
-    return this.withRepo(
-      cwd,
-      async (repo) => {
-        const metadata = await this.metadata(repo, cwd, sessionId);
-        if (!metadata) throw new Error("imported session not found");
-        const session = await repo.open(metadata, context);
-        try {
-          const entries = await session.findEntries({ type: "message", order: "asc" }, context);
-          if (entries.length !== messageIds.length)
-            throw new Error("Legacy message count changed during conversion");
-          const entryIds = Object.fromEntries(
-            messageIds.map((id, index) => [id, entries[index]!.id]),
-          );
-          // Legacy UUID allocation belongs to this open session. Store the map in
-          // the same transaction that upgrades it; reopening v3 would allocate different IDs.
-          await session.setValue(
-            { kind: "value", namespace: "pi-science", key: "legacy-import" },
-            { source, entryIds, importedAt: new Date().toISOString() },
-            context,
-          );
-        } finally {
-          await session.close(context);
-        }
-      },
-      false,
-    );
-  }
-
-  async migrationEntryIds(cwd: string, sessionId: string): Promise<Record<string, string>> {
-    return this.withRepo(cwd, async (repo) => {
-      const metadata = await this.metadata(repo, cwd, sessionId);
-      if (!metadata) return {};
-      const session = await repo.open(metadata, context);
-      try {
-        return (
-          (
-            await session.getValue<{ entryIds: Record<string, string> }>(
-              { kind: "value", namespace: "pi-science", key: "legacy-import" },
-              context,
-            )
-          )?.value.entryIds ?? {}
-        );
-      } finally {
-        await session.close(context);
-      }
-    });
   }
 
   async configuration(cwd: string, sessionId: string): Promise<LaneConfiguration | null> {
@@ -321,7 +310,11 @@ export class AgentSessionRepository {
           name: null,
           created_at: new Date(item.createdAt).toISOString(),
           updated_at: new Date(item.modifiedAt).toISOString(),
-        })),
+        }))
+        .sort(
+          (left, right) =>
+            right.updated_at.localeCompare(left.updated_at) || right.id.localeCompare(left.id),
+        ),
     );
   }
 
@@ -332,6 +325,32 @@ export class AgentSessionRepository {
       const session = await repo.open(metadata, context);
       try {
         return await projectMessages(session, await session.findEntries({ order: "asc" }, context));
+      } finally {
+        await session.close(context);
+      }
+    });
+  }
+
+  async deliveryEvidence(
+    cwd: string,
+    sessionId: string,
+    clientMessageIds: ReadonlySet<string>,
+  ): Promise<Map<string, SessionDeliveryEvidence[]>> {
+    return this.withRepo(cwd, async (repo) => {
+      const evidence = new Map<string, SessionDeliveryEvidence[]>();
+      const metadata = await this.metadata(repo, cwd, sessionId);
+      if (!metadata) return evidence;
+      const session = await repo.open(metadata, context);
+      try {
+        for (const entry of await session.findEntries({ type: "message" }, context)) {
+          if (entry.type !== "message" || entry.message.role !== "user") continue;
+          const { client_message_id: id, prompt_content_sha256: contentSha256 } = entry.message;
+          if (!id || !clientMessageIds.has(id)) continue;
+          const matches = evidence.get(id) ?? [];
+          matches.push({ durableMessageId: entry.id, contentSha256 });
+          evidence.set(id, matches);
+        }
+        return evidence;
       } finally {
         await session.close(context);
       }
@@ -480,3 +499,5 @@ export class AgentSessionRepository {
     });
   }
 }
+
+export const sessionRepository = new AgentSessionRepository();

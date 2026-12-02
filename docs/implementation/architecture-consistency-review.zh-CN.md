@@ -16,7 +16,7 @@
 ## 保留的契约与边界
 
 - 会话 SSE 是带 cursor 的恢复流；Execution SSE 是刷新通知流。Execution 消费者在重连时重新查询 REST，不承诺通知重放。
-- `POST /sessions/:id/prompt` 保留无 ID 的兼容行为，并通过 Deprecation / Link 标注新入口；`DELETE /jobs/:id` 保留取消行为。新入口和兼容入口共享幂等记录。
+- `POST /sessions/:id/prompts` 要求 UUID v4 格式的 `client_message_id`，用同一 ID 查询投递状态。结束等待会解除该请求对会话后续提交的阻塞，并保留原 ID 与投递状态。`DELETE /jobs/:id` 保留取消行为。
 - Job 幂等请求以调用者提供的请求体为内容边界，字段顺序不影响摘要；相同键和不同请求体返回 409。无幂等键仍是兼容提交，每次创建任务。幂等保证依赖任务历史保留；不会自动重跑已失败任务。
 - Job 是其 Execution 状态的权威来源。SQLite 触发器在同一事务内更新对应记录，避免出现“Job 已终态、Execution 仍运行”的可观察窗口。
 - Agent 事件观察器使用应用拥有的 Execution repository；未启用 SQLite 的运行方式仍通过 JSONL 和跨进程锁保持兼容。

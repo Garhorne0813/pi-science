@@ -209,11 +209,8 @@ It uses WAL and a dedicated worker thread. Startup migrations complete before
 readiness; store failure keeps `/internal/ready` at HTTP 503. File-backed
 projections and historical imports are not additional canonical stores.
 
-Core sessions use `JsonlSessionRepo`. Earlier v3 transcripts are validated,
-copied and upgraded by the official SDK; originals remain intact. The registry
-records ownership and entry-ID mappings; tombstones prevent deleted sessions
-from being reimported. Conversion can run offline without a Worker, model key
-or network. See [session conversion](agent-core-session-conversion.md).
+Core sessions use `JsonlSessionRepo`. The registry records ownership and
+tombstones keep deleted sessions out of the index. See [session persistence](agent-core-session-conversion.md).
 
 Memory records, sources, revisions, review events, proposals, FTS indexes,
 extraction cursors and durable background state belong to this same SQLite
@@ -398,7 +395,7 @@ are logged in `egress-audit.jsonl` unless disabled in `config.json`.
 | [Communication implementation](implementation/agent-core-communication-implementation.md) | IPC, event projection and recovery boundaries |
 | [Capability inventory](agent-core-capability-inventory.md) | Supported tools, explicit limits and acceptance scope |
 | [Unified Memory](unified-memory.md) | Scopes, review, recall, background budgets and retention |
-| [Session conversion](agent-core-session-conversion.md) | Offline command, automatic conversion and tombstones |
+| [Session persistence](agent-core-session-conversion.md) | Session ownership and Worker recovery |
 
 The [implementation index](implementation/README.md) collects feature designs,
 reviews and validation records. Use this architecture reference and the

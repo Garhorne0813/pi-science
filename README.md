@@ -113,7 +113,7 @@ The pnpm store is shared between checkouts by default (`${XDG_CACHE_HOME:-~/.cac
 
 Windows stop failures preserve identity state for retry and exit with code 1. Windows `logs` includes control-plane/frontend stdout and stderr by default; `logs --stderr` selects errors. On POSIX, foreground output stays in the terminal and `logs` reads the detached log. Relative `PI_SCIENCE_FRONTEND_DIST` values are resolved from the checkout root by both the launcher and doctor.
 
-Application state uses `PI_SCIENCE_HOME` or `~/.pi-science`, with a checkout-local fallback when necessary. Project metadata may be workspace-local or application-managed; see [data ownership](docs/architecture.md#persistence-and-data-ownership) before moving or backing up state. Existing v3 sessions can be converted automatically or with the [offline conversion command](docs/agent-core-session-conversion.md).
+Application state uses `PI_SCIENCE_HOME` or `~/.pi-science`, with a checkout-local fallback when necessary. Project metadata may be workspace-local or application-managed; see [data ownership](docs/architecture.md#persistence-and-data-ownership) before moving or backing up state.
 
 </details>
 
@@ -341,7 +341,7 @@ pnpm verify:ui --scenario conversation-baseline
 | Memory setup, review, recall, background runs and retention | [Unified Memory](docs/unified-memory.md) |
 | Supported tools and known limits | [Agent Core capability inventory](docs/agent-core-capability-inventory.md) |
 | Model providers, credentials and migration | [Native model configuration](docs/model-config-native.md) |
-| Existing sessions and offline conversion | [Session conversion](docs/agent-core-session-conversion.md) |
+| Development data and backups | [Development data reset](docs/development-reset.md) |
 | Scientific connectors, credentials and tool policy | [MCP management](docs/implementation/mcp-management-implementation.md) |
 | Research orchestration and deterministic evaluation | [Conversation-native Auto Research](docs/auto-research.md) |
 | Writing project skills | [Skill authoring](docs/skill-authoring.md) |

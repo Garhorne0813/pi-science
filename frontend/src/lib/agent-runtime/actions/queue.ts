@@ -1,3 +1,4 @@
+import { DELIVERY_RECOVERY_CHANGED, removeLocalPromptRequest, saveSteerRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
 /** Steer delivery and the durable follow-up queue. Both are session-scoped
  *  requests: a late reply is dropped when the user has moved elsewhere. */
 import { v4 as uuidv4 } from "uuid";
@@ -9,7 +10,6 @@ import type { GetState, SetState } from "./types";
 interface QueueSnapshot {
   entries: QueuedMessage[];
   paused: boolean;
-  paused_reason?: string;
 }
 
 export function createQueueActions(set: SetState, get: GetState): Pick<RuntimeState, "sendSteer" | "enqueueMessage" | "loadQueue" | "editQueuedMessage" | "cancelQueuedMessage" | "retryQueuedMessage" | "resumeQueue" | "dispatchQueuedMessage"> {
@@ -20,7 +20,7 @@ export function createQueueActions(set: SetState, get: GetState): Pick<RuntimeSt
       queueSessionId: sessionId,
       queuedMessages: snapshot.entries,
       queuePaused: snapshot.paused,
-      queuePausedReason: snapshot.paused ? "stop" : null,
+
     });
   };
 
@@ -33,7 +33,21 @@ export function createQueueActions(set: SetState, get: GetState): Pick<RuntimeSt
   return {
     sendSteer: async (message: string, clientMessageId?: string) => {
       const { sessionId, cwd } = session();
-      await getClient().sendSteer(sessionId, message, clientMessageId ?? uuidv4(), cwd);
+      const id = clientMessageId ?? uuidv4();
+      const recovery = saveSteerRequest(cwd, sessionId, id, message);
+      if (recovery === "already_persisted") return;
+      if (recovery !== "stored") throw new Error("Could not save the Steer recovery ID");
+      try {
+        await getClient().sendSteer(sessionId, message, id, cwd);
+        removeLocalPromptRequest(id);
+      } catch (error) {
+        const code = (error as { code?: string }).code;
+        if (!code || code === "steer_unconfirmed") updateLocalPromptRequest(id, { status: "indeterminate" });
+        else removeLocalPromptRequest(id);
+        throw error;
+      } finally {
+        window.dispatchEvent(new Event(DELIVERY_RECOVERY_CHANGED));
+      }
     },
     enqueueMessage: async (message: string, clientMessageId?: string) => {
       const { sessionId, cwd } = session();
@@ -43,7 +57,7 @@ export function createQueueActions(set: SetState, get: GetState): Pick<RuntimeSt
     loadQueue: async () => {
       const { activeSessionId, cwd } = get();
       if (!activeSessionId) {
-        set({ queuedMessages: [], queueSessionId: null, queuePaused: false, queuePausedReason: null });
+        set({ queuedMessages: [], queueSessionId: null, queuePaused: false });
         return;
       }
       // The queue is advisory for rendering; a failed read must not break the

@@ -58,6 +58,7 @@ export async function state(
   cwd: string,
   sessionId: string,
   config: PiConfig,
+  signal?: AbortSignal,
 ): Promise<SessionState | { error: string; code: string }> {
   if ((await context.registry.get(cwd, sessionId))?.state === "deleted")
     return { error: "session was deleted", code: "not_found" };
@@ -81,7 +82,11 @@ export async function state(
       ...facts,
     };
   }
-  const result = await current.runtime.sendCommand("get_state").catch(failed);
+  const result = await (
+    signal
+      ? current.runtime.sendCommand("get_state", undefined, undefined, signal)
+      : current.runtime.sendCommand("get_state")
+  ).catch(failed);
   if (!result.success) return { error: String(result.error), code: String(result.code) };
   const data = result.data;
   if (!data) return { error: "Worker returned no snapshot", code: "invalid_ipc" };
@@ -198,12 +203,14 @@ export async function deleteOnce(
       };
   }
   const registered = await context.registry.get(cwd, sessionId);
-  const path = registered?.target ?? (await context.repository.findPath(cwd, sessionId));
+  const path =
+    registered?.state === "deleted"
+      ? registered.target
+      : await context.repository.findPath(cwd, sessionId);
   if (!path)
     return { success: false, code: "not_found", error: "session not found in this workspace" };
   try {
-    // Commit deletion before cleanup: retries and server restarts must never
-    // rediscover an imported transcript through its retained legacy source.
+    // Commit deletion before cleanup so a restart cannot rediscover the transcript.
     await context.registry.markDeleted(cwd, sessionId, path);
     if (live) {
       live.suppressRecovery = true;

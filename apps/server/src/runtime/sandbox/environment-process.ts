@@ -87,6 +87,8 @@ export async function runEnvironmentProcess(
         undefined,
         undefined,
         environment,
+        undefined,
+        options.signal,
       );
     }
     options.signal?.throwIfAborted();

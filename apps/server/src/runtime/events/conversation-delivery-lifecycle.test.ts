@@ -17,9 +17,13 @@ describe("conversation subscription lifecycle", () => {
   });
 
   it("cancels a pending subscription without waiting for the store", async () => {
+    let release!: () => void;
     const hub = new ConversationEventHub({
       append: async () => undefined,
-      readAfter: () => new Promise<SseEventRecord[]>(() => {}),
+      readAfter: () =>
+        new Promise<SseEventRecord[]>((resolve) => {
+          release = () => resolve([]);
+        }),
     });
     const abort = new AbortController();
     const subscribing = hub.subscribe("/workspace", "session", "epoch:0", () => true, true, {
@@ -29,13 +33,18 @@ describe("conversation subscription lifecycle", () => {
     abort.abort();
     const unsubscribe = await subscribing;
     unsubscribe();
+    release();
     expect(hub.hasSubscribers("/workspace", "session")).toBe(false);
   }, 2_000);
 
   it("notifies and cancels a subscriber when live events exceed its replay backlog", async () => {
+    let release!: () => void;
     const hub = new ConversationEventHub({
       append: async () => undefined,
-      readAfter: () => new Promise<SseEventRecord[]>(() => {}),
+      readAfter: () =>
+        new Promise<SseEventRecord[]>((resolve) => {
+          release = () => resolve([]);
+        }),
     });
     const onAbandon = vi.fn();
     const subscribing = hub.subscribe("/workspace", "session", "epoch:0", () => true, true, {
@@ -57,6 +66,29 @@ describe("conversation subscription lifecycle", () => {
     expect(liveEvents).toHaveBeenCalledTimes(2_001);
     expect(hub.hasSubscribers("/workspace", "session")).toBe(true);
     unsubscribeLive();
+    release();
     expect(hub.hasSubscribers("/workspace", "session")).toBe(false);
   }, 10_000);
+  it("limits retained history across sessions and gives excess subscribers a live snapshot fence", async () => {
+    const releases: Array<(records: SseEventRecord[]) => void> = [];
+    const readAfter = vi.fn(
+      () => new Promise<SseEventRecord[]>((resolve) => releases.push(resolve)),
+    );
+    const hub = new ConversationEventHub({ append: async () => undefined, readAfter });
+    const left = hub.subscribe("/workspace", "left", "epoch:0", () => true);
+    const right = hub.subscribe("/workspace", "right", "epoch:0", () => true);
+    const visible = vi.fn();
+    const stop = await hub.subscribe("/workspace", "overflow", "epoch:0", visible);
+    expect(readAfter).toHaveBeenCalledTimes(2);
+    expect(visible).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "stream.gap",
+        data: expect.stringContaining("replay_limit"),
+      }),
+    );
+    expect(hub.hasSubscribers("/workspace", "overflow")).toBe(true);
+    releases.forEach((resolve) => resolve([]));
+    for (const unsubscribe of await Promise.all([left, right])) unsubscribe();
+    stop();
+  });
 });

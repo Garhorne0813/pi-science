@@ -1,3 +1,5 @@
+import { pendingSteerRequests, promptContentDigest } from "../lib/client/prompt-request-cache";
+import { v4 as uuidv4 } from "uuid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -150,7 +152,7 @@ export function useComposer(params: {
     return false;
   };
 
-  const handleSend = async (options: { immediate?: boolean } = {}) => {
+  const handleSend = async (options: { immediate?: boolean; steerRecoveryId?: string } = {}) => {
     const originalDraft = input;
     const text = input.trim();
     const references = [...inlineReferences, ...workspaceReferences].filter((reference, index, all) =>
@@ -174,24 +176,36 @@ export function useComposer(params: {
       return mode ? `/skill:auto-research [Workflow: ${mode}]\n${message}` : message;
     };
 
-    if (working) {
+    const recoveryId = options.steerRecoveryId;
+    if (working || recoveryId) {
       // The queue is the default while a turn runs: ordinary Enter (or the send
       // button) appends to the queue so an accidental keystroke never reshapes
       // the running turn. Cmd/Ctrl+Enter is the explicit immediate delivery.
       // The draft, quote, mentions and attachments survive a rejected running
       // send, so the user can retry without retyping.
       const message = composeMessage(text);
+      if (recoveryId) {
+        const recovery = activeSessionId && pendingSteerRequests(cwd, activeSessionId)
+          .find((record) => record.clientMessageId === recoveryId);
+        if (!recovery || recovery.contentDigest !== promptContentDigest(message)) {
+          toast(t("conversation.steerRecoveryDraftMismatch"), "error");
+          return;
+        }
+      }
+      const sendRevision = composerRevisionRef.current;
       try {
-        if (options.immediate) await sendSteer(message);
+        if (options.immediate || recoveryId) await sendSteer(message, recoveryId ?? uuidv4());
         else await enqueueMessage(message);
       } catch (error) {
         const code = (error as { code?: string }).code;
         // A finished turn is not a prompt: say so instead of silently changing
         // what the user asked for. Queued sends do not need a running turn.
-        if (options.immediate && code === "not_running") toast(t("conversation.steerNotRunning"), "error");
+        if ((options.immediate || recoveryId) && code === "steer_unconfirmed") toast(t("conversation.steerUnconfirmed"), "error");
+        else if ((options.immediate || recoveryId) && code === "not_running") toast(t("conversation.steerNotRunning"), "error");
         else toast(error instanceof Error ? error.message : t("conversation.runningSendFailed"), "error");
         return;
       }
+      if (composerRevisionRef.current !== sendRevision) return;
       setInput("");
       setEntities([]);
       setFiles([]);

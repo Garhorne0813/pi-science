@@ -1,6 +1,4 @@
 import { createHash, randomUUID } from "node:crypto";
-import { resolve } from "node:path";
-import { stat } from "node:fs/promises";
 import {
   executionEventSchema,
   executionRecordSchema,
@@ -14,14 +12,13 @@ import {
   type ExecutionStatus,
   type ExecutionSurface,
 } from "@pi-science/contracts";
-import { configPath, readJsonLines, workspaceFile } from "../../storage/persistence.js";
+import { configPath } from "../../storage/persistence.js";
 import { emitExecutionEvent } from "./execution-events.js";
 import { workspaceIdentity } from "../agent/workspace-session-identity.js";
 import { parseExecutionRecord } from "./execution-search.js";
 import { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import type { SqlStatement } from "../../storage/sqlite/protocol.js";
 
-const EXECUTION_LOG = "execution-events-v1.jsonl";
 const TERMINAL_STATUSES = new Set<ExecutionStatus>([
   "succeeded",
   "failed",
@@ -73,16 +70,6 @@ export interface ExecutionQuery {
   to?: string;
 }
 
-async function fileSignature(path: string): Promise<string | null> {
-  try {
-    const info = await stat(path, { bigint: true });
-    return `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
-}
-
 export class ExecutionRepository {
   constructor(private readonly store?: SqliteStateStore) {}
 
@@ -97,48 +84,6 @@ export class ExecutionRepository {
     } finally {
       await store.close();
     }
-  }
-
-  private async readLegacyEvents(cwd: string): Promise<ExecutionEvent[]> {
-    const rows = await readJsonLines<unknown>(workspaceFile(cwd, EXECUTION_LOG));
-    return rows.flatMap((row) => {
-      const parsed = executionEventSchema.safeParse(row);
-      return parsed.success ? [parsed.data] : [];
-    });
-  }
-
-  async importLegacy(workspaces: readonly string[]): Promise<{ records: number }> {
-    return this.withStore(async (store) => {
-      let records = 0;
-      for (const cwd of workspaces) {
-        const path = workspaceFile(cwd, EXECUTION_LOG);
-        const signature = await fileSignature(path);
-        if (!signature) continue;
-        const source = `execution:${resolve(path)}`;
-        const imported = await store.get<{ source_fingerprint: string }>(
-          "SELECT source_fingerprint FROM legacy_imports WHERE source = ?",
-          [source],
-        );
-        if (imported?.source_fingerprint === signature) continue;
-        const workspacePath = workspaceIdentity(cwd);
-        const reduced = reduceExecutionEvents(await this.readLegacyEvents(cwd));
-        const results = await store.batch([
-          ...reduced.map((record) =>
-            executionRecordInsert({ ...record, workspace_id: workspacePath }),
-          ),
-          {
-            sql: `INSERT INTO legacy_imports (source, source_fingerprint, imported_at, row_count)
-              VALUES (?, ?, ?, ?) ON CONFLICT(source) DO UPDATE SET
-              source_fingerprint = excluded.source_fingerprint,
-              imported_at = excluded.imported_at,
-              row_count = excluded.row_count`,
-            params: [source, signature, Date.now(), reduced.length],
-          },
-        ]);
-        records += results.slice(0, -1).reduce((sum, result) => sum + Number(result.changes), 0);
-      }
-      return { records };
-    });
   }
 
   async list(cwd: string, options: ExecutionQuery = {}): Promise<ExecutionRecord[]> {
@@ -430,46 +375,6 @@ function eventFromFinish(current: ExecutionRecord, input: FinishExecutionInput):
         : {}),
     },
   });
-}
-
-function reduceExecutionEvents(events: ExecutionEvent[]): ExecutionRecord[] {
-  const records = new Map<string, ExecutionRecord>();
-  const ordered = events
-    .slice()
-    .sort(
-      (left, right) =>
-        left.execution_id.localeCompare(right.execution_id) || left.sequence - right.sequence,
-    );
-  for (const event of ordered) applyExecutionEvent(records, event);
-  return [...records.values()];
-}
-
-function applyExecutionEvent(records: Map<string, ExecutionRecord>, event: ExecutionEvent): void {
-  const payload = event.payload;
-  const previous = records.get(event.execution_id);
-  if (!previous) {
-    if (event.event_type !== "execution.started") return;
-    const parsed = executionRecordSchema.safeParse({
-      schema_version: 1,
-      execution_id: event.execution_id,
-      kind: event.kind,
-      surface: event.surface,
-      status: "running",
-      workspace_id: event.workspace_id,
-      created_at: stringValue(payload.started_at) ?? event.created_at,
-      started_at: stringValue(payload.started_at) ?? event.created_at,
-      producer: event.producer,
-      correlation: objectValue(payload.correlation),
-      request: objectValue(payload.request),
-      runtime: objectValue(payload.runtime),
-      result: {},
-      files: filesValue(payload.files),
-      artifacts: artifactRefs(payload.artifacts),
-    });
-    if (parsed.success) records.set(event.execution_id, parsed.data);
-    return;
-  }
-  records.set(event.execution_id, applyExecutionUpdate(previous, event));
 }
 
 function applyExecutionUpdate(previous: ExecutionRecord, event: ExecutionEvent): ExecutionRecord {

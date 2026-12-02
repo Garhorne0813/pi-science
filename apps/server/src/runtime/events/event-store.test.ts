@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DurableEventStore, parseSseBlock, type SseEventRecord } from "./event-store.js";
 import { configRoot } from "../../storage/persistence.js";
@@ -83,6 +83,24 @@ describe("durable conversation event replay", () => {
     expect(replay[0]?.data).not.toContain("newer");
   });
 
+  it("replays a guarded event from the fallback when the workspace journal cannot be opened", async () => {
+    const cwd = await workspace();
+    const sessionId = "session-write-fallback";
+    const store = new DurableEventStore();
+    const journal = paths(cwd, sessionId);
+    const directory = dirname(journal.primary);
+    await rm(directory, { recursive: true });
+    await writeFile(directory, "workspace journal unavailable");
+    const first = record("epoch:1", "2026-07-23T00:00:01.000Z", "fallback");
+    expect(await store.appendConditional(cwd, sessionId, first, () => true)).toBe(true);
+    expect(await store.readAfter(cwd, sessionId)).toEqual([first]);
+    await rm(directory);
+    await store.append(cwd, sessionId, record("epoch:2", "2026-07-23T00:00:02.000Z", "primary"));
+    expect((await store.readAfter(cwd, sessionId, "epoch:1")).map((event) => event.id)).toEqual([
+      "epoch:2",
+    ]);
+  });
+
   it("merges primary and fallback logs in order and deduplicates identical event IDs", async () => {
     const cwd = await workspace();
     const store = new DurableEventStore();
@@ -151,15 +169,12 @@ describe("durable conversation event replay", () => {
     ]);
   });
 
-  it("continues to replay legacy numeric cursors", async () => {
+  it("fences an invalid cursor without replaying ordinary events", async () => {
     const cwd = await workspace();
     const store = new DurableEventStore();
-    await store.append(cwd, "session-legacy", record("1", "2026-07-23T00:00:01.000Z", "one"));
-    await store.append(cwd, "session-legacy", record("2", "2026-07-23T00:00:02.000Z", "two"));
-
-    expect((await store.readAfter(cwd, "session-legacy", "1")).map((item) => item.id)).toEqual([
-      "2",
-    ]);
+    await store.append(cwd, "session", record("epoch:1", "2026-07-23T00:00:01.000Z", "one"));
+    const [gap] = await store.readAfter(cwd, "session", "1");
+    expect(JSON.parse(gap!.data)).toMatchObject({ reason: "invalid_cursor" });
   });
 
   it("emits a stream gap instead of blindly replaying deltas for a missing cursor", async () => {
@@ -232,6 +247,16 @@ describe("durable conversation event replay", () => {
     expect((await store.readAfter(cwd, sessionId)).length).toBeLessThanOrEqual(2);
   });
 
+  it("persists a record larger than the SSE pending budget and preserves its cursor", async () => {
+    const cwd = await workspace();
+    const store = new DurableEventStore();
+    const first = record("large:1", "2026-07-23T00:00:00.000Z", "start");
+    const large = record("large:2", "2026-07-23T00:00:01.000Z", "x".repeat(800 * 1024));
+    const last = record("large:3", "2026-07-23T00:00:02.000Z", "done");
+    for (const event of [first, large, last]) await store.append(cwd, "oversized", event);
+    expect(await store.readAfter(cwd, "oversized", "large:1")).toEqual([large, last]);
+  });
+
   it("rejects an individual serialized record above the hard record bound", async () => {
     const cwd = await workspace();
     const store = new DurableEventStore({ maxEventRecordBytes: 128 });
@@ -295,14 +320,18 @@ describe("durable conversation event replay", () => {
     const appended = await store.appendConditional(
       cwd,
       "session-conditional",
-      record("1", "2026-07-23T00:00:01.000Z", "cancelled"),
+      record("epoch:1", "2026-07-23T00:00:01.000Z", "cancelled"),
       () => ++checks < 3,
     );
 
     expect(appended).toBe(false);
     expect(await store.readAfter(cwd, "session-conditional")).toEqual([]);
 
-    await store.append(cwd, "session-conditional", record("1", "2026-07-23T00:00:02.000Z", "next"));
+    await store.append(
+      cwd,
+      "session-conditional",
+      record("epoch:1", "2026-07-23T00:00:02.000Z", "next"),
+    );
     expect((await store.readAfter(cwd, "session-conditional")).map((item) => item.data)).toEqual([
       JSON.stringify({ text: "next" }),
     ]);
@@ -343,50 +372,4 @@ describe("durable conversation event replay", () => {
 
     expect(second[0]!.data).toContain("original");
   });
-});
-
-it("decodes old persisted lifecycle only on read, preserving cursor and source bytes", async () => {
-  const cwd = await workspace();
-  const sessionId = "historical-wire";
-  const path = paths(cwd, sessionId).primary;
-  const raw: SseEventRecord[] = [
-    {
-      event: "agent_start",
-      id: "old:1",
-      created_at: "2026-01-01T00:00:00Z",
-      data: JSON.stringify({
-        type: "agent_start",
-        schemaVersion: 2,
-        seq: 1,
-        runId: "r",
-        turnId: "r",
-      }),
-    },
-    {
-      event: "session.idle",
-      id: "old:2",
-      created_at: "2026-01-01T00:00:01Z",
-      data: JSON.stringify({
-        type: "session.idle",
-        schemaVersion: 2,
-        seq: 2,
-        runId: "r",
-        turnId: "r",
-        payload: { type: "session.idle", outcome: "ok" },
-      }),
-    },
-  ];
-  const bytes = raw.map((record) => JSON.stringify(record)).join("\n") + "\n";
-  await writeFile(path, bytes);
-  const replay = await new DurableEventStore().readAfter(cwd, sessionId);
-  expect(replay.map((record) => record.event)).toEqual(["operation.started", "operation.settled"]);
-  expect(replay.map((record) => record.id)).toEqual(["old:1", "old:2"]);
-  expect(replay.map((record) => record.created_at)).toEqual(raw.map((record) => record.created_at));
-  expect(JSON.parse(replay[1]!.data)).toMatchObject({
-    schemaVersion: 3,
-    seq: 2,
-    status: "completed",
-    payload: { type: "operation.settled", status: "completed" },
-  });
-  expect(await readFile(path, "utf8")).toBe(bytes);
 });

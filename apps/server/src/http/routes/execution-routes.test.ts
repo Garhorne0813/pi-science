@@ -139,7 +139,6 @@ describe("execution history and previews", () => {
   it("paginates beyond 100 records, searches all history, and strictly isolates sessions", async () => {
     const cwd = await workspace();
     // Seed one event log in bulk so the test exercises real persistence without quadratic writes.
-    const { writeFile } = await import("node:fs/promises");
     const rows = Array.from({ length: 125 }, (_, index) => ({
       schema_version: 1,
       event_id: `event-${index}`,
@@ -156,11 +155,17 @@ describe("execution history and previews", () => {
         request: { tool: index === 0 ? "oldest-needle" : "read" },
       },
     }));
-    await writeFile(
-      join(cwd, ".pi-science", "execution-events-v1.jsonl"),
-      rows.map((row) => JSON.stringify(row)).join("\n") + "\n",
-    );
-    await executionRepository.importLegacy([cwd]);
+    for (const row of rows) {
+      await executionRepository.start(cwd, {
+        execution_id: row.execution_id,
+        kind: "tool",
+        surface: "pi",
+        producer: row.producer,
+        created_at: row.created_at,
+        correlation: row.payload.correlation,
+        request: row.payload.request,
+      });
+    }
     const app = Fastify();
     registerExecutionRoutes(app, undefined, executionRepository);
     const get = async (query: string) =>

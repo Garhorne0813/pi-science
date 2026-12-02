@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useRuntimeStore } from "./index";
-import { FakeEventSource, installRuntimeTestEnvironment, jsonResponse, state } from "./test-helpers";
+import { FakeEventSource, installRuntimeTestEnvironment, jsonResponse, state, promptAcceptedResponse } from "./test-helpers";
 import * as fileRevision from "./file-revision";
 
 
@@ -203,12 +203,12 @@ describe("runtime event subscription", () => {
   });
 
   it("shows work immediately, handles extension questions, and settles on idle", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/messages")) return jsonResponse({ messages: [] });
       if (url.includes("/state")) return jsonResponse(state("session-a"));
       if (url.startsWith("/api/sessions?")) return jsonResponse([]);
-      if (url.includes("/prompt")) return jsonResponse({ ok: true, id: "session-a" });
+      if (url.includes("/prompts?")) return promptAcceptedResponse(init);
       if (url.includes("/interactions/")) return jsonResponse({ ok: true });
       throw new Error(`Unexpected request: ${url}`);
     });
@@ -601,12 +601,12 @@ describe("runtime event subscription", () => {
   });
 
   it("keeps a locally rendered command when an extension handles it without an agent turn", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/messages")) return jsonResponse({ messages: [] });
       if (url.includes("/state")) return jsonResponse(state("session-a"));
       if (url.startsWith("/api/sessions?")) return jsonResponse([]);
-      if (url.includes("/prompt")) return jsonResponse({ ok: true, id: "session-a" });
+      if (url.includes("/prompts?")) return promptAcceptedResponse(init);
       throw new Error(`Unexpected request: ${url}`);
     });
     vi.stubGlobal("fetch", fetchMock);

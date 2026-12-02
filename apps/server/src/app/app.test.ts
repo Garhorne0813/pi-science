@@ -1,5 +1,7 @@
+import { AgentSessionRegistry } from "../runtime/agent/agent-session-registry.js";
+import { sessionFixturePath, writeSessionFixture } from "../support/session-test-fixture.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./app.js";
@@ -670,60 +672,60 @@ describe("Node control plane", () => {
     expect(shutdownSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("can serve read-only session data from the existing JSONL format", async () => {
-    const workspace = join(
-      tmpdir(),
-      `pi-science-session-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-    );
-    const sessionDir = join(workspace, ".pi-science", "sessions", "encoded");
-    await mkdir(sessionDir, { recursive: true });
-    await writeFile(
-      join(sessionDir, "session-1.jsonl"),
-      [
-        JSON.stringify({
-          type: "session",
-          version: 3,
-          id: "session-1",
-          cwd: workspace,
-          timestamp: "2026-07-23T00:00:00.000Z",
-        }),
-        JSON.stringify({
-          type: "message",
-          id: "m1",
-          parentId: null,
-          timestamp: "2026-07-23T00:00:01.000Z",
-          message: { role: "user", content: [{ type: "text", text: "hello" }] },
-        }),
-        JSON.stringify({
-          type: "message",
-          id: "m2",
-          parentId: "m1",
-          timestamp: "2026-07-23T00:00:02.000Z",
-          message: { role: "assistant", content: [{ type: "text", text: "hi" }] },
-        }),
-      ].join("\n") + "\n",
-      "utf8",
-    );
-
-    const app = buildApp(config("http://127.0.0.1:1", { nodeSessions: true }));
+  it("serves current session history and leaves unsupported transcripts outside the session index", async () => {
+    const workspace = await realpath(await mkdtemp(join(tmpdir(), "pi-science-session-")));
+    const legacyDir = join(workspace, ".pi-science", "sessions", "encoded");
+    const legacyPath = join(legacyDir, "legacy.jsonl");
+    const prior = (id: string) =>
+      JSON.stringify({
+        type: "session",
+        version: 3,
+        id,
+        cwd: workspace,
+        timestamp: "2026-07-23T00:00:00.000Z",
+      }) + "\n";
+    await mkdir(legacyDir, { recursive: true });
+    await writeFile(legacyPath, prior("legacy"));
+    await writeSessionFixture(workspace, "session-1", [
+      { id: "m1", message: { role: "user", content: [{ type: "text", text: "hello" }] } },
+      { id: "m2", message: { role: "assistant", content: [{ type: "text", text: "hi" }] } },
+    ]);
+    const unsupported = sessionFixturePath(workspace, "wrong-format");
+    await writeFile(unsupported, prior("wrong-format"));
+    await new AgentSessionRegistry().register(workspace, "wrong-format", unsupported);
+    const app = buildApp(config("http://127.0.0.1:1", { nodeSessions: true, nodePiManager: true }));
     openApps.push(app);
-    const listed = await app.inject({
-      method: "GET",
-      url: `/api/sessions?cwd=${encodeURIComponent(workspace)}`,
-    });
-    expect(listed.statusCode).toBe(200);
-    expect(listed.json()).toMatchObject([{ id: "session-1", cwd: workspace }]);
-    const messages = await app.inject({
-      method: "GET",
-      url: `/api/sessions/session-1/messages?cwd=${encodeURIComponent(workspace)}`,
-    });
-    expect(messages.json()).toMatchObject({
-      messages: [
-        { id: expect.any(String), role: "user", content: [{ type: "text", text: "hello" }] },
-        { id: expect.any(String), role: "assistant", content: [{ type: "text", text: "hi" }] },
-      ],
-    });
-    await rm(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    const query = `?cwd=${encodeURIComponent(workspace)}`;
+    try {
+      const listed = await app.inject({ method: "GET", url: "/api/sessions" + query });
+      expect(listed.statusCode).toBe(200);
+      expect(listed.json()).toMatchObject([{ id: "session-1", cwd: workspace }]);
+      const history = await app.inject({
+        method: "GET",
+        url: "/api/sessions/session-1/messages" + query,
+      });
+      expect(history.statusCode).toBe(200);
+      expect(history.json()).toMatchObject({
+        messages: [
+          { id: "m1", role: "user", content: [{ type: "text", text: "hello" }] },
+          { id: "m2", role: "assistant", content: [{ type: "text", text: "hi" }] },
+        ],
+      });
+      for (const id of ["legacy", "wrong-format"]) {
+        expect(
+          (await app.inject({ method: "GET", url: `/api/sessions/${id}/messages` + query }))
+            .statusCode,
+        ).toBe(404);
+        expect(
+          (await app.inject({ method: "DELETE", url: `/api/sessions/${id}` + query })).statusCode,
+        ).toBe(200);
+      }
+      expect(await readFile(legacyPath, "utf8")).toBe(prior("legacy"));
+      expect(await readFile(unsupported, "utf8")).toBe(prior("wrong-format"));
+    } finally {
+      await app.close();
+      await rm(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 
   it.skipIf(process.platform === "win32")(

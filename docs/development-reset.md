@@ -1,0 +1,15 @@
+# Resetting development data
+
+Pi-Science uses the current development data format. To start with fresh application state, stop every running server and worker. Start the application with a new, empty `PI_SCIENCE_HOME` and open a new workspace directory. The application initializes its current SQLite schema on startup. If an earlier development database has a different schema checksum, use the fresh home above. Startup does not delete any existing data. The session index and history use the current Agent Core format. Older transcript files stay on disk for backup.
+
+Before removing or reusing old directories, make a backup of the old `PI_SCIENCE_HOME` and the relevant workspaces. Include hidden workspace metadata. Removing those directories or their metadata can delete sessions, queues, artifact snapshots, environments, settings and credential references. Keep original research files and any separate credential store in the backup.
+
+To reset the browser cache, use the browser's site-data settings for the Pi-Science origin. Clearing that data removes prompt drafts, delivery recovery IDs and other preferences saved on that origin. Review conversation history before submitting messages whose delivery was uncertain.
+
+For confined workloads that use a private CA for a company proxy, internal registry or lab service, configure `PI_SCIENCE_SANDBOX_CA_FILE` with a certificate-only PEM bundle up to 2 MiB. Credential discovery uses cooperative cancellation between filesystem operations. A blocked filesystem operation can outlast the scan deadline, and a failed scan prevents sandbox startup.
+
+## Delivery recovery
+
+An expired Steer reservation means no Worker handoff began. The browser may retry with the same delivery ID. After the handoff begins, an interrupted Server can no longer prove whether IPC was sent. Steer uses at-most-once handoff in this case. The Worker can confirm acceptance from its durable inbox or transcript. Missing evidence leaves the request indeterminate. Use **Check delivery** to query the saved request. If the result permits a retry, re-enter the original message and choose **Retry Steer** for that request. A regular send creates a new request, even when its text matches.
+
+An IPC abort stops the Server's local wait. A command already sent to a Worker can still be accepted. Queue recovery retries a pinned prompt with the same ID and delivery mode. Automatic Steer checks have a bounded retry budget and run only against active Workers. Use **Check delivery** on an unconfirmed queue entry to query its receipt manually. A dismissed steer receipt keeps its delivery state for future checks.

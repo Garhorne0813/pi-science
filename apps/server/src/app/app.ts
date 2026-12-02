@@ -22,11 +22,7 @@ import { registerModelResourceRoutes } from "../http/routes/model-resource-route
 import { registerExecutionRoutes } from "../http/routes/execution-routes.js";
 import { registerKernelExecutionRoutes } from "../http/routes/kernel-execution-routes.js";
 import { registerNotebookRoutes } from "../http/routes/notebook-routes.js";
-import {
-  registerCatalogRoutes,
-  rootDir,
-  knownWorkspacePaths,
-} from "../http/routes/catalog-routes.js";
+import { registerCatalogRoutes, knownWorkspacePaths } from "../http/routes/catalog-routes.js";
 import { registerCitationRoutes } from "../http/routes/citation-routes.js";
 
 import { registerProjectRoutes } from "../http/routes/project-routes.js";
@@ -36,7 +32,6 @@ import { registerEnvironmentRoutes } from "../http/routes/environment-routes.js"
 import { serveFrontend } from "../http/frontend-static.js";
 import { isArtifactSurfaceablePath } from "../runtime/artifacts/artifact-surface-policy.js";
 import { AiTitleService } from "../runtime/title/ai-title-service.js";
-import { importLegacyState } from "../storage/sqlite/legacy-state.js";
 import {
   internalAuthCookie,
   requestInternalToken,
@@ -62,8 +57,6 @@ export function buildApp(
     notebooks,
     stateStore,
     workspaces,
-    environmentRepository,
-    jobRepository,
     sqliteEnabled,
   } = modules;
   let stateReady = !sqliteEnabled;
@@ -247,8 +240,6 @@ export function buildApp(
       sqliteEnabled ? { mcp, events } : undefined,
       modules,
     );
-  if (config.nodePiManager)
-    registerSessionMessageRoutes(app, nodeSessionService, sessionRepository);
   if (config.nodeJobs !== false) {
     // Keep command execution rate-limited without throttling read-only control
     // plane routes. The child scope ensures the plugin's onRoute hook sees the
@@ -284,15 +275,6 @@ export function buildApp(
     await stateStore.start();
     if (sqliteEnabled) {
       try {
-        await importLegacyState({
-          store: stateStore,
-          workspaces,
-          environments: environmentRepository,
-          jobs: jobRepository,
-          executions: modules.executions,
-          managedRoot: rootDir(),
-          logger: (message, details) => app.log.info({ ...details }, message),
-        });
         await mcp.ensureBuiltins();
         stateReady = true;
       } catch (error) {
@@ -316,6 +298,14 @@ export function buildApp(
       memoryBackground.start();
     }
   });
+  if (config.nodePiManager) {
+    registerSessionMessageRoutes(app, nodeSessionService, sessionRepository, {
+      knownWorkspaces: async () =>
+        sqliteEnabled && stateReady
+          ? (await workspaces.listKnown()).map((workspace) => workspace.path)
+          : knownWorkspacePaths(),
+    });
+  }
   app.addHook("onClose", async () => {
     // Stop producers before draining runtimes; storage is always closed last.
     const failures: unknown[] = [];

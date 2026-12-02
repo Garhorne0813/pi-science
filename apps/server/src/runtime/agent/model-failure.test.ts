@@ -15,7 +15,7 @@ describe("modelFailureFrom", () => {
       category: "credential_missing",
       provider: "opencode-go",
       model: "deepseek-v4.1-flash",
-      reason: "Provider is not configured: opencode-go",
+      reason: "Authentication failed",
     });
   });
 
@@ -46,7 +46,7 @@ describe("modelFailureFrom", () => {
 describe("modelFailureText", () => {
   it("names the provider, model and category in one readable line", () => {
     expect(modelFailureText(modelFailureFrom(keyless)!)).toBe(
-      "Model request failed (opencode-go/deepseek-v4.1-flash, credential_missing): Provider is not configured: opencode-go",
+      "Model request failed (opencode-go/deepseek-v4.1-flash, credential_missing): Authentication failed",
     );
   });
 
@@ -58,7 +58,7 @@ describe("modelFailureText", () => {
     expect(text.length).toBeLessThanOrEqual(
       "Model request failed (opencode-go/deepseek-v4.1-flash, model_error): ".length + 301,
     );
-    expect(failure.reason).toBe(raw);
+    expect(failure.reason).toBe("The model request failed");
   });
 
   it("classifies on the untruncated reason even when the body is capped for display", () => {
@@ -80,7 +80,7 @@ describe("reportModelFailure", () => {
       {
         level: "error",
         message:
-          "Model request failed (opencode-go/deepseek-v4.1-flash, credential_missing): Provider is not configured: opencode-go",
+          "Model request failed (opencode-go/deepseek-v4.1-flash, credential_missing): Authentication failed",
         fields: {
           provider: "opencode-go",
           model: "deepseek-v4.1-flash",
@@ -102,4 +102,13 @@ describe("reportModelFailure", () => {
     reportModelFailure(log, { type: "operation.settled", status: "failed" });
     expect(calls).toEqual([]);
   });
+});
+
+it("projects provider bodies and nested causes onto safe diagnostics", async () => {
+  const { sanitizeProviderError } = await import("../../security/provider-error.js");
+  const secrets =
+    "Authorization: Bearer bearer-secret; api_key=api-secret; refresh_token=refresh-secret; https://lab.invalid?Signature=signed-secret";
+  const error = new Error(`HTTP 429: ${secrets}`, { cause: new Error("nested-secret") });
+  expect(sanitizeProviderError(error)).toBe("HTTP 429: Rate limit exceeded");
+  expect(sanitizeProviderError(secrets)).toBe("The model request failed");
 });

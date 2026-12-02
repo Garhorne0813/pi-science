@@ -6,6 +6,7 @@ import { z } from "zod";
 export const queuedMessageStatusSchema = z.enum([
   "queued",
   "dispatching",
+  "indeterminate",
   "dispatched",
   "failed",
   "cancelled",
@@ -18,17 +19,21 @@ export const queuedMessageSchema = z.object({
   created_at: z.string().min(1),
   updated_at: z.string().min(1),
   error_code: z.string().optional(),
+  delivery_id: z.string().optional(),
+  dismissed_at: z.string().optional(),
+  delivery_mode: z.enum(["prompt", "steer"]).optional(),
+  unconfirmed_retries: z.number().int().nonnegative().optional(),
+  claim_id: z.string().optional(),
+  attempt: z.number().int().positive().optional(),
+  lease_until: z.number().optional(),
   delivered_message_id: z.string().optional(),
 });
 export type QueuedMessage = z.infer<typeof queuedMessageSchema>;
 
-/** Authoritative per-session follow-up queue. `paused` records a manual pause;
- *  a stop no longer pauses the queue, and rows left by that old behaviour carry
- *  `paused_reason: "stop"`, which readers treat as unpaused and migrate. */
+/** Authoritative per-session follow-up queue. */
 export const sessionQueueSchema = z.object({
   session_id: z.string().min(1),
   paused: z.boolean(),
-  paused_reason: z.enum(["stop"]).optional(),
   entries: z.array(queuedMessageSchema),
   updated_at: z.string().min(1),
 });
@@ -37,7 +42,13 @@ export type SessionQueue = z.infer<typeof sessionQueueSchema>;
 /** A steer is delivered to the running turn, so it has a receipt, not a queue
  *  entry. `accepted` means the worker took it; consumption by the model is not
  *  observable and is never claimed. */
-export const steerDeliveryStatusSchema = z.enum(["accepted", "rejected", "indeterminate"]);
+export const steerDeliveryStatusSchema = z.enum([
+  "pending",
+  "retryable",
+  "accepted",
+  "rejected",
+  "indeterminate",
+]);
 export type SteerDeliveryStatus = z.infer<typeof steerDeliveryStatusSchema>;
 export const steerResponseSchema = z.object({
   status: steerDeliveryStatusSchema,

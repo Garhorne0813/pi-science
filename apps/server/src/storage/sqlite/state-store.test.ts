@@ -1,10 +1,17 @@
+import { createHash } from "node:crypto";
+import {
+  persistArtifactBytes,
+  resolveArtifactContent,
+} from "../../runtime/artifacts/artifact-content-store.js";
+import { appendJsonLine, workspaceFile } from "../persistence.js";
+import { ExecutionRepository } from "../../runtime/executions/execution-repository.js";
 import { copyFile, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { JobRecord } from "../../runtime/jobs/job-coordinator.js";
 import { JobRepository } from "./repositories/job-repository.js";
-import { fingerprintPaths, WorkspaceRepository } from "./repositories/workspace-repository.js";
+import { WorkspaceRepository } from "./repositories/workspace-repository.js";
 import { loadMigrations } from "./migrations.js";
 import { InMemorySqliteStateStore, SqliteStateStore } from "./state-store.js";
 
@@ -66,6 +73,9 @@ describe("SQLite state store", () => {
   it("starts the worker, applies migrations, and rolls back a failed batch", async () => {
     const state = await store();
     expect(state.diagnostics()).toMatchObject({ status: "ready", schema_version: 10 });
+    expect(
+      await state.get("SELECT name FROM sqlite_master WHERE name = 'legacy_imports'"),
+    ).toBeNull();
 
     await expect(
       state.batch([
@@ -85,25 +95,75 @@ describe("SQLite state store", () => {
     });
   });
 
-  it("accepts checksums from the previously shipped compatible MCP migrations", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pi-science-compatible-migrations-"));
+  it("atomically persists a current Job with its Execution and published Artifact across restart", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "pi-science-current-state-"));
+    directories.push(cwd);
+    const job = completedJob(await realpath(cwd));
+    job.execution_id = "execution-current-job";
+    job.artifact_ids = ["current-table"];
+    const contents = Buffer.from("value\n42\n");
+    const sha256 = createHash("sha256").update(contents).digest("hex");
+    await persistArtifactBytes(job.cwd, sha256, contents);
+    await appendJsonLine(workspaceFile(job.cwd, "artifacts.jsonl"), {
+      artifact_id: "current-table",
+      version: 1,
+      path: "current-table.csv",
+      sha256,
+    });
+    const state = new SqliteStateStore({ path: join(cwd, "state.sqlite") });
+    stores.push(state);
+    await state.start();
+    const jobs = new JobRepository(state);
+    const execution = {
+      kind: "job",
+      surface: "local",
+      producer: "fixture",
+      correlation: { job_id: job.job_id },
+      artifacts: [{ artifact_id: "current-table", version: 1, relation: "output" }],
+    } as const;
+    const input = { ...execution, artifacts: [...execution.artifacts] };
+    await state.run(`CREATE TRIGGER reject_fixture BEFORE INSERT ON execution_records
+      BEGIN SELECT RAISE(ABORT, 'fixture execution failure'); END`);
+    await expect(jobs.save(job, input)).rejects.toThrow();
+    expect(await jobs.get(job.cwd, job.job_id)).toBeNull();
+    await state.run("DROP TRIGGER reject_fixture");
+    await jobs.save(job, input);
+    await state.close();
+    await state.start();
+    expect(await jobs.get(job.cwd, job.job_id)).toMatchObject({
+      execution_id: job.execution_id,
+      artifact_ids: job.artifact_ids,
+    });
+    expect(await new ExecutionRepository(state).get(job.cwd, job.execution_id)).toMatchObject({
+      status: "succeeded",
+      correlation: execution.correlation,
+      artifacts: execution.artifacts,
+    });
+    const artifact = await resolveArtifactContent(job.cwd, "current-table.csv", sha256);
+    try {
+      expect(await artifact.handle.readFile()).toEqual(contents);
+    } finally {
+      await artifact.handle.close();
+    }
+  }, 15_000);
+
+  it("rejects a mismatched migration checksum on reopen", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pi-science-checksum-mismatch-"));
     directories.push(root);
     const path = join(root, "state.sqlite");
     const initial = new SqliteStateStore({ path });
     let reopened: SqliteStateStore | undefined;
     try {
       await initial.start();
-      await initial.run(
-        "UPDATE schema_migrations SET checksum = '502092b1102857c4affd53158935ed0b1b862245397077da72e25c0a547b8a96' WHERE version = 3",
-      );
-      await initial.run(
-        "UPDATE schema_migrations SET checksum = 'd89e957d8ad3894af8b0ea976658055e2477bea5e0ba4cc13e26ef128693410c' WHERE version = 4",
-      );
+      await initial.run("UPDATE schema_migrations SET checksum = ? WHERE version = 3", [
+        "0".repeat(64),
+      ]);
       await initial.close();
 
       reopened = new SqliteStateStore({ path });
-      await expect(reopened.start()).resolves.toBeUndefined();
-      expect(reopened.diagnostics().schema_version).toBe(10);
+      await expect(reopened.start()).rejects.toThrow(
+        "SQLite migration checksum mismatch at version 3",
+      );
     } finally {
       await reopened?.close();
       await initial.close();
@@ -341,38 +401,5 @@ describe("SQLite state store", () => {
     expect(await jobs.get(copy, saved.job_id)).toBeNull();
     expect(await jobs.cancel(copy, saved.job_id, Date.now())).toBeNull();
     expect((await jobs.get(source, saved.job_id))?.status).toBe("running");
-  });
-
-  it("reconciles pins removed from a changed legacy source", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pi-science-sqlite-pins-"));
-    directories.push(root);
-    const workspace = join(root, "workspace");
-    await mkdir(join(workspace, ".pi-science"), { recursive: true });
-    const canonicalWorkspace = await realpath(workspace);
-    const state = await store();
-    const workspaces = new WorkspaceRepository(state);
-    const managedFingerprint = fingerprintPaths([]);
-
-    await workspaces.importLegacy({
-      registered_paths: [canonicalWorkspace],
-      pinned_paths: [canonicalWorkspace],
-      managed_paths: [],
-      registered_fingerprint: "registered-v1",
-      pinned_fingerprint: "pinned-v1",
-      managed_fingerprint: managedFingerprint,
-    });
-    expect((await workspaces.listPinned()).map((location) => location.path)).toEqual([
-      canonicalWorkspace,
-    ]);
-
-    await workspaces.importLegacy({
-      registered_paths: [canonicalWorkspace],
-      pinned_paths: [],
-      managed_paths: [],
-      registered_fingerprint: "registered-v1",
-      pinned_fingerprint: "pinned-v2",
-      managed_fingerprint: managedFingerprint,
-    });
-    expect(await workspaces.listPinned()).toEqual([]);
   });
 });

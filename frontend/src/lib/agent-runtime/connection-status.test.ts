@@ -10,7 +10,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { getClient } from "../client/pi-science-client";
 import { useRuntimeStore } from "./index";
 import { getMessagesPage } from "../client/rest";
-import { FakeEventSource, installRuntimeTestEnvironment, jsonResponse, state } from "./test-helpers";
+import { FakeEventSource, installRuntimeTestEnvironment, jsonResponse, state, promptAcceptedResponse } from "./test-helpers";
 import { resetTransportDiagnostics, transportDiagnostics, type TransportStatus } from "./transport-status";
 
 installRuntimeTestEnvironment();
@@ -28,13 +28,13 @@ function recordStatus(): { foreground: string[]; transport: TransportStatus[]; s
 }
 
 function stubFetch(overrides: { messages?: () => unknown; runtimeState?: () => unknown } = {}) {
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes("/messages")) return jsonResponse(overrides.messages?.() ?? { messages: [] });
     if (url.includes("/state")) return jsonResponse(overrides.runtimeState?.() ?? state("session-a"));
     if (url.includes("/artifacts")) return jsonResponse([]);
     if (url.startsWith("/api/sessions?")) return jsonResponse([]);
-    if (url.includes("/prompt")) return jsonResponse({ ok: true, id: "session-a" });
+    if (url.includes("/prompts?")) return promptAcceptedResponse(init);
     throw new Error(`Unexpected request: ${url}`);
   }));
 }
@@ -101,21 +101,22 @@ describe("conversation connection status", () => {
     expect(transportDiagnostics().counters.foregroundDemotions).toBe(0);
   });
 
-  it("surfaces exhausted stream retries even if the REST recovery succeeds", async () => {
+  it("keeps retrying the stream after repeated disconnects during REST recovery", async () => {
     stubFetch();
     await useRuntimeStore.getState().connect("/workspace", "session-a");
     vi.useFakeTimers();
     try {
-      for (let attempt = 0; attempt < 4; attempt += 1) {
+      for (const delay of [250, 500, 1_000, 2_000, 4_000]) {
         const source = FakeEventSource.instances.at(-1)!;
         source.open();
         source.readyState = FakeEventSource.CONNECTING;
         source.onerror?.({} as Event);
-        if (attempt < 3) await vi.advanceTimersByTimeAsync([250, 500, 1_000][attempt]);
+        await vi.advanceTimersByTimeAsync(delay);
       }
-      await vi.advanceTimersByTimeAsync(0);
-      expect(useRuntimeStore.getState()).toMatchObject({ status: "error", transportStatus: "error" });
-      expect(FakeEventSource.instances.at(-1)!.readyState).toBe(FakeEventSource.CLOSED);
+      const recovered = FakeEventSource.instances.at(-1)!;
+      recovered.open();
+      expect(FakeEventSource.instances).toHaveLength(6);
+      expect(useRuntimeStore.getState()).toMatchObject({ status: "ready", transportStatus: "open" });
     } finally { vi.useRealTimers(); }
   });
 

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { SqliteStateStore } from "../../../storage/sqlite/state-store.js";
 import { ExecutionRepository, executionRepository } from "../../executions/execution-repository.js";
 import { McpExecutionClock } from "./mcp-execution-clock.js";
@@ -31,7 +32,11 @@ import { confinedReadTool, type SandboxIdentity } from "./confined-read-tool.js"
 import { randomUUID } from "node:crypto";
 import { decodeCommand, decodeNotification } from "./command-contract.js";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { listWorkspaceSessions, retrySessionDirectory } from "../workspace-session-identity.js";
+import {
+  listWorkspaceSessions,
+  retrySessionDirectory,
+  useCurrentSessionHeaders,
+} from "../workspace-session-identity.js";
 import {
   AgentHarness,
   BACKGROUND_CONTEXT,
@@ -155,6 +160,7 @@ export class SessionRuntime {
   private activated = false;
   private activateWatch: (() => void) | undefined;
   private mutationTail: Promise<unknown> = Promise.resolve();
+  private snapshotTail: Promise<void> = Promise.resolve();
   private settings: RuntimeSettings = {};
   private subagents?: SubagentBridge;
   private applied!: AppliedRuntimeSettings;
@@ -218,6 +224,7 @@ export class SessionRuntime {
       ? new ExecutionRepository(executionStore)
       : executionRepository;
     const executionEnv = new NodeExecutionEnv({ cwd: options.cwd, shellEnv: environment });
+    useCurrentSessionHeaders(executionEnv, requiredRoot);
     const repo = new JsonlSessionRepo({ fileSystem: executionEnv, sessionsRoot: requiredRoot });
     const interactions = new InteractionBridge(emit, acquireApproval);
     let networkApproval: Awaited<ReturnType<typeof startNetworkApprovalChannel>> | undefined;
@@ -594,7 +601,7 @@ export class SessionRuntime {
       }
       runtime.runtimeEpoch = runtimeEpoch;
       runtime.eventSequence = () => eventSequence;
-      const snapshot = await watch.resnapshot(context);
+      const snapshot = await runtime.resnapshot();
       // Keep pending MCP preferences in the lane until discovery can reconcile
       // them. The separate Harness registry contains only executable tools, and
       // driveWhenReady prevents generation before discovery finishes.
@@ -663,7 +670,7 @@ export class SessionRuntime {
               ],
               context,
             );
-            const current = await watch.resnapshot(context);
+            const current = await runtime.resnapshot();
             const discoveredNames = new Set(tools.map((tool) => tool.name));
             const selected = current.configuration.activeToolNames.filter(
               (name) => !name.startsWith("mcp__") || discoveredNames.has(name),
@@ -816,13 +823,61 @@ export class SessionRuntime {
     };
   }
 
+  private resnapshot(): Promise<LaneSnapshot> {
+    // Agent Core allows only one refresh per watch handle. Background drive
+    // and command admission both need a fresh snapshot of the same lane.
+    const snapshot = this.snapshotTail.then(() => this.watch.resnapshot(context));
+    this.snapshotTail = snapshot.then(
+      () => undefined,
+      () => undefined,
+    );
+    return snapshot;
+  }
+
+  private async findUserDelivery(id: string) {
+    const snapshot = await this.resnapshot();
+    for (const entry of snapshot.queues) {
+      if (
+        entry.type === "message" &&
+        entry.message.role === "user" &&
+        entry.message.client_message_id === id
+      ) {
+        return { id: undefined, message: entry.message };
+      }
+    }
+    // An inbox entry may move to the transcript while checking for a receipt.
+    for (const entry of await this.session.findEntries({ type: "message" }, context)) {
+      if (
+        entry.type === "message" &&
+        entry.message.role === "user" &&
+        entry.message.client_message_id === id
+      ) {
+        return { id: entry.id, message: entry.message };
+      }
+    }
+    return null;
+  }
+
+  private duplicateDelivery(
+    prior: NonNullable<Awaited<ReturnType<SessionRuntime["findUserDelivery"]>>>,
+    contentHash: string,
+  ): RuntimeResult {
+    if (prior.message.prompt_content_sha256 !== contentHash)
+      return {
+        success: false,
+        code: "client_message_id_conflict",
+        error: "client_message_id was already used with different content",
+      };
+    return { success: true, durableMessageId: prior.id, deduplicated: true };
+  }
+
   async command(type: string, params: Record<string, unknown>): Promise<RuntimeResult> {
     const decoded = decodeCommand(type, params);
     if (!decoded.ok) return decoded.result;
     params = decoded.value.params;
     // Drive/resume run in the background; abort and interaction responses must
     // remain reachable while short admission/configuration mutations serialize.
-    if (["abort", "steer", "follow_up"].includes(type)) return this.execute(type, params);
+    if (["abort", "follow_up"].includes(type)) return this.execute(type, params);
     const command = this.mutationTail.then(() => this.execute(type, params));
     this.mutationTail = command.catch(() => undefined);
     return command;
@@ -858,7 +913,7 @@ export class SessionRuntime {
           this.approvalBarrier = true;
           let admitted = false;
           try {
-            const snapshot = await this.watch.resnapshot(context);
+            const snapshot = await this.resnapshot();
             if (
               snapshot.operation ||
               snapshot.queues.length ||
@@ -902,7 +957,7 @@ export class SessionRuntime {
           return { success: true };
         }
         case "get_state": {
-          const snapshot = await this.watch.resnapshot(context);
+          const snapshot = await this.resnapshot();
           return {
             success: true,
             data: {
@@ -936,43 +991,31 @@ export class SessionRuntime {
           const rawMessage = params.message;
           if (typeof rawMessage !== "string" || !rawMessage.trim())
             return { success: false, code: "invalid_message", error: "prompt message is required" };
-          const prepared = this.prepareMessage(rawMessage);
-          if (!prepared.ok) return { success: false, code: prepared.code, error: prepared.error };
-          const message = prepared.message;
           const clientMessageId =
             typeof params.client_message_id === "string" ? params.client_message_id : undefined;
           const operationId = clientMessageId
             ? promptOperationId(this.sessionId, clientMessageId)
             : undefined;
-          if (clientMessageId) {
-            // Admission commits the user message and operation together. Read
-            // the complete session, including branches no longer at the tip.
-            const prior = (await this.session.findEntries(undefined, context)).find(
-              (entry) =>
-                entry.type === "message" &&
-                entry.message.role === "user" &&
-                entry.message.client_message_id === clientMessageId,
-            );
-            if (prior?.type === "message" && prior.message.role === "user") {
-              const content = prior.message.content;
-              const text =
-                typeof content === "string"
-                  ? content
-                  : content.every((part) => part.type === "text")
-                    ? content.map((part) => (part.type === "text" ? part.text : "")).join("")
-                    : null;
-              if (text !== message)
-                return {
-                  success: false,
-                  code: "client_message_id_conflict",
-                  error: "client_message_id was already used with different prompt content",
-                };
-              return { success: true, operationId, durableMessageId: prior.id, deduplicated: true };
-            }
+          const contentHash = clientMessageId
+            ? createHash("sha256").update(rawMessage).digest("hex")
+            : undefined;
+          if (clientMessageId && contentHash) {
+            const prior = await this.findUserDelivery(clientMessageId);
+            if (prior) return { ...this.duplicateDelivery(prior, contentHash), operationId };
           }
+          const prepared = this.prepareMessage(rawMessage);
+          if (!prepared.ok) return { success: false, code: prepared.code, error: prepared.error };
+          const message = prepared.message;
           if (this.memoryClient) this.memoryClient.query = message;
           const admitted = await this.lane.accept(
-            { kind: "prompt", operationId, prompt: userPrompt(message, clientMessageId) },
+            {
+              kind: "prompt",
+              operationId,
+              prompt: {
+                ...userPrompt(message, clientMessageId),
+                ...(contentHash ? { prompt_content_sha256: contentHash } : {}),
+              },
+            },
             context,
           );
           if (!admitted.ok) return resultValue(admitted);
@@ -981,6 +1024,30 @@ export class SessionRuntime {
           void this.driveWhenReady(acceptedId).catch(this.fatal); // A fresh worker resumes the durable operation.
           return { success: true, operationId: acceptedId };
         }
+        case "delivery_status": {
+          if (typeof params.client_message_id !== "string") {
+            return {
+              success: false,
+              code: "invalid_request",
+              error: "client_message_id is required",
+            };
+          }
+          const prior = await this.findUserDelivery(params.client_message_id);
+          return {
+            success: true,
+            data: {
+              accepted: Boolean(
+                prior &&
+                  (params.mode === "prompt"
+                    ? typeof params.content_sha256 === "string" &&
+                      prior.message.prompt_content_sha256 === params.content_sha256
+                    : typeof params.delivery_attempt_id === "string" &&
+                      prior.message.steer_attempt_id === params.delivery_attempt_id),
+              ),
+              durableMessageId: prior?.id,
+            },
+          };
+        }
         case "steer":
         case "follow_up": {
           const message = params.message;
@@ -988,9 +1055,22 @@ export class SessionRuntime {
             return { success: false, code: "invalid_message", error: "message is required" };
           if (type === "follow_up")
             return resultValue(await this.lane.followUp(message, undefined, context));
-          const prepared = this.prepareMessage(message);
+          const id =
+            typeof params.client_message_id === "string" ? params.client_message_id : undefined;
+          const contentHash = id ? createHash("sha256").update(message).digest("hex") : undefined;
+          if (id && contentHash) {
+            const prior = await this.findUserDelivery(id);
+            if (prior) return this.duplicateDelivery(prior, contentHash);
+          }
+          // Keep the submitted bytes for delivery identity. The public steer
+          // command still trims the message before expanding it for the model.
+          const prepared = this.prepareMessage(id ? message.trim() : message);
           if (!prepared.ok) return { success: false, code: prepared.code, error: prepared.error };
-          return resultValue(await this.lane.steer(prepared.message, undefined, context));
+          if (!id) return resultValue(await this.lane.steer(prepared.message, undefined, context));
+          const input = { ...userPrompt(prepared.message, id), prompt_content_sha256: contentHash };
+          if (typeof params.delivery_attempt_id === "string")
+            input.steer_attempt_id = params.delivery_attempt_id;
+          return resultValue(await this.lane.steer(input, undefined, context));
         }
         case "abort": {
           this.aborting = true;
@@ -1035,7 +1115,7 @@ export class SessionRuntime {
         case "set_thinking_level":
           return await this.configure(type, params);
         case "get_available_thinking_levels": {
-          const { model: ref } = (await this.watch.resnapshot(context)).configuration;
+          const { model: ref } = (await this.resnapshot()).configuration;
           const model = this.models.getModel(ref.provider, ref.modelId);
           return model
             ? {
@@ -1168,7 +1248,7 @@ export class SessionRuntime {
           return { success: true, data: { sessionId: id }, sessionId: id };
         }
         case "get_session_stats":
-          return { success: true, data: (await this.watch.resnapshot(context)).stats };
+          return { success: true, data: (await this.resnapshot()).stats };
         case "get_operation_result": {
           if (typeof params.operationId !== "string")
             return { success: false, code: "invalid_operation", error: "operationId is required" };
@@ -1192,7 +1272,7 @@ export class SessionRuntime {
   }
 
   private async configure(type: string, params: Record<string, unknown>): Promise<RuntimeResult> {
-    const before = await this.watch.resnapshot(context);
+    const before = await this.resnapshot();
     if (before.operation)
       return {
         success: false,
@@ -1242,7 +1322,7 @@ export class SessionRuntime {
       // rolls the change back instead of leaving the worker on a model nothing recorded.
       // this.applied is assigned only after that read, so the rollback restores the settings
       // that were in force before this call rather than the ones being rolled back.
-      const snapshot = await this.watch.resnapshot(context);
+      const snapshot = await this.resnapshot();
       this.applied = applied;
       return {
         success: true,
@@ -1294,8 +1374,9 @@ export class SessionRuntime {
   private async driveWhenReady(operationId: string, resume = false): Promise<void> {
     try {
       await this.ensureMcp();
-      if (this.closed || (await this.watch.resnapshot(context)).operation?.id !== operationId)
-        return;
+      if (this.closed) return;
+      const snapshot = await this.resnapshot();
+      if (this.closed || snapshot.operation?.id !== operationId) return;
       if (resume) await this.lane.resume(context);
       else await this.lane.drive({ operationId, waitForRetry: true, pollDeferred: true }, context);
     } catch (error) {
@@ -1364,8 +1445,9 @@ export class SessionRuntime {
     this.mcpController?.abort(new Error("Agent worker closed"));
     await this.mcpStartup?.catch(() => undefined);
     await this.networkApproval?.close();
-    this.watch.unsubscribe();
     await this.mutationTail;
+    await this.snapshotTail;
+    this.watch.unsubscribe();
     await this.harness.close(context);
     await this.mcp?.close();
     await this.repo.close(context);

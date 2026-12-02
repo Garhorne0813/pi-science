@@ -33,7 +33,7 @@ test("boundary gate catches aliased singletons, type/dynamic imports and runtime
   fixture(async (root, put) => {
     await put(
       "apps/server/src/memory/consumer.ts",
-      'import {sessionRepository as hidden} from "../runtime/node/session-repository.js";',
+      'import {sessionRepository as hidden} from "../runtime/agent/agent-session-repository.js";',
     );
     await put(
       "apps/server/src/modules/consumer.ts",

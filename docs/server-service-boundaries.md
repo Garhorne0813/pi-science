@@ -86,7 +86,6 @@ values must not be copied into a stale context snapshot.
 | `startup.ts` | Create/open, attach event observers, apply the initial snapshot, then activate |
 | `commands.ts` | Prompt/control commands, notifications and model configuration |
 | `approval.ts` | Revision checks, capability retirement, persistence and resource revocation |
-| `legacy-import.ts` | Validate/copy a legacy transcript before registering ownership or starting a worker |
 | `supervision.ts` | Progress deadlines, single-flight recovery, bounded restart attempts and timer cleanup |
 | `lifecycle.ts` | Reload, resume/state, fork/delete, stats and orderly shutdown |
 | `resources.ts`, `resource-policy.ts` | Worker environment, credential variable names, composer catalog and skill policy |

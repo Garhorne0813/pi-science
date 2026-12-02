@@ -1,4 +1,4 @@
-import { SessionRepository } from "../runtime/node/session-repository.js";
+import { AgentSessionRepository } from "../runtime/agent/agent-session-repository.js";
 import { ExecutionRepository } from "../runtime/executions/execution-repository.js";
 import { afterEach, beforeEach, it, expect, vi } from "vitest";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -44,7 +44,7 @@ beforeEach(async () => {
   memory = new MemoryService(
     store,
     new WorkspaceRepository(store),
-    new SessionRepository(),
+    new AgentSessionRepository(),
     new ExecutionRepository(),
   );
   ctx = (await memory.context(root)).context;
@@ -576,7 +576,7 @@ it.each([false, true])("recovers a crash across restart; dispatched=%s", async (
   memory = new MemoryService(
     store,
     new WorkspaceRepository(store),
-    new SessionRepository(),
+    new AgentSessionRepository(),
     new ExecutionRepository(),
   );
   await store.start();

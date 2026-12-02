@@ -135,8 +135,20 @@ export class PiScienceClient {
     return rest.getPromptRequestStatus(this.baseUrl, sessionId, clientMessageId, cwd);
   }
 
+  async dismissPromptRequest(sessionId: string, clientMessageId: string, cwd?: string): Promise<PromptRequestStatus> {
+    return rest.getPromptRequestStatus(this.baseUrl, sessionId, clientMessageId, cwd, true);
+  }
+
   async sendSteer(sessionId: string, message: string, clientMessageId: string, cwd?: string): Promise<SteerDeliveryStatus> {
     return rest.sendSteer(this.baseUrl, sessionId, message, clientMessageId, cwd);
+  }
+
+  async getSteerStatus(sessionId: string, id: string, cwd?: string): Promise<SteerDeliveryStatus> {
+    return rest.getSteerStatus(this.baseUrl, sessionId, id, cwd);
+  }
+
+  async checkQueueDelivery(sessionId: string, entryId: string, cwd: string): Promise<boolean> {
+    return rest.checkQueueDelivery(this.baseUrl, sessionId, entryId, cwd);
   }
 
   async getSessionQueue(sessionId: string, cwd?: string): Promise<SessionQueue> {

@@ -3,7 +3,7 @@ import { conversationEventTypes } from "@pi-science/contracts/conversation-event
  *  and listener fan-out. Owned by PiScienceClient, which delegates its
  *  connection API to this object. */
 
-import { REQUEST_TIMEOUT_MS } from "./http";
+import { request, REQUEST_TIMEOUT_MS } from "./http";
 import { sessionKey } from "./session-key";
 import type { PiScienceEvent } from "./types";
 
@@ -25,10 +25,11 @@ export type TransportReason =
  *  with stream.gap, which establishes a live subscriber before recovery runs. */
 const RECOVERY_REPLAY_SENTINEL = "pi-recovery-sentinel:0";
 
-// Rebuild failed streams with the applied cursor, with a bounded retry budget.
-const MAX_CONSECUTIVE_RECONNECT_ERRORS = 4;
+const MAX_RECONNECT_DELAY_MS = 15_000;
+const HEARTBEAT_TIMEOUT_MS = 50_000;
+const GAP_FENCE_TIMEOUT_MS = 30_000;
 const STABLE_CONNECTION_MS = 30_000;
-const RECONNECT_DELAY_MS = [250, 500, 1_000] as const;
+
 
 export class SseTransport {
   private baseUrl: string;
@@ -39,6 +40,7 @@ export class SseTransport {
   private connectionGeneration = 0;
   private connectionWatchdog: ReturnType<typeof setTimeout> | null = null;
   private stableConnectionTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectProbe: AbortController | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private consecutiveReconnectErrors = 0;
   /** Why the current subscription exists. Reported with every lifecycle event
@@ -57,6 +59,8 @@ export class SseTransport {
    * registered this EventSource as a live subscriber. Keep that exact stream
    * alive until a normal event is successfully applied; closing it during the
    * REST rebase would recreate a subscribe-registration blind spot. */
+  private gapFenceUntil = 0;
+  private gapFenceTimer: ReturnType<typeof setTimeout> | null = null;
   private gapFencedKey: string | null = null;
   private pausedForVisibility = false;
   private listeningForVisibility = false;
@@ -64,6 +68,7 @@ export class SseTransport {
     if (document.hidden) {
       if (!this.sessionId) return;
       this.pausedForVisibility = true;
+      this.cancelReconnectProbe();
       ++this.connectionGeneration;
       this.gapFencedKey = null;
       this.closeEventSource();
@@ -122,7 +127,10 @@ export class SseTransport {
     this.gapFencedKey = null;
     this.closeEventSource();
     const generation = ++this.connectionGeneration;
-    if (!retrying) this.consecutiveReconnectErrors = 0;
+    if (!retrying) {
+      this.cancelReconnectProbe();
+      this.consecutiveReconnectErrors = 0;
+    }
     this.sessionId = sessionId;
     this.cwd = targetCwd;
     if (typeof document !== "undefined" && document.hidden) {
@@ -148,11 +156,11 @@ export class SseTransport {
     const source = new EventSource(url, { withCredentials: true });
     this.eventSource = source;
     this.emit({ type: "connection.connecting", sessionId, reason: attachReason });
-    this.armConnectionWatchdog(source, generation, sessionId);
 
     // Parse and forward a data payload to all listeners
     const forward = (data: string, eventId?: string) => {
       if (generation !== this.connectionGeneration || source !== this.eventSource) return;
+      armHeartbeat();
       if (!data || data === "undefined") return;
       try {
         const event = JSON.parse(data) as PiScienceEvent;
@@ -176,13 +184,19 @@ export class SseTransport {
         // another gap, but it cannot silently skip an unseen event.
         if (event.type === "stream.gap" && cursorKey) {
           this.gapFencedKey = cursorKey;
+          this.gapFenceUntil = Date.now() + GAP_FENCE_TIMEOUT_MS;
+          this.clearGapFenceTimer();
+          this.gapFenceTimer = globalThis.setTimeout(scheduleReconnect, GAP_FENCE_TIMEOUT_MS);
           this.emit(event);
           return;
         }
         const applied = this.emit(event);
         if (applied && eventId && cursorKey) {
           this.lastEventIds.set(cursorKey, eventId);
-          if (this.gapFencedKey === cursorKey) this.gapFencedKey = null;
+          if (this.gapFencedKey === cursorKey) {
+            this.gapFencedKey = null;
+            this.clearGapFenceTimer();
+          }
         }
         // The backend marks unrecoverable stream errors (for example a
         // session that no longer exists in the workspace) as terminal. A
@@ -219,9 +233,12 @@ export class SseTransport {
 
     // Also catch any unnamed events as fallback
     source.onmessage = (event) => forward(event.data, event.lastEventId || undefined);
+    let opened = false;
     source.onopen = () => {
       if (generation === this.connectionGeneration && source === this.eventSource) {
-        this.clearConnectionWatchdog();
+        opened = true;
+        this.cancelReconnectProbe();
+        armHeartbeat();
         this.clearStableConnectionTimer();
         this.stableConnectionTimer = globalThis.setTimeout(() => {
           if (generation === this.connectionGeneration && source === this.eventSource && source.readyState === EventSource.OPEN) {
@@ -233,40 +250,38 @@ export class SseTransport {
       }
     };
 
-    source.onerror = (event) => {
+    const scheduleReconnect = () => {
       if (generation !== this.connectionGeneration || source !== this.eventSource) return;
-      // A server-sent `event: error` is a MessageEvent and is already handled
-      // by the named listener above. Only native EventSource transport errors
-      // should change the connection state.
-      if ("data" in event) return;
-      this.clearStableConnectionTimer();
-      if (source.readyState === EventSource.CLOSED) {
-        this.clearConnectionWatchdog();
-        this.emit({ type: "connection.error", sessionId, reason: "transport_error", message: "Conversation stream closed" });
-        return;
-      }
+      const wasClosed = source.readyState === EventSource.CLOSED;
       const failures = ++this.consecutiveReconnectErrors;
       const reconnectGeneration = ++this.connectionGeneration;
       this.gapFencedKey = null;
       this.closeEventSource();
-      if (failures >= MAX_CONSECUTIVE_RECONNECT_ERRORS) {
-        this.emit({
-          type: "connection.error", sessionId, reason: "transport_error", retryExhausted: true,
-          message: "Conversation stream repeatedly disconnected. Reopen the session to retry.",
-        });
-        return;
-      }
-      // The browser's native Last-Event-ID can advance before a reducer accepts
-      // an event. Recreate the source from our applied cursor (or the recovery
-      // sentinel) so reconnecting cannot skip an unapplied event.
+      const delay = Math.min(MAX_RECONNECT_DELAY_MS, 250 * 2 ** Math.min(failures - 1, 16));
       this.reconnectTimer = globalThis.setTimeout(() => {
         this.reconnectTimer = null;
         if (this.connectionGeneration === reconnectGeneration && this.sessionId === sessionId && this.cwd === targetCwd) {
           this.openConnection(sessionId, cwd, "transport_error", true);
         }
-      }, RECONNECT_DELAY_MS[failures - 1]);
-      this.emit({ type: "connection.reconnecting", sessionId, reason: "transport_error", message: "Reconnecting conversation stream" });
+      }, delay);
+      if (wasClosed && !opened) this.checkPermanentFailure(sessionId, targetCwd);
+      if (wasClosed && failures === 1 && opened) {
+        this.emit({ type: "connection.error", sessionId, reason: "transport_error", message: "Conversation stream closed" });
+      } else {
+        this.emit({ type: "connection.reconnecting", sessionId, reason: "transport_error", message: "Reconnecting conversation stream" });
+      }
     };
+    const armHeartbeat = () => {
+      this.clearConnectionWatchdog();
+      this.connectionWatchdog = globalThis.setTimeout(scheduleReconnect, HEARTBEAT_TIMEOUT_MS);
+    };
+    source.addEventListener("stream.heartbeat", () => {
+      if (generation === this.connectionGeneration && source === this.eventSource) armHeartbeat();
+    });
+    source.onerror = (event) => {
+      if (!("data" in event)) scheduleReconnect();
+    };
+    this.armConnectionWatchdog(source, generation, sessionId, scheduleReconnect);
   }
 
   /** Rebuild the current subscription even when EventSource still reports
@@ -285,6 +300,7 @@ export class SseTransport {
     if (
       cursorKey
       && this.gapFencedKey === cursorKey
+      && Date.now() < this.gapFenceUntil
       && this.isConnectedTo(sessionId, targetCwd ?? undefined)
     ) return;
     if (this.sessionId !== sessionId || this.cwd !== targetCwd) {
@@ -296,6 +312,7 @@ export class SseTransport {
   }
 
   disconnect(): void {
+    this.cancelReconnectProbe();
     const sessionId = this.sessionId;
     ++this.connectionGeneration;
     this.gapFencedKey = null;
@@ -352,7 +369,49 @@ export class SseTransport {
     return this.lastEventIds.get(sessionKey(cwd, sessionId)) ?? RECOVERY_REPLAY_SENTINEL;
   }
 
+  private cancelReconnectProbe(): void {
+    this.reconnectProbe?.abort();
+    this.reconnectProbe = null;
+  }
+
+  private checkPermanentFailure(sessionId: string, cwd: string | null): void {
+    if (this.reconnectProbe) return;
+    const probe = new AbortController();
+    this.reconnectProbe = probe;
+    const query = cwd ? `?${new URLSearchParams({ cwd })}` : "";
+    void request(`${this.baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/events/cursor${query}`, {
+      signal: probe.signal,
+      timeoutMs: 5_000,
+    }).then((response) => {
+      if (this.reconnectProbe !== probe || this.sessionId !== sessionId || this.cwd !== cwd ||
+          ![401, 403, 404, 410].includes(response.status)) return;
+      ++this.connectionGeneration;
+      this.gapFencedKey = null;
+      this.closeEventSource();
+      this.sessionId = null;
+      this.cwd = null;
+      this.pausedForVisibility = false;
+      this.stopVisibilityListening();
+      this.emit({
+        type: "connection.error", sessionId, reason: "transport_error", retryExhausted: true,
+        message: response.status === 401 || response.status === 403
+          ? "Conversation stream access denied"
+          : "Conversation stream is no longer available",
+      });
+    }).catch(() => undefined).finally(() => {
+      if (this.reconnectProbe === probe) this.reconnectProbe = null;
+    });
+  }
+
+  private clearGapFenceTimer(): void {
+    if (this.gapFenceTimer !== null) {
+      globalThis.clearTimeout(this.gapFenceTimer);
+      this.gapFenceTimer = null;
+    }
+  }
+
   private closeEventSource(): void {
+    this.clearGapFenceTimer();
     this.clearConnectionWatchdog();
     this.clearStableConnectionTimer();
     if (this.reconnectTimer !== null) {
@@ -376,6 +435,7 @@ export class SseTransport {
     source: EventSource,
     generation: number,
     sessionId: string,
+    reconnect: () => void,
   ): void {
     this.clearConnectionWatchdog();
     this.connectionWatchdog = globalThis.setTimeout(() => {
@@ -390,6 +450,7 @@ export class SseTransport {
           reason: "transport_error",
           message: "Conversation stream connection timed out; the backend state is being checked.",
         });
+        reconnect();
       }
     }, REQUEST_TIMEOUT_MS);
   }

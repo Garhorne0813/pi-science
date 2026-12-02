@@ -110,6 +110,7 @@ export function sandboxBashTool(
               revision,
               "analysis",
               identity.delegatedAgent ? undefined : identity.sessionId,
+              context.abortSignal,
             ),
             await skillDirectories(),
           );
@@ -265,6 +266,7 @@ export function sandboxBashTool(
                       }
                     : {},
                   { cwd: identity.cwd, sessionId: identity.sessionId },
+                  context.abortSignal,
                 )
               : undefined;
           env = new NodeExecutionEnv({

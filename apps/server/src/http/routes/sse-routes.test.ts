@@ -109,6 +109,28 @@ describe("bounded SSE transport", () => {
     expect(stream.pendingItems).toBe(0);
   });
 
+  it("buffers consecutive large live frames for slow readers and isolates subscriber overflow", async () => {
+    const { BoundedSseStream } = await import("../sse-stream.js");
+    const slow = new BoundedSseStream(undefined, undefined, true);
+    const other = new BoundedSseStream(undefined, undefined, true);
+    const frames = [`first:${"🚀".repeat(210_000)}`, `second:${"x".repeat(750_000)}`];
+    for (const frame of frames) {
+      expect(slow.enqueue(frame)).toBe(true);
+      expect(other.enqueue(frame)).toBe(true);
+    }
+    expect(slow.bufferedBytes).toBeGreaterThan(1_500_000);
+    const received: Buffer[] = [];
+    other.on("data", (chunk: Buffer) => received.push(chunk));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(Buffer.concat(received).toString()).toBe(frames.join(""));
+    expect(slow.enqueue("x".repeat(2 * 1024 * 1024))).toBe(true);
+    expect(slow.enqueue("x".repeat(2 * 1024 * 1024))).toBe(true);
+    expect(slow.enqueue("x".repeat(2 * 1024 * 1024))).toBe(false);
+    expect(slow.destroyed).toBe(true);
+    expect(other.destroyed).toBe(false);
+    other.destroy();
+  });
+
   it("resumes in order only when the consumer reads again", async () => {
     const { BoundedSseStream } = await import("../sse-stream.js");
     const stream = new BoundedSseStream();
@@ -124,7 +146,7 @@ describe("bounded SSE transport", () => {
   });
 });
 
-it("starts consuming before replaying history larger than the transport budget", async () => {
+it("replays oversized events and later cursors in order under backpressure", async () => {
   const { Readable } = await import("node:stream");
   const { ConversationEventHub } = await import("../../runtime/events/conversation-event-hub.js");
   const cwd = mkdtempSync(join(tmpdir(), "pi-science-large-replay-"));
@@ -138,7 +160,7 @@ it("starts consuming before replaying history larger than the transport budget",
   const records = Array.from({ length: 256 }, (_, index) => ({
     id: `epoch:${index}`,
     event: "message",
-    data: "x".repeat(8192),
+    data: index < 2 ? "🚀".repeat(150_001) : "x".repeat(8192),
     created_at: new Date().toISOString(),
   }));
   const hub = new ConversationEventHub({
@@ -159,7 +181,11 @@ it("starts consuming before replaying history larger than the transport budget",
     });
     expect(response.statusCode).toBe(200);
     expect(Buffer.byteLength(response.body)).toBeGreaterThan(2 * 1024 * 1024);
-    expect(response.body).toContain("id: epoch:255\n");
+    expect(response.body).toContain(`id: epoch:0\nevent: message\ndata: ${records[0]!.data}\n\n`);
+    expect(response.body).toContain(`id: epoch:1\nevent: message\ndata: ${records[1]!.data}\n\n`);
+    expect(response.body.indexOf("id: epoch:1\n")).toBeLessThan(
+      response.body.indexOf("id: epoch:255\n"),
+    );
     expect(hub.hasSubscribers(cwd, "replay")).toBe(false);
   } finally {
     await app.close();

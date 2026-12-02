@@ -1,7 +1,7 @@
-import { decodeHistoricalProductEvent } from "./historical-product-event.js";
 import {
   appendFile,
   mkdir,
+  open,
   readFile,
   rename,
   stat,
@@ -25,7 +25,9 @@ export type EventPublishGuard = () => boolean;
 export const MAX_EVENT_FILE_BYTES = 20 * 1024 * 1024;
 export const TARGET_EVENT_FILE_BYTES = 16 * 1024 * 1024;
 export const MAX_EVENT_RECORDS = 5_000;
-export const MAX_EVENT_RECORD_BYTES = 256 * 1024;
+// The SSE transport streams large frames incrementally. Keep a separate
+// journal bound so a large result can replay without consuming the log budget.
+export const MAX_EVENT_RECORD_BYTES = 2 * 1024 * 1024;
 
 class ConditionalAppendRollbackError extends Error {
   constructor() {
@@ -61,13 +63,35 @@ function cacheParsedEvents(path: string, entry: EventCacheEntry): void {
   eventFileCacheBytes += entry.size;
 }
 
-async function readParsedEvents(path: string): Promise<SseEventRecord[]> {
+class ReplayLimitError extends Error {}
+
+/** Read at most the reserved bytes, even if an append races the read. */
+async function readReplaySource(path: string, limit: number): Promise<string> {
+  const handle = await open(path, "r");
+  try {
+    const size = (await handle.stat()).size;
+    if (size > limit) throw new ReplayLimitError();
+    const buffer = Buffer.alloc(size);
+    let offset = 0;
+    while (offset < size) {
+      const { bytesRead } = await handle.read(buffer, offset, size - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    return buffer.subarray(0, offset).toString("utf8");
+  } finally {
+    await handle.close();
+  }
+}
+
+async function readParsedEvents(path: string, replayLimit?: number): Promise<SseEventRecord[]> {
   let meta;
   try {
     meta = await stat(path);
   } catch {
     return [];
   }
+  if (replayLimit !== undefined && meta.size > replayLimit) throw new ReplayLimitError();
   const cached = eventFileCache.get(path);
   if (cached && cached.mtimeMs === meta.mtimeMs && cached.size === meta.size) {
     // Map insertion order is the LRU order.
@@ -75,7 +99,11 @@ async function readParsedEvents(path: string): Promise<SseEventRecord[]> {
     eventFileCache.set(path, cached);
     return cached.records;
   }
-  const records = parseRecords(await readFile(path, "utf8"));
+  const records = parseRecords(
+    replayLimit === undefined
+      ? await readFile(path, "utf8")
+      : await readReplaySource(path, replayLimit),
+  );
   cacheParsedEvents(path, { mtimeMs: meta.mtimeMs, size: meta.size, records });
   return records;
 }
@@ -113,9 +141,7 @@ function parseRecords(text: string): SseEventRecord[] {
     if (!line.trim()) return [];
     try {
       const parsed = JSON.parse(line) as SseEventRecord;
-      return parsed && typeof parsed.data === "string"
-        ? [decodeHistoricalProductEvent(parsed)]
-        : [];
+      return parsed && typeof parsed.data === "string" ? [parsed] : [];
     } catch {
       return [];
     }
@@ -125,25 +151,18 @@ function parseRecords(text: string): SseEventRecord[] {
 export interface ParsedStreamCursor {
   epoch: string;
   sequence: number;
-  legacy: boolean;
 }
 
-/** Parse both the new opaque `<epoch>:<seq>` cursor and the legacy numeric
- * cursor. Epoch strings are intentionally treated as opaque; callers should
- * never infer ordering from them. */
+/** Parse the opaque epoch and its sequence. Epochs have no ordering. */
 export function parseStreamCursor(id: string | null): ParsedStreamCursor | null {
   if (!id) return null;
   const separator = id.lastIndexOf(":");
-  const value = separator >= 0 ? id.slice(separator + 1) : id;
+  if (separator <= 0) return null;
+  const value = id.slice(separator + 1);
   if (!/^\d+$/.test(value)) return null;
   const sequence = Number(value);
   if (!Number.isSafeInteger(sequence)) return null;
-  if (separator >= 0 && !id.slice(0, separator)) return null;
-  return {
-    epoch: separator >= 0 ? id.slice(0, separator) : "legacy",
-    sequence,
-    legacy: separator < 0,
-  };
+  return { epoch: id.slice(0, separator), sequence };
 }
 
 function sequenceFromCursor(id: string | null): number | null {
@@ -151,16 +170,10 @@ function sequenceFromCursor(id: string | null): number | null {
 }
 
 function compareEventRecords(left: SseEventRecord, right: SseEventRecord): number {
-  const leftId = String(left.id ?? "");
-  const rightId = String(right.id ?? "");
-  const leftSeparator = leftId.lastIndexOf(":");
-  const rightSeparator = rightId.lastIndexOf(":");
-  const leftEpoch = leftSeparator >= 0 ? leftId.slice(0, leftSeparator) : "";
-  const rightEpoch = rightSeparator >= 0 ? rightId.slice(0, rightSeparator) : "";
-  const leftSequence = sequenceFromCursor(left.id);
-  const rightSequence = sequenceFromCursor(right.id);
-  if (leftSequence !== null && rightSequence !== null && leftEpoch === rightEpoch) {
-    const sequence = leftSequence - rightSequence;
+  const leftCursor = parseStreamCursor(left.id);
+  const rightCursor = parseStreamCursor(right.id);
+  if (leftCursor && rightCursor && leftCursor.epoch === rightCursor.epoch) {
+    const sequence = leftCursor.sequence - rightCursor.sequence;
     if (sequence) return sequence;
   }
   const time = left.created_at.localeCompare(right.created_at);
@@ -242,9 +255,20 @@ export class DurableEventStore {
     cwd: string,
     sessionId: string,
     lastEventId?: string | null,
+    replayLimit?: number,
   ): Promise<SseEventRecord[]> {
     const paths = [eventPath(cwd, sessionId), fallbackEventPath(cwd, sessionId)];
-    const batches = await Promise.all(paths.map((path) => readParsedEvents(path)));
+    // Finish both reads before relinquishing the admission slot.
+    const settled = await Promise.allSettled(
+      paths.map((path) => readParsedEvents(path, replayLimit)),
+    );
+    const batches: SseEventRecord[][] = [];
+    for (const result of settled) {
+      if (result.status === "fulfilled") batches.push(result.value);
+      else if (result.reason instanceof ReplayLimitError)
+        return [replayLimitGap(sessionId, lastEventId)];
+      else throw result.reason;
+    }
     const unique = new Map<string, SseEventRecord>();
     for (const record of batches.flat()) {
       const key = record.id ?? `${record.created_at}:${record.event}:${record.data}`;
@@ -465,9 +489,13 @@ function serializedRecordBytes(record: SseEventRecord): number {
   return Buffer.byteLength(JSON.stringify(record), "utf8") + 1;
 }
 
+export function replayLimitGap(sessionId: string, cursor?: string | null): SseEventRecord {
+  return streamGap(sessionId, "replay_limit", { requestedCursor: cursor ?? undefined });
+}
+
 function streamGap(
   sessionId: string,
-  reason: "cursor_missing" | "sequence_hole" | "epoch_changed" | "invalid_cursor",
+  reason: "cursor_missing" | "sequence_hole" | "epoch_changed" | "invalid_cursor" | "replay_limit",
   details: {
     requestedCursor?: string;
     expectedSeq?: number;

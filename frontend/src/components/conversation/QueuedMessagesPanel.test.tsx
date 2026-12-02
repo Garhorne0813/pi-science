@@ -79,9 +79,9 @@ describe("QueuedMessagesPanel", () => {
     );
   });
 
-  it("labels a dispatched message whose delivery was not confirmed", () => {
-    renderPanel({ entries: [entry({ status: "dispatched", error_code: "indeterminate" })] });
-    expect(screen.getByText("Sent")).toBeInTheDocument();
+  it("labels a delivery that remains unconfirmed", () => {
+    renderPanel({ entries: [entry({ status: "indeterminate", error_code: "indeterminate" })] });
+    expect(screen.getByText("Delivery unconfirmed")).toBeInTheDocument();
     expect(screen.getByText("Sent, unconfirmed")).toBeInTheDocument();
   });
 
@@ -107,7 +107,7 @@ describe("QueuedMessagesPanel", () => {
     renderPanel({
       entries: [
         entry(),
-        entry({ id: "0f5f1c0a-2b0d-4c9e-8a52-4d3a0f5d9e21", status: "dispatched", error_code: "indeterminate" }),
+        entry({ id: "0f5f1c0a-2b0d-4c9e-8a52-4d3a0f5d9e21", status: "indeterminate", error_code: "indeterminate" }),
         entry({ id: "3c4c0c4e-6f0e-4f0e-9c1a-2b3d4e5f6a7b", status: "dispatched" }),
       ],
     });

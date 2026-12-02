@@ -1,3 +1,4 @@
+import { clearLocalPromptRequests } from "./prompt-request-cache";
 /** REST calls against the pi-science control plane. Each function takes the
  *  client's base URL (empty string = relative URLs through the Vite proxy). */
 
@@ -197,6 +198,22 @@ export async function forkSession(baseUrl: string, sessionId: string, cwd: strin
   return { id: data.id };
 }
 
+const promptDeliveryStates = new Set(["pending", "accepted", "persisted", "rejected", "indeterminate"]);
+
+function parsePromptDelivery(data: unknown, clientMessageId: string): PromptRequestStatus | null {
+  if (!data || typeof data !== "object") return null;
+  const fields = data as Record<string, unknown>;
+  if (typeof fields.status !== "string" || !promptDeliveryStates.has(fields.status)
+      || fields.client_message_id !== clientMessageId) return null;
+  return {
+    status: fields.status as PromptRequestStatus["status"],
+    client_message_id: clientMessageId,
+    ...(typeof fields.durable_message_id === "string" ? { durable_message_id: fields.durable_message_id } : {}),
+    ...(typeof fields.error_code === "string" ? { error_code: fields.error_code } : {}),
+    ...(typeof fields.dismissed_at === "string" ? { dismissed_at: fields.dismissed_at } : {}),
+  };
+}
+
 export async function sendPrompt(baseUrl: string, sessionId: string, message: string, clientMessageId: string, cwd?: string): Promise<PromptRequestStatus> {
   const params = cwd ? `?${new URLSearchParams({ cwd })}` : "";
   const res = await request(`${baseUrl}/api/sessions/${sessionId}/prompts${params}`, {
@@ -204,49 +221,39 @@ export async function sendPrompt(baseUrl: string, sessionId: string, message: st
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message, client_message_id: clientMessageId }),
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || data.ok === false) {
-    const error = new Error(responseError(data, `Send prompt failed: ${res.statusText}`)) as Error & {
-      code?: string;
-      status?: number;
-      deliveryState?: PromptRequestStatus["status"];
-    };
-    error.code = typeof data.code === "string" ? data.code : undefined;
-    error.status = res.status;
-    if (["pending", "accepted", "persisted", "rejected", "indeterminate"].includes(data.status)) {
-      error.deliveryState = data.status as PromptRequestStatus["status"];
-    }
-    throw error;
+  const data = await res.json().catch(() => null);
+  const delivery = parsePromptDelivery(data, clientMessageId);
+  if (!res.ok) {
+    throw Object.assign(new Error(responseError(data, `Send prompt failed: ${res.statusText}`)), {
+      code: typeof data?.code === "string" ? data.code : undefined,
+      status: res.status,
+      blockingClientMessageId: typeof data?.blocking_client_message_id === "string" ? data.blocking_client_message_id : undefined,
+      deliveryState: delivery?.status,
+    });
   }
-  const states = new Set(["pending", "accepted", "persisted", "rejected", "indeterminate"]);
-  return {
-    status: states.has(data.status) ? data.status as PromptRequestStatus["status"] : "accepted",
-    client_message_id: typeof data.client_message_id === "string" ? data.client_message_id : clientMessageId,
-    ...(typeof data.durable_message_id === "string" ? { durable_message_id: data.durable_message_id } : {}),
-    ...(typeof data.error_code === "string" ? { error_code: data.error_code } : {}),
-  };
+  if (!delivery || data?.ok === false) {
+    throw Object.assign(new Error("Send prompt failed: invalid response payload"), {
+      status: res.status,
+      deliveryState: "indeterminate" as const,
+    });
+  }
+  return delivery;
 }
 
-export async function getPromptRequestStatus(baseUrl: string, sessionId: string, clientMessageId: string, cwd?: string): Promise<PromptRequestStatus> {
+export async function getPromptRequestStatus(baseUrl: string, sessionId: string, clientMessageId: string, cwd?: string, dismiss = false): Promise<PromptRequestStatus> {
   const params = cwd ? `?${new URLSearchParams({ cwd })}` : "";
-  const res = await request(`${baseUrl}/api/sessions/${sessionId}/prompt-requests/${clientMessageId}${params}`);
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || data.ok === false) {
-    const error = new Error(responseError(data, `Read prompt status failed: ${res.statusText}`)) as Error & { code?: string; status?: number };
-    error.code = typeof data.code === "string" ? data.code : undefined;
-    error.status = res.status;
-    throw error;
+  const res = await request(`${baseUrl}/api/sessions/${sessionId}/prompt-requests/${clientMessageId}${dismiss ? "/dismiss" : ""}${params}`, dismiss ? { method: "POST" } : undefined);
+  const action = dismiss ? "End prompt wait" : "Read prompt status";
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw Object.assign(new Error(responseError(data, `${action} failed: ${res.statusText}`)), {
+      code: typeof data?.code === "string" ? data.code : undefined,
+      status: res.status,
+    });
   }
-  const states = new Set(["pending", "accepted", "persisted", "rejected", "indeterminate"]);
-  if (!states.has(data.status) || data.client_message_id !== clientMessageId) {
-    throw new Error("Read prompt status failed: invalid response payload");
-  }
-  return {
-    status: data.status as PromptRequestStatus["status"],
-    client_message_id: clientMessageId,
-    ...(typeof data.durable_message_id === "string" ? { durable_message_id: data.durable_message_id } : {}),
-    ...(typeof data.error_code === "string" ? { error_code: data.error_code } : {}),
-  };
+  const delivery = parsePromptDelivery(data, clientMessageId);
+  if (!delivery || data?.ok === false) throw new Error(`${action} failed: invalid response payload`);
+  return delivery;
 }
 
 export async function setModel(
@@ -297,6 +304,7 @@ export async function deleteSession(baseUrl: string, sessionId: string, cwd?: st
   if (!res.ok || data.ok === false) {
     throw new Error(responseError(data, `Delete session failed: ${res.statusText}`));
   }
+  clearLocalPromptRequests(cwd, sessionId);
 }
 
 /** How a title write treats a title that is already stored. `initialize` is the
@@ -419,16 +427,69 @@ export async function sendSteer(
   cwd?: string,
 ): Promise<SteerDeliveryStatus> {
   const params = cwd ? `?${new URLSearchParams({ cwd })}` : "";
-  const res = await request(`${baseUrl}/api/sessions/${sessionId}/steer${params}`, {
+  const url = `${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/steer`;
+  const { steerResponseSchema } = await import("@pi-science/contracts");
+  const submit = () => request(url + params, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message, client_message_id: clientMessageId }),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || data.ok === false)
-    throw queueError(data, `Steer failed: ${res.statusText}`, res.status);
+  }).catch(() => null);
+  const response = await submit();
+  if (response) {
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data.ok === false) {
+      if (data.status !== "indeterminate" && data.status !== "pending" && (data.status === "rejected" || response.status < 500))
+        throw queueError(data, `Steer failed: ${response.statusText}`, response.status);
+    } else {
+      const receipt = parseWirePayload(data, steerResponseSchema, "Steer failed");
+      if (receipt.status === "accepted") return "accepted";
+    }
+  }
+  const statusUrl = `${url}/${encodeURIComponent(clientMessageId)}${params}`;
+  let retried = false;
+  for (const delay of [0, 250, 750, 1_500, 3_000]) {
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    const status = await request(statusUrl, { timeoutMs: 2_000 }).catch(() => null);
+    if (!status?.ok) continue;
+    const receipt = steerResponseSchema.safeParse(await status.json().catch(() => null));
+    if (!receipt.success || receipt.data.client_message_id !== clientMessageId) continue;
+    if (receipt.data.status === "accepted") return "accepted";
+    if (receipt.data.status === "retryable" && !retried) {
+      retried = true;
+      const retry = await submit();
+      const result = retry ? await retry.json().catch(() => null) : null;
+      const confirmed = steerResponseSchema.safeParse(result);
+      if (confirmed.success && confirmed.data.status === "accepted") return "accepted";
+      if (confirmed.success && confirmed.data.status === "rejected" && retry) {
+        throw queueError(result, "Steer failed", retry.status);
+      }
+    }
+    if (receipt.data.status === "rejected") {
+      throw queueError({ code: receipt.data.error_code, error: "The worker rejected the message" }, "Steer failed", 409);
+    }
+  }
+  throw queueError({ code: "steer_unconfirmed" }, "Steer delivery could not be confirmed", 409);
+}
+
+export async function getSteerStatus(baseUrl: string, sessionId: string, id: string, cwd?: string): Promise<SteerDeliveryStatus> {
+  const query = cwd ? `?${new URLSearchParams({ cwd })}` : "";
+  const res = await request(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/steer/${encodeURIComponent(id)}${query}`, { timeoutMs: 5_000 });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw queueError(data ?? {}, "Could not check steer delivery", res.status);
   const { steerResponseSchema } = await import("@pi-science/contracts");
-  return parseWirePayload(data, steerResponseSchema, "Steer failed").status;
+  const receipt = parseWirePayload(data, steerResponseSchema, "Could not check steer delivery");
+  if (receipt.client_message_id !== id) throw new Error("Steer receipt does not match the request");
+  return receipt.status;
+}
+
+export async function checkQueueDelivery(baseUrl: string, sessionId: string, entryId: string, cwd: string): Promise<boolean> {
+  const url = `${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(entryId)}/delivery?${new URLSearchParams({ cwd })}`;
+  const response = await request(url);
+  const data = await response.json().catch(() => null);
+  if (!response.ok || data?.ok !== true || typeof data.accepted !== "boolean") {
+    throw queueError(data ?? {}, "Could not check queue delivery", response.status);
+  }
+  return data.accepted;
 }
 
 export async function getSessionQueue(
@@ -524,7 +585,7 @@ export async function dispatchQueuedMessage(
   const entry = parseWirePayload(data.entry, queuedMessageSchema, "Deliver queued message failed");
   return {
     entry,
-    status: data.status === "indeterminate" ? "indeterminate" : "accepted",
+    status: data.status === "indeterminate" || data.status === "pending" ? "indeterminate" : "accepted",
     ...(typeof data.error_code === "string" ? { error_code: data.error_code } : {}),
   };
 }

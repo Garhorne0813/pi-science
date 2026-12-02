@@ -19,9 +19,6 @@ import { AgentSessionRepository } from "./agent-session-repository.js";
 import { ModelConfigService } from "../../model-config/model-config-service.js";
 import { AgentRuntimeManager } from "./agent-runtime-manager.js";
 import { openHiddenTask, runHiddenPrompt } from "./hidden-agent-task.js";
-import { AgentCoreSessionService } from "./agent-core-session-service.js";
-import { AgentSessionRegistry } from "./agent-session-registry.js";
-import { ConversationEventHub } from "../events/conversation-event-hub.js";
 import { readFile, realpath } from "node:fs/promises";
 
 const cleanup: Array<() => Promise<unknown>> = [];
@@ -1668,76 +1665,6 @@ fs.writeFileSync('research/quant/result.json', JSON.stringify(result)); console.
     expect(
       await runtime.sendCommand("prompt", { message: "/skill:inspect forbidden" }),
     ).toMatchObject({ success: false, code: "unknown_skill" });
-  }, 20000);
-
-  it("rejects a damaged v3 import before ownership and preserves a tool snapshot in a valid copy", async () => {
-    const cwd = await workspace();
-    const core = new AgentCoreSessionService(
-      new ConversationEventHub({ append: async () => undefined, readAfter: async () => [] }),
-      { environment: async () => ({}) },
-    );
-    cleanup.push(() => core.shutdownAll());
-    const id = "legacy-tools";
-    const rows = [
-      { type: "session", version: 3, id, cwd, timestamp: "2026-01-01T00:00:00.000Z" },
-      {
-        type: "message",
-        id: "u1",
-        parentId: null,
-        timestamp: "2026-01-01T00:00:01.000Z",
-        message: { role: "user", content: "Plan", timestamp: 1 },
-      },
-      {
-        type: "message",
-        id: "t1",
-        parentId: "u1",
-        timestamp: "2026-01-01T00:00:02.000Z",
-        message: {
-          role: "toolResult",
-          toolName: "todo",
-          toolCallId: "todo1",
-          content: [{ type: "text", text: "Created" }],
-          details: { tasks: [{ id: 1, subject: "Inspect", status: "pending" }], nextId: 2 },
-          isError: false,
-          timestamp: 2,
-        },
-      },
-      {
-        type: "compaction",
-        id: "c1",
-        parentId: "t1",
-        timestamp: "2026-01-01T00:00:03.000Z",
-        summary: "We planned an inspection.",
-        firstKeptEntryId: "t1",
-        tokensBefore: 100,
-      },
-      {
-        type: "message",
-        id: "branch1",
-        parentId: "u1",
-        timestamp: "2026-01-01T00:00:04.000Z",
-        message: { role: "user", content: "Alternative", timestamp: 4 },
-      },
-    ];
-    const original = rows.map((row) => JSON.stringify(row)).join("\n") + "\n";
-    const source = join(cwd, "legacy.jsonl");
-    await writeFile(source, original + "{damaged\n");
-    const config = { model: "openai/gpt-4.1-mini", skills: [], extensions: [] };
-    expect(await core.importLegacy(cwd, id, source, config)).toMatchObject({
-      success: false,
-      code: "legacy_import_failed",
-    });
-    expect(await new AgentSessionRegistry().get(cwd, id)).toBeUndefined();
-    await writeFile(source, original);
-    expect(await core.importLegacy(cwd, id, source, config)).toMatchObject({ success: true });
-    expect(await readFile(source, "utf8")).toBe(original);
-    const history = await new AgentSessionRepository().messages(cwd, id);
-    expect(history.find((item) => item.toolName === "todo")).toMatchObject({
-      details: { nextId: 2, tasks: [{ subject: "Inspect" }] },
-    });
-    expect(history.some((item) => item.content.some((part) => part.text === "Alternative"))).toBe(
-      true,
-    );
   }, 20000);
 });
 

@@ -1,10 +1,10 @@
 import type { ApplicationErrorKind } from "../../modules/application-error.js";
 import {
-  legacyPromptSubmissionRequestSchema,
+  promptSubmissionRequestSchema,
   approvalInteractionRequestSchema,
 } from "@pi-science/contracts";
 import type { NodeSessionService } from "./node-session-service.js";
-import type { SessionRepository } from "./session-repository.js";
+import type { AgentSessionRepository } from "../agent/agent-session-repository.js";
 import {
   PromptRequestRepository,
   isPromptDeliveryIndeterminate,
@@ -24,13 +24,9 @@ const response = (
   disposition: "accepted" | "completed",
   body: Record<string, unknown>,
 ): SessionUseCaseResult => ({ success: true, disposition, body });
-const failure = (
-  body: Record<string, unknown>,
-  kind?: ApplicationErrorKind,
-): SessionUseCaseResult => ({
+const failure = (body: Record<string, unknown>): SessionUseCaseResult => ({
   success: false,
   code: String(body.code ?? "runtime_command_failed"),
-  kind,
   body,
 });
 async function admitted(
@@ -51,40 +47,27 @@ export class PromptSubmissionService {
   private readonly requests: PromptRequestRepository;
   constructor(
     private readonly sessions: NodeSessionService,
-    private readonly repository: SessionRepository,
+    private readonly repository: AgentSessionRepository,
     requests?: PromptRequestRepository,
   ) {
     this.requests = requests ?? new PromptRequestRepository(repository);
   }
+  deliveryStatus(workspace: string, sessionId: string, clientMessageId: string, dismiss = false) {
+    return this.requests.withSessionMutationLock(workspace, sessionId, () =>
+      this.requests.getStatus(workspace, sessionId, clientMessageId, dismiss),
+    );
+  }
+
   submit(requestedCwd: string, sessionId: string, input: unknown): Promise<SessionUseCaseResult> {
     return admitted(requestedCwd, async () => {
-      const parsed = legacyPromptSubmissionRequestSchema.safeParse(input);
+      const parsed = promptSubmissionRequestSchema.safeParse(input);
       if (!parsed.success)
         return failure({
           ok: false,
           code: "invalid_request",
           error: "message and a valid client_message_id are required",
         });
-      const body = parsed.data;
-      const clientMessageId = body.client_message_id;
-      if (clientMessageId === undefined) {
-        let workspace: string;
-        try {
-          workspace = await validateWorkspaceCwd(requestedCwd);
-        } catch (error) {
-          return failure({ ok: false, code: "workspace_invalid", error: String(error) });
-        }
-        return this.requests.withSessionMutationLock(workspace, sessionId, async () => {
-          const result = await this.sessions.command(sessionId, workspace, "prompt", {
-            message: body.message,
-          });
-          return result.success
-            ? response("completed", { ok: true, id: sessionId })
-            : failure({ ok: false, ...result });
-        });
-      }
-      const requestId = clientMessageId;
-      const promptMessage = body.message;
+      const { client_message_id: requestId, message: promptMessage } = parsed.data;
       let workspace: string;
       try {
         workspace = await validateWorkspaceCwd(requestedCwd);
@@ -125,17 +108,6 @@ export class PromptSubmissionService {
           });
         }
         if (!prepared.dispatch) {
-          if (prepared.status.status === "rejected") {
-            return failure(
-              {
-                ok: false,
-                code: prepared.status.error_code ?? "prompt_rejected",
-                error: "prompt request could not be prepared",
-                ...prepared.status,
-              },
-              "unavailable",
-            );
-          }
           return response("accepted", { ok: true, id: sessionId, ...prepared.status });
         }
 

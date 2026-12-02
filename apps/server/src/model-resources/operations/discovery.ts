@@ -1,3 +1,4 @@
+import { sanitizeProviderError } from "../../security/provider-error.js";
 import type { Endpoint, Model } from "@pi-science/contracts";
 import { egressAuditEnabled, recordEgress } from "../../security/egress-audit.js";
 import { safeConnectorFetch } from "../../security/outbound-security.js";
@@ -8,7 +9,6 @@ import { resourceError, now, normalizeProtocol, normalizeBaseUrl } from "./valid
 import { capabilityPatchFromPayload } from "./capabilities.js";
 import {
   modelRows,
-  redactSecret,
   authHeaders,
   MAX_MODEL_DISCOVERY_BYTES,
   readBoundedJson,
@@ -120,25 +120,15 @@ export async function discover(
       ...(binding.headers_policy ?? {}),
     },
   }).catch((error) => {
-    throw resourceError(
-      "endpoint_probe_failed",
-      error instanceof Error ? error.message : String(error),
-    );
+    throw resourceError("endpoint_probe_failed", sanitizeProviderError(error));
   });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw resourceError("endpoint_probe_failed", sanitizeProviderError(`HTTP ${response.status}`));
+  }
   const payload = await readBoundedJson(response).catch((error) => {
-    throw resourceError(
-      "endpoint_probe_failed",
-      error instanceof Error ? error.message : String(error),
-    );
+    throw resourceError("endpoint_probe_failed", sanitizeProviderError(error));
   });
-  if (!response.ok)
-    throw resourceError(
-      "endpoint_probe_failed",
-      redactSecret(
-        String(payload.error ?? payload.message ?? `endpoint returned ${response.status}`),
-        credential?.secret,
-      ),
-    );
   await updateHealth(context, endpoint.id, "ready", null);
   const rows = modelRows(payload);
   if (rows.length === 0)

@@ -82,6 +82,7 @@ export interface PromptRequestStatus {
   client_message_id: string;
   durable_message_id?: string;
   error_code?: string;
+  dismissed_at?: string;
 }
 
 export interface SessionMessagePage {

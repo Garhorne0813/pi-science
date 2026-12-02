@@ -170,6 +170,10 @@ assert_header_file_contains() {
     fi
 }
 
+prompt_payload() {
+    python3 -c 'import json,sys,uuid; print(json.dumps({"message": sys.argv[1], "client_message_id": str(uuid.uuid4())}))' "$1"
+}
+
 wait_for_file_match() {
     local file="$1"
     local pattern="$2"
@@ -346,8 +350,8 @@ if [ "$AGENT_CORE" = true ]; then
         PROMPT_HEADERS="$TEMP_DIR/prompt.headers"
         PROMPT_JSON="$(curl --fail-with-body --silent --show-error --dump-header "$PROMPT_HEADERS" -X POST \
             -H 'Content-Type: application/json' \
-            -d '{"message":"Reply with exactly NODE_NATIVE_SMOKE_OK"}' \
-            "http://127.0.0.1:${NODE_PORT}/api/sessions/${SESSION_A}/prompt?cwd=${WORKSPACE_Q}")"
+            -d "$(prompt_payload "Reply with exactly NODE_NATIVE_SMOKE_OK")" \
+            "http://127.0.0.1:${NODE_PORT}/api/sessions/${SESSION_A}/prompts?cwd=${WORKSPACE_Q}")"
         assert_header_file_contains "$PROMPT_HEADERS" 'x-pi-science-runtime: node-control-plane'
         if ! echo "$PROMPT_JSON" | grep -q '"ok":true'; then
             echo "prompt was not accepted: $PROMPT_JSON" >&2
@@ -389,8 +393,8 @@ if [ "$AGENT_CORE" = true ]; then
         SSE_PID=$!
         sleep 0.2
         curl --fail-with-body --silent --show-error -X POST -H 'Content-Type: application/json' \
-            -d '{"message":"Reply with exactly NODE_NATIVE_SESSION_B_OK"}' \
-            "http://127.0.0.1:${NODE_PORT}/api/sessions/${SESSION_B}/prompt?cwd=${WORKSPACE_Q}" >/dev/null
+            -d "$(prompt_payload "Reply with exactly NODE_NATIVE_SESSION_B_OK")" \
+            "http://127.0.0.1:${NODE_PORT}/api/sessions/${SESSION_B}/prompts?cwd=${WORKSPACE_Q}" >/dev/null
         if ! wait_for_file_match "$SSE_B_BODY" '"type":"operation\.settled"' 1200; then
             echo "session B prompt did not settle through Node SSE" >&2
             sed -n '1,160p' "$SSE_B_BODY" >&2 || true

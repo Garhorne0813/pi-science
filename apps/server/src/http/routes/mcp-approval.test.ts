@@ -28,7 +28,7 @@ import { builtinMcpConnectors } from "../../mcp/builtin-connectors.js";
 import { McpRuntimeProjection } from "../../mcp/runtime-projection.js";
 import { ConversationEventHub } from "../../runtime/events/conversation-event-hub.js";
 import type { NodeSessionService } from "../../runtime/node/node-session-service.js";
-import { sessionRepository } from "../../runtime/node/session-repository.js";
+import { sessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import { McpRepository } from "../../storage/sqlite/repositories/mcp-repository.js";
 import { WorkspaceRepository } from "../../storage/sqlite/repositories/workspace-repository.js";
 import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";

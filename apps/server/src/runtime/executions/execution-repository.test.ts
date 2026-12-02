@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ExecutionRepository, executionIdFor } from "./execution-repository.js";
-import { appendJsonLine, workspaceFile } from "../../storage/persistence.js";
 import { InMemorySqliteStateStore, SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { subscribeExecutionEvents } from "./execution-events.js";
 
@@ -15,27 +14,6 @@ async function sqliteRepository() {
   stores.push(store);
   await store.start();
   return new ExecutionRepository(store);
-}
-
-async function writeLegacyEvent(
-  cwd: string,
-  executionId: string,
-  sequence: number,
-  payload: object,
-) {
-  await appendJsonLine(workspaceFile(cwd, "execution-events-v1.jsonl"), {
-    schema_version: 1,
-    event_id: `event-${executionId}-${sequence}`,
-    execution_id: executionId,
-    sequence,
-    event_type: sequence === 1 ? "execution.started" : "execution.completed",
-    kind: "tool",
-    surface: "pi",
-    workspace_id: cwd,
-    created_at: new Date(sequence * 1000).toISOString(),
-    producer: "test",
-    payload,
-  });
 }
 
 afterEach(async () => {
@@ -92,16 +70,19 @@ describe("ExecutionRepository", () => {
         producer: "test",
       });
       await repository.finish(cwd, record.execution_id, { status: "succeeded", producer: "test" });
-      await writeLegacyEvent(alias, "aliased-legacy-run", 1, {});
-      expect(await repository.importLegacy([alias])).toEqual({ records: 1 });
+      await repository.start(alias, {
+        execution_id: "aliased-run",
+        kind: "tool",
+        surface: "pi",
+        producer: "test",
+      });
       expect(await repository.get(alias, record.execution_id)).toMatchObject({
         status: "succeeded",
       });
-      expect((await repository.query(cwd)).executions.map((row) => row.execution_id)).toEqual([
-        record.execution_id,
-        "aliased-legacy-run",
-      ]);
-      expect(received).toEqual(["execution.started", "execution.completed"]);
+      expect(
+        (await repository.query(cwd)).executions.map((row) => row.execution_id).sort(),
+      ).toEqual([record.execution_id, "aliased-run"].sort());
+      expect(received).toEqual(["execution.started", "execution.completed", "execution.started"]);
     } finally {
       unsubscribe();
     }
@@ -239,49 +220,6 @@ describe("ExecutionRepository", () => {
         filtered_total: 1,
         target_offset: 0,
         target_matches: true,
-      });
-    } finally {
-      await state.close();
-    }
-  });
-
-  it("preserves newer SQLite execution status when legacy rows are imported again", async () => {
-    const cwd = await workspace();
-    const state = new SqliteStateStore({ path: join(cwd, "state.sqlite") });
-    await state.start();
-    try {
-      const repository = new ExecutionRepository(state);
-      const executionId = "legacy-run";
-      const artifact = { artifact_id: "legacy-artifact", version: 2, relation: "output" };
-      await writeLegacyEvent(cwd, executionId, 1, {
-        correlation: { session_id: "legacy-session", tool_call_id: "legacy-call" },
-      });
-      const completedId = "legacy-completed-run";
-      await writeLegacyEvent(cwd, completedId, 1, {
-        correlation: { session_id: "legacy-session", tool_call_id: "legacy-call" },
-      });
-      await writeLegacyEvent(cwd, completedId, 2, { artifacts: [artifact] });
-      expect(await repository.importLegacy([cwd])).toEqual({ records: 2 });
-      expect(await repository.get(cwd, completedId)).toMatchObject({
-        execution_id: completedId,
-        status: "succeeded",
-        correlation: { session_id: "legacy-session", tool_call_id: "legacy-call" },
-        artifacts: [artifact],
-      });
-      await repository.finish(cwd, executionId, {
-        status: "succeeded",
-        producer: "test",
-        result: { output_preview: "kept" },
-      });
-
-      await state.close();
-      await state.start();
-      expect(await repository.importLegacy([cwd])).toEqual({ records: 0 });
-      await writeLegacyEvent(cwd, "another-legacy-run", 1, {});
-      expect(await repository.importLegacy([cwd])).toEqual({ records: 1 });
-      expect(await repository.get(cwd, executionId)).toMatchObject({
-        status: "succeeded",
-        result: { output_preview: "kept" },
       });
     } finally {
       await state.close();

@@ -1,3 +1,4 @@
+import { getClient } from "../../lib/client/pi-science-client";
 import { previewUrl } from "../../lib/files";
 import { McpDiagnosticsNotice } from "./McpDiagnosticsNotice";
 import { ApprovalModeMenu } from "./ApprovalModeMenu";
@@ -10,7 +11,7 @@ import type { useComposer } from "../../hooks/useComposer";
 import type { useModelConfig } from "../../hooks/useModelConfig";
 import type { useAutoResearch } from "../../hooks/useAutoResearch";
 import { useRuntimeStore } from "../../lib/agent-runtime";
-import { findLocalPromptRequest, promptContentDigest } from "../../lib/client/prompt-request-cache";
+import { DELIVERY_RECOVERY_CHANGED, dismissSteerRequest, findLocalPromptRequest, pendingSteerRequests, promptContentDigest, removeLocalPromptRequest } from "../../lib/client/prompt-request-cache";
 import { ConversationStatsLine } from "./ConversationStatsLine";
 import { MessageQuoteCard } from "./MessageQuoteCard";
 import { MentionComposer } from "./MentionComposer";
@@ -42,7 +43,7 @@ export interface ConversationComposerProps {
   compactionEnabled: boolean;
   compactionThresholdPercent: number | null;
   working: boolean;
-  promptDeliveryNotice: "pending" | "indeterminate" | null;
+  promptDeliveryNotice: "pending" | "indeterminate" | "storage_unavailable" | null;
   interactionPending: boolean;
   reviewingProject: boolean;
   reviewNotice: string | null;
@@ -69,6 +70,22 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
   const { input, setInput, files, setFiles, workspaceReferences } = composer;
   const mcpDiagnostics = useRuntimeStore((state) => state.cwd === workspaceCwd && state.activeSessionId === activeSessionId ? state.mcpDiagnostics : undefined);
   const sendPrompt = useRuntimeStore((state) => state.sendPrompt);
+  const promptRequestToDismiss = useRuntimeStore((state) =>
+    state.cwd === workspaceCwd && state.activeSessionId === activeSessionId ? state.promptRequestToDismiss : null);
+  const dismissPromptRequest = useRuntimeStore((state) => state.dismissPromptRequest);
+  const [dismissingPrompt, setDismissingPrompt] = useState(false);
+  const endPromptWait = async () => {
+    if (!activeSessionId || !promptRequestToDismiss || dismissingPrompt) return;
+    setDismissingPrompt(true);
+    try {
+      const status = await dismissPromptRequest(promptRequestToDismiss);
+      if (status?.dismissed_at && status.status !== "persisted") toast(t("conversation.promptDelivery.waitEnded"), "info");
+    } catch {
+      toast(t("conversation.promptDelivery.endWaitFailed"), "error");
+    } finally {
+      setDismissingPrompt(false);
+    }
+  };
   const [composing, setComposing] = useState(false);
   const quote = composer.quote;
   const clearQuote = useMessageQuoteStore((state) => state.clearQuote);
@@ -78,6 +95,52 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
   const retryRequest = activeSessionId && composedDraft
     ? findLocalPromptRequest(workspaceCwd, activeSessionId, promptContentDigest(composedDraft))
     : null;
+  const [steerRecoveries, setSteerRecoveries] = useState<ReturnType<typeof pendingSteerRequests>>([]);
+  const [retryableSteers, setRetryableSteers] = useState<string[]>([]);
+  const [checkingSteer, setCheckingSteer] = useState<string | null>(null);
+  useEffect(() => {
+    const refresh = () => setSteerRecoveries(activeSessionId ? pendingSteerRequests(workspaceCwd, activeSessionId) : []);
+    setRetryableSteers([]);
+    setCheckingSteer(null);
+    refresh();
+    window.addEventListener(DELIVERY_RECOVERY_CHANGED, refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener(DELIVERY_RECOVERY_CHANGED, refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, [workspaceCwd, activeSessionId]);
+
+  const checkSteer = async (id: string) => {
+    if (!activeSessionId) return;
+    const inCurrentSession = () => {
+      const current = useRuntimeStore.getState();
+      return current.cwd === workspaceCwd && current.activeSessionId === activeSessionId;
+    };
+    setCheckingSteer(id);
+    try {
+      const status = await getClient().getSteerStatus(activeSessionId, id, workspaceCwd);
+      if (status === "accepted" || status === "rejected") {
+        removeLocalPromptRequest(id);
+        window.dispatchEvent(new Event(DELIVERY_RECOVERY_CHANGED));
+      }
+      if (!inCurrentSession()) return;
+      if (status === "retryable") setRetryableSteers((ids) => [...new Set([...ids, id])]);
+      toast(t(status === "accepted" ? "conversation.steerRecoveryAccepted"
+        : status === "rejected" ? "conversation.steerRecoveryRejected"
+          : status === "retryable" ? "conversation.steerRecoveryRetryable" : "conversation.steerRecoveryPending"), "info");
+    } catch (error) {
+      if (!inCurrentSession()) return;
+      if ((error as { status?: number }).status === 404) {
+        setRetryableSteers((ids) => [...new Set([...ids, id])]);
+        toast(t("conversation.steerRecoveryRetryable"), "info");
+      } else {
+        toast(t("conversation.steerRecoveryPending"), "error");
+      }
+    } finally {
+      if (inCurrentSession()) setCheckingSteer(null);
+    }
+  };
   const regionPath = workspaceReferences.at(-1)?.imageRegion ? workspaceReferences.at(-1)?.path : undefined;
   useEffect(() => {
     if (regionPath) composer.inputRef.current?.focus();
@@ -90,6 +153,7 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
   const cancelQueuedMessage = useRuntimeStore((state) => state.cancelQueuedMessage);
   const dispatchQueuedMessage = useRuntimeStore((state) => state.dispatchQueuedMessage);
   const retryQueuedMessage = useRuntimeStore((state) => state.retryQueuedMessage);
+  const hasUnconfirmedQueueEntries = queuedMessages.some((entry) => entry.status === "indeterminate" && !entry.dismissed_at);
   const pendingQueueCount = queuedMessages.filter((entry) => entry.status === "queued" || entry.status === "dispatching").length;
 
   useEffect(() => {
@@ -100,11 +164,11 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
   useEffect(() => {
     // The server dispatches queued messages on its own clock, so the list is
     // authoritative and has to be re-read while something can still move.
-    // A paused queue only moves when the user acts, and that path refreshes it.
-    if (!activeSessionId || pendingQueueCount === 0 || queuePaused) return;
+    // Delivery reconciliation can finish while the queue is paused.
+    if (!activeSessionId || (!hasUnconfirmedQueueEntries && (pendingQueueCount === 0 || queuePaused))) return;
     const timer = setInterval(() => { void loadQueue(); }, 3000);
     return () => clearInterval(timer);
-  }, [activeSessionId, pendingQueueCount, queuePaused, loadQueue]);
+  }, [activeSessionId, hasUnconfirmedQueueEntries, pendingQueueCount, queuePaused, loadQueue]);
 
   /** Editing means moving the message back into the composer: cancel first, so a
    *  failed cancel leaves the queue and the draft untouched, and never overwrite
@@ -144,8 +208,32 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
       </Suspense>
       <div className="relative mx-auto max-w-[var(--conversation-composer-width)]">
         <McpDiagnosticsNotice diagnostics={mcpDiagnostics} />
-        {promptDeliveryNotice === "indeterminate" && <div role="status" className="mb-2 rounded-input border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-muted">{t("conversation.promptDelivery.indeterminate")}</div>}
+        {promptDeliveryNotice === "storage_unavailable" && <div role="status" className="mb-2 rounded-input border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-muted">{t("conversation.promptDelivery.storageUnavailable")}</div>}
+        {(promptRequestToDismiss || promptDeliveryNotice === "indeterminate") && <div className="mb-2 flex flex-wrap items-center gap-2 rounded-input border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-muted">
+          <span role="status">{t(promptRequestToDismiss ? "conversation.promptDelivery.waitingForConfirmation" : "conversation.promptDelivery.indeterminate")}</span>
+          {promptRequestToDismiss && <button type="button" disabled={dismissingPrompt} className="text-accent hover:underline" onClick={() => { void endPromptWait(); }}>{t("conversation.promptDelivery.endWait")}</button>}
+        </div>}
         {retryRequest && <button type="button" onClick={() => { void sendPrompt(composedDraft, retryRequest.clientMessageId).catch(() => undefined); }} className="mb-2 text-xs text-accent hover:underline">{t("conversation.promptDelivery.retrySameRequest")}</button>}
+        {steerRecoveries.filter((record) => record.cwd === workspaceCwd && record.sessionId === activeSessionId).map((record) => (
+          <div key={record.clientMessageId} className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted">
+            <span>{t("conversation.steerRecoveryLabel", { time: new Date(record.createdAt).toLocaleString() })}</span>
+            <button type="button" disabled={checkingSteer !== null} className="text-accent hover:underline" onClick={() => { void checkSteer(record.clientMessageId); }}>
+              {t("conversation.queue.checkDelivery")}
+            </button>
+            <button type="button" className="text-accent hover:underline" onClick={() => {
+              if (!activeSessionId) return;
+              if (dismissSteerRequest(workspaceCwd, activeSessionId, record.clientMessageId)) {
+                window.dispatchEvent(new Event(DELIVERY_RECOVERY_CHANGED));
+                toast(t("conversation.steerRecoveryDismissed"), "info");
+              } else toast(t("conversation.promptDelivery.storageUnavailable"), "error");
+            }}>{t("conversation.steerRecoveryDismiss")}</button>
+            {retryableSteers.includes(record.clientMessageId) && (
+              <button type="button" disabled={!canSend} className="text-accent hover:underline" onClick={() => { void composer.handleSend({ steerRecoveryId: record.clientMessageId }); }}>
+                {t("conversation.steerRecoveryRetry")}
+              </button>
+            )}
+          </div>
+        ))}
         <QueuedMessagesPanel
           entries={queuedMessages}
           paused={queuePaused}
@@ -154,6 +242,12 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
           onCancel={cancelQueuedMessage}
           onRetry={retryQueuedMessage}
           onDispatch={dispatchQueuedMessage}
+          onCheckDelivery={async (entry) => {
+            if (!activeSessionId) return;
+            const accepted = await getClient().checkQueueDelivery(activeSessionId, entry.id, workspaceCwd);
+            await loadQueue();
+            if (!accepted) toast(t("conversation.queue.indeterminate"), "info");
+          }}
         />
         {/* Fixed 36px fade band above the composer card (reference:
             ConversationRoot composer seat gradient). The card sits at the

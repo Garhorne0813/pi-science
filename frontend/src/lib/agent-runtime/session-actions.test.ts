@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { useRuntimeStore } from "./index";
 import { emptyThread, foldEvent } from "./event-fold";
-import { FakeEventSource, installRuntimeTestEnvironment, jsonResponse, state } from "./test-helpers";
+import { FakeEventSource, installRuntimeTestEnvironment, jsonResponse, state, promptAcceptedResponse } from "./test-helpers";
+import { findLocalPromptRequest, localPromptRequests, pendingPromptRequests, promptContentDigest } from "../client/prompt-request-cache";
 import type { ThreadBlock } from "../../types/thread";
 
 
@@ -519,7 +520,7 @@ describe("runtime session actions", () => {
       if (url === "/api/sessions" && init?.method === "POST") {
         return jsonResponse({ id: "session-first", cwd: "/workspace" });
       }
-      if (url.includes("session-first/prompt")) return jsonResponse({ ok: true, id: "session-first" });
+      if (url.includes("session-first/prompts?")) return promptAcceptedResponse(init);
       throw new Error(`Unexpected request: ${url}`);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -669,11 +670,11 @@ describe("runtime session actions", () => {
     let resolveState!: (response: Response) => void;
     const messages = new Promise<Response>((resolve) => { resolveMessages = resolve; });
     const runtimeState = new Promise<Response>((resolve) => { resolveState = resolve; });
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/messages")) return messages;
       if (url.includes("/state")) return runtimeState;
-      if (url.includes("/prompt")) return jsonResponse({ ok: true, id: "session-a" });
+      if (url.includes("/prompts?")) return promptAcceptedResponse(init);
       if (url.startsWith("/api/sessions?")) return jsonResponse([]);
       throw new Error(`Unexpected request: ${url}`);
     }));
@@ -821,6 +822,106 @@ describe("runtime session actions", () => {
 
     FakeEventSource.instances[0].emit("operation.settled", { type: "operation.settled", status: "completed", sessionId: "session-a" });
     expect(useRuntimeStore.getState().turnLifecycle).toBe("aborted");
+  });
+
+  it.each([
+    { busy: false, hasReceipt: true }, { busy: true, hasReceipt: true },
+    { busy: false, hasReceipt: false }, { busy: true, hasReceipt: false },
+  ])("ends an uncertain prompt wait with receipt=$hasReceipt and Worker busy=$busy", async ({ busy, hasReceipt }) => {
+    const sessionId = "end-prompt-wait";
+    const cwd = "/workspace";
+    const sentIds: string[] = [];
+    let dismissed = false;
+    let lateStatus: "accepted" | "persisted" | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/prompts?") && init?.method === "POST") {
+        const { client_message_id: id } = JSON.parse(String(init.body));
+        sentIds.push(id);
+        if (sentIds.length === 1 && !hasReceipt) throw new TypeError("request timeout");
+        return sentIds.length === 1
+          ? jsonResponse({ ok: false, code: "timeout", error: "request timeout" }, 504)
+          : jsonResponse({ ok: true, status: "persisted", client_message_id: id, durable_message_id: "new-entry" }, 202);
+      }
+      if (url.includes("/prompt-requests/")) {
+        if (init?.method === "POST" && url.includes("/dismiss?")) dismissed = true;
+        if (!hasReceipt) {
+          return lateStatus
+            ? jsonResponse({ ok: true, status: lateStatus, client_message_id: sentIds[0], durable_message_id: "original-entry" })
+            : jsonResponse({ ok: false, code: "prompt_request_not_found", error: "prompt request not found" }, 404);
+        }
+        return jsonResponse({
+          ok: true, status: "indeterminate", client_message_id: sentIds[0],
+          ...(dismissed ? { dismissed_at: "2026-12-01T00:00:00.000Z" } : {}),
+        });
+      }
+      if (url.includes("/state")) return jsonResponse({ ...state(sessionId), is_streaming: dismissed && busy });
+      if (url.includes("/messages")) return jsonResponse({ messages: [] });
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    useRuntimeStore.setState({ activeSessionId: sessionId, cwd, status: "ready" });
+    await expect(useRuntimeStore.getState().sendPrompt("original")).rejects.toThrow("request timeout");
+    expect(useRuntimeStore.getState()).toMatchObject({ working: true, promptRequestToDismiss: sentIds[0] });
+
+    await expect(useRuntimeStore.getState().dismissPromptRequest(sentIds[0]!)).resolves.toMatchObject({ dismissed_at: expect.any(String) });
+    expect(useRuntimeStore.getState()).toMatchObject({ working: busy, promptRequestToDismiss: null });
+    expect(useRuntimeStore.getState().thread.blocks.filter((block) => block.kind === "user")).toEqual([]);
+    if (!hasReceipt) {
+      expect(localPromptRequests(cwd, sessionId)).toEqual([
+        expect.objectContaining({ clientMessageId: sentIds[0], status: "indeterminate", waitDismissed: true, text: "" }),
+      ]);
+      expect(pendingPromptRequests(cwd)).toEqual([]);
+      expect(findLocalPromptRequest(cwd, sessionId, promptContentDigest("original"))).toBeNull();
+      lateStatus = "accepted";
+    }
+    if (!busy) {
+      await expect(useRuntimeStore.getState().sendPrompt("original", sentIds[0])).resolves.toBe(sessionId);
+      expect(sentIds).toHaveLength(1);
+      if (!hasReceipt) {
+        lateStatus = "persisted";
+        await expect(useRuntimeStore.getState().sendPrompt("original", sentIds[0])).resolves.toBe(sessionId);
+        expect(localPromptRequests(cwd, sessionId)).toEqual([]);
+        expect(sentIds).toHaveLength(1);
+      }
+      await expect(useRuntimeStore.getState().sendPrompt("new")).resolves.toBe(sessionId);
+      expect(sentIds).toHaveLength(2);
+      expect(sentIds[0]).not.toBe(sentIds[1]);
+    }
+    useRuntimeStore.getState().disconnect();
+  });
+
+  it("does not end the wait when the server reports the session is missing", async () => {
+    const id = "original-id";
+    useRuntimeStore.setState({
+      activeSessionId: "missing-session", cwd: "/workspace", working: true,
+      promptRequestToDismiss: id, promptDeliveryNotice: "indeterminate",
+    });
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: false, code: "not_found", error: "session not found" }, 404));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(useRuntimeStore.getState().dismissPromptRequest(id)).rejects.toMatchObject({ code: "not_found" });
+    expect(useRuntimeStore.getState()).toMatchObject({ promptRequestToDismiss: id, working: true });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the original recovery ID when a 2xx response refers to a different request", async () => {
+    let requestId: string | undefined;
+    const sessionId = "mismatched-response";
+    const cwd = "/workspace";
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/prompts?")) {
+        requestId = JSON.parse(String(init?.body)).client_message_id;
+        return jsonResponse({ ok: true, status: "persisted", client_message_id: "other-request", durable_message_id: "other-entry" }, 202);
+      }
+      return jsonResponse(state(sessionId));
+    }));
+    useRuntimeStore.setState({ activeSessionId: sessionId, cwd, status: "ready" });
+    await expect(useRuntimeStore.getState().sendPrompt("original")).rejects.toThrow("invalid response payload");
+    expect(useRuntimeStore.getState()).toMatchObject({ promptRequestToDismiss: requestId, working: true });
+    expect(localPromptRequests(cwd, sessionId)).toEqual([expect.objectContaining({ clientMessageId: requestId, status: "indeterminate" })]);
+    const users = useRuntimeStore.getState().thread.blocks.filter((block) => block.kind === "user");
+    expect(users).toEqual([expect.objectContaining({ client_message_id: requestId, deliveryStatus: "indeterminate" })]);
+    expect(users[0]?.id).not.toBe("other-entry");
+    useRuntimeStore.getState().disconnect();
   });
 
   it("settles the local turn when abort reports a structured runtime eviction", async () => {

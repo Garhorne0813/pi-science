@@ -814,16 +814,13 @@ export class WorkspaceEnvironmentService {
   /** Install packages into the currently bound revision by creating a new immutable revision. */
   async installPackages(
     cwdValue: string,
-    input:
-      | string[]
-      | {
-          manager: "pip" | "conda";
-          packages: string[];
-          expectedRevisionId: string;
-          signal?: AbortSignal;
-        },
+    options: {
+      manager: "pip" | "conda";
+      packages: string[];
+      expectedRevisionId: string;
+      signal?: AbortSignal;
+    },
   ): Promise<WorkspaceEnvironmentStatus> {
-    const options = Array.isArray(input) ? { manager: "conda" as const, packages: input } : input;
     const cleaned =
       options.manager === "pip"
         ? normalizePythonPackageSpecs(options.packages)
@@ -831,13 +828,10 @@ export class WorkspaceEnvironmentService {
     if (cleaned.length === 0) throw new Error("No packages requested");
     const cwd = resolve(cwdValue);
     return withWorkspaceWriteLock(cwd, async () => {
-      const signal = "signal" in options ? options.signal : undefined;
+      const { signal } = options;
       signal?.throwIfAborted();
       const currentStatus = await this.status(cwd);
-      if (
-        "expectedRevisionId" in options &&
-        options.expectedRevisionId !== currentStatus.revision_id
-      ) {
+      if (options.expectedRevisionId !== currentStatus.revision_id) {
         throw new Error(
           "The workspace environment changed. Request installation again against its current revision.",
         );

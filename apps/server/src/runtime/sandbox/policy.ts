@@ -1,6 +1,6 @@
 import { sessionPolicy } from "./session-approval.js";
 import { createHash } from "node:crypto";
-import { lstat, readdir, realpath } from "node:fs/promises";
+import { lstat, opendir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isArtifactSurfaceablePath } from "../artifacts/artifact-surface-policy.js";
 import { applySandboxProfile, type SandboxProfile } from "./profiles.js";
@@ -77,7 +77,10 @@ const PROTECTED_PATH_STAT_BATCH = 32;
 
 /** Enumerate protected paths instead of assuming a broad workspace read grant hides secrets.
  * Reject aliases/hardlinks: a second name for a protected inode must not reopen it. */
-export async function protectedPaths(cwd: string): Promise<string[]> {
+export async function protectedPaths(
+  cwd: string,
+  signal: AbortSignal = AbortSignal.timeout(30_000),
+): Promise<string[]> {
   // Include absent control paths too. srt creates deny-write placeholders at startup;
   // those placeholders must not change a persistent kernel's policy identity.
   const denied: string[] = [
@@ -103,16 +106,21 @@ export async function protectedPaths(cwd: string): Promise<string[]> {
   ].map((name) => join(cwd, name));
   let count = 0;
   const visit = async (directory: string): Promise<void> => {
-    const entries = await readdir(directory, { withFileTypes: true });
-    count += entries.length;
-    if (count > 100_000) throw new Error("Workspace too large to establish sandbox policy");
+    signal.throwIfAborted();
+    const entries: string[] = [];
+    for await (const entry of await opendir(directory)) {
+      signal.throwIfAborted();
+      if (++count > 100_000) throw new Error("Workspace too large to establish sandbox policy");
+      entries.push(entry.name);
+    }
     for (let offset = 0; offset < entries.length; offset += PROTECTED_PATH_STAT_BATCH) {
+      signal.throwIfAborted();
       const batch = await Promise.all(
-        entries.slice(offset, offset + PROTECTED_PATH_STAT_BATCH).map(async (entry) => {
-          const path = join(directory, entry.name);
+        entries.slice(offset, offset + PROTECTED_PATH_STAT_BATCH).map(async (name) => {
+          const path = join(directory, name);
           return {
             path,
-            info: isSensitiveWorkspaceName(entry.name) ? undefined : await lstat(path),
+            info: isSensitiveWorkspaceName(name) ? undefined : await lstat(path),
           };
         }),
       );
@@ -137,6 +145,7 @@ export async function workspacePolicy(
   environmentRevision?: string,
   profile: SandboxProfile = "analysis",
   sessionId?: string,
+  signal?: AbortSignal,
 ): Promise<SandboxPolicy> {
   const mode = operatorExecutionMode();
   // Native compatibility accepts OS-normalized paths. Required execution still
@@ -148,7 +157,13 @@ export async function workspacePolicy(
     cwd,
     readPaths: [cwd],
     writePaths: [cwd],
-    denyPaths: mode === "required" ? await protectedPaths(cwd) : [],
+    denyPaths:
+      mode === "required"
+        ? await protectedPaths(
+            cwd,
+            signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : undefined,
+          )
+        : [],
     network: { mode: "none" },
     ...(environmentRevision ? { environmentRevision } : {}),
   });

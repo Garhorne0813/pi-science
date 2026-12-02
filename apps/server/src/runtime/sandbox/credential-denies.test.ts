@@ -141,13 +141,19 @@ describe("credential denies", () => {
     await writeFile(join(nested, ".env"), "");
     expect((await scan([nested, scratch])).paths).toEqual([join(scratch, ".pi")]);
   });
-  it("skips absent directories and denies other listing failures", async () => {
+  it("skips absent directories and aborts on other listing failures", async () => {
     const file = join(scratch, "file");
     await writeFile(file, "");
-    expect(await scan([file, join(scratch, "missing")])).toEqual({
-      paths: [file],
-      directories: 0,
-      entries: 0,
-    });
+    await expect(scan([file])).rejects.toMatchObject({ code: "ENOTDIR" });
+    await expect(scan([join(scratch, "missing")])).resolves.toMatchObject({ entries: 0 });
+  });
+  it("enforces the entry budget and respects cancellation", async () => {
+    await writeFile(join(scratch, "notes.txt"), "");
+    await expect(
+      expandCredentialDenies([scratch], CREDENTIAL_NAMES, [], { maxEntries: 0 }),
+    ).rejects.toThrow("entry limit");
+    await expect(
+      expandCredentialDenies([scratch], CREDENTIAL_NAMES, [], { signal: AbortSignal.abort() }),
+    ).rejects.toMatchObject({ name: "AbortError" });
   });
 });

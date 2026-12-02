@@ -113,7 +113,7 @@ pnpm store 默认由多个仓库目录共享：POSIX 使用 `${XDG_CACHE_HOME:-~
 
 Windows 停止失败时保留身份记录以便重试，并返回退出码 1。Windows 的 `logs` 默认包含控制面和前端的 stdout/stderr，`logs --stderr` 仅显示错误输出。POSIX 前台输出保留在终端，`logs` 读取后台运行日志。启动器与 `doctor` 都将相对的 `PI_SCIENCE_FRONTEND_DIST` 解释为相对于仓库根目录的路径。
 
-应用状态使用 `PI_SCIENCE_HOME` 或 `~/.pi-science`，必要时回退到 checkout 内。项目元数据可位于工作区或应用托管目录，移动或备份前请参阅[数据归属](docs/architecture.zh-CN.md#持久化与数据归属)。旧 v3 会话支持自动转换或[离线转换](docs/agent-core-session-conversion.md)。
+应用状态使用 `PI_SCIENCE_HOME` 或 `~/.pi-science`，必要时回退到 checkout 内。项目元数据可位于工作区或应用托管目录，移动或备份前请参阅[数据归属](docs/architecture.zh-CN.md#持久化与数据归属)。
 
 </details>
 
@@ -300,7 +300,7 @@ pnpm verify:ui --scenario conversation-baseline
 | 记忆设置、审核、召回、后台任务与数据保留 | [统一记忆](docs/unified-memory.md) |
 | 支持的工具与已知限制 | [Agent Core 能力清单](docs/agent-core-capability-inventory.md) |
 | 模型提供商、凭据与迁移 | [原生模型配置](docs/model-config-native.md) |
-| 旧会话与离线转换 | [会话转换](docs/agent-core-session-conversion.md) |
+| 开发数据与备份 | [开发数据初始化](docs/development-reset.md) |
 | 科学连接器、凭据与工具策略 | [MCP 管理](docs/implementation/mcp-management-implementation.md) |
 | 研究编排与确定性评估 | [对话原生 Auto Research](docs/auto-research.md) |
 | 编写项目技能 | [技能编写](docs/skill-authoring.md) |

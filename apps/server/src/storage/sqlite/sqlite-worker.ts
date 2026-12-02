@@ -117,12 +117,7 @@ function runMigrations(migrations: Migration[]) {
     .all() as Array<{ version: number; name: string; checksum: string }>;
   for (const row of applied) {
     const migration = migrations.find((item) => item.version === row.version);
-    if (
-      !migration ||
-      migration.name !== row.name ||
-      (migration.checksum !== row.checksum &&
-        !migration.compatibleChecksums?.includes(row.checksum))
-    ) {
+    if (!migration || migration.name !== row.name || migration.checksum !== row.checksum) {
       throw new Error(`SQLite migration checksum mismatch at version ${row.version} (${row.name})`);
     }
   }
@@ -146,11 +141,7 @@ function runMigrations(migrations: Migration[]) {
         | { name: string; checksum: string }
         | undefined;
       if (existing) {
-        if (
-          existing.name !== migration.name ||
-          (existing.checksum !== migration.checksum &&
-            !migration.compatibleChecksums?.includes(existing.checksum))
-        ) {
+        if (existing.name !== migration.name || existing.checksum !== migration.checksum) {
           throw new Error(
             `SQLite migration checksum mismatch at version ${migration.version} (${existing.name})`,
           );

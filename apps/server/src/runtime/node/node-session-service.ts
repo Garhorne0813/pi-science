@@ -25,7 +25,7 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { loadDefaultPiConfig } from "../agent/runtime-config.js";
 import { canonicalRuntimeModelRef } from "../agent/model-ref.js";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
-import { SessionRepository } from "./session-repository.js";
+import { AgentSessionRepository } from "../agent/agent-session-repository.js";
 import { loadSessionStats, saveSessionStats } from "./session-stats-repository.js";
 import {
   foldEventRecordsTiming,
@@ -72,7 +72,7 @@ function effectiveConfig(requested?: Partial<PiConfig>): PiConfig {
   };
 }
 
-/** The product session facade uses Agent Core exclusively. Legacy JSONL is data, never a runtime fallback. */
+/** Product session facade for Agent Core. */
 export class NodeSessionService {
   private readonly agentCore: AgentCoreSessionService;
   private readonly citationsAutoVerify = new CitationAutoVerifyService();
@@ -88,14 +88,12 @@ export class NodeSessionService {
   private log: (level: "info" | "warn" | "error", message: string) => void = () => {};
   constructor(
     private readonly eventHub: ConversationEventHub = new ConversationEventHub(),
-    private readonly repository: SessionRepository = new SessionRepository(),
+    private readonly repository: AgentSessionRepository = new AgentSessionRepository(),
     private readonly environments: Pick<
       WorkspaceEnvironmentService,
       "environment"
     > = new WorkspaceEnvironmentService(),
-    _retiredReview: unknown = null,
     private readonly statsEventStore: StatsEventStore = new DurableEventStore(),
-    _retiredModelResources: unknown = null,
     agentCoreServer: SessionServerOptions = {},
     agentCore?: AgentCoreSessionService,
   ) {
@@ -189,7 +187,7 @@ export class NodeSessionService {
     } catch (error) {
       return { success: false, error: String(error), code: "workspace_invalid" };
     }
-    // Command metadata needs workspace/session validation and legacy import,
+    // Command metadata needs workspace/session validation,
     // but no model migration, credentials, or runtime activation.
     if (!options.metadataOnly) {
       const migration = await this.ensureModelResources();
@@ -197,13 +195,7 @@ export class NodeSessionService {
     }
     await this.agentCore.waitForMutation(cwd, sessionId);
     if (await this.agentCore.owns(cwd, sessionId)) return { cwd };
-    const source = await this.repository.findPath(cwd, sessionId);
-    if (!source)
-      return { success: false, code: "not_found", error: "session not found in this workspace" };
-    const imported = await this.agentCore.importLegacy(cwd, sessionId, source, effectiveConfig(), {
-      activate: false,
-    });
-    return imported.success ? { cwd } : imported;
+    return { success: false, code: "not_found", error: "session not found in this workspace" };
   }
 
   async prepareHistory(cwdValue: string, sessionId: string): Promise<RuntimeResult> {
@@ -217,7 +209,7 @@ export class NodeSessionService {
     cwdValue: string,
     sessionId: string,
   ): Promise<RuntimeResult> {
-    const prepared = await this.prepare(cwdValue, sessionId);
+    const prepared = await this.prepare(cwdValue, sessionId, { metadataOnly: true });
     return "success" in prepared ? prepared : { success: true };
   }
 
@@ -226,10 +218,11 @@ export class NodeSessionService {
     cwdValue: string,
     type: string,
     params: Record<string, unknown> = {},
+    signal?: AbortSignal,
   ): Promise<RuntimeResult> {
     return this.admitted(
       cwdValue,
-      () => this.commandAdmitted(sessionId, cwdValue, type, params),
+      () => this.commandAdmitted(sessionId, cwdValue, type, params, signal),
       (error) => ({ success: false, error: error.message, code: "busy" }),
     );
   }
@@ -238,10 +231,13 @@ export class NodeSessionService {
     cwdValue: string,
     type: string,
     params: Record<string, unknown> = {},
+    signal?: AbortSignal,
   ): Promise<RuntimeResult> {
+    signal?.throwIfAborted();
     const prepared = await this.prepare(cwdValue, sessionId, {
       metadataOnly: type === "get_commands",
     });
+    signal?.throwIfAborted();
     if ("success" in prepared) return prepared;
     const result = await this.agentCore.command(
       prepared.cwd,
@@ -249,6 +245,7 @@ export class NodeSessionService {
       type,
       params,
       effectiveConfig(),
+      signal,
     );
     return result.success && (result.data as { cancelled?: boolean } | undefined)?.cancelled
       ? { ...result, success: false, code: "cancelled", error: "operation cancelled" }
@@ -330,21 +327,28 @@ export class NodeSessionService {
       ? prepared
       : this.agentCore.resume(prepared.cwd, sessionId, effectiveConfig());
   }
-  async state(sessionId: string, cwdValue: string): Promise<SessionState | RuntimeFailure> {
+  async state(
+    sessionId: string,
+    cwdValue: string,
+    signal?: AbortSignal,
+  ): Promise<SessionState | RuntimeFailure> {
     return this.admitted(
       cwdValue,
-      () => this.stateAdmitted(sessionId, cwdValue),
+      () => this.stateAdmitted(sessionId, cwdValue, signal),
       (error) => ({ error: error.message, code: "busy" }),
     );
   }
   private async stateAdmitted(
     sessionId: string,
     cwdValue: string,
+    signal?: AbortSignal,
   ): Promise<SessionState | RuntimeFailure> {
+    signal?.throwIfAborted();
     const prepared = await this.prepare(cwdValue, sessionId);
+    signal?.throwIfAborted();
     return "success" in prepared
       ? { error: prepared.error ?? "session unavailable", code: prepared.code ?? "runtime_error" }
-      : this.agentCore.state(prepared.cwd, sessionId, effectiveConfig());
+      : this.agentCore.state(prepared.cwd, sessionId, effectiveConfig(), signal);
   }
   approvalTransitionPending(cwd: string, sessionId: string): boolean {
     return this.agentCore.approvalTransitionPending(cwd, sessionId);
@@ -398,25 +402,41 @@ export class NodeSessionService {
     );
   }
   private async deleteAdmitted(sessionId: string, cwdValue: string): Promise<RuntimeResult> {
-    const prepared = await this.prepare(cwdValue, sessionId);
-    if ("success" in prepared) {
-      if (prepared.code === "not_found") {
-        if (this.memoryHooks)
-          await this.memoryHooks.deleted(await validateWorkspaceCwd(cwdValue), sessionId);
-        return { success: true };
-      }
-      return prepared;
+    let cwd: string;
+    try {
+      cwd = await validateWorkspaceCwd(cwdValue);
+    } catch (error) {
+      return { success: false, error: String(error), code: "workspace_invalid" };
     }
-    const result = await this.agentCore.delete(prepared.cwd, sessionId);
-    if (result.success && this.memoryHooks) await this.memoryHooks.deleted(prepared.cwd, sessionId);
+    await this.agentCore.waitForMutation(cwd, sessionId);
+    // Deletion can still finish cleanup for a tombstoned ID after a restart.
+    const result = await this.agentCore.delete(cwd, sessionId);
+    if (result.success || result.code === "not_found") {
+      if (this.memoryHooks) await this.memoryHooks.deleted(cwd, sessionId);
+      return { success: true };
+    }
     return result;
   }
+
   closeIdleWorkspace(cwd: string): Promise<void> {
     return this.agentCore.closeIdleWorkspace(cwd);
   }
   hasActiveOperations(cwdValue: string): Promise<boolean> {
     return this.agentCore.hasActiveOperations(cwdValue);
   }
+  async checkLiveDelivery(
+    sessionId: string,
+    cwd: string,
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<RuntimeResult> {
+    return this.admitted(
+      cwd,
+      () => this.agentCore.checkLiveDelivery(cwd, sessionId, params, signal),
+      () => ({ success: false, code: "busy" }),
+    );
+  }
+
   liveSessions(cwdValue: string): Array<{ id: string; cwd: string }> {
     try {
       return this.agentCore.liveSessions(resolve(cwdValue));

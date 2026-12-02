@@ -1,3 +1,5 @@
+import { providerFailureCategory, sanitizeProviderError } from "../../security/provider-error.js";
+
 /** A provider failure that pi-agent-core persisted as a `stopReason: "error"` assistant message.
  * The runtime never throws it: the durable record is the only place the reason survives, so both
  * history projection and the server log read it from there. */
@@ -15,11 +17,6 @@ export interface ModelFailure {
   reason: string;
 }
 
-const CREDENTIAL =
-  /not configured|no api key|api key.*(?:invalid|missing|not set)|invalid.*api key|unauthenticated|unauthori[sz]ed|authentication|\b401\b/i;
-const UPSTREAM =
-  /rate.?limit|too many requests|\b429\b|\b5\d\d\b|service unavailable|overloaded|upstream|timed out|timeout|econn|fetch failed|network/i;
-
 function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
@@ -32,29 +29,17 @@ export function modelFailureFrom(message: unknown): ModelFailure | null {
   // pi-agent-core also fills `errorMessage` for a user-requested abort ("Request aborted") while it
   // sets `stopReason: "aborted"`; only a provider-side `"error"` is a real failure.
   if (record.stopReason !== "error") return null;
-  const reason = text(record.errorMessage) || "The model request failed";
+  const reason = sanitizeProviderError(record.errorMessage);
   return {
-    category: CREDENTIAL.test(reason)
-      ? "credential_missing"
-      : UPSTREAM.test(reason)
-        ? "upstream_error"
-        : "model_error",
+    category: providerFailureCategory(reason),
     provider: text(record.provider) || "unknown",
     model: text(record.model) || "unknown",
     reason,
   };
 }
 
-/** Provider bodies can be kilobytes of HTML; history keeps one bounded line instead. */
-const REASON_MAX_CHARS = 300;
-
-/** One line a user or an operator can act on, without leaking credentials. */
 export function modelFailureText(failure: ModelFailure): string {
-  const flat = failure.reason.replace(/\s+/g, " ").trim();
-  const chars = Array.from(flat);
-  const reason =
-    chars.length > REASON_MAX_CHARS ? `${chars.slice(0, REASON_MAX_CHARS).join("")}…` : flat;
-  return `Model request failed (${failure.provider}/${failure.model}, ${failure.category}): ${reason}`;
+  return `Model request failed (${failure.provider}/${failure.model}, ${failure.category}): ${sanitizeProviderError(failure.reason)}`;
 }
 
 /** Logs the failure once per completed message; unrelated events stay silent. */

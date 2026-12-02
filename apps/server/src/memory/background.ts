@@ -1,4 +1,4 @@
-import type { SessionRepository } from "../runtime/node/session-repository.js";
+import type { AgentSessionRepository } from "../runtime/agent/agent-session-repository.js";
 import { withWorkspaceAdmission } from "../runtime/workspace/workspace-lifecycle.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -123,7 +123,7 @@ export class MemoryBackground {
     private memory: MemoryService,
     private sessions: Pick<NodeSessionService, "hasActiveOperations">,
     private jobs: Pick<JobCoordinator, "list">,
-    private readonly transcripts: Pick<SessionRepository, "findPath" | "messages">,
+    private readonly transcripts: Pick<AgentSessionRepository, "findPath" | "messages">,
     private model: BackgroundModel = runModel,
   ) {}
   start() {

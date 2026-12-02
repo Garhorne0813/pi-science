@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModelConfigService } from "../../model-config/model-config-service.js";
 import { ConversationEventHub } from "../events/conversation-event-hub.js";
 import { NodeSessionService } from "../node/node-session-service.js";
-import { SessionRepository } from "../node/session-repository.js";
+import { AgentSessionRepository } from "./agent-session-repository.js";
 import type { AgentCoreSessionService } from "./agent-core-session-service.js";
 import { ExecutionBudgetLedger } from "../executions/execution-budget.js";
 import { turnArtifactRepository } from "../artifacts/turn-artifact-repository.js";
@@ -130,12 +130,9 @@ async function fixture(
     await publish(...args);
   });
   const review = { run: vi.fn().mockResolvedValue({}) };
-  const service = new NodeSessionService(
-    hub,
-    new SessionRepository(),
-    { environment: async () => ({}) },
-    null,
-  );
+  const service = new NodeSessionService(hub, new AgentSessionRepository(), {
+    environment: async () => ({}),
+  });
   service.configureMemory({ settled: review.run, deleted: async () => undefined });
   cleanup.push(() => service.shutdownAll());
   const created = await service.create({
@@ -182,7 +179,7 @@ describe("agent-core product turns", () => {
     );
     expect(await first.status()).toMatchObject({ cancelled: true, global_used: 1 });
     // A user-requested abort must stay invisible: no fake provider failure in history, no error log.
-    const history = await new SessionRepository().messages(cwd, id);
+    const history = await new AgentSessionRepository().messages(cwd, id);
     const aborted = [...history].reverse().find((message) => message.role === "assistant");
     const transcript = (aborted?.content ?? [])
       .map((part) =>
@@ -271,7 +268,7 @@ describe("agent-core product turns", () => {
     expect(core.liveRuntime(cwd)).not.toBe(original);
     expect(requests).toHaveLength(2);
     expect(events.some((event) => event.code === "worker_recovering")).toBe(true);
-    const history = await new SessionRepository().messages(cwd, id);
+    const history = await new AgentSessionRepository().messages(cwd, id);
     expect(history.filter((message) => message.client_message_id === "stall-once")).toHaveLength(1);
     expect(
       await core.liveRuntime(cwd)!.sendCommand("get_operation_result", { operationId }),
@@ -313,7 +310,7 @@ describe("agent-core product turns", () => {
       { timeout: 15000 },
     );
     expect(
-      (await new SessionRepository().messages(cwd, id)).filter(
+      (await new AgentSessionRepository().messages(cwd, id)).filter(
         (message) => message.client_message_id === "repeated-stall",
       ),
     ).toHaveLength(1);
@@ -338,9 +335,9 @@ describe("agent-core product turns", () => {
     );
     await vi.waitFor(
       async () =>
-        expect(String((await new SessionRepository().messages(cwd, id))[0]?.content[0]?.text)).toBe(
-          "Summarize the following text: protein folding",
-        ),
+        expect(
+          String((await new AgentSessionRepository().messages(cwd, id))[0]?.content[0]?.text),
+        ).toBe("Summarize the following text: protein folding"),
       { timeout: 15000 },
     );
   }, 45000);
@@ -360,7 +357,7 @@ describe("agent-core product turns", () => {
     ).toMatchObject({ success: true });
     await vi.waitFor(() => expect(requests).toHaveLength(1), { timeout: 15000 });
     expect(JSON.stringify(requests[0]!.messages)).toContain("Follow the evidence protocol.");
-    const repository = new SessionRepository();
+    const repository = new AgentSessionRepository();
     await vi.waitFor(
       async () =>
         expect(String((await repository.messages(cwd, id))[0]?.content[0]?.text)).toContain(
@@ -500,7 +497,7 @@ describe("agent-core product turns", () => {
       expect(events.some((event) => event.type === "session.stats")).toBe(true),
     );
     expect(events.some((event) => event.code === "worker_recovering")).toBe(true);
-    const history = await new SessionRepository().messages(cwd, id);
+    const history = await new AgentSessionRepository().messages(cwd, id);
     expect(history.filter((message) => message.client_message_id === "recover-once")).toHaveLength(
       1,
     );
@@ -556,7 +553,7 @@ describe("agent-core product turns", () => {
     expect(await turnArtifactRepository.forSession(cwd, id)).toHaveLength(1);
     await vi.waitFor(() => expect(review.run).toHaveBeenCalledOnce(), { timeout: 15000 });
     expect(
-      (await new SessionRepository().messages(cwd, id)).filter(
+      (await new AgentSessionRepository().messages(cwd, id)).filter(
         (message) => message.client_message_id === "lost-settle",
       ),
     ).toHaveLength(1);
@@ -571,7 +568,7 @@ describe("agent-core product turns", () => {
     ).toMatchObject({ success: true });
     await vi.waitFor(() => expect(requests).toHaveLength(1), { timeout: 15000 });
     expect(await service.command(id, cwd, "abort", {})).toMatchObject({ success: true });
-    const repository = new SessionRepository();
+    const repository = new AgentSessionRepository();
     await vi.waitFor(
       async () =>
         expect((await repository.messages(cwd, id))[0]).toMatchObject({ turnStatus: "aborted" }),

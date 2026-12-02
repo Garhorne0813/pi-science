@@ -1,3 +1,4 @@
+import { writeSessionFixture } from "../../support/session-test-fixture.js";
 import { AgentRuntimeManager } from "../../runtime/agent/agent-runtime-manager.js";
 import { WorkspaceLifecycleBusyError } from "../../runtime/workspace/workspace-lifecycle.js";
 import { ModelConfigService } from "../../model-config/model-config-service.js";
@@ -296,9 +297,19 @@ describe("native control-plane business routes", () => {
     const install = await app.inject({
       method: "POST",
       url: "/api/environments/workspace/packages",
-      payload: { packages: [" --file=/host/packages.txt"] },
+      payload: {
+        manager: "conda",
+        expected_revision_id: "rev_base",
+        packages: [" --file=/host/packages.txt"],
+      },
     });
 
+    const missingRevision = await app.inject({
+      method: "POST",
+      url: "/api/environments/workspace/packages",
+      payload: { manager: "conda", packages: ["numpy"] },
+    });
+    expect(missingRevision.statusCode).toBe(400);
     expect(create.statusCode).toBe(400);
     expect(install.statusCode).toBe(400);
   });
@@ -1292,21 +1303,20 @@ describe("native control-plane business routes", () => {
     const home = `${root}-home`;
     tempDirs.push(home);
     process.env.PI_SCIENCE_HOME = home;
-    await mkdir(join(cwd, ".pi-science", "sessions", "nested"), { recursive: true });
+    await mkdir(cwd, { recursive: true });
+    const canonical = await realpath(cwd);
+    await writeSessionFixture(canonical, "one", []);
+    await writeSessionFixture(canonical, "two", []);
+    const legacy = join(cwd, ".pi-science", "sessions");
+    await mkdir(legacy, { recursive: true });
     await writeFile(
-      join(cwd, ".pi-science", "sessions", "one.jsonl"),
-      `${JSON.stringify({ type: "session", id: "one", cwd, timestamp: "2026-07-24T00:00:00.000Z" })}\n`,
-      "utf8",
-    );
-    await writeFile(
-      join(cwd, ".pi-science", "sessions", "nested", "two.jsonl"),
-      `${JSON.stringify({ type: "session", id: "two", cwd, timestamp: "2026-07-24T01:00:00.000Z" })}\n`,
-      "utf8",
-    );
-    await writeFile(
-      join(cwd, ".pi-science", "sessions", "invalid.jsonl"),
-      "not a session\n",
-      "utf8",
+      join(legacy, "legacy.jsonl"),
+      JSON.stringify({
+        type: "session",
+        version: 3,
+        id: "legacy",
+        cwd: canonical,
+      }) + "\n",
     );
 
     const app = buildApp(config());

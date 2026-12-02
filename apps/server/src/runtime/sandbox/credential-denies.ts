@@ -1,4 +1,4 @@
-import { readdir, realpath, stat } from "node:fs/promises";
+import { opendir, realpath, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isWithin } from "./policy.js";
 
@@ -26,7 +26,10 @@ export async function expandCredentialDenies(
   roots: string[],
   names: readonly string[],
   alreadyDenied: readonly string[],
+  options: { signal?: AbortSignal; maxEntries?: number } = {},
 ): Promise<CredentialDenies> {
+  const signal = options.signal ?? AbortSignal.timeout(30_000);
+  const maxEntries = options.maxEntries ?? 500_000;
   const exact = new Set(names);
   const envPrefix = exact.delete(".env.*");
   const visited = new Set<string>();
@@ -45,18 +48,21 @@ export async function expandCredentialDenies(
     };
     let pending = [await realpath(root).catch(() => root)];
     const visit = async (directory: string) => {
+      signal.throwIfAborted();
       if (visited.has(directory) || covered(directory)) return;
       visited.add(directory);
       let listing;
       try {
-        listing = await readdir(directory, { withFileTypes: true });
+        listing = await opendir(directory);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") found.add(directory);
-        return;
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+        throw error;
       }
       directories++;
-      entries += listing.length;
-      for (const entry of listing) {
+      for await (const entry of listing) {
+        signal.throwIfAborted();
+        if (++entries > maxEntries)
+          throw new Error("Sandbox credential scan exceeded its entry limit");
         const matched = exact.has(entry.name) || (envPrefix && entry.name.startsWith(".env."));
         if (!matched && !entry.isDirectory() && !entry.isSymbolicLink()) continue;
         const path = join(directory, entry.name);
@@ -71,8 +77,9 @@ export async function expandCredentialDenies(
               (await stat(target)).isDirectory()
             )
               pending.push(target);
-          } catch {
-            /* Unresolved links have no directory tree to inspect. */
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code;
+            if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") throw error;
           }
         } else if (entry.isDirectory() && !matched && !covered(path)) pending.push(path);
       }
@@ -84,6 +91,7 @@ export async function expandCredentialDenies(
         await Promise.all(level.slice(offset, offset + 16).map(visit));
     }
   }
+  signal.throwIfAborted();
   const kept = new Set<string>();
   for (const path of [...found].sort()) {
     let covered = false;

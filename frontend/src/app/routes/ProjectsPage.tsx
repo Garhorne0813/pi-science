@@ -1,3 +1,4 @@
+import { clearLocalPromptRequests } from "../../lib/client/prompt-request-cache";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { FolderOpen, Plus, Loader2, MessageSquare, FolderInput, Pin, PinOff, Pencil, Trash2, Activity, Search, Grid2X2, LayoutList, ArrowRight, Clock3, X, Settings, MoreHorizontal } from "lucide-react";
@@ -148,6 +149,7 @@ export function ProjectsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path }),
       });
+      clearLocalPromptRequests(path);
       // Also unpin if pinned (server-side)
       if (pinned.has(path)) {
         await apiRequest("/api/workspaces/unpin", {
@@ -162,6 +164,7 @@ export function ProjectsPage() {
       toast(t("projects.deleted", { name }), "success");
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) {
+        clearLocalPromptRequests(path);
         invalidateWorkspaces();
         await loadWorkspaces();
         return;

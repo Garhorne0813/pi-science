@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { connect } from "node:net";
 import { startSandboxNetwork } from "../../sandbox/network.js";
 import { networkGrantSource } from "../../sandbox/network-grant-state.js";
@@ -990,6 +991,144 @@ describe("agent-core worker mutations", () => {
     expect(
       await instance.command("prompt", { message: "/skill:review check the statistics" }),
     ).toMatchObject({ success: false, code: "unknown_skill" });
+  });
+
+  it("serializes delivery lookup with the background drive snapshot", async () => {
+    const { instance, parts } = await runtime();
+    captureRequests(parts);
+    const watch = (instance as unknown as { watch: Awaited<ReturnType<AgentLane["watch"]>> }).watch;
+    const original = watch.resnapshot.bind(watch);
+    let release!: () => void;
+    let entered!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let calls = 0;
+    let inProgress = false;
+    const resnapshot = vi.spyOn(watch, "resnapshot").mockImplementation(async (...args) => {
+      if (inProgress) throw new Error("WatchHandle resnapshot is already in progress");
+      inProgress = true;
+      try {
+        if (++calls === 2) {
+          entered();
+          await blocked;
+        }
+        return await original(...args);
+      } finally {
+        inProgress = false;
+      }
+    });
+    try {
+      expect(
+        await instance.command("prompt", {
+          message: "review the result",
+          client_message_id: "first",
+        }),
+      ).toMatchObject({ success: true });
+      await started;
+      const status = instance.command("get_state", {});
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(resnapshot).toHaveBeenCalledTimes(2);
+      release();
+      expect(await status).toMatchObject({ success: true });
+      await parts.lane.waitForIdle(context);
+    } finally {
+      release();
+    }
+  });
+
+  it("reuses the raw delivery identity after a template changes", async () => {
+    const { instance, parts } = await runtime();
+    const requests = captureRequests(parts);
+    const templates = instance as unknown as {
+      promptTemplates: Array<{ name: string; content: string }>;
+    };
+    templates.promptTemplates = [{ name: "review", content: "original template" }];
+    const prompt = { message: "/review", client_message_id: "template-delivery" };
+    expect(await instance.command("prompt", prompt)).toMatchObject({ success: true });
+    await parts.lane.waitForIdle(context);
+    expect(JSON.stringify(requests[0])).toContain("original template");
+    templates.promptTemplates = [{ name: "review", content: "changed template" }];
+    expect(await instance.command("prompt", prompt)).toMatchObject({
+      success: true,
+      deduplicated: true,
+    });
+    expect(await instance.command("steer", prompt)).toMatchObject({
+      success: true,
+      deduplicated: true,
+    });
+    expect(
+      await instance.command("prompt", { ...prompt, message: "original template" }),
+    ).toMatchObject({ success: false, code: "client_message_id_conflict" });
+    expect(requests).toHaveLength(1);
+  });
+
+  it("proves a Prompt delivery only for its original content", async () => {
+    const { instance, parts } = await runtime();
+    captureRequests(parts);
+    const client_message_id = "queued-prompt";
+    const message = "review the result";
+    const status = (text: string) =>
+      instance.command("delivery_status", {
+        mode: "prompt",
+        client_message_id,
+        content_sha256: createHash("sha256").update(text).digest("hex"),
+      });
+    expect(await status(message)).toMatchObject({ success: true, data: { accepted: false } });
+    expect(await instance.command("prompt", { message, client_message_id })).toMatchObject({
+      success: true,
+    });
+    await parts.lane.waitForIdle(context);
+    expect(await status(message)).toMatchObject({
+      success: true,
+      data: { accepted: true, durableMessageId: expect.any(String) },
+    });
+    expect(await status("different text")).toMatchObject({
+      success: true,
+      data: { accepted: false },
+    });
+  });
+
+  it("reconciles only the matching steer attempt from the worker's persisted inbox", async () => {
+    const { instance } = await runtime();
+    const receipt = { client_message_id: "browser-steer", delivery_attempt_id: "current-attempt" };
+    const message = " review the result ";
+    expect(await instance.command("delivery_status", { ...receipt, mode: "steer" })).toMatchObject({
+      success: true,
+      data: { accepted: false },
+    });
+    expect(await instance.command("steer", { message, ...receipt })).toMatchObject({
+      success: true,
+    });
+    expect(
+      await instance.command("delivery_status", {
+        ...receipt,
+        mode: "steer",
+        delivery_attempt_id: "other-attempt",
+      }),
+    ).toMatchObject({
+      success: true,
+      data: { accepted: false },
+    });
+    expect(await instance.command("delivery_status", { ...receipt, mode: "steer" })).toMatchObject({
+      success: true,
+      data: { accepted: true },
+    });
+    expect(
+      await instance.command("prompt", {
+        message,
+        client_message_id: receipt.client_message_id,
+      }),
+    ).toMatchObject({ success: true, deduplicated: true });
+    expect(
+      await instance.command("prompt", {
+        message: message.trim(),
+        client_message_id: receipt.client_message_id,
+      }),
+    ).toMatchObject({ success: false, code: "client_message_id_conflict" });
   });
 
   it("expands a skill invocation in a steer and rejects an unavailable one", async () => {

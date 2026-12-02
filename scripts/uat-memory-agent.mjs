@@ -83,7 +83,7 @@ try {
     return result.id;
   }
   async function turn(id, message) {
-    await api(`/api/sessions/${id}/prompt${q}`, "POST", { message, client_message_id: randomUUID() });
+    await api(`/api/sessions/${id}/prompts${q}`, "POST", { message, client_message_id: randomUUID() });
     const deadline = Date.now() + 120000;
     while (true) {
       const state = await api(`/api/sessions/${id}/state${q}`);
