@@ -75,7 +75,15 @@ export function WorkspaceCommandPalette({
   const openRequestRef = useRef(0);
   const searchGenerationRef = useRef(0);
   const searchAbortRef = useRef<AbortController | null>(null);
-  const [remoteResults, setRemoteResults] = useState<{ cwd: string; query: string; entries: FileListEntry[] } | null>(null);
+  const pendingCommitGenRef = useRef<number | null>(null);
+  const [settledRemote, setSettledRemote] = useState<{
+    cwd: string;
+    query: string;
+    generation: number;
+    entries: FileListEntry[];
+  } | null>(null);
+  const settledRemoteRef = useRef(settledRemote);
+  settledRemoteRef.current = settledRemote;
   const cwdRef = useRef(cwd);
   cwdRef.current = cwd;
   // Every workspace transition is a new visit: returning to a previous cwd
@@ -103,13 +111,15 @@ export function WorkspaceCommandPalette({
   }, [cancelSearch]);
   useEffect(() => {
     workspaceVisitRef.current += 1;
+    pendingCommitGenRef.current = null;
     cancelSearch();
-    setRemoteResults(null);
+    setSettledRemote(null);
   }, [cwd, cancelSearch]);
   useEffect(() => {
     if (!isOpen) {
+      pendingCommitGenRef.current = null;
       cancelSearch();
-      setRemoteResults(null);
+      setSettledRemote(null);
     }
   }, [cancelSearch, isOpen]);
 
@@ -422,6 +432,7 @@ export function WorkspaceCommandPalette({
         cancelSearch();
       },
       bootstrap() {
+        pendingCommitGenRef.current = null;
         cancelSearch();
         return registerItems(staticCommands);
       },
@@ -429,13 +440,27 @@ export function WorkspaceCommandPalette({
         const trimmed = query.trim();
         const staticMatches = buildStaticMatches(trimmed);
         if (!cwd || !trimmed) {
+          pendingCommitGenRef.current = null;
           cancelSearch();
           return registerItems(staticMatches);
         }
-        if (remoteResults && remoteResults.cwd === cwd && remoteResults.query === trimmed) {
-          const fileItems = mergeRemoteFileItems(staticMatches, remoteResults.entries);
+        // Only treat `settledRemote` as an immediate commit re-run when it was
+        // just produced by the latest settled remote request for this exact
+        // (cwd, query). Any new user query change (including A -> B -> A) or
+        // external directory refresh always cancels in-flight work and
+        // revalidates fresh remote files.
+        const isCommitRerun =
+          settledRemote !== null &&
+          pendingCommitGenRef.current === settledRemote.generation &&
+          settledRemote.cwd === cwd &&
+          settledRemote.query === trimmed;
+        if (isCommitRerun) {
+          pendingCommitGenRef.current = null;
+          cancelSearch();
+          const fileItems = mergeRemoteFileItems(staticMatches, settledRemote.entries);
           return registerItems(fileItems.length > 0 ? [...staticMatches, ...fileItems] : staticMatches);
         }
+        pendingCommitGenRef.current = null;
         cancelSearch();
         const generation = searchGenerationRef.current;
         const requestCwd = cwd;
@@ -448,15 +473,19 @@ export function WorkspaceCommandPalette({
         // Astryx CommandPalette does not pass a streaming update context to
         // searchSource.search(). Return local matches synchronously so typing
         // never blocks on network latency, then publish remote file matches
-        // only when they actually add results for the still-active query.
+        // when they add or update results for the still-active query.
         void workspaceFiles.search(requestCwd, trimmed, controller.signal).then(
           (remote) => {
             if (!isCurrent()) return;
             const trimmedRemote = remote.slice(0, 12);
             const existingIds = new Set(staticMatches.map((item) => item.id));
             const addsNewFile = trimmedRemote.some((entry) => !existingIds.has(`file:${entry.path}`));
-            if (!addsNewFile) return;
-            setRemoteResults({ cwd: requestCwd, query: trimmed, entries: trimmedRemote });
+            const prev = settledRemoteRef.current;
+            const prevHadEntriesForQuery =
+              prev !== null && prev.cwd === requestCwd && prev.query === trimmed && prev.entries.length > 0;
+            if (!addsNewFile && !prevHadEntriesForQuery) return;
+            pendingCommitGenRef.current = generation;
+            setSettledRemote({ cwd: requestCwd, query: trimmed, generation, entries: trimmedRemote });
           },
           () => {
             // Best-effort remote search: local static matches are already visible.
@@ -465,7 +494,7 @@ export function WorkspaceCommandPalette({
         return registerItems(staticMatches);
       },
     };
-  }, [buildStaticMatches, cancelSearch, cwd, mergeRemoteFileItems, registerItems, remoteResults, staticCommands]);
+  }, [buildStaticMatches, cancelSearch, cwd, mergeRemoteFileItems, registerItems, settledRemote, staticCommands]);
 
   return (
     <CommandPalette
