@@ -132,7 +132,7 @@ describe("ModelControlMenu", () => {
     const effortRow = screen.getByRole("menuitem", { name: /Effort/ });
     expect(modelRow.textContent).toContain("model");
     expect(effortRow.textContent).toContain("High");
-    expect(menu.querySelectorAll("svg.lucide-chevron-right").length).toBe(2);
+    expect(menu.querySelectorAll(".astryx-dropdown-menu-indicator-icon").length).toBe(2);
   });
 
   it("groups the model list by provider, filters by search, and calls onModelChange", async () => {
@@ -158,9 +158,10 @@ describe("ModelControlMenu", () => {
       expect(screen.getAllByText("prov1").length).toBeGreaterThan(0);
       expect(screen.getAllByText("prov2").length).toBeGreaterThan(0);
     });
-    // The current model carries a check indicator.
+    // The current model carries Astryx's radio checked state & indicator.
     const current = screen.getByRole("menuitemradio", { name: "beta" });
-    expect(current.querySelector("svg")).not.toBeNull();
+    expect(current).toHaveAttribute("aria-checked", "true");
+    expect(current.querySelector(".astryx-radio-indicator")).not.toBeNull();
 
     // Search narrows the list across providers.
     fireEvent.change(search, { target: { value: "gamma" } });
@@ -188,7 +189,8 @@ describe("ModelControlMenu", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /Effort/ }));
     const high = await screen.findByRole("menuitemradio", { name: "High" });
     const low = screen.getByRole("menuitemradio", { name: "Low" });
-    expect(low.querySelector("svg")).not.toBeNull(); // current level checked
+    expect(low).toHaveAttribute("aria-checked", "true");
+    expect(low.querySelector(".astryx-radio-indicator")).not.toBeNull(); // current level checked
     fireEvent.click(high);
     expect(onThinkingChange).toHaveBeenCalledWith("high");
   });
@@ -201,7 +203,7 @@ describe("ModelControlMenu", () => {
     fireEvent.pointerDown(trigger); fireEvent.click(trigger);
     fireEvent.click(screen.getByRole("menuitem", { name: /Model/ }));
     expect(await screen.findAllByRole("menuitemradio")).toHaveLength(50);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Next" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await waitFor(() => expect(screen.getByRole("menuitemradio", { name: "model-50" })).toBeInTheDocument());
     expect(screen.getAllByRole("menuitemradio")).toHaveLength(50);
     fireEvent.change(screen.getByLabelText("Search models"), { target: { value: "model-9999" } });
@@ -210,7 +212,7 @@ describe("ModelControlMenu", () => {
     expect(onModelChange).toHaveBeenCalledWith(models[9999].id);
   });
 
-  it("caps the submenu height so long lists scroll inside the viewport", async () => {
+  it("mounts the model submenu inside Astryx's viewport-capped flyout surface", async () => {
     const many = Array.from({ length: 30 }, (_, index) => ({ id: `p/m${index}`, provider: "p", model: `m${index}`, label: `M${index}` }));
     render(
       <ModelControlMenu
@@ -226,14 +228,11 @@ describe("ModelControlMenu", () => {
     fireEvent.pointerDown(trigger);
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole("menuitem", { name: /Model/ }));
-    // The submenu portal content is appended after the root menu; the last
-    // role=menu element is the model list.
     await waitFor(() => expect(screen.getAllByRole("menu").length).toBeGreaterThan(1));
     const submenu = screen.getAllByRole("menu").at(-1)!;
-    const scroller = submenu.querySelector(".overflow-y-auto");
-    expect(scroller).not.toBeNull();
-    expect(scroller?.className).toContain("flex-1");
-    expect(scroller?.className).toContain("overscroll-contain");
+    const frame = submenu.closest('[data-astryx-submenu-regions="flyout"]');
+    expect(frame).not.toBeNull();
+    expect(frame?.closest("[popover]")).not.toBeNull();
   });
 
   it("switches to an in-menu model list on narrow screens", async () => {
@@ -252,10 +251,11 @@ describe("ModelControlMenu", () => {
     fireEvent.pointerDown(trigger);
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByRole("menuitem", { name: /Model/ }));
-    // The narrow menu swaps its content instead of opening a submenu.
-    expect(await screen.findByLabelText("Search models")).toBeInTheDocument();
+    // The narrow menu drills in inside the same popover (a `view` surface, not a second flyout popover).
+    const search = await screen.findByLabelText("Search models");
+    expect(search).toBeInTheDocument();
+    expect(search.closest('[data-astryx-submenu-regions="view"]')).not.toBeNull();
     expect(screen.getAllByRole("menuitemradio")).toHaveLength(3);
-    expect(screen.getAllByRole("menu")).toHaveLength(1);
     expect(screen.getByRole("menuitem", { name: "Back" })).toBeInTheDocument();
   });
 
