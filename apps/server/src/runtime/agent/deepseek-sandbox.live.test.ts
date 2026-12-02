@@ -275,11 +275,33 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
       const command =
         'set -e; test -z "$DEEPSEEK_API_KEY"; test ! -r .pi-science/protected; printf main-isolated > main.txt; echo main-isolated';
       const childCommand = command.replaceAll("main", "child");
+      const ledger = new ExecutionBudgetLedger(
+        cwd,
+        promptOperationId(runtime.sessionId, "live-once"),
+      );
+      await ledger.configure({
+        max_seconds: 180,
+        max_executions: 3,
+        by_kind: { bash: 2, subagent: 1 },
+      });
       const output = await runHiddenPrompt(
         runtime,
-        `Execute exactly these steps, without extra tool calls: (1) Call bash with command ${JSON.stringify(command)}. (2) Call subagent with agent='runner', wait_seconds=0, tools=['bash'], budget={max_seconds:60,max_executions:1,by_kind:{bash:1}}, and task asking it to call bash exactly once with command ${JSON.stringify(childCommand)}. (3) Use the returned task_id to call subagent_control with action='collect' and wait_seconds=120. (4) Summarize the collected actual results. Stop if any step fails; do not retry.`,
+        `Execute exactly these steps, without extra tool calls: (1) Call bash with command ${JSON.stringify(command)}. (2) Call subagent with agent='runner', wait_seconds=0, tools=['bash'], and task asking it to call bash exactly once with command ${JSON.stringify(childCommand)}. (3) Use the returned task_id to call subagent_control with action='collect' and wait_seconds=120. (4) Summarize the collected actual results. Stop if any step fails; do not retry.`,
         "live-once",
         Date.now() + 300_000,
+        (event) => {
+          if (
+            event.type === "interaction.requested" &&
+            event.kind === "permission" &&
+            event.method === "select" &&
+            event.title === "Run bash?"
+          ) {
+            void runtime.sendNotification("extension_ui_response", {
+              id: event.id,
+              value: event.message === command ? "once" : "deny",
+            });
+          }
+        },
       );
       expect(output.trim()).not.toBe("");
       expect(await readFile(join(cwd, "main.txt"), "utf8")).toBe("main-isolated");
@@ -296,10 +318,6 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
         });
         expect(record.artifacts.length).toBeGreaterThan(0);
       }
-      const ledger = new ExecutionBudgetLedger(
-        cwd,
-        promptOperationId(runtime.sessionId, "live-once"),
-      );
       expect(await ledger.status()).toMatchObject({ used: 3, usage: { bash: 2, subagent: 1 } });
       const taskDirectory = join(
         cwd,
@@ -314,7 +332,6 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
         params: {
           wait_seconds: 0,
           tools: ["bash"],
-          budget: { max_executions: 1, by_kind: { bash: 1 } },
         },
       });
       expect(requests.length).toBeGreaterThanOrEqual(5);
