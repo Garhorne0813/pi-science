@@ -7,25 +7,20 @@ import {
   listWorkspaces,
   openWorkspace,
   renameWorkspace,
-  rootDir,
-  workspaceInfo,
 } from "../../runtime/workspace/workspace-catalog.js";
 export { expandUserPath } from "../../runtime/workspace/workspace-catalog.js";
 import { workspaceErrorHandler } from "../error-handler.js";
 import { requireQueryWorkspace } from "../workspace-context.js";
-import { cp, mkdir, readFile, realpath, stat, rm, writeFile } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import {
   probeComputeMachine,
   type ComputeProbeInput,
 } from "../../runtime/workspace/compute-probe.js";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import {
   configPath,
-  metadataRoot,
   readJson,
-  removeWorkspaceMetadata,
   workspaceFile,
   writeJsonAtomic,
 } from "../../storage/persistence.js";
@@ -43,7 +38,6 @@ import type { WorkspaceRepository } from "../../storage/sqlite/repositories/work
 import { findExecutable, pathIsInside } from "../../support/platform-utils.js";
 import { defaultPythonExecutable } from "../../runtime/workspace/workspace-environment.js";
 import { WorkspaceActivityCache } from "../../storage/workspace-activity.js";
-import { ensureProject } from "../../project/project-registry.js";
 
 export function catalogToolCommands(
   environment: NodeJS.ProcessEnv = process.env,
@@ -55,14 +49,6 @@ export function catalogToolCommands(
     ["Git", "git"],
   ];
 }
-
-// src/ (or dist/) -> apps/server/ -> apps/ -> project root, where the shipped demo assets live.
-const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..");
-/** The two demo cards the projects page offers; the request name is an allowlist key, never a path. */
-const DEMOS: Record<string, { source: string; workspace: string }> = {
-  molecules: { source: "demos/molecular-playground", workspace: "Molecular Playground" },
-  climate: { source: "demos/climate-trends", workspace: "Climate Trends" },
-};
 
 async function workspaceResponse<T>(reply: FastifyReply, operation: Promise<T>) {
   try {
@@ -178,45 +164,6 @@ function registerRoutes(
   app.post("/api/workspaces/open", (request, reply) => {
     const body = (request.body ?? {}) as { path?: unknown };
     return workspaceResponse(reply, openWorkspace(catalog, body.path));
-  });
-  app.post("/api/workspaces/demo", async (request, reply) => {
-    const demo = DEMOS[String((request.query as { name?: unknown }).name ?? "")];
-    if (!demo) return reply.code(400).send({ error: "Unknown demo" });
-    const root = rootDir();
-    const target = resolve(root, demo.workspace);
-    if (!pathIsInside(root, target))
-      return reply.code(403).send({ error: "Demo target escapes the workspaces directory" });
-    const source = join(PROJECT_ROOT, demo.source);
-    try {
-      if (!(await stat(source)).isDirectory()) throw new Error("not a directory");
-    } catch {
-      return reply
-        .code(500)
-        .send({ error: `Demo content is missing from this installation (${demo.source})` });
-    }
-    // Preserve edits only when this workspace was installed from the same
-    // source. A changed or missing sentinel means the bundled demo has been
-    // upgraded and the stale generated workspace must be rebuilt.
-    const sentinel = workspaceFile(target, "demo-source");
-    let installed = false;
-    try {
-      installed = (await readFile(sentinel, "utf8")).trim() === demo.source;
-    } catch {
-      /* first install or legacy workspace */
-    }
-    if (!installed) {
-      try {
-        await rm(target, { recursive: true, force: true });
-      } catch {
-        /* create below */
-      }
-      await removeWorkspaceMetadata(target);
-      await cp(source, target, { recursive: true });
-    }
-    await ensureProject(target);
-    await mkdir(metadataRoot(target), { recursive: true });
-    await writeFile(sentinel, `${demo.source}\n`, "utf8");
-    return await workspaceInfo(target, workspaceRepository, activity);
   });
   app.post("/api/workspaces/rename", (request, reply) => {
     const body = (request.body ?? {}) as { path?: unknown; name?: unknown };

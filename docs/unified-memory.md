@@ -283,8 +283,10 @@ standard already exists in `publication-figures`.
 Run `pnpm typecheck`, `pnpm build`, and `pnpm test`. The Memory tests include
 cross-worker writes, review races, mode changes during background runs, forged
 sources, cancellation, lease recovery, evidence changes, hard deletion, WAL
-snapshot restore, Chinese recall, cross-midnight and DST windows. The frontend
-tests check exact-version submissions, conflict feedback and settings CAS.
+snapshot restore, Chinese recall, cross-midnight and DST windows. The route tests
+check disabled Memory feedback and the worker tests verify that each write is
+linked to its actual user message. The frontend tests check exact-version
+submissions, conflict feedback and settings CAS.
 
 Against an isolated running backend and its built frontend, run
 `pnpm --filter frontend test:uat:memory`. The browser UAT verifies user creation, keyword search, editing, revision history,
@@ -295,27 +297,15 @@ user-owned `AGENTS.md`, and desktop/mobile layout.
 It temporarily changes the isolated server's global Memory settings, restores
 them in cleanup, and does not call a paid model.
 
-### Live model validation
+### Historical live model validation
 
-After building, run `node scripts/uat-memory-agent.mjs` for an opt-in test against
-the configured real provider. It copies only model configuration/credentials into
-a private temporary home, starts an isolated backend and workspace, and removes
-that home and its credentials on exit. The operator's settings and data stay
-untouched. It verifies disabled feedback, an ID-free Agent write linked to the
-exact user message, pending review of a professional identity, approval of its
-exact revision/hash, and recall in a new conversation. The synthetic report is
-written to the system temporary directory as `pi-science-memory-agent-live-report.json`.
-Use `PI_SCIENCE_LIVE_SOURCE_HOME`, `PI_SCIENCE_LIVE_MODEL` and
-`PI_SCIENCE_LIVE_REPORT` to override configuration input, model and report path.
-This command makes paid model requests; it is not part of `pnpm test`.
-
-A separate DeepSeek Flash integration exercise on 2026-10-26 verified actual
+A DeepSeek Flash integration exercise on 2026-10-26 verified actual
 Agent writes/search, both review modes, switching Smart to all-manual while an
 extraction was running, extraction and Dream completion, and human approval of an
 exact scientific content version. The exercise used artificial project data and
 an environment-backed credential; the credential was not stored in the checkout.
 
-The live exercise also covers proxy-side DNS when private destinations are
+The live exercise also covered proxy-side DNS when private destinations were
 explicitly permitted (strict public-only validation still fails closed), adaptive
 background output budgets, known failure-spend accounting, historical message
 sources bounded to Dream's collected evidence, and normalization of absent

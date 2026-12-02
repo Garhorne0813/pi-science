@@ -129,5 +129,5 @@ for type checking and production bundling. After subscription changes, run
 `pnpm --filter frontend test:sse-budget` against that build to verify the real
 browser connection lifecycle, plus `pnpm --filter frontend test:bundle`.
 
-See [architecture](architecture.md), [recovery development records](archive/prd-pr112-sse-recovery-v2.md)
-and [verification](development-quality.md).
+See [architecture](architecture.md#product-events-and-browser-state) and
+[development verification](development-quality.md).

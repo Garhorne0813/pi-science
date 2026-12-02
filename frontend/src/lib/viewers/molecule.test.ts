@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { defaultStyleMode, isSmilesFile, looksLikeMacromolecule, moleculeFormatFor, smilesToMolblock } from "./molecule";
 
-const LYSOZYME = "../demos/molecular-playground/data/1LYS.pdb";
+const LYSOZYME = "tests/fixtures/1LYS.pdb";
 
 describe("molecule helpers", () => {
   it("maps molecule extensions to Mol* formats", () => {
@@ -18,7 +18,7 @@ describe("molecule helpers", () => {
   it("reads a real PDB fixture and applies the macromolecule heuristic", async () => {
     const pdb = await readFile(LYSOZYME, "utf8");
     expect(pdb).toContain("HEADER");
-    // The bundled demo is deliberately truncated to seven residues, below the
+    // The PDB fixture contains seven residues, below the
     // large-structure threshold; secondary-structure records still trigger it.
     expect(looksLikeMacromolecule(pdb)).toBe(false);
     expect(defaultStyleMode("1LYS.pdb", pdb)).toBe("stick");
