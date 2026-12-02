@@ -123,6 +123,7 @@ export function TablePreview({ table }: { table: TableData }) {
 
   const alignClassPlugin = useMemo<TablePlugin<TableRowRecord>>(
     () => ({
+      rowModel: "flat",
       transformHeaderCell(props, col) {
         const isNumeric = col.align === "end";
         return {
@@ -153,9 +154,21 @@ export function TablePreview({ table }: { table: TableData }) {
   const rowsVirtualization = useTableRowsVirtualization({ rowHeight: 34, initialViewportHeight: 480 });
   const columnsVirtualization = useTableColumnsVirtualization({ initialViewportWidth: 800 });
   const shouldVirtualize = displayRows.length > 60 || columns.length > 16;
+  const plugins = useMemo(
+    () => ({
+      sort: sortPlugin,
+      resize: resizePlugin,
+      align: alignClassPlugin,
+    }),
+    [sortPlugin, resizePlugin, alignClassPlugin],
+  );
+  const virtualization = useMemo(
+    () => (shouldVirtualize ? [rowsVirtualization, columnsVirtualization] : undefined),
+    [shouldVirtualize, rowsVirtualization, columnsVirtualization],
+  );
 
   return (
-    <div className="flex min-h-full min-w-full flex-col bg-surface">
+    <div className={cn("flex min-w-full flex-col bg-surface", shouldVirtualize ? "h-full min-h-0" : "min-h-full")}>
       {table.rows.length > 0 && (
         <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2/90 px-3 py-1.5 backdrop-blur-sm">
           <label className="relative flex min-w-0 flex-[1_1_180px] max-w-xs items-center">
@@ -189,7 +202,7 @@ export function TablePreview({ table }: { table: TableData }) {
       {displayRows.length === 0 && normalizedFilter ? (
         <div className="px-4 py-8 text-center text-ui-caption text-muted">{t("table.noMatchingRows")}</div>
       ) : (
-        <div className={cn("min-w-full flex-1", shouldVirtualize && "h-[480px] overflow-auto")}>
+        <div className={cn("min-w-full flex-1", shouldVirtualize && "min-h-0 h-[480px] overflow-hidden")}>
           <Table<TableRowRecord>
             data={displayRows}
             columns={columns}
@@ -199,12 +212,8 @@ export function TablePreview({ table }: { table: TableData }) {
             dividers="rows"
             textOverflow="truncate"
             hasHover
-            plugins={{
-              sort: sortPlugin,
-              resize: resizePlugin,
-              align: alignClassPlugin,
-            }}
-            virtualization={shouldVirtualize ? [rowsVirtualization, columnsVirtualization] : undefined}
+            plugins={plugins}
+            virtualization={virtualization}
           />
         </div>
       )}

@@ -698,7 +698,7 @@ function Body({
   }
   if (kind === "table") {
     return text !== null ? (
-      <TableView table={parseTableFile(filename, text)} />
+      <TableView filename={filename} text={text} />
     ) : (
       <Note text={t("filePreview.loading")} />
     );
@@ -751,8 +751,9 @@ function MarkdownPreviewNotice({
 
 /** Tabular file preview with a Table ↔ Chart toggle. The Chart tab appears only
  *  when the data has a numeric column to plot (P1-5 native chart surface). */
-function TableView({ table }: { table: import("@/lib/shared").ParsedTable }) {
+function TableView({ filename, text }: { filename: string; text: string }) {
   const { t } = useTranslation();
+  const table = useMemo(() => parseTableFile(filename, text), [filename, text]);
   const [view, setView] = useState<"table" | "chart">("table");
   const chartable = canChart(table);
   return (

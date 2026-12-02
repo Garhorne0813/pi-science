@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TablePreview } from "./TablePreview";
 import { AstryxTestWrapper } from "../../test-utils/AstryxTestWrapper";
 import i18n from "@/i18n";
@@ -212,5 +212,51 @@ describe("TablePreview", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "value" }));
     expect(samplesInOrder()).toEqual(["POS", "B", "A", "NEG", "NAN"]);
+  });
+
+  it("admits row and column windowing without dev warnings on large and wide tables", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const columns = Array.from({ length: 24 }, (_, c) => `col_${c}`);
+      const rows = Array.from({ length: 200 }, (_, r) =>
+        Array.from({ length: 24 }, (_, c) => (c === 0 ? `ROW_${r}` : `${r}.${c}`)),
+      );
+      const { container } = render(
+        <AstryxTestWrapper>
+          <TablePreview table={{ columns, rows, truncated: false }} />
+        </AstryxTestWrapper>,
+      );
+
+      const windowWarnings = warnSpy.mock.calls.filter((call) =>
+        String(call[0] ?? "").includes("Windowing disabled"),
+      );
+      expect(windowWarnings).toEqual([]);
+
+      const dataRows = Array.from(container.querySelectorAll("tbody tr")).filter(
+        (tr) => tr.getAttribute("aria-hidden") !== "true" && tr.querySelectorAll("td").length > 1,
+      );
+      expect(dataRows.length).toBeGreaterThan(0);
+      expect(dataRows.length).toBeLessThan(60);
+      expect(dataRows[0]!.querySelectorAll("td").length).toBeLessThan(24);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("handles empty, single-row, and Unicode tables cleanly", () => {
+    const { rerender } = render(
+      <AstryxTestWrapper>
+        <TablePreview table={{ columns: ["样本", "数值"], rows: [], truncated: false }} />
+      </AstryxTestWrapper>,
+    );
+    expect(screen.getByRole("columnheader", { name: "样本" })).toBeInTheDocument();
+
+    rerender(
+      <AstryxTestWrapper>
+        <TablePreview table={{ columns: ["样本", "数值"], rows: [["α-螺旋", "1.25e-8"]], truncated: false }} />
+      </AstryxTestWrapper>,
+    );
+    expect(screen.getByRole("cell", { name: "α-螺旋" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "1.25e-8" })).toHaveClass("text-right", "font-mono");
   });
 });
