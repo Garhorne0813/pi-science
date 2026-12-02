@@ -2,7 +2,7 @@
 import { v4 as uuidv4 } from "uuid";
 import type { ThreadBlock } from "../../../types/thread";
 import { getClient, type PromptRequestStatus } from "../../client/pi-science-client";
-import { promptContentDigest, removeLocalPromptRequest, saveLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
+import { isLocalPromptWaitDismissed, promptContentDigest, saveLocalPromptRequest, updateLocalPromptRequest } from "../../client/prompt-request-cache";
 import { appendRuntimeError, isMissingSessionError } from "../errors";
 import { resetTurnBuffer } from "../folding/state";
 import { generations, turnState } from "../generations";
@@ -10,13 +10,33 @@ import { registerEventListener } from "../listening/subscription";
 import { applyPromptSessionName } from "../naming";
 import { recoverMissingSession } from "../recovery/missing-session";
 import { reconcilePromptAfterLateStream } from "../recovery/prompt-monitor";
+import { reconcileWorkingState } from "../recovery/runtime-state";
 import type { RuntimeState } from "../types";
 import type { GetState, SetState } from "./types";
-import { monitorPromptRequest, updateOptimisticStatus } from "./prompt-delivery";
+import { endLocalPromptWait, monitorPromptRequest, updateOptimisticStatus } from "./prompt-delivery";
 
-export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeState, "sendPrompt" | "abort"> {
+export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeState, "sendPrompt" | "dismissPromptRequest" | "abort"> {
 
   return {
+    dismissPromptRequest: async (clientMessageId) => {
+      const { cwd, activeSessionId, promptRequestToDismiss } = get();
+      if (!activeSessionId || promptRequestToDismiss !== clientMessageId) return null;
+      const client = getClient();
+      let status: PromptRequestStatus;
+      try {
+        status = await client.dismissPromptRequest(activeSessionId, clientMessageId, cwd);
+        updateOptimisticStatus(get, set, status, { cwd, sessionId: activeSessionId });
+      } catch (error) {
+        const failure = error as { status?: number; code?: string };
+        if (failure?.status !== 404 || failure.code !== "prompt_request_not_found") throw error;
+        status = endLocalPromptWait(get, set, cwd, activeSessionId, clientMessageId);
+      }
+      const current = get();
+      if (status.dismissed_at && current.cwd === cwd && current.activeSessionId === activeSessionId) {
+        await reconcileWorkingState(client, activeSessionId, cwd, generations.connection, generations.activity);
+      }
+      return status;
+    },
     sendPrompt: async (message: string, requestedClientMessageId?: string): Promise<string | null> => {
       if (!message.trim()) return null;
       const initialState = get();
@@ -25,9 +45,10 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
       }
       let { activeSessionId, cwd } = initialState;
       const contentDigest = promptContentDigest(message);
-      // A retry identity is meaningful only while the original session is
-      // active; a new-session send always receives a fresh scoped ID.
-      let clientMessageId = activeSessionId ? requestedClientMessageId : undefined;
+      // An explicit ID only comes from retrying or replaying an earlier send: the
+      // composer passes none. Keep it before a session exists so the create below can
+      // reuse it as its idempotency key and adopt the session that send already started.
+      let clientMessageId = requestedClientMessageId;
       let recoveredStatus: PromptRequestStatus | null = null;
       // A normal composer submission always means a new user send, even when
       // its text matches an older pending/rejected send. Only an explicit
@@ -36,16 +57,19 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
       else if (activeSessionId) {
         try {
           recoveredStatus = await getClient().getPromptRequestStatus(activeSessionId, clientMessageId, cwd);
-          if (recoveredStatus.status === "persisted") {
-            updateOptimisticStatus(get, set, recoveredStatus);
-            return activeSessionId;
-          }
-        } catch (error) {
-          if ((error as Error & { status?: number }).status === 404) removeLocalPromptRequest(clientMessageId);
+        } catch {
           // Reusing the same ID is safe: the server ledger either recognizes
           // it and returns its state without dispatching again, or has no
           // record and can accept this first attempt.
         }
+        const current = get();
+        if (current.cwd !== cwd || current.activeSessionId !== activeSessionId) throw new Error("Conversation changed while checking prompt delivery");
+        if (recoveredStatus?.status === "persisted" || recoveredStatus?.dismissed_at) {
+          updateOptimisticStatus(get, set, recoveredStatus, { cwd, sessionId: activeSessionId });
+          return activeSessionId;
+        }
+        if (isLocalPromptWaitDismissed(cwd, activeSessionId, clientMessageId)) return activeSessionId;
+        if (current.working || current.pendingInteraction || current.pendingQuestionnaire) throw new Error("The current conversation is still running");
       }
       const requestId = clientMessageId;
       const alreadyPending = recoveredStatus !== null
@@ -66,16 +90,21 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
         const blocks = [...threadBeforeSend.blocks, userBlock];
         set({ thread: { blocks, index: { ...threadBeforeSend.index, [userBlock.id]: blocks.length - 1 }, loaded: true } });
       }
-      saveLocalPromptRequest({
+      const retryAttempt = recoveredStatus?.status === "rejected" ? uuidv4() : undefined;
+      const { status: recoveryStored, attempt: deliveryAttempt } = saveLocalPromptRequest({
         cwd,
         sessionId: activeSessionId ?? "",
         clientMessageId: requestId,
         contentDigest,
-        status: recoveredStatus?.status ?? "pending",
-      });
+        // The text is persisted before the create round trip so a reload in
+        // that window can replay what the user typed instead of losing it.
+        text: message,
+        createdAt: Date.now(),
+        status: recoveredStatus?.status === "rejected" ? "pending" : recoveredStatus?.status ?? "pending",
+      }, retryAttempt);
 
       if (alreadyPending && activeSessionId) {
-        updateOptimisticStatus(get, set, recoveredStatus!);
+        updateOptimisticStatus(get, set, recoveredStatus!, { cwd, sessionId: activeSessionId, attempt: deliveryAttempt });
         return activeSessionId;
       }
 
@@ -87,11 +116,13 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
       }
       const index: Record<string, number> = {};
       blocks.forEach((block, position) => { index[block.id] = position; });
-      set({ thread: { blocks, index, loaded: true }, working: true, turnLifecycle: "active", promptDeliveryNotice: null });
+      set({ thread: { blocks, index, loaded: true }, working: true, turnLifecycle: "active", promptDeliveryNotice: (recoveryStored === "stored" || recoveryStored === "already_persisted") ? null : "storage_unavailable" });
       if (!activeSessionId) {
         try {
-          activeSessionId = await get().createNewSession();
-          updateLocalPromptRequest(requestId, { sessionId: activeSessionId });
+          // The first prompt of a conversation owns the create: replaying it after a
+          // reload reuses this ID so the server adopts the session it already started.
+          activeSessionId = await get().createNewSession({ idempotencyKey: requestId });
+          updateLocalPromptRequest(requestId, { sessionId: activeSessionId }, deliveryAttempt);
         } catch (error) {
           const current = get();
           // The failure belongs to the conversation that sent the prompt. Once the user has
@@ -120,7 +151,7 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
       const promptTimestamp = Date.now();
       try {
         const delivery = await client.sendPrompt(activeSessionId, message, requestId, cwd);
-        updateOptimisticStatus(get, set, delivery);
+        updateOptimisticStatus(get, set, delivery, { cwd, sessionId: activeSessionId, attempt: deliveryAttempt });
         if (delivery.status !== "persisted" && delivery.status !== "rejected" && delivery.status !== "indeterminate") {
           void monitorPromptRequest(client, cwd, activeSessionId, requestId, get, set);
         }
@@ -141,16 +172,19 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
         );
         return activeSessionId;
       } catch (error) {
-        const metadata = error as Error & { code?: string; status?: number; deliveryState?: PromptRequestStatus["status"] };
+        const metadata = error as Error & { code?: string; status?: number; deliveryState?: PromptRequestStatus["status"]; blockingClientMessageId?: string };
         const failedDelivery: PromptRequestStatus = {
           status: metadata.deliveryState
             ?? (metadata.code === "timeout" || metadata.status === undefined || metadata.status >= 500 ? "indeterminate" : "rejected"),
           client_message_id: requestId,
           ...(metadata.code ? { error_code: metadata.code } : {}),
         };
-        updateOptimisticStatus(get, set, failedDelivery);
+        updateOptimisticStatus(get, set, failedDelivery, { cwd, sessionId: activeSessionId, attempt: deliveryAttempt });
         const current = get();
         if (current.activeSessionId === activeSessionId && current.cwd === cwd) {
+          if (metadata.code === "prompt_request_in_flight" && metadata.blockingClientMessageId) {
+            set({ promptRequestToDismiss: metadata.blockingClientMessageId, promptDeliveryNotice: "indeterminate" });
+          }
           // A stale URL/session can fail before the SSE terminal event arrives.
           // Clear it here as well so the prompt error cannot leave the UI bound
           // to an ID that will only produce more "session not found" events.
@@ -180,9 +214,9 @@ export function createPromptActions(set: SetState, get: GetState): Pick<RuntimeS
           } catch {
             // Fall through to the original request error.
           }
+          if (isLocalPromptWaitDismissed(cwd, activeSessionId, requestId)) return null;
           appendRuntimeError(error, activeSessionId, cwd);
-          const ambiguousTransportFailure = metadata.code === "timeout"
-            || (!metadata.code && (metadata.status === undefined || metadata.status >= 500));
+          const ambiguousTransportFailure = failedDelivery.status === "indeterminate";
           set({
             // Pi keeps its busy guard after an ambiguous prompt acknowledgement
             // until the user aborts. Keep Stop visible so the UI cannot submit a

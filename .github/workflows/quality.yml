@@ -150,6 +150,14 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/check-worker-startup.mjs
 
+      - name: Check Windows MCP network approval before the full IPC suite
+        if: runner.os == 'Windows'
+        run: pnpm --filter @pi-science/server exec vitest run src/runtime/agent/worker/mcp-tools.test.ts -t "continues local MCP initialization" --fileParallelism=false
+
+      - name: Check Windows SSE replay before the full suite
+        if: runner.os == 'Windows'
+        run: pnpm --filter @pi-science/server exec vitest run src/http/routes/sse-subscription-lifecycle.test.ts --fileParallelism=false
+
       # Native process integration tests launch Node, bash and taskkill trees.
       # Serializing server files on the two-core Windows runner prevents unrelated
       # 500 ms/15 s characterization deadlines from competing for process slots.
@@ -159,7 +167,8 @@ jobs:
         run: |
           pnpm --filter @pi-science/contracts test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pnpm --filter @pi-science/server exec vitest run --fileParallelism=false
+          # Process and SQLite startup can exceed Vitest's default on hosted Windows runners.
+          pnpm --filter @pi-science/server exec vitest run --fileParallelism=false --testTimeout=15000
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm --filter frontend test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

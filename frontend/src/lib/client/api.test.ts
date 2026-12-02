@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { apiErrorMessage, apiRequest } from "./api";
+import { request } from "./http";
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
 describe("apiErrorMessage", () => {
+  it("reads structured error contracts", () => {
+    expect(apiErrorMessage({ error: { code: "invalid_request", message: "Invalid limit" }, request_id: "r1" })).toBe("Invalid limit");
+  });
   it("prefers detail, then error, then message", () => {
     expect(apiErrorMessage({ detail: "d", error: "e", message: "m" })).toBe("d");
     expect(apiErrorMessage({ error: "e", message: "m" })).toBe("e");
@@ -46,4 +50,15 @@ describe("apiRequest", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("plain", { status: 200 })));
     await expect(apiRequest("/api/example")).resolves.toBe("plain");
   });
+});
+
+it("honors the caller signal when a request also has a timeout", async () => {
+  const controller = new AbortController();
+  const reason = new Error("View closed");
+  vi.stubGlobal("fetch", vi.fn((_input: unknown, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+  })));
+  const response = request("/api/example", { signal: controller.signal, timeoutMs: 2000 });
+  controller.abort(reason);
+  await expect(response).rejects.toBe(reason);
 });

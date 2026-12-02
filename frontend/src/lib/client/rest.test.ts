@@ -22,6 +22,50 @@ describe("PiScienceClient REST calls", () => {
     expect(String(fetchMock.mock.calls[1]?.[0])).toBe(`/api/sessions/session-a/prompt-requests/${id}?cwd=%2Fworkspace`);
   });
 
+  it.each([
+    ["malformed JSON", "{"],
+    ["missing status", '{"client_message_id":"prompt-id"}'],
+    ["invalid status", '{"status":"unknown","client_message_id":"prompt-id"}'],
+    ["missing ID", '{"status":"persisted"}'],
+    ["different ID", '{"status":"persisted","client_message_id":"other-id"}'],
+  ])("treats a successful HTTP response with %s as unconfirmed delivery", async (_label, body) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body, { status: 202 })));
+    await expect(new PiScienceClient().sendPrompt("session-a", "original", "prompt-id", "/workspace")).rejects.toMatchObject({
+      message: "Send prompt failed: invalid response payload", status: 202, deliveryState: "indeterminate",
+    });
+  });
+
+  it("exposes the blocking prompt ID and ends its wait through the recovery endpoint", async () => {
+    const id = "8fd824aa-51d3-4f63-839c-09e021b7970b";
+    const blockingId = "91d824aa-51d3-4f63-839c-09e021b7970b";
+    const dismissedAt = "2026-12-01T00:00:00.000Z";
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, code: "prompt_request_in_flight", blocking_client_message_id: blockingId }), { status: 409 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, status: "indeterminate", client_message_id: blockingId, dismissed_at: dismissedAt })));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new PiScienceClient();
+    await expect(client.sendPrompt("session-a", "new", id, "/workspace")).rejects.toMatchObject({
+      code: "prompt_request_in_flight", blockingClientMessageId: blockingId,
+    });
+    await expect(client.dismissPromptRequest("session-a", blockingId, "/workspace")).resolves.toEqual({
+      status: "indeterminate", client_message_id: blockingId, dismissed_at: dismissedAt,
+    });
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe(`/api/sessions/session-a/prompt-requests/${blockingId}/dismiss?cwd=%2Fworkspace`);
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe("POST");
+  });
+
+  it("checks the original steer receipt after losing the POST reply without resending", async () => {
+    const id = "8fd824aa-51d3-4f63-839c-09e021b7970b";
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new TypeError("connection dropped"))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, status: "accepted", client_message_id: id })));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(new PiScienceClient().sendSteer("session-a", "focus", id, "/workspace")).resolves.toBe("accepted");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(`/api/sessions/session-a/steer/${id}?cwd=%2Fworkspace`);
+  });
+
   it("inherits backend model settings when creating a session", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       id: "session-luna",
@@ -37,6 +81,30 @@ describe("PiScienceClient REST calls", () => {
 
     const [, init] = fetchMock.mock.calls[0];
     expect(JSON.parse(init.body)).toEqual({ cwd: "/workspace", config: {} });
+  });
+
+  it("repeats the create idempotency key so a replay adopts the first session", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      id: "session-replay",
+      cwd: "/workspace",
+    }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new PiScienceClient();
+
+    await client.createSession("/workspace", {
+      model: "openai/gpt-4.1-mini",
+      idempotencyKey: "8fd824aa-51d3-4f63-839c-09e021b7970b",
+    });
+
+    const [, init] = fetchMock.mock.calls[0];
+    expect(JSON.parse(init.body)).toEqual({
+      cwd: "/workspace",
+      config: { model: "openai/gpt-4.1-mini" },
+      idempotencyKey: "8fd824aa-51d3-4f63-839c-09e021b7970b",
+    });
   });
 
   it("surfaces delete failures instead of silently removing the UI entry", async () => {

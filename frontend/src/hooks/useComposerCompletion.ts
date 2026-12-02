@@ -16,7 +16,7 @@ import {
   type CompletionItem,
 } from "../lib/conversation/completion";
 import { subagentsDiscoveryQuery } from "../lib/settings";
-import { workspaceFilesQuery, type Breadcrumb } from "../lib/workspace/workspace-files";
+import { workspaceBreadcrumbsQuery, workspaceFilesQuery, type Breadcrumb } from "../lib/workspace/workspace-files";
 
 /** Everything the candidate menu needs, or null while no list belongs on screen. */
 export interface ComposerCompletionMenu {
@@ -113,6 +113,10 @@ export function useComposerCompletion(params: {
   }, [browseState.query, browseState.scope, detected, detectedScope]);
   const subdir = effectiveDetected?.query.directory?.subdir ?? null;
   const directoryQuery = useQuery({ ...workspaceFilesQuery(cwd, subdir ?? ""), enabled: subdir !== null });
+  const breadcrumbs = useQuery({
+    ...workspaceBreadcrumbsQuery(cwd, subdir ?? ""),
+    enabled: effectiveDetected?.query.providerId === "mention" && Boolean(subdir),
+  }).data;
   const entries = useMemo(() => {
     // A malformed payload leaves the candidate list empty instead of blocking typing.
     if (directoryQuery.data && !Array.isArray(directoryQuery.data.entries)) return [];
@@ -252,10 +256,10 @@ export function useComposerCompletion(params: {
       error: statusError,
       empty: emptyVisible,
       retry,
-      breadcrumbs: effectiveDetected?.query.providerId === "mention" ? directoryQuery.data?.breadcrumbs : undefined,
+      breadcrumbs,
       navigate: (path) => { if (scope && effectiveDetected) setBrowseState({ scope, path, query: effectiveDetected.query.query }); },
     };
-  }, [directoryQuery, dismiss, effectiveDetected, emptyVisible, items, listboxId, retry, statusError, statusLoading, statusVisible, scope, select, setActive, t, view]);
+  }, [breadcrumbs, dismiss, effectiveDetected, emptyVisible, items, listboxId, retry, statusError, statusLoading, statusVisible, scope, select, setActive, t, view]);
 
   return { menu, handleKeyDown };
 }

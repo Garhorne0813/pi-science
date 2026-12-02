@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2, File, FolderOpen } from "lucide-react";
 import { cn } from "../../lib/ui";
@@ -9,8 +9,8 @@ import { MarkdownViewer, type CodeRunner } from "../markdown-viewer/MarkdownView
 import { normalizeArtifactPath, pinnedFileInspector, pinnedReferenceMap } from "../../lib/artifacts";
 import type { PublishedReference } from "../../lib/artifacts/artifact-versions";
 import { ReferencedArtifactStrip, TurnArtifactStrip } from "./TurnArtifactStrip";
-import { referencesFromMessage, visibleUserMessage } from "../../lib/files";
-import { agentActionTextByBlock } from "../../lib/conversation";
+import { previewUrl, referencesFromMessage, visibleUserMessage } from "../../lib/files";
+import { agentActionTextByTurns } from "../../lib/conversation";
 import { numberCitations, withReferences, type CitationNumbering, type CitationReferenceDetail } from "../../lib/citations";
 import { useCitationCwd, useCitationEvidence, type CitationEvidence } from "../../lib/citations/citation-evidence";
 import { CitationNumberingProvider } from "../markdown-viewer/CitationNumbering";
@@ -24,16 +24,18 @@ import { AgentActivity } from "./AgentActivity";
 import { isLiveLifecycle } from "../../lib/conversation/turn-presentation";
 
 export function renderTurn(turn: TurnPresentation, codeRunner: CodeRunner, actionTextByBlock?: Map<string, string>) {
-  return <ConversationTurn key={turn.id} turn={turn} codeRunner={codeRunner} actionTextByBlock={actionTextByBlock} />;
+  const actionText = turn.finalAgent ? actionTextByBlock?.get(turn.finalAgent.id) : undefined;
+  return <ConversationTurn key={turn.id} turn={turn} codeRunner={codeRunner} actionText={actionText} />;
 }
 
 export function renderBlocks(blocks: ThreadBlock[], codeRunner: CodeRunner) {
   if (!Array.isArray(blocks)) return null;
-  const actionTextByBlock = agentActionTextByBlock(blocks);
-  return buildTurnPresentations(blocks).map((turn) => renderTurn(turn, codeRunner, actionTextByBlock));
+  const turns = buildTurnPresentations(blocks);
+  const actionTextByBlock = agentActionTextByTurns(turns);
+  return turns.map((turn) => renderTurn(turn, codeRunner, actionTextByBlock));
 }
 
-function ConversationTurn({ turn, codeRunner, actionTextByBlock }: { turn: TurnPresentation; codeRunner: CodeRunner; actionTextByBlock?: Map<string, string> }) {
+const ConversationTurn = memo(function ConversationTurn({ turn, codeRunner, actionText }: { turn: TurnPresentation; codeRunner: CodeRunner; actionText?: string }) {
   const visibleAgent = turn.finalAgent ?? turn.provisionalAgent;
   const finalText = turn.finalAgent?.parts.map((part) => part.text).join("") ?? "";
   const publishedPaths = turn.artifacts.flatMap((block) => block.artifacts.map((item) => item.path));
@@ -51,14 +53,14 @@ function ConversationTurn({ turn, codeRunner, actionTextByBlock }: { turn: TurnP
     <div data-thread-block-ids={turnBlockIds(turn).join(" ")} className="flex flex-col gap-0 scroll-mt-4">
       {turn.user && <UserMessage block={turn.user} scope={scope} />}
       {showActivity && <AgentActivity blocks={turn.activityBlocks} lifecycle={turn.lifecycle} cwd={codeRunner?.cwd} hasFinalAnswer={Boolean(turn.finalAgent)} turnStartedAt={turn.startedAt ?? turn.user?.timestamp} turnEndedAt={turn.endedAt ?? turn.finalAgent?.timestamp} part={isLiveLifecycle(turn.lifecycle) ? "content" : "both"} />}
-      {visibleAgent && <AgentMessage key={visibleAgent.id} block={visibleAgent} actionText={turn.finalAgent ? actionTextByBlock?.get(turn.finalAgent.id) : undefined} codeRunner={codeRunner} pinnedReferences={pinnedReferences} scope={scope} />}
+      {visibleAgent && <AgentMessage key={visibleAgent.id} block={visibleAgent} actionText={actionText} codeRunner={codeRunner} pinnedReferences={pinnedReferences} scope={scope} />}
       {(turn.active || turn.activityBlocks.length > 0) && isLiveLifecycle(turn.lifecycle) && <AgentActivity blocks={turn.activityBlocks} lifecycle={turn.lifecycle} cwd={codeRunner?.cwd} hasFinalAnswer={Boolean(turn.finalAgent)} turnStartedAt={turn.startedAt ?? turn.user?.timestamp} part="status" />}
       {turn.systemBlocks.map((block) => <SystemBlock key={block.id} block={block} pinnedReferences={pinnedReferences} />)}
       {turn.artifacts.map((block) => <TurnArtifactStrip key={block.id} artifacts={block.artifacts} cwd={codeRunner?.cwd} />)}
       {finalText && <ReferencedArtifactStrip text={finalText} cwd={codeRunner?.cwd} exclude={publishedPaths} />}
     </div>
   );
-}
+});
 
 function UserMessage({ block, scope }: { block: UserMessageBlock; scope: MessageQuoteScope }) {
   const { t } = useTranslation();
@@ -69,7 +71,7 @@ function UserMessage({ block, scope }: { block: UserMessageBlock; scope: Message
   const selection = useMessageSelection({ blockId: block.id, role: "user", ...scope }, visibleText);
   const quoted = quotedMessagesFromMessage(block.text);
   return (
-    <div id={messageAnchorId({ blockId: block.id, role: "user" })} className="group/message ml-auto flex max-w-[min(var(--user-message-width),82%)] scroll-mt-4 flex-col items-end gap-1">
+    <div id={messageAnchorId({ blockId: block.id, role: "user" })} className="msg-enter group/message ml-auto flex max-w-[min(var(--user-message-width),82%)] scroll-mt-4 flex-col items-end gap-1">
       {/* The quote is part of the sent message, so it stays readable here: what
           the model received is what the transcript shows. */}
       {quoted.map((item, index) => <div key={index} className="max-w-full rounded-input border-l-2 border-accent/40 bg-surface-2/60 px-2 py-1 text-left">
@@ -80,18 +82,22 @@ function UserMessage({ block, scope }: { block: UserMessageBlock; scope: Message
         </div>
         <div className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-muted">{item.text}</div>
       </div>)}
-      {block.images && block.images.length > 0 && <div className="flex max-w-full flex-wrap justify-end gap-2" aria-label={t("conversation.attachedImages")}>
+      {block.images && block.images.length > 0 && <div className="flex max-w-full flex-wrap justify-end gap-2" aria-label={t("conversation.attachment")}>
         {block.images.map((image, index) => <img key={`${image.mimeType}-${index}`} src={`data:${image.mimeType};base64,${image.data}`} alt={`Attachment ${index + 1}`} className="max-h-64 max-w-full rounded-input border border-border object-contain" />)}
       </div>}
-      {visibleText && <div ref={selection.ref} className="ui-user-message rounded-bubble px-4 py-2.5 text-sm leading-relaxed text-text whitespace-pre-wrap">{visibleText}</div>}
+      {visibleText && <div ref={selection.ref} className="ui-user-message rounded-bubble rounded-br-small px-4 py-2.5 text-ui-body leading-relaxed text-text whitespace-pre-wrap">{visibleText}</div>}
       {selection.selection && <MessageSelectionQuoteMenu selection={selection.selection} onQuote={selection.quote} />}
       {references.length > 0 && <div className="flex flex-wrap justify-end gap-1.5" aria-label={t("conversation.referencedContext")}>
-        {references.map((reference) => <span key={`${reference.isDir ? "folder" : "file"}-${reference.path}`} className="flex max-w-full items-center gap-1 rounded-input border border-accent/20 bg-accent/5 px-2 py-1 font-mono text-[10px] text-muted" title={reference.path}>
+        {references.map((reference) => reference.imageRegion ? <button key={reference.path} type="button"
+          aria-label={t("conversation.openImageRegion")}
+          className="rounded-input border border-accent/20 p-1"
+          onClick={() => useUiStore.getState().openInspector({ variant: "file", cwd: scope.workspaceCwd, path: reference.path, filename: reference.name })}>
+          <img src={previewUrl(reference.path, "workspace", scope.workspaceCwd)} alt="" className="h-10 w-14 rounded object-contain" />
+        </button> : <span key={`${reference.isDir ? "folder" : "file"}-${reference.path}`} className="flex max-w-full items-center gap-1 rounded-input border border-accent/20 bg-accent/5 px-2 py-1 font-mono text-[10px] text-muted" title={reference.path}>
           {reference.isDir ? <FolderOpen size={10} /> : <File size={10} />}
           <span className="truncate">{reference.path}</span>
         </span>)}
       </div>}
-      {block.deliveryStatus && block.deliveryStatus !== "pending" && <div role="status" className={cn("text-[10px]", block.deliveryStatus === "rejected" ? "text-error-text" : "text-muted")}>{t(`conversation.promptDelivery.${block.deliveryStatus}`)}</div>}
       {block.deliveryStatus === "rejected" && block.client_message_id && <button type="button" onClick={() => { void sendPrompt(block.text, block.client_message_id).catch(() => undefined); }} className="text-[10px] text-accent hover:underline">{t("conversation.promptDelivery.retrySameRequest")}</button>}
       <MessageActions text={copyText} timestamp={block.timestamp} align="right" quote={visibleText ? { blockId: block.id, role: "user", ...scope, messageText: visibleText } : undefined} />
     </div>
@@ -134,7 +140,7 @@ function AgentMessage({ block, actionText, codeRunner, pinnedReferences, scope }
   const quote = text ? { blockId: block.id, role: "agent" as const, ...scope, messageText: text } : undefined;
   return <div className="group/message" id={messageAnchorId({ blockId: block.id, role: "agent" })}>
     <CitationNumberingProvider numbering={numbering}>
-      <div ref={selection.ref}><MarkdownViewer variant="chat" codeRunner={codeRunner} mode={block.partial ? "streaming" : "final"} pinnedReferences={pinnedReferences}>{text}</MarkdownViewer></div>
+      <div ref={selection.ref} data-streaming={block.partial ? "true" : undefined} className={cn(block.partial && "md-streaming-active")}><MarkdownViewer variant="chat" codeRunner={codeRunner} mode={block.partial ? "streaming" : "final"} pinnedReferences={pinnedReferences}>{text}</MarkdownViewer></div>
     </CitationNumberingProvider>
     {selection.selection && <MessageSelectionQuoteMenu selection={selection.selection} onQuote={selection.quote} />}
     {numbering.sources.length > 0 && <CitationReferences numbering={numbering} text={text} streaming={block.partial} />}

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { useComposer } from "./useComposer";
+import { saveSteerRequest } from "../lib/client/prompt-request-cache";
 import { useRuntimeStore } from "../lib/agent-runtime";
 import { apiRequest } from "../lib/client/api";
 import { useUiStore } from "../lib/ui";
@@ -19,7 +20,10 @@ vi.mock("react-i18next", async (importOriginal) => {
 });
 vi.mock("../components/feedback/feedback-context", () => ({ useFeedback: () => ({ toast: vi.fn() }) }));
 vi.mock("../lib/client/api", () => ({ apiRequest: vi.fn(async () => undefined) }));
-vi.mock("../lib/files", () => ({ injectWorkspaceReferences: (message: string) => message }));
+vi.mock("../lib/files", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/files")>(),
+  injectWorkspaceReferences: (message: string) => message,
+}));
 
 function Harness({
   onSend,
@@ -172,6 +176,39 @@ describe("useComposer failed-send ownership", () => {
 });
 
 describe("useComposer onSend", () => {
+  it("shows and consumes only references owned by the current conversation", async () => {
+    const sendPrompt = vi.fn(async (): Promise<string | null> => "s1");
+    useRuntimeStore.setState({ sendPrompt, draft: "compare" });
+    useUiStore.setState({ workspaceReferences: [
+      { cwd: "/w", conversationKey: "s1", path: "data/a.csv", name: "a.csv", isDir: false },
+      { cwd: "/w", conversationKey: "s2", path: "data/b.csv", name: "b.csv", isDir: false },
+    ] });
+    const { result } = renderHook(() => useComposer({ cwd: "/w", conversationKey: "s1", selectedModel: "m", reviewingProject: false, setReviewNotice: () => undefined, research: { mode: null, setMode: () => undefined } }));
+
+    expect(result.current.workspaceReferences.map((reference) => reference.path)).toEqual(["data/a.csv"]);
+    await act(async () => { await result.current.handleSend(); });
+    expect(useUiStore.getState().workspaceReferences).toEqual([
+      { cwd: "/w", conversationKey: "s2", path: "data/b.csv", name: "b.csv", isDir: false },
+    ]);
+  });
+
+  it("accepts an internal file-tree drop as a workspace reference without uploading", () => {
+    const { result } = renderHook(() => useComposer({ cwd: "/w", selectedModel: "m", reviewingProject: false, setReviewNotice: () => undefined, research: { mode: null, setMode: () => undefined } }));
+    const reference = { cwd: "/w", path: "data/report.csv", name: "report.csv", isDir: false };
+    const event = {
+      preventDefault: vi.fn(),
+      dataTransfer: {
+        files: [] as unknown as FileList,
+        getData: (type: string) => type === "application/x-pi-science-workspace-reference" ? JSON.stringify(reference) : "",
+      },
+    } as unknown as React.DragEvent;
+
+    act(() => result.current.handleDrop(event));
+
+    expect(useUiStore.getState().workspaceReferences).toEqual([{ ...reference, conversationKey: null }]);
+    expect(apiRequest).not.toHaveBeenCalled();
+  });
+
   it("retains the prompt while a session model change is still being committed", async () => {
     const sendPrompt = vi.fn(async (): Promise<string | null> => null);
     useRuntimeStore.setState({ draft: "hello", sendPrompt });
@@ -300,5 +337,76 @@ describe("useComposer onSend", () => {
     rerender(<Harness conversationKey="s2" />);
     await act(async () => { finish("created-session"); });
     expect(navigateMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("useComposer running send", () => {
+  function renderRunningComposer() {
+    const sendSteer = vi.fn(async () => undefined);
+    const enqueueMessage = vi.fn(async () => undefined);
+    useRuntimeStore.setState({ activeSessionId: "s1", working: true, draft: "keep going", sendSteer, enqueueMessage });
+    const hook = renderHook(() =>
+      useComposer({
+        cwd: "/w",
+        conversationKey: "s1",
+        selectedModel: "m",
+        reviewingProject: false,
+        setReviewNotice: () => undefined,
+        research: { mode: null, setMode: () => undefined },
+      }),
+    );
+    const key = (overrides: Partial<Record<"metaKey" | "ctrlKey" | "shiftKey", boolean>> = {}) =>
+      ({
+        key: "Enter",
+        shiftKey: false,
+        metaKey: false,
+        ctrlKey: false,
+        preventDefault: vi.fn(),
+        nativeEvent: {},
+        ...overrides,
+      }) as unknown as React.KeyboardEvent;
+    return { ...hook, sendSteer, enqueueMessage, key };
+  }
+
+  it("queues a plain Enter and delivers immediately only on Cmd/Ctrl+Enter", async () => {
+    const { result, sendSteer, enqueueMessage, key } = renderRunningComposer();
+    act(() => result.current.handleKeyDown(key()));
+    await vi.waitFor(() => expect(enqueueMessage).toHaveBeenCalledWith("keep going"));
+    expect(sendSteer).not.toHaveBeenCalled();
+    act(() => result.current.setInput("deliver this now"));
+    act(() => result.current.handleKeyDown(key({ metaKey: true })));
+    await vi.waitFor(() => expect(sendSteer).toHaveBeenCalledWith("deliver this now", expect.any(String)));
+    expect(enqueueMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires an explicit recovery action to reuse a prior Steer ID", async () => {
+    const { result, sendSteer, enqueueMessage, key } = renderRunningComposer();
+    saveSteerRequest("/w", "s1", "original-id", "keep going");
+    act(() => result.current.handleKeyDown(key()));
+    await vi.waitFor(() => expect(enqueueMessage).toHaveBeenCalledWith("keep going"));
+    expect(sendSteer).not.toHaveBeenCalled();
+    act(() => result.current.setInput("keep going"));
+    await act(async () => result.current.handleSend({ steerRecoveryId: "original-id" }));
+    expect(sendSteer).toHaveBeenCalledWith("keep going", "original-id");
+  });
+
+  it("sends a new idle Prompt when its text matches an older Steer", async () => {
+    const { result, sendSteer, key } = renderRunningComposer();
+    const sendPrompt = vi.fn(async () => "s1");
+    act(() => useRuntimeStore.setState({ working: false, sendPrompt }));
+    saveSteerRequest("/w", "s1", "older-id", "keep going");
+    act(() => result.current.handleKeyDown(key()));
+    await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledWith("keep going"));
+    expect(sendSteer).not.toHaveBeenCalled();
+  });
+
+  it("keeps the draft when an immediate delivery loses the running turn", async () => {
+    const { result, sendSteer, enqueueMessage, key } = renderRunningComposer();
+    sendSteer.mockRejectedValueOnce(Object.assign(new Error("not running"), { code: "not_running" }));
+    act(() => result.current.setInput("too late"));
+    act(() => result.current.handleKeyDown(key({ ctrlKey: true })));
+    await vi.waitFor(() => expect(sendSteer).toHaveBeenCalledWith("too late", expect.any(String)));
+    expect(enqueueMessage).not.toHaveBeenCalled();
+    expect(useRuntimeStore.getState().draft).toBe("too late");
   });
 });

@@ -1,18 +1,14 @@
 import { z } from "zod";
-import {
-  envelope, getJson, numeric, object, requestJson, requestText, requestTextWithHeaders,
-  singleEnvelope, type ScientificDependencies,
-} from "./scientific-data.js";
+import { envelope, numeric, object, rows, singleEnvelope } from "./shared/envelope.js";
+import { delay, getJson, requestJson, requestText, requestTextWithHeaders, type Json, type ScientificDependencies } from "./shared/http.js";
+import { pageSize, searchText, zeroBasedPage } from "./shared/schemas.js";
 
-const query = z.string().trim().min(1).max(1_000);
-const pageSize = z.number().int().min(1).max(100).default(20);
-const offset = z.number().int().min(0).max(10_000).default(0);
 const uniprotAccession = z.string().trim().regex(/^(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9][A-Z][A-Z0-9]{2}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){2})(?:-\d+)?$/i).transform((value) => value.toUpperCase());
 const nucleotideAccession = z.string().trim().regex(/^[A-Z]{1,6}_?[A-Z0-9]{1,12}(?:\.\d+)?$/i).transform((value) => value.toUpperCase());
 const boundedText = z.number().int().min(1_000).max(200_000).default(50_000);
 
 export const uniprotSearchInput = z.strictObject({
-  query,
+  query: searchText,
   organism_id: z.number().int().positive().optional(),
   reviewed: z.boolean().optional(),
   include_isoforms: z.boolean().default(false),
@@ -25,12 +21,12 @@ export const uniprotEntryInput = z.strictObject({ accession: uniprotAccession, i
 export const uniprotSequenceInput = z.strictObject({ accession: uniprotAccession, max_characters: boundedText });
 
 export const genbankSearchInput = z.strictObject({
-  query,
+  query: searchText,
   organism: z.string().trim().min(1).max(200).optional(),
   date_from: z.string().regex(/^\d{4}(?:\/\d{2}(?:\/\d{2})?)?$/).optional(),
   date_to: z.string().regex(/^\d{4}(?:\/\d{2}(?:\/\d{2})?)?$/).optional(),
   limit: z.number().int().min(1).max(50).default(20),
-  offset,
+  offset: zeroBasedPage,
   sort_by: z.enum(["relevance", "publication_date"]).default("relevance"),
 }).superRefine((value, context) => {
   if (value.date_from && value.date_to && value.date_from > value.date_to) context.addIssue({ code: "custom", message: "date_from must not be after date_to" });
@@ -50,23 +46,21 @@ export const genbankSequenceInput = z.strictObject({
 export const enaSequenceInput = z.strictObject({ accession: nucleotideAccession, max_characters: boundedText });
 
 const openTargetsEntities = z.enum(["target", "disease", "drug", "variant", "study"]);
-export const openTargetsSearchInput = z.strictObject({ query, entity_types: z.array(openTargetsEntities).min(1).max(5).optional(), page: z.number().int().min(0).max(10_000).default(0), page_size: z.number().int().min(1).max(100).default(20) });
-export const openTargetsTargetInput = z.strictObject({ ensembl_gene_id: z.string().trim().regex(/^ENSG\d{11}$/i).transform((value) => value.toUpperCase()), association_page: z.number().int().min(0).max(10_000).default(0), association_page_size: z.number().int().min(1).max(100).default(20), include_indirect: z.boolean().default(false) });
+export const openTargetsSearchInput = z.strictObject({ query: searchText, entity_types: z.array(openTargetsEntities).min(1).max(5).optional(), page: zeroBasedPage, page_size: pageSize });
+export const openTargetsTargetInput = z.strictObject({ ensembl_gene_id: z.string().trim().regex(/^ENSG\d{11}$/i).transform((value) => value.toUpperCase()), association_page: zeroBasedPage, association_page_size: pageSize, include_indirect: z.boolean().default(false) });
 
 const chemblId = z.string().trim().regex(/^CHEMBL\d+$/i).transform((value) => value.toUpperCase());
-export const chemblMoleculeSearchInput = z.strictObject({ query, molecule_type: z.enum(["Small molecule", "Protein", "Antibody", "Oligosaccharide", "Oligonucleotide", "Cell", "Enzyme"]).optional(), minimum_phase: z.number().int().min(0).max(4).optional(), limit: pageSize, offset });
-export const chemblTargetSearchInput = z.strictObject({ query, organism: z.string().trim().min(1).max(200).optional(), target_type: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9 /_-]{0,79}$/).optional(), limit: pageSize, offset });
+export const chemblMoleculeSearchInput = z.strictObject({ query: searchText, molecule_type: z.enum(["Small molecule", "Protein", "Antibody", "Oligosaccharide", "Oligonucleotide", "Cell", "Enzyme"]).optional(), minimum_phase: z.number().int().min(0).max(4).optional(), limit: pageSize, offset: zeroBasedPage });
+export const chemblTargetSearchInput = z.strictObject({ query: searchText, organism: z.string().trim().min(1).max(200).optional(), target_type: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9 /_-]{0,79}$/).optional(), limit: pageSize, offset: zeroBasedPage });
 export const chemblActivitySearchInput = z.strictObject({
   molecule_chembl_id: chemblId.optional(), target_chembl_id: chemblId.optional(),
   standard_type: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9 _/-]{0,49}$/).optional(),
   minimum_pchembl: z.number().min(0).max(20).optional(), maximum_pchembl: z.number().min(0).max(20).optional(),
-  limit: pageSize, offset,
+  limit: pageSize, offset: zeroBasedPage,
 }).superRefine((value, context) => {
   if (!value.molecule_chembl_id && !value.target_chembl_id) context.addIssue({ code: "custom", message: "Provide molecule_chembl_id or target_chembl_id" });
   if (value.minimum_pchembl != null && value.maximum_pchembl != null && value.minimum_pchembl > value.maximum_pchembl) context.addIssue({ code: "custom", message: "minimum_pchembl must not exceed maximum_pchembl" });
 });
-
-type Json = Record<string, unknown>;
 
 export async function searchUniprotProteins(input: z.infer<typeof uniprotSearchInput>, dependencies: ScientificDependencies = {}) {
   const filters = [input.query, input.organism_id && `organism_id:${input.organism_id}`, input.reviewed !== undefined && `reviewed:${input.reviewed}`].filter((value): value is string => Boolean(value));
@@ -139,10 +133,8 @@ function compactChemblTarget(item: Json): Json { return { target_chembl_id: item
 function compactChemblActivity(item: Json): Json { return { activity_id: item.activity_id, molecule_chembl_id: item.molecule_chembl_id, target_chembl_id: item.target_chembl_id, target_pref_name: item.target_pref_name, standard_type: item.standard_type, standard_relation: item.standard_relation, standard_value: item.standard_value, standard_units: item.standard_units, pchembl_value: item.pchembl_value, assay_chembl_id: item.assay_chembl_id, document_chembl_id: item.document_chembl_id }; }
 function chemblEnvelope(kind: string, input: Json, payload: Json, dependencies: ScientificDependencies, compact: (item: Json) => Json) { const meta = object(payload.page_meta); return envelope("chembl", input, rows(payload[kind]).map(compact), numeric(meta.total_count), dependencies, meta.next); }
 function textEnvelope(source: string, input: Json, text: string, maximum: number, dependencies: ScientificDependencies) { return singleEnvelope(source, input, { text: text.slice(0, maximum), truncated: text.length > maximum, total_characters: text.length }, dependencies); }
-function rows(value: unknown): Json[] { return Array.isArray(value) ? value.filter((item): item is Json => Boolean(item && typeof item === "object" && !Array.isArray(item))) : []; }
 function addPagination(url: URL, input: { limit: number; offset: number }) { url.searchParams.set("limit", String(input.limit)); url.searchParams.set("offset", String(input.offset)); }
 function linkCursor(link: string | null): string | undefined { if (!link) return undefined; const next = link.split(",").find((item) => /rel="next"/.test(item)); const match = next?.match(/<([^>]+)>/); if (!match) return undefined; try { return new URL(match[1]!).searchParams.get("cursor") ?? undefined; } catch { return undefined; } }
 function addNcbiIdentity(url: URL) { url.searchParams.set("tool", "pi_science"); const email = process.env.PI_SCIENCE_CONTACT_EMAIL?.trim(); if (email) url.searchParams.set("email", email); const key = process.env.NCBI_API_KEY?.trim(); if (key) url.searchParams.set("api_key", key); }
 let lastNcbiRequest = 0;
 async function paceNcbi(dependencies: ScientificDependencies) { if (dependencies.fetch) return; const wait = lastNcbiRequest + (process.env.NCBI_API_KEY ? 110 : 350) - Date.now(); if (wait > 0) await (dependencies.sleep ?? delay)(wait); lastNcbiRequest = Date.now(); }
-function delay(milliseconds: number) { return new Promise<void>((resolve) => setTimeout(resolve, milliseconds)); }

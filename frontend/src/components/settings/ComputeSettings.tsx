@@ -60,7 +60,7 @@ const EMPTY_FORM: ComputeForm = {
   password: "",
 };
 
-const fieldClass = "min-h-10 w-full rounded-input border border-border bg-surface-2 px-3 text-xs text-text outline-none transition-colors placeholder:text-muted/60 focus:border-accent focus:ring-1 focus:ring-accent/25";
+const fieldClass = "min-h-10 w-full rounded-input border border-border bg-surface-2 px-3 text-ui-label text-text outline-none transition-colors placeholder:text-muted/60 focus:border-accent focus:ring-1 focus:ring-accent/25";
 
 function ProbeDetails({ result }: { result: ProbeResult }) {
   const { t } = useTranslation();
@@ -91,7 +91,7 @@ function ProbeDetails({ result }: { result: ProbeResult }) {
       <dl className="grid grid-cols-2 gap-x-5 gap-y-2 sm:grid-cols-3">
         {details.map(([label, value]) => (
           <div key={String(label)} className="min-w-0">
-            <dt className="text-[10px] uppercase tracking-wide text-muted">{label}</dt>
+            <dt className="text-ui-caption font-medium text-muted">{label}</dt>
             <dd className="mt-0.5 truncate font-mono text-[11px] text-text" title={String(value)}>{value}</dd>
           </div>
         ))}
@@ -203,10 +203,9 @@ export function ComputeSettings({ workspaceCwd }: ComputeSettingsProps) {
   if (loading) return <div className="py-4 text-sm text-muted">{t("common.loading")}</div>;
 
   return (
-    <section className="space-y-0">
+    <section className="space-y-5">
       <div className="overflow-hidden rounded-card border border-faint bg-surface-2/40 pb-3">
-        <div className="flex min-h-14 items-center gap-2 border-b border-faint px-4 py-2">
-          <Server size={16} className="text-accent" />
+        <div className="flex items-center border-b border-faint px-4 py-3">
           <h3 className="text-[13px] font-semibold text-text">{t("settings.computePage.connection")}</h3>
         </div>
 
@@ -254,7 +253,7 @@ export function ComputeSettings({ workspaceCwd }: ComputeSettingsProps) {
             <span className="shrink-0 text-[13px] font-medium text-text">{t("settings.computePage.authMethod")}</span>
             <div className="flex w-56 max-w-[62%] shrink-0 gap-1.5">
               {(["key", "password"] as const).map((method) => (
-                <button key={method} type="button" onClick={() => setForm({ ...form, auth_method: method })} aria-pressed={form.auth_method === method} className={cn("flex min-h-9 min-w-0 flex-1 items-center justify-center gap-1 rounded-input border px-2 text-[11px] transition-colors", form.auth_method === method ? "border-accent bg-accent/10 text-text" : "border-border bg-surface-2 text-muted hover:text-text")}>
+                <button key={method} type="button" onClick={() => setForm({ ...form, auth_method: method })} aria-pressed={form.auth_method === method} className={cn("flex min-h-10 min-w-0 flex-1 items-center justify-center gap-1 rounded-input border px-2 text-ui-caption transition-colors", form.auth_method === method ? "border-accent bg-accent/10 text-text" : "border-border bg-surface-2 text-muted hover:text-text")}>
                   {method === "key" ? <KeyRound size={13} /> : <LockKeyhole size={13} />}
                   {t(`settings.computePage.${method === "key" ? "sshKey" : "password"}`)}
                 </button>
@@ -299,19 +298,24 @@ export function ComputeSettings({ workspaceCwd }: ComputeSettingsProps) {
         </div>
       </div>
 
-      {machines.length === 0 ? (
-        <p className="border-b border-dashed border-border py-4 text-center text-xs text-muted">{t("settings.computePage.empty")}</p>
-      ) : machines.map((machine) => {
+      <div className="overflow-hidden rounded-card border border-faint bg-surface-2/40">
+        <div className="border-b border-faint px-4 py-3">
+          <h3 className="text-[13px] font-semibold text-text">{t("settings.computePage.savedMachines")}</h3>
+        </div>
+        <div className="divide-y divide-faint">
+        {machines.length === 0 ? (
+          <p className="px-4 py-5 text-center text-xs text-muted">{t("settings.computePage.empty")}</p>
+        ) : machines.map((machine) => {
         const result = probing[machine.label];
         const passwordAuth = machine.auth_method === "password";
         return (
-          <article key={machine.label} className="border-b border-faint py-3">
+          <article key={machine.label} className="px-4 py-3">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-medium text-text">{machine.label}</span>
-                  <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[10px] text-muted">{passwordAuth ? t("settings.computePage.password") : t("settings.computePage.sshKey")}</span>
-                  {machine.scheduler && <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[10px] uppercase text-accent">{machine.scheduler}</span>}
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <span className="text-ui-body font-medium text-text">{machine.label}</span>
+                  <span className="text-ui-caption text-muted">{passwordAuth ? t("settings.computePage.password") : t("settings.computePage.sshKey")}</span>
+                  {machine.scheduler && <span className="text-ui-caption font-medium text-accent">{machine.scheduler}</span>}
                 </div>
                 <p className="mt-1 truncate font-mono text-[11px] text-muted">{machine.user ? `${machine.user}@` : ""}{machine.host}:{machine.port}</p>
               </div>
@@ -339,7 +343,9 @@ export function ComputeSettings({ workspaceCwd }: ComputeSettingsProps) {
             {result && result !== true && <ProbeDetails result={result} />}
           </article>
         );
-      })}
+        })}
+        </div>
+      </div>
     </section>
   );
 }

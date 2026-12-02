@@ -1,10 +1,12 @@
+import { pendingSteerRequests, promptContentDigest } from "../lib/client/prompt-request-cache";
+import { v4 as uuidv4 } from "uuid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useRuntimeStore } from "../lib/agent-runtime";
 import { useUiStore } from "../lib/ui";
 import { apiRequest } from "../lib/client/api";
-import { injectWorkspaceReferences } from "../lib/files";
+import { injectWorkspaceReferences, readWorkspaceReferenceDrag, WORKSPACE_REFERENCE_MIME } from "../lib/files";
 import { useFeedback } from "../components/feedback/feedback-context";
 import type { ResearchStarter } from "../components/conversation/ResearchModePicker";
 import { injectSubagentMentions } from "../lib/conversation";
@@ -37,7 +39,10 @@ export function useComposer(params: {
   const location = useLocation();
   const working = useRuntimeStore((s) => s.working);
   const sendPrompt = useRuntimeStore((s) => s.sendPrompt);
+  const sendSteer = useRuntimeStore((s) => s.sendSteer);
+  const enqueueMessage = useRuntimeStore((s) => s.enqueueMessage);
   const activeSessionId = useRuntimeStore((s) => s.activeSessionId);
+  const referenceScope = conversationKey;
   const input = useRuntimeStore((s) => s.draft);
   const setDraft = useRuntimeStore((s) => s.setDraft);
   const quote = useActiveMessageQuote();
@@ -60,10 +65,11 @@ export function useComposer(params: {
   const composingRef = useRef(false);
   const allWorkspaceReferences = useUiStore((state) => state.workspaceReferences);
   const workspaceReferences = useMemo(
-    () => allWorkspaceReferences.filter((item) => item.cwd === cwd),
-    [allWorkspaceReferences, cwd],
+    () => allWorkspaceReferences.filter((item) => item.cwd === cwd && (item.conversationKey === undefined || item.conversationKey === referenceScope)),
+    [allWorkspaceReferences, cwd, referenceScope],
   );
   const clearWorkspaceReferences = useUiStore((state) => state.clearWorkspaceReferences);
+  const addWorkspaceReference = useUiStore((state) => state.addWorkspaceReference);
   const composerContextRef = useRef<{ cwd: string; conversationKey: string | null; sessionId: string | null } | null>(null);
 
   useEffect(() => {
@@ -71,12 +77,12 @@ export function useComposer(params: {
       if (state.draft !== previous.draft || (previous.activeSessionId !== null && state.activeSessionId !== previous.activeSessionId)) composerRevisionRef.current += 1;
     });
     const unsubscribeUi = useUiStore.subscribe((state, previous) => {
-      const current = state.workspaceReferences.filter((reference) => reference.cwd === cwd);
-      const before = previous.workspaceReferences.filter((reference) => reference.cwd === cwd);
+      const current = state.workspaceReferences.filter((reference) => reference.cwd === cwd && (reference.conversationKey === undefined || reference.conversationKey === referenceScope));
+      const before = previous.workspaceReferences.filter((reference) => reference.cwd === cwd && (reference.conversationKey === undefined || reference.conversationKey === referenceScope));
       if (current.length !== before.length || current.some((reference, index) => reference !== before[index])) composerRevisionRef.current += 1;
     });
     return () => { unsubscribeRuntime(); unsubscribeUi(); composerRevisionRef.current += 1; };
-  }, [cwd]);
+  }, [cwd, referenceScope]);
 
   useEffect(() => {
     const composerContext = { cwd, conversationKey, sessionId: activeSessionId };
@@ -86,11 +92,13 @@ export function useComposer(params: {
     // Attaching a runtime to the current blank draft is not switching conversations.
     // Keep text, mentions, references and attachments while slash discovery initializes it.
     const adoptedDraft = sameDraft && previousContext?.sessionId === null && activeSessionId !== null;
-    if (previousContext && (!sameDraft || previousContext.sessionId !== activeSessionId) && !adoptedDraft) {
+    const adoptedRegionQuestionSession = Boolean((location.state as { preserveRegionQuestionDraft?: boolean } | null)?.preserveRegionQuestionDraft)
+      && previousContext?.cwd === cwd && previousContext.conversationKey === null
+      && conversationKey !== null && conversationKey === activeSessionId;
+    if (previousContext && (!sameDraft || previousContext.sessionId !== activeSessionId) && !adoptedDraft && !adoptedRegionQuestionSession) {
       setInput("");
       setEntities([]);
       setFiles([]);
-      clearWorkspaceReferences(cwd);
     }
     // Support opening a fresh conversation with a pre-filled prompt from
     // another surface (e.g. the Skills "let the assistant write it" dialog).
@@ -98,7 +106,7 @@ export function useComposer(params: {
     if (initialDraft && !useRuntimeStore.getState().draft) {
       setInput(initialDraft);
     }
-  }, [activeSessionId, clearWorkspaceReferences, conversationKey, cwd, location.state, setEntities, setFiles, setInput]);
+  }, [activeSessionId, conversationKey, cwd, location.state, setEntities, setFiles, setInput]);
 
   const uploadFiles = useCallback(async (fileList: FileList | File[]) => {
     const arr = Array.from(fileList);
@@ -144,12 +152,69 @@ export function useComposer(params: {
     return false;
   };
 
-  const handleSend = async () => {
+  const handleSend = async (options: { immediate?: boolean; steerRecoveryId?: string } = {}) => {
     const originalDraft = input;
     const text = input.trim();
     const references = [...inlineReferences, ...workspaceReferences].filter((reference, index, all) =>
       all.findIndex((other) => other.cwd === reference.cwd && other.path === reference.path) === index);
-    if (!selectedModel || (!text && files.length === 0 && references.length === 0 && !quote) || working || reviewingProject || configuringModel) return;
+    if (!selectedModel || (!text && files.length === 0 && references.length === 0 && !quote) || reviewingProject || configuringModel) return;
+
+    const composeMessage = (body: string): string => {
+      let message = body;
+      if (files.length > 0) {
+        const names = files.map((file) => file.name).join(", ");
+        message = message
+          ? `${message}\n\n[Attached files: ${names}]`
+          : `I've uploaded these files: ${names}`;
+      }
+      message = injectSubagentMentions(message, mentions);
+      message = injectWorkspaceReferences(message, references);
+      // The quote goes in before the research header, so the skill line stays
+      // the first thing the server reads.
+      if (quote) message = composeQuotedPrompt(quote, message);
+      const mode = research.mode;
+      return mode ? `/skill:auto-research [Workflow: ${mode}]\n${message}` : message;
+    };
+
+    const recoveryId = options.steerRecoveryId;
+    if (working || recoveryId) {
+      // The queue is the default while a turn runs: ordinary Enter (or the send
+      // button) appends to the queue so an accidental keystroke never reshapes
+      // the running turn. Cmd/Ctrl+Enter is the explicit immediate delivery.
+      // The draft, quote, mentions and attachments survive a rejected running
+      // send, so the user can retry without retyping.
+      const message = composeMessage(text);
+      if (recoveryId) {
+        const recovery = activeSessionId && pendingSteerRequests(cwd, activeSessionId)
+          .find((record) => record.clientMessageId === recoveryId);
+        if (!recovery || recovery.contentDigest !== promptContentDigest(message)) {
+          toast(t("conversation.steerRecoveryDraftMismatch"), "error");
+          return;
+        }
+      }
+      const sendRevision = composerRevisionRef.current;
+      try {
+        if (options.immediate || recoveryId) await sendSteer(message, recoveryId ?? uuidv4());
+        else await enqueueMessage(message);
+      } catch (error) {
+        const code = (error as { code?: string }).code;
+        // A finished turn is not a prompt: say so instead of silently changing
+        // what the user asked for. Queued sends do not need a running turn.
+        if ((options.immediate || recoveryId) && code === "steer_unconfirmed") toast(t("conversation.steerUnconfirmed"), "error");
+        else if ((options.immediate || recoveryId) && code === "not_running") toast(t("conversation.steerNotRunning"), "error");
+        else toast(error instanceof Error ? error.message : t("conversation.runningSendFailed"), "error");
+        return;
+      }
+      if (composerRevisionRef.current !== sendRevision) return;
+      setInput("");
+      setEntities([]);
+      setFiles([]);
+      clearWorkspaceReferences(cwd);
+      if (quote) useMessageQuoteStore.getState().clearQuote(quote.source);
+      onSend?.();
+      return;
+    }
+
     // A quote turns the message into a real prompt, so a slash command cannot
     // swallow it. The quote would otherwise be dropped without a trace.
     if (!quote && text.startsWith("/") && mentions.length === 0 && files.length === 0 && references.length === 0) {
@@ -161,22 +226,8 @@ export function useComposer(params: {
       }
     }
 
-    let message = text;
-    if (files.length > 0) {
-      const names = files.map((f) => f.name).join(", ");
-      message = message
-        ? `${message}\n\n[Attached files: ${names}]`
-        : `I've uploaded these files: ${names}`;
-    }
-
-    message = injectSubagentMentions(message, mentions);
-    message = injectWorkspaceReferences(message, references);
-    // The quote goes in before the research header, so the skill line stays the
-    // first thing the server reads.
-    if (quote) message = composeQuotedPrompt(quote, message);
-
+    const message = composeMessage(text);
     const sentResearchMode = research.mode;
-    if (sentResearchMode) message = `/skill:auto-research [Workflow: ${sentResearchMode}]\n${message}`;
 
     const sentFiles = files;
     const sentReferences = workspaceReferences;
@@ -186,7 +237,7 @@ export function useComposer(params: {
     research.setMode(null);
     setEntities([]);
     setFiles([]);
-    clearWorkspaceReferences(cwd);
+    clearWorkspaceReferences(cwd, referenceScope);
     if (sentQuote) useMessageQuoteStore.getState().clearQuote(sentQuote.source);
     const sentRevision = composerRevisionRef.current;
     onSend?.();
@@ -227,16 +278,27 @@ export function useComposer(params: {
     // own ref because some browsers fire compositionend before keydown.
     if (e.key === "Enter" && !e.shiftKey && !(e.nativeEvent as KeyboardEvent).isComposing && !composingRef.current) {
       e.preventDefault();
-      void handleSend();
+      void handleSend({ immediate: e.metaKey || e.ctrlKey });
     }
   };
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
+    const reference = readWorkspaceReferenceDrag(e.dataTransfer);
+    if (reference) {
+      if (reference.cwd === cwd) addWorkspaceReference({ ...reference, conversationKey: referenceScope });
+      return;
+    }
     if (e.dataTransfer.files.length > 0) {
       void uploadFiles(e.dataTransfer.files);
     }
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    if (Array.from(e.dataTransfer.types).includes(WORKSPACE_REFERENCE_MIME)) e.dataTransfer.dropEffect = "link";
+    e.preventDefault();
+    setDragOver(true);
   };
 
   const handleFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -249,6 +311,6 @@ export function useComposer(params: {
   return {
     input, setInput, entities, setEntities, mentions, files, setFiles, dragOver, setDragOver,
     fileInputRef, inputRef, composingRef, workspaceReferences, quote,
-    handleSend, handleKeyDown, handleDrop, handleFilePick,
+    handleSend, handleKeyDown, handleDrop, handleDragOver, handleFilePick,
   };
 }

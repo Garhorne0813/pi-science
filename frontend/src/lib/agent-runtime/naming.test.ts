@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { getSessionName, hasAiTitle, markAiTitle, normalizeSessionTitle, noteManualTitleWrite, setSessionName, titleWriteEpoch } from "../client/pi-science-client";
 import { useRuntimeStore } from "./index";
 import { applyAiSessionName, regenerateSessionTitle, renameSession } from "./naming";
-import { FakeEventSource, installRuntimeTestEnvironment, jsonResponse, state } from "./test-helpers";
+import { FakeEventSource, installRuntimeTestEnvironment, jsonResponse, state, promptAcceptedResponse } from "./test-helpers";
 
 
 installRuntimeTestEnvironment();
@@ -119,7 +119,7 @@ describe("session naming", () => {
       if (url === "/api/sessions" && init?.method === "POST") {
         return jsonResponse({ id: "session-long", cwd: "/workspace" });
       }
-      if (url.includes("session-long/prompt")) return jsonResponse({ ok: true, id: "session-long" });
+      if (url.includes("session-long/prompts?")) return promptAcceptedResponse(init);
       throw new Error(`Unexpected request: ${url}`);
     }));
     useRuntimeStore.setState({ cwd: "/workspace", status: "ready" });

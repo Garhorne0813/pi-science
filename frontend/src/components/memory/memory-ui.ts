@@ -1,10 +1,6 @@
-export const memoryInput =
-  "min-h-10 w-full min-w-0 rounded-input border border-border bg-bg px-3 py-2 text-ui-label text-text outline-none transition-colors focus:border-accent focus:ring-2 focus:ring-accent/20 disabled:bg-surface-2 disabled:text-muted";
-export const memoryButton =
-  "inline-flex min-h-10 items-center justify-center gap-2 rounded-input border border-border bg-surface px-4 py-2 text-ui-label text-text transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/25 disabled:cursor-not-allowed disabled:opacity-50";
-export const memoryPrimary = memoryButton
-  .replace("border-border", "border-transparent")
-  .replace("bg-surface", "bg-accent-fill")
-  .replace("text-text", "text-accent-fg")
-  .replace("hover:bg-surface-hover", "hover:bg-accent-fill/90");
+import { buttonClass, inputClass } from "../ui/controls";
+export const memoryInput = inputClass + " w-full";
+export const memoryButton = buttonClass;
+export const memoryPrimary =
+  "inline-flex min-h-control items-center justify-center gap-2 rounded-input border border-transparent bg-accent-fill px-3.5 py-2 text-ui-label font-medium text-accent-fg shadow-sm transition-[background-color,opacity,box-shadow] duration-fast ease-standard hover:bg-accent-fill/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50";
 export type MemoryCategory = { id: string; name: string };

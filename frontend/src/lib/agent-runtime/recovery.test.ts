@@ -6,7 +6,7 @@ import { workspaceFiles } from "../workspace";
 import { generations } from "./generations";
 import { useRuntimeStore } from "./index";
 import { mergeArtifactTurns, reconcileAfterConnectionLoss, reconcileAfterGap, reconcilePromptAfterLateStream, resyncCompletedHistory } from "./recovery";
-import { FakeEventSource, installRuntimeTestEnvironment, jsonResponse, state } from "./test-helpers";
+import { FakeEventSource, installRuntimeTestEnvironment, jsonResponse, state, promptAcceptedResponse } from "./test-helpers";
 import type { ThreadBlock } from "../../types/thread";
 
 
@@ -312,7 +312,7 @@ describe("runtime conversation recovery", () => {
   it("repairs an open but silent old-session stream and restores the persisted reply", async () => {
     let stateReads = 0;
     let messageReads = 0;
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/messages")) {
         messageReads += 1;
@@ -327,7 +327,7 @@ describe("runtime conversation recovery", () => {
         // monitor round, then finishes without emitting anything to this SSE.
         return jsonResponse(state("session-a", { is_streaming: stateReads === 2 }));
       }
-      if (url.includes("/prompt")) return jsonResponse({ ok: true, id: "session-a" });
+      if (url.includes("/prompts?")) return promptAcceptedResponse(init);
       if (url.startsWith("/api/sessions?")) return jsonResponse([]);
       throw new Error(`Unexpected request: ${url}`);
     }));
@@ -520,7 +520,7 @@ describe("runtime conversation recovery", () => {
     }));
     await useRuntimeStore.getState().connect("/workspace", "session-a");
     FakeEventSource.instances[0].emit("stream.gap", {
-      type: "stream.gap", sessionId: "session-a", missingCursor: "expired",
+      type: "stream.gap", sessionId: "session-a",
     });
 
     await vi.waitFor(() => expect(useRuntimeStore.getState().thread.blocks).toContainEqual(
@@ -806,14 +806,14 @@ describe("runtime conversation recovery", () => {
 
   it("keeps running and stays ready when a transport error is repaired by recovery", async () => {
     let stateReads = 0;
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/messages")) return jsonResponse({ messages: [] });
       if (url.includes("/state")) {
         stateReads += 1;
         return jsonResponse(state("session-a", { is_streaming: stateReads > 1 }));
       }
-      if (url.includes("/prompt")) return jsonResponse({ ok: true, id: "session-a" });
+      if (url.includes("/prompts?")) return promptAcceptedResponse(init);
       if (url.startsWith("/api/sessions?")) return jsonResponse([]);
       throw new Error(`Unexpected request: ${url}`);
     }));
@@ -842,7 +842,7 @@ describe("runtime conversation recovery", () => {
 
   it("settles a fast response that completed before the SSE stream opened", async () => {
     let stateReads = 0;
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/messages")) {
         return jsonResponse({ messages: stateReads > 1 ? [
@@ -854,7 +854,7 @@ describe("runtime conversation recovery", () => {
         stateReads += 1;
         return jsonResponse(state("session-a"));
       }
-      if (url.includes("/prompt")) return jsonResponse({ ok: true, id: "session-a" });
+      if (url.includes("/prompts?")) return promptAcceptedResponse(init);
       if (url.startsWith("/api/sessions?")) return jsonResponse([]);
       throw new Error(`Unexpected request: ${url}`);
     }));
@@ -891,7 +891,7 @@ describe("runtime conversation recovery", () => {
       if (url.includes("/prompt")) {
         const body = JSON.parse(String(init?.body ?? "{}")) as { client_message_id?: string };
         requestId = body.client_message_id ?? "";
-        return jsonResponse({ ok: true, id: "session-a" });
+        return promptAcceptedResponse(init);
       }
       if (url.startsWith("/api/sessions?")) return jsonResponse([]);
       throw new Error(`Unexpected request: ${url}`);
@@ -924,7 +924,7 @@ describe("runtime conversation recovery", () => {
     // arrives later. Settling on the narration would drop the answer.
     let reads = 0;
     const promptAt = Date.now();
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/messages")) {
         reads += 1;
@@ -950,7 +950,7 @@ describe("runtime conversation recovery", () => {
         ] });
       }
       if (url.includes("/state")) return jsonResponse(state("session-a"));
-      if (url.includes("/prompt")) return jsonResponse({ ok: true, id: "session-a" });
+      if (url.includes("/prompts?")) return promptAcceptedResponse(init);
       if (url.startsWith("/api/sessions?")) return jsonResponse([]);
       throw new Error(`Unexpected request: ${url}`);
     }));
@@ -969,14 +969,14 @@ describe("runtime conversation recovery", () => {
   });
 
   it("settles on an explicitly final assistant message after an idle runtime", async () => {
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/messages")) return jsonResponse({ messages: [
         { id: "user-1", role: "user", content: [{ type: "text", text: "hi" }], timestamp: new Date(Date.now() - 60_000).toISOString() },
         { id: "agent-final", role: "assistant", presentationRole: "final", content: [{ type: "text", text: "hello" }], timestamp: new Date(Date.now() + 1_000).toISOString() },
       ] });
       if (url.includes("/state")) return jsonResponse(state("session-a"));
-      if (url.includes("/prompt")) return jsonResponse({ ok: true, id: "session-a" });
+      if (url.includes("/prompts?")) return promptAcceptedResponse(init);
       if (url.startsWith("/api/sessions?")) return jsonResponse([]);
       throw new Error(`Unexpected request: ${url}`);
     }));
@@ -988,14 +988,14 @@ describe("runtime conversation recovery", () => {
   });
 
   it("settles on a legacy assistant reply that carries no presentation role", async () => {
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/messages")) return jsonResponse({ messages: [
         { id: "user-1", role: "user", content: [{ type: "text", text: "hi" }], timestamp: new Date(Date.now() - 60_000).toISOString() },
         { id: "agent-legacy", role: "assistant", content: [{ type: "text", text: "legacy reply" }], timestamp: new Date(Date.now() + 1_000).toISOString() },
       ] });
       if (url.includes("/state")) return jsonResponse(state("session-a"));
-      if (url.includes("/prompt")) return jsonResponse({ ok: true, id: "session-a" });
+      if (url.includes("/prompts?")) return promptAcceptedResponse(init);
       if (url.startsWith("/api/sessions?")) return jsonResponse([]);
       throw new Error(`Unexpected request: ${url}`);
     }));
@@ -1014,7 +1014,7 @@ describe("runtime conversation recovery", () => {
       { id: "user-old", role: "user", content: [{ type: "text", text: "previous" }], timestamp: new Date(Date.now() - 7_200_000).toISOString() },
       { id: "agent-old", role: "assistant", content: [{ type: "text", text: "old reply" }], timestamp: new Date(Date.now() - 7_200_000 + 1_000).toISOString() },
     ];
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/messages")) {
         reads += 1;
@@ -1025,7 +1025,7 @@ describe("runtime conversation recovery", () => {
         }] : oldMessages() });
       }
       if (url.includes("/state")) return jsonResponse(state("session-a"));
-      if (url.includes("/prompt")) return jsonResponse({ ok: true, id: "session-a" });
+      if (url.includes("/prompts?")) return promptAcceptedResponse(init);
       if (url.startsWith("/api/sessions?")) return jsonResponse([]);
       throw new Error(`Unexpected request: ${url}`);
     }));
@@ -1047,7 +1047,7 @@ describe("runtime conversation recovery", () => {
 
   it("settles when a reply written after the prompt is already visible", async () => {
     let reads = 0;
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/messages")) {
         reads += 1;
@@ -1057,7 +1057,7 @@ describe("runtime conversation recovery", () => {
         ] : [] });
       }
       if (url.includes("/state")) return jsonResponse(state("session-a"));
-      if (url.includes("/prompt")) return jsonResponse({ ok: true, id: "session-a" });
+      if (url.includes("/prompts?")) return promptAcceptedResponse(init);
       if (url.startsWith("/api/sessions?")) return jsonResponse([]);
       throw new Error(`Unexpected request: ${url}`);
     }));

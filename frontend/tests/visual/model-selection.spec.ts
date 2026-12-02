@@ -35,16 +35,13 @@ test("Settings defaults and Composer session selection remain independent", asyn
   await page.route(`**/api/sessions/${VISUAL_SESSION}/state*`, (route) => route.fulfill({ json: { ...FIXTURES.sessionState, ...session } }));
   await page.goto("/settings");
   const dialog = page.getByRole("dialog", { name: "Settings" });
-  await dialog.getByRole("tab", { name: "Agent", exact: true }).click();
+  await dialog.getByRole("tab", { name: "Agent behavior", exact: true }).click();
   const model = dialog.getByRole("button", { name: /^Default model:/ });
   await expect(model).toContainText("DeepSeek Chat");
   await model.click();
   await page.getByRole("menuitemradio", { name: "DeepSeek Reasoner", exact: true }).click();
-  await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
-  expect(defaultWrites).toBe(0);
-  await dialog.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
   await expect.poll(() => defaultWrites).toBe(1);
+  await expect(dialog.getByText("Default model saved", { exact: true })).toBeVisible();
   expect(session).toEqual({ model: "deepseek/deepseek-chat", thinking: "off" });
   await dialog.screenshot({ path: testInfo.outputPath("model-selection-default.png"), animations: "disabled" });
   await page.goto(workspaceRoute(VISUAL_CWD, `/session/${VISUAL_SESSION}`));
@@ -73,6 +70,6 @@ test("Settings defaults and Composer session selection remain independent", asyn
   await expect.poll(() => session.thinking).toBe("high");
   expect(defaults.thinking).toBe("off");
   await page.goto("/settings");
-  await dialog.getByRole("tab", { name: "Agent", exact: true }).click();
+  await dialog.getByRole("tab", { name: "Agent behavior", exact: true }).click();
   await expect(dialog.getByRole("button", { name: /^Thinking Level:/ })).toContainText("Off");
 });

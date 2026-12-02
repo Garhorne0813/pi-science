@@ -1,9 +1,6 @@
 import type { ProgressAppearance } from "@pi-science/contracts";
 
-/** Compatibility settings projection plus unrelated settings-page resources. The
- *  canonical model domain lives under `lib/model-resources`; the current Settings
- *  UI still reads this projection while model-selection/provider API migration
- *  remains follow-up work. */
+/** Response types for the settings configuration endpoint. */
 
 export type ProviderAuthKind = "api_key" | "oauth" | "api_key_or_oauth" | "none";
 export type ProviderCredentialStatus = "configured" | "connected" | "needs_key" | "needs_login" | "invalid";
@@ -32,19 +29,6 @@ export interface Provider {
   enabled?: boolean;
 }
 
-/** @deprecated Compatibility fallback; canonical resources live under `lib/model-resources`. */
-export interface CustomProvider {
-  id: string;
-  name: string;
-  base_url: string;
-  api: string;
-  models: string[];
-  has_key: boolean;
-  reasoning?: boolean;
-  context_window?: number;
-  model_hints?: Record<string, { context_window?: number; reasoning?: boolean; thinking_levels?: string[]; source?: string }>;
-}
-
 export interface AvailableModel {
   id: string;
   provider: string;
@@ -68,8 +52,6 @@ export interface SettingsConfig {
   thinking: string;
   unavailable_model?: string | null;
   providers: Provider[];
-  /** @deprecated Compatibility projection only. */
-  custom_providers: CustomProvider[];
   available_models: AvailableModel[];
   model_catalog_source?: "pi" | "fallback";
   compaction_enabled: boolean;
@@ -91,17 +73,4 @@ export interface ProjectSubagent {
   path: string;
 }
 
-export interface McpServer {
-  id: string;
-  name: string;
-  description: string;
-  enabled: boolean;
-  health: string;
-  auth: string;
-  data_egress: string;
-  transport: string;
-  tools: Array<{ name: string }>;
-  terms_url?: string | null;
-  privacy_url?: string | null;
-  error?: string | null;
-}
+

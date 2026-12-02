@@ -25,7 +25,7 @@ import {
   type MarkdownFencedCodeBlock,
   type MarkdownSourceRange,
 } from "./markdown-code-ranges";
-import { prepareStreamingMarkdown, type MarkdownRenderMode } from "./streaming-markdown";
+import { prepareStreamingMarkdown, exceedsStreamingMarkdownBudget, type MarkdownRenderMode } from "./streaming-markdown";
 
 export type { MarkdownRenderMode } from "./streaming-markdown";
 
@@ -69,11 +69,11 @@ const STYLES: Record<Variant, Record<string, string>> = {
     h4: "mb-1.5 mt-3 text-base font-semibold first:mt-0",
     h5: "mb-1 mt-3 text-sm font-semibold first:mt-0",
     h6: "mb-1 mt-3 text-xs font-semibold uppercase tracking-wide first:mt-0",
-    blockquote: "my-2 border-l-2 border-border pl-3 text-muted",
-    hr: "my-4 border-border",
-    table: "border-collapse text-sm",
-    th: "border border-border bg-surface-2 px-3 py-1.5 text-left font-semibold",
-    td: "border border-border px-3 py-1.5",
+    blockquote: "my-2.5 border-l-2 border-accent/45 pl-3.5 text-muted",
+    hr: "my-4 border-faint",
+    table: "w-full border-collapse text-sm tabular-nums",
+    th: "border-y border-border px-3 py-2 text-left text-ui-caption font-semibold text-text",
+    td: "border-b border-faint px-3 py-2",
   },
   inspector: {
     root: "preview-markdown text-text leading-[1.7] antialiased",
@@ -117,7 +117,7 @@ const STYLES: Record<Variant, Record<string, string>> = {
   },
 };
 
-export type CodeRunner = { cwd: string; sessionId: string };
+export type CodeRunner = { cwd: string; sessionId: string; onOpenRun?: (executionId: string) => void };
 
 type IdentifiedFence = MarkdownFencedCodeBlock & { id: string };
 type FenceIdentityState = {
@@ -439,15 +439,25 @@ export function MarkdownViewer({
   const s = STYLES[variant];
   const cwd = codeRunner?.cwd;
   const sessionId = codeRunner?.sessionId;
+  const onOpenRun = codeRunner?.onOpenRun;
   const openInspector = useUiStore((s) => s.openInspector);
   const { t } = useTranslation();
   const visibleValue = useFrameCoalescedValue(children, mode === "streaming");
+  // A long message keeps streaming line by line: re-parsing the whole buffer on
+  // every frame is what makes it stall, so past the budget the same characters
+  // render as plain text and the settled message renders Markdown once.
+  const plainStreaming = mode === "streaming" && exceedsStreamingMarkdownBudget(visibleValue);
   const prepared = useMemo(
-    () => (mode === "streaming" ? prepareStreamingMarkdown(visibleValue) : { text: visibleValue, codeRanges: undefined }),
-    [mode, visibleValue],
+    () => (plainStreaming || mode !== "streaming" ? { text: visibleValue, codeRanges: undefined } : prepareStreamingMarkdown(visibleValue)),
+    [mode, plainStreaming, visibleValue],
   );
-  const renderedValue = useMemo(() => normalizeMathInput(prepared.text, prepared.codeRanges), [prepared]);
-  const fenceIdentities = useStableFenceIdentities(renderedValue);
+  const renderedValue = useMemo(
+    () => (plainStreaming ? prepared.text : normalizeMathInput(prepared.text, prepared.codeRanges)),
+    [plainStreaming, prepared],
+  );
+  // Plain text exposes no fences, so keeping the old identities around would
+  // only cost a full scan of the buffer on every frame.
+  const fenceIdentities = useStableFenceIdentities(plainStreaming ? "" : renderedValue);
   const [codeExecutions, setCodeExecutions] = useState<Record<string, CodeExecution>>({});
   const inFlightExecutions = useRef(new Set<string>());
   const executionSerial = useRef(0);
@@ -467,7 +477,7 @@ export function MarkdownViewer({
     if (resourceCwd) return { cwd: resourceCwd, root: resourceRoot, documentPath: resourceDocumentPath };
     return cwd ? { cwd, documentPath: undefined } : undefined;
   }, [cwd, resourceCwd, resourceDocumentPath, resourceRoot]);
-  const runCode = useCallback((executionId: string, code: string) => {
+  const runCode = useCallback((executionId: string, code: string, cellId?: string) => {
     if (!cwd || !sessionId || !code.trim()) return;
     const snapshot = code;
     const inFlightKey = `${executionId}\u0000${snapshot}`;
@@ -478,7 +488,7 @@ export function MarkdownViewer({
       ...current,
       [executionId]: { running: true, snapshot, requestId, result: null },
     }));
-    void notebookRuntime.execute(`chat-${sessionId}`, cwd, "python", snapshot, sessionId)
+    void notebookRuntime.execute(`chat-${sessionId}`, cwd, "python", snapshot, sessionId, { source: "chat", ...(cellId ? { cellId } : {}) })
       .then((result) => {
         setCodeExecutions((current) => {
           const active = current[executionId];
@@ -605,14 +615,15 @@ export function MarkdownViewer({
               preClassName={s.pre}
               running={executionMatchesCode && execution.running === true}
               result={result ?? null}
-              onRun={() => { if (executionId) runCode(executionId, code); }}
+              onRun={() => { if (executionId) runCode(executionId, code, fenceId ? `chat:${fenceId}` : undefined); }}
               onCloseResult={() => { if (executionId) closeCodeResult(executionId); }}
+              onOpenRun={onOpenRun}
             >
               {children}
             </RunnableCodeBlock>
           );
         }
-        return <CodeBlockFrame language={language} code={code} preClassName={s.pre}>{children}</CodeBlockFrame>;
+        return <CodeBlockFrame language={language} code={code} preClassName={s.pre} streaming={isUnclosedFence}>{children}</CodeBlockFrame>;
       }
       if (variant === "inspector") return <CodeViewer code={code} language={language ?? undefined} fontSize={13 * textScale} className="my-3" />;
       if (variant === "chat") return <pre className={cn(s.pre, "my-2 rounded-input border border-border bg-surface-2")}>{children}</pre>;
@@ -630,11 +641,22 @@ export function MarkdownViewer({
     blockquote: ({ children }) => <blockquote className={s.blockquote}>{children}</blockquote>,
     hr: () => <hr className={s.hr} />,
     table: ({ children }) => (
-      <div className="my-4 overflow-x-auto"><table className={s.table}>{children}</table></div>
+      <div className={cn("my-4 overflow-x-auto", variant === "chat" && "[&_tbody_tr]:transition-colors [&_tbody_tr:hover]:bg-surface/70 [&_tbody_tr:last-child_td]:border-b-border")}>
+        <table className={s.table}>{children}</table>
+      </div>
     ),
     th: ({ children, style }) => <th className={s.th} style={style}>{children}</th>,
     td: ({ children, style }) => <td className={s.td} style={style}>{children}</td>,
-  }), [closeCodeResult, codeChrome, codeExecutions, context, cwd, fenceIdentities, handleFileLink, runCode, s, sessionId, t, textScale, variant]);
+  }), [closeCodeResult, codeChrome, codeExecutions, context, cwd, fenceIdentities, handleFileLink, onOpenRun, runCode, s, sessionId, t, textScale, variant]);
+  if (plainStreaming) {
+    // Same characters, no Markdown pipeline. The wrapper keeps the settled
+    // layout's font metrics so the switch does not resize the reading column.
+    return (
+      <div className={cn(s.root, className)} style={variant === "inspector" ? { fontSize: 15 * textScale } : undefined}>
+        <pre data-streaming="plain" className="whitespace-pre-wrap break-words font-mono text-[13px] leading-5">{visibleValue}</pre>
+      </div>
+    );
+  }
   return (
     <div className={cn(s.root, className)} style={variant === "inspector" ? { fontSize: 15 * textScale } : undefined}>
       <MemoizedMarkdownRenderer value={renderedValue} components={components} renderMode={mode} />

@@ -26,6 +26,7 @@ function Harness() {
 
 beforeEach(async () => {
   useUiStore.getState().closeInspector();
+  useUiStore.setState({ fileTreeOpen: false });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   await i18n.changeLanguage("en");
 });
@@ -68,6 +69,21 @@ describe("InspectorTabs", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "one.txt" }));
     expect(screen.getByText("one.txt content")).toBeInTheDocument();
+  });
+
+  it("keeps the preview pane open on the file tree after closing the last tab", () => {
+    const only = file("one.txt");
+    useUiStore.getState().setFileTreeOpen(true);
+    useUiStore.getState().openInspector(only);
+
+    useUiStore.getState().closeInspectorTab(inspectorTabId(only));
+
+    expect(useUiStore.getState()).toMatchObject({
+      inspectorOpen: true,
+      fileTreeOpen: true,
+      inspectorTabs: [],
+      activeInspectorTabId: null,
+    });
   });
 
   it("reserves fixed control space and keeps tab content at a stable height", () => {
@@ -206,7 +222,7 @@ describe("InspectorTabs", () => {
   it("does not offer or apply generic zoom to a scientific view", async () => {
     useUiStore.getState().openInspector({ ...file("features.bed"), content: "chr1\t0\t100\tgene" });
     render(<Harness />);
-    await screen.findByText(/1 features/);
+    await screen.findByText(/1 feature$/);
     expect(screen.queryByRole("button", { name: "Reset zoom to 100%" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Focus file" }));
     const dialog = screen.getByRole("dialog");

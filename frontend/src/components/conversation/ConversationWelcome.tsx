@@ -3,12 +3,11 @@ import { useTranslation } from "react-i18next";
 export function ConversationWelcome() {
   const { t } = useTranslation();
   return (
-    <div className="flex flex-col items-start text-left">
-      <div className="max-w-[500px]">
-        <p className="text-[10.5px] font-medium uppercase tracking-[0.2em] text-muted">{t("welcome.eyebrow")}</p>
-        <h2 className="mt-1.5 font-sans text-[26px] font-medium leading-tight tracking-tight text-text">Pi-Science</h2>
-        <p className="mt-2 text-sm leading-relaxed text-muted">{t("welcome.description")}</p>
-      </div>
+    <div className="flex items-center justify-center gap-3 sm:gap-4">
+      <img src="/favicon.png" alt="Pi Science" width={48} height={48} className="h-10 w-10 shrink-0 rounded-card shadow-card sm:h-12 sm:w-12" />
+      <h2 className="max-w-[26ch] font-sans text-[clamp(20px,5.5vw,24px)] font-semibold leading-[1.18] tracking-[-0.032em] text-text sm:text-[34px]">
+        {t("welcome.researchGreeting")}
+      </h2>
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { ModelOAuthSessionView } from "@pi-science/contracts";
 import { apiRequest, ApiError } from "../../../lib/client/api";
+import { formatDateTime } from "../../../i18n/format";
 import { button, field, primary, send, type CatalogProvider } from "./native-model-api";
 
 type Props = { provider: CatalogProvider; revision: number; onSaved: (result?: { runtime?: string }) => Promise<void>; onFailure: (error: unknown) => Promise<void>; onDirty?: (dirty: boolean) => void; onBusy?: (busy: boolean) => void };
@@ -51,11 +52,11 @@ export function SubscriptionAuthorization({ provider, revision, onSaved, onFailu
   const prompt = session?.prompt;
   return <div className="space-y-4 text-ui-caption text-text">
     <div><h3 className="text-ui-label font-medium">{provider.subscription_name ?? provider.name}</h3><p className="mt-1 text-muted">{t("settings.oauth.account")}: {provider.authentication.oauth?.account ?? t("settings.native.unknown")} · {t("settings.oauth.plan")}: {provider.authentication.oauth?.plan ?? t("settings.native.unknown")}</p>
-      {provider.authentication.oauth?.expires_at && <p className="mt-1 text-muted">{t("settings.oauth.expires")}: {new Date(provider.authentication.oauth.expires_at).toLocaleString()}</p>}
+      {provider.authentication.oauth?.expires_at && <p className="mt-1 text-muted">{t("settings.oauth.expires")}: {formatDateTime(provider.authentication.oauth.expires_at)}</p>}
       <p className="mt-1 text-muted">{t(subscription ? `settings.oauth.grant.${provider.authentication.oauth?.status ?? "invalid"}` : "settings.oauth.notConnected")}</p>
     </div>
     {!active && <div className="space-y-3">
-      {replacing && <label className="flex items-start gap-2"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} />{t("settings.oauth.replaceHelp")}</label>}
+      {replacing && <label className="flex cursor-pointer select-none items-start gap-2.5"><input type="checkbox" className="mt-0.5" checked={replace} onChange={(e) => setReplace(e.target.checked)} /><span>{t("settings.oauth.replaceHelp")}</span></label>}
       <button type="button" className={primary} disabled={busy || current.isPending || replacing && !replace} onClick={() => void run(async () => { const next = await send<ModelOAuthSessionView>(`/api/model-config/oauth/${encodeURIComponent(provider.id)}/start`, "POST", { revision, replace_existing: replace }); watched.current = next.id; update(next); })}>{t(subscription ? "settings.oauth.reauthorize" : "settings.oauth.start")}</button>
       {subscription && <div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={busy} onClick={() => void run(async () => { await send(`/api/model-config/oauth/${encodeURIComponent(provider.id)}/refresh`, "POST", { revision }); await onSaved(); })}>{t("settings.oauth.refresh")}</button><button type="button" className={button} disabled={busy} onClick={() => setConfirmDisconnect(true)}>{t("settings.oauth.disconnect")}</button></div>}
     </div>}

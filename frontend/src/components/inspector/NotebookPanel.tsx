@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { notebookRuntime, type CellResult } from "../../lib/notebook";
 import { useTranslation } from "react-i18next";
 import { sessionRunsQuery } from "../../lib/runs";
+import type { ExecutionRecord } from "@pi-science/contracts";
 import { subscribeExecutionInvalidation } from "../../lib/runs/execution-events";
 import { apiRequest } from "../../lib/client/api";
 import { Braces, ChevronDown, Loader2, Pencil, Play, Square, TerminalSquare, Trash2, X } from "lucide-react";
@@ -11,6 +12,12 @@ import { NotebookMimeOutput } from "../notebook/NotebookMimeOutput";
 import { newNotebookCellId, type NotebookOutput } from "../notebook/notebook-model";
 import { StoredOutputs } from "../notebook/NotebookOutputs";
 import { cn } from "../../lib/ui";
+
+/** Session-kernel history excludes chat runs: those belong to the conversation
+ *  that started them, not to the notebook panel's shared-kernel list. */
+export function sessionKernelHistory(executions: ExecutionRecord[]): ExecutionRecord[] {
+  return executions.filter((run) => run.kind === "kernel_cell" && run.request.source !== "chat");
+}
 
 interface Cell {
   id: string;
@@ -126,7 +133,7 @@ export function NotebookPanel({ onClose, cwd, notebookId: requestedNotebookId, s
     setCells((prev) => prev.filter((c) => c.id !== cellId));
   }, []);
 
-  const historicalCells = executions.filter((run) => run.kind === "kernel_cell").slice().reverse();
+  const historicalCells = sessionKernelHistory(executions).slice().reverse();
   const recordedExecutionIds = new Set(historicalCells.map((run) => run.execution_id));
   const pendingCells = cells.filter((cell) => !cell.result?.execution_id || !recordedExecutionIds.has(cell.result.execution_id));
   const runningCell = pendingCells.find((cell) => cell.running);
@@ -182,16 +189,19 @@ export function NotebookPanel({ onClose, cwd, notebookId: requestedNotebookId, s
                 <div className="mb-2 flex items-center justify-between gap-3 text-[11px] text-muted">
                   <div className="flex items-center gap-2">
                     <span className="font-mono tabular-nums">[{historicalCells.length - index}]</span>
-                    <span className="rounded-md bg-surface-2 px-1.5 py-0.5 uppercase">{String(run.surface)}</span>
-                    <span className={cn("rounded-md px-1.5 py-0.5", run.request.source === "session_notebook" ? "bg-accent/10 text-accent" : "bg-surface-2 text-muted")}>{run.request.source === "session_notebook" ? t("notebook.you") : t("notebook.agent")}</span>
-                    {failed && <span className="rounded-md bg-error/10 px-1.5 py-0.5 text-error">{t("notebook.errorStatus")}</span>}
-                    {interrupted && <span className="rounded-md bg-surface-2 px-1.5 py-0.5 text-muted">{t("notebook.interruptedStatus")}</span>}
+                    <span className="font-medium text-text">{String(run.surface)}</span>
+                    <span className={cn("font-medium", run.request.source === "session_notebook" ? "text-accent" : "text-muted")}>· {run.request.source === "session_notebook" ? t("notebook.you") : t("notebook.agent")}</span>
+                    {failed && <span className="font-medium text-error-text">· {t("notebook.errorStatus")}</span>}
+                    {interrupted && <span className="text-muted">· {t("notebook.interruptedStatus")}</span>}
                   </div>
                   <span className={cn("flex items-center gap-1.5", run.status === "running" && "text-ok")}>
                     {run.status === "running" && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-ok" />}{run.status}
                   </span>
                 </div>
-                {typeof run.request.code === "string" && <NotebookCodePreview code={run.request.code} language={String(run.surface)} className="rounded-lg border border-faint" />}
+                {/* kernel_cell records come only from /api/kernels/execute and /api/kernels/execute-file, which write
+                    surface from `language: z.enum(["python", "r"])`
+                    (apps/server/src/http/routes/kernel-execution-routes.ts:32, :178, :356). */}
+                {typeof run.request.code === "string" && <NotebookCodePreview code={run.request.code} language={run.surface === "r" ? "r" : "python"} className="rounded-lg border border-faint" />}
                 {output && (
                   <details className="mt-2" open={failed || run.request.source === "session_notebook"}>
                     <summary className="flex cursor-pointer list-none items-center gap-1 text-[11px] text-muted hover:text-text"><ChevronDown size={11} /> {t("notebook.outputLabel")}</summary>
@@ -199,7 +209,7 @@ export function NotebookPanel({ onClose, cwd, notebookId: requestedNotebookId, s
                   </details>
                 )}
                 {storedOutputs.length > 0 && <div className="mt-2"><StoredOutputs outputs={storedOutputs} /></div>}
-                {storedOutputs.length === 0 && Object.keys(mime).length > 0 && <div className="mt-2"><NotebookMimeOutput mime={mime} label={t("notebook.output", { index: historicalCells.length - index })} /></div>}
+                {storedOutputs.length === 0 && Object.keys(mime).length > 0 && <div className="mt-2"><NotebookMimeOutput mime={mime} label={t("notebook.outputLabel")} /></div>}
                 {run.files.written.length > 0 && <div className="mt-2 text-[11px] text-muted">{t("notebook.wroteFiles", { files: run.files.written.map((file) => file.path.split("/").pop()).join(", ") })}</div>}
               </section>
             );
@@ -210,8 +220,8 @@ export function NotebookPanel({ onClose, cwd, notebookId: requestedNotebookId, s
               <div className="mb-2 flex items-center justify-between gap-3 text-[11px] text-muted">
                 <div className="flex items-center gap-2">
                   <span className="font-mono tabular-nums">[new {index + 1}]</span>
-                  <span className="rounded-md bg-surface-2 px-1.5 py-0.5 uppercase">{cell.language}</span>
-                  <span className="rounded-md bg-accent/10 px-1.5 py-0.5 text-accent">{t("notebook.you")}</span>
+                  <span className="font-medium text-text">{cell.language}</span>
+                  <span className="font-medium text-accent">· {t("notebook.you")}</span>
                 </div>
                 <div className="flex items-center gap-1">
                   {!cell.editing && <button onClick={() => setCells((current) => current.map((item) => item.id === cell.id ? { ...item, editing: true } : item))} className="flex h-7 items-center gap-1 rounded-md px-2 hover:bg-surface-2 hover:text-text"><Pencil size={11} /> {t("notebook.edit")}</button>}
@@ -249,7 +259,7 @@ export function NotebookPanel({ onClose, cwd, notebookId: requestedNotebookId, s
                   {cell.result.error && <pre className="whitespace-pre-wrap">{cell.result.error}</pre>}
                 </div>
               )}
-              {!cell.result?.outputs?.length && cell.result?.mime && Object.keys(cell.result.mime).length > 0 && <div className="mt-2"><NotebookMimeOutput mime={cell.result.mime} label={t("notebook.output", { index: index + 1 })} /></div>}
+              {!cell.result?.outputs?.length && cell.result?.mime && Object.keys(cell.result.mime).length > 0 && <div className="mt-2"><NotebookMimeOutput mime={cell.result.mime} label={t("notebook.outputLabel")} /></div>}
             </section>
           ))}
         </div>

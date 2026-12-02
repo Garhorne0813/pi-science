@@ -1,6 +1,11 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { i18nReady } from "../../i18n";
 import { RunsToolbar } from "./RunsToolbar";
+
+// Importing the date formatter also brings up the i18n instance; wait for its
+// locale bundle so useTranslation renders instead of suspending.
+await i18nReady;
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -40,7 +45,7 @@ it("clear cancels a pending edit instead of restoring it later", () => {
   const onClear = vi.fn();
   render(<RunsToolbar {...props} onChange={onChange} onClear={onClear} />);
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "pending" } });
-  fireEvent.click(screen.getByRole("button"));
+  fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
   act(() => vi.advanceTimersByTime(300));
   expect(screen.getByRole("textbox")).toHaveValue("");
   expect(onClear).toHaveBeenCalledOnce();

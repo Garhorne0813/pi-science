@@ -1,5 +1,5 @@
 import { ProjectArchives } from "../../components/runs/ProjectArchives";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Activity, AlignLeft, Braces, FileSearch, Loader2, Play, AlertTriangle } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -19,6 +19,7 @@ import { ExecutionDetails } from "../../components/runs/ExecutionDetails";
 import { ExecutionTimeline } from "../../components/runs/ExecutionTimeline";
 import { ExecutionLedger } from "../../components/runs/ExecutionLedger";
 import { RunsToolbar, RUN_KINDS, RUN_STATUSES } from "../../components/runs/RunsToolbar";
+import { SettingsSelectMenu } from "../../components/settings/SettingsSelectMenu";
 import type { DetailTab } from "../../components/runs/run-types";
 import { fileName, isActiveExecution, workspaceRelativePath } from "../../components/runs/run-formatters";
 
@@ -31,6 +32,7 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
   const navigate = useNavigate();
   const workspaceCwd = useRequiredWorkspaceCwd();
   const openInspector = useUiStore((state) => state.openInspector);
+  const revealInFileTree = useUiStore((state) => state.revealInFileTree);
   const setComposerDraft = useRuntimeStore((state) => state.setDraft);
   const sessions = useRuntimeStore((state) => state.sessions);
   const sessionTitles = Object.assign(Object.create(null) as Record<string, string>, Object.fromEntries((sessions ?? []).filter((session) => session.cwd === workspaceCwd && session.name).map((session) => [session.id, session.name!])));
@@ -86,11 +88,18 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
   const loading = runsResult.isFetching;
   const pageSelected = runs.find((run) => run.execution_id === selectedId);
   const targetResult = useQuery({ ...runQuery(workspaceCwd, selectedId ?? ""), enabled: Boolean(selectedId && !pageSelected) });
-  // Locate explicit cross-page targets separately; selecting a visible row never changes the list key.
+  // Fetch page coordinates only when the user explicitly asks to locate the record.
   const targetPageQuery = runsPageQuery(workspaceCwd, { ...pageFilters, target_id: selectedId ?? undefined }, liveConnected);
-  const targetPageResult = useQuery({ ...targetPageQuery, queryKey: [...targetPageQuery.queryKey, "target-location"], enabled: Boolean(!invalidRange && selectedId && !pageSelection && runsResult.data && !pageSelected && targetResult.data) });
-  const targetPage = !pageSelection && !pageSelected ? targetPageResult.data : undefined;
+  const targetPageResult = useQuery({ ...targetPageQuery, queryKey: [...targetPageQuery.queryKey, "target-location"], enabled: false });
+  const locationRequest = useRef<symbol | undefined>(undefined);
+  useLayoutEffect(() => () => {
+    locationRequest.current = undefined;
+  }, [workspaceCwd, sessionId, searchParams]);
   const selected = pageSelected || (targetResult.data?.execution_id === selectedId ? targetResult.data : undefined);
+  const targetOutsideFilters = Boolean(
+    (activeSessionId && selected?.correlation.session_id !== activeSessionId) ||
+    targetPageResult.data?.target_matches === false,
+  );
   const hasSessionKernel = Boolean(sessionId && activeSessionId === sessionId && runs.some((run) => run.kind === "kernel_cell"));
 
   useEffect(() => subscribeExecutionInvalidation(workspaceCwd, { onConnectionChange: setLiveConnected }), [workspaceCwd]);
@@ -105,10 +114,6 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
   useEffect(() => {
     if (runsResult.error) toast(runsResult.error instanceof Error ? runsResult.error.message : t("runs.loadError"), "error");
   }, [runsResult.error, t, toast]);
-
-  useEffect(() => {
-    if (targetPageResult.error) toast(targetPageResult.error instanceof Error ? targetPageResult.error.message : t("runs.loadError"), "error");
-  }, [targetPageResult.error, t, toast]);
 
   const logQuery = runLogQuery(workspaceCwd, selected?.execution_id ?? "");
   const logResult = useQuery({ ...logQuery,
@@ -128,12 +133,19 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
     setDetailTab("summary");
   };
 
-  const locateTarget = () => {
-    if (targetPage?.target_offset != null) {
-      updateRoute({ offset: String(targetPage.target_offset), detail: "0" });
-    } else {
-      // Keep the target ID and relax restrictions explicitly; never substitute a row.
+  const locateTarget = async () => {
+    if (targetOutsideFilters) {
       updateRoute({ scope: "workspace", offset: null, search: null, kind: null, status: null, from: null, to: null, detail: "0" });
+      return;
+    }
+    const request = Symbol();
+    locationRequest.current = request;
+    const result = await targetPageResult.refetch();
+    if (locationRequest.current !== request) return;
+    if (result.error) {
+      toast(result.error instanceof Error ? result.error.message : t("runs.loadError"), "error");
+    } else if (result.data?.target_offset != null) {
+      updateRoute({ offset: String(result.data.target_offset), detail: "0" });
     }
   };
 
@@ -153,6 +165,16 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
       return;
     }
     openInspector(fileInspectorForPath(relative, fileName(relative), "workspace", workspaceCwd));
+  };
+
+  const locateFile = (path: string) => {
+    const relative = workspaceRelativePath(path, workspaceCwd);
+    if (!relative) {
+      toast(t("runs.fileOutsideWorkspace"), "error");
+      return;
+    }
+    revealInFileTree(workspaceCwd, relative);
+    navigate(`/workspace/${encodeURIComponent(workspaceCwd)}/files`);
   };
 
   const openArtifact = async (artifact: ExecutionRecord["artifacts"][number]) => {
@@ -188,28 +210,37 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
   const failures = counts ? ["failed", "timed_out", "interrupted", "lost", "cancelled"].reduce((sum, key) => sum + (counts[key] || 0), 0) : undefined;
   const duration = runsResult.data?.completed_duration_count === 0 ? undefined : runsResult.data?.completed_duration_ms;
   const detailError = targetResult.error;
-  const outsidePage = Boolean(selected && !pageSelected && !loading && targetPage);
+  const outsidePage = Boolean(selected && !pageSelection && !pageSelected && !invalidRange && runsResult.data);
 
   return <WorkspacePage className="runs-page">
-    <button type="button" className="text-sm text-accent" onClick={()=>setShowArchives(v=>!v)}>{t("memory.archives")}</button>
-    {showArchives&&<ProjectArchives cwd={workspaceCwd} onError={message=>{if(message)toast(message,"error");}}/>}
     <WorkspacePageHeader title={t("runs.title")} description={<span title={activeSessionId}>{scopeLabel}{contextTitle && ` · ${contextTitle}`}</span>} actions={<>
-      {hasSessionKernel && <button type="button" onClick={() => openInspector({ variant: "notebook-panel" })} className="flex min-h-9 items-center gap-2 rounded-input border border-border bg-surface px-3 text-sm text-text"><Braces size={15} />{t("notebook.openSessionKernel")}</button>}
-      <WorkspacePageRefreshButton label={t("common.refresh")} loading={loading} onClick={() => { void runsResult.refetch(); if (selectedId && !pageSelected) void targetResult.refetch(); if (targetPage) void targetPageResult.refetch(); }} />
+      <button type="button" aria-pressed={showArchives} onClick={()=>setShowArchives(v=>!v)} className={cn("inline-flex h-control items-center rounded-input border px-3 text-ui-label font-medium transition-colors", showArchives ? "border-accent-border bg-accent-soft text-accent" : "border-border bg-surface-raised text-text hover:border-strong hover:bg-surface-hover")}>{t("memory.archives")}</button>
+      {hasSessionKernel && <button type="button" onClick={() => openInspector({ variant: "notebook-panel" })} className="flex h-control items-center gap-2 rounded-input border border-border bg-surface-raised px-3 text-ui-label text-text transition-colors hover:border-strong hover:bg-surface-hover"><Braces size={15} />{t("notebook.openSessionKernel")}</button>}
+      <WorkspacePageRefreshButton label={t("common.refresh")} loading={loading} onClick={() => { void runsResult.refetch(); if (selectedId && !pageSelected) void targetResult.refetch(); }} />
     </>} />
+    {showArchives&&<div className="mt-4"><ProjectArchives cwd={workspaceCwd} onError={message=>{if(message)toast(message,"error");}}/></div>}
 
     <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted" aria-label={t("runs.scopeStatistics")}>
-        <span><strong className="mr-1 text-xl font-semibold text-text">{total ?? "—"}</strong>{t("runs.executionsTotal")}</span>
+      <div role="group" aria-label={t("runs.scopeStatistics")} className="flex flex-wrap items-center gap-x-5 gap-y-2 text-ui-label text-muted">
+        <span className="text-xl font-semibold tabular-nums text-text">{total ?? "—"}</span>
         {counts && <><span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-ok" />{t("runs.succeededCount", { count: counts.succeeded || 0 })}</span><span className={cn("flex items-center gap-1.5", failures && "text-error-text")}><AlertTriangle size={14} />{t("runs.problemCount", { count: failures })}</span></>}
         {duration !== undefined && <span>{t("runs.completedDuration", { seconds: (duration / 1_000).toLocaleString(undefined, { maximumFractionDigits: 1 }) })}</span>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <select aria-label={t("runs.scope")} value={activeSessionId ? "session" : "workspace"} onChange={(e) => changeScope(e.target.value)} className="min-h-9 rounded-input border border-border bg-surface px-3 text-sm text-text">
-          {contextSessionId && <option value="session">{t("runs.currentSession")}</option>}<option value="workspace">{t("runs.workspaceScope")}</option>
-        </select>
+        <SettingsSelectMenu
+          variant="compact"
+          align="end"
+          ariaLabel={t("runs.scope")}
+          value={activeSessionId ? "session" : "workspace"}
+          options={[
+            ...(contextSessionId ? [{ value: "session", label: t("runs.currentSession") }] : []),
+            { value: "workspace", label: t("runs.workspaceScope") },
+          ]}
+          onSelect={changeScope}
+          className="h-control bg-surface-2/85 hover:bg-surface-hover"
+        />
         <div aria-label={t("runs.view")} role="group" className="flex rounded-input border border-border bg-surface p-0.5">
-          {(["list", "timeline"] as const).map((mode) => <button key={mode} type="button" aria-pressed={view === mode} onClick={() => updateRoute({ [sessionId ? "runs_view" : "view"]: mode })} className={cn("flex min-h-8 items-center gap-1.5 rounded px-3 text-sm", view === mode ? "bg-surface-selected font-medium text-text" : "text-muted hover:text-text")}>{mode === "list" ? <AlignLeft size={15} /> : <Activity size={15} />}{t(`runs.${mode}`)}</button>)}
+          {(["list", "timeline"] as const).map((mode) => <button key={mode} type="button" aria-pressed={view === mode} onClick={() => updateRoute({ [sessionId ? "runs_view" : "view"]: mode })} className={cn("flex min-h-8 items-center gap-1.5 rounded-small px-3 text-ui-label transition-colors", view === mode ? "bg-surface-raised font-medium text-accent shadow-sm" : "text-muted hover:text-text")}>{mode === "list" ? <AlignLeft size={14} /> : <Activity size={14} />}{t(`runs.${mode}`)}</button>)}
         </div>
       </div>
     </div>
@@ -217,23 +248,24 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
     {invalidRange && <p role="alert" className="mt-2 text-sm text-error-text">{t("runs.invalidRange")}</p>}
     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
       <span>{t("runs.matchingPage", { filtered: filteredTotal, visible: runs.length })}</span>
-      {!activeSessionId && <label className="flex items-center gap-2"><input type="checkbox" checked={groupBySession} onChange={(e) => updateRoute({ group: e.target.checked ? null : "none" })} />{t("runs.groupSession")}</label>}
-      <span className="flex items-center gap-1.5" title={t("runs.liveHint")}><span className={cn("h-1.5 w-1.5 rounded-full", liveConnected ? "bg-ok" : "bg-muted")} />{t("runs.live")}</span>
+      {!activeSessionId && <label title={t("runs.groupSessionHint")} className="inline-flex cursor-pointer select-none items-center gap-2 text-ui-caption text-muted transition-colors hover:text-text"><input type="checkbox" aria-describedby="runs-group-session-hint" checked={groupBySession} onChange={(e) => updateRoute({ group: e.target.checked ? null : "none" })} />{t("runs.groupSession")}</label>}
+      <span className="flex items-center gap-1.5"><span className={cn("h-1.5 w-1.5 rounded-full", liveConnected ? "bg-ok" : "bg-muted")} />{t("runs.live")}</span>
     </div>
+    {!activeSessionId && <span id="runs-group-session-hint" className="sr-only">{t("runs.groupSessionHint")}</span>}
 
     <div className="runs-workbench-container mt-3">
       <div data-testid="runs-workbench" data-compact-detail={compactDetailOpen ? "true" : "false"} className="runs-ledger-layout runs-workbench grid min-h-[560px] overflow-hidden rounded-card border border-border bg-surface">
         {runs.length ? (view === "timeline"
           ? <ExecutionTimeline runs={runs} selectedId={selected?.execution_id ?? null} onSelect={selectExecution} groupBySession={groupBySession} sessionTitles={sessionTitles} />
           : <ExecutionLedger runs={runs} selectedId={selected?.execution_id ?? null} onSelect={selectExecution} groupBySession={groupBySession} sessionTitles={sessionTitles} showSession={!activeSessionId} />)
-          : <section className="runs-ledger-pane min-w-0">{loading ? <div className="p-10 text-center text-muted"><Loader2 className="mx-auto animate-spin" size={20} />{t("common.loading")}</div> : runsResult.error ? <EmptyState icon={<AlertTriangle size={32} />} title={t("runs.loadError")} hint={String(runsResult.error)} /> : <EmptyState icon={search || kind || status || from || to ? <FileSearch size={36} /> : <Play size={36} />} title={t(search || kind || status || from || to ? "runs.noMatches" : "runs.empty")} hint={t(search || kind || status || from || to ? "runs.noMatchesHint" : "runs.emptyHint")} />}</section>}
+          : <section className="runs-ledger-pane min-w-0">{loading ? <div className="p-10 text-center text-muted"><Loader2 className="mx-auto animate-spin" size={20} />{t("common.loading")}</div> : runsResult.error ? <EmptyState icon={<AlertTriangle size={32} />} title={t("runs.loadError")} hint={String(runsResult.error)} /> : <EmptyState icon={search || kind || status || from || to ? <FileSearch size={36} /> : <Play size={36} />} title={t("runs.emptyState")} />}</section>}
         <section aria-label={t("runs.details")} className="runs-detail-pane min-w-0 bg-bg/40">
-          {outsidePage && <div role="status" className="shrink-0 border-b border-border bg-surface-2 px-4 py-3 text-sm text-text"><p>{t(targetPage?.target_matches === false ? "runs.targetOutsideFilters" : "runs.targetOutsidePage")}</p><button type="button" onClick={locateTarget} className="mt-2 rounded-input border border-border bg-surface px-3 py-1.5 text-xs font-medium">{t(targetPage?.target_offset != null ? "runs.locateTargetPage" : "runs.relaxTargetFilters")}</button></div>}
-          {selected ? <ExecutionDetails run={selected} tab={detailTab} onTabChange={setDetailTab} onBack={() => updateRoute({ detail: "0" }, true)} onCopy={(text, message) => void copyText(text, message)} onOpenFile={openFile} onOpenArtifact={(artifact) => void openArtifact(artifact)}
+          {outsidePage && <div role="status" className="shrink-0 border-b border-border bg-surface-2 px-4 py-3 text-sm text-text"><p>{t(targetOutsideFilters ? "runs.targetOutsideFilters" : "runs.targetOutsidePage")}</p><button type="button" onClick={() => void locateTarget()} disabled={targetPageResult.isFetching} className="mt-2 rounded-input border border-border bg-surface px-3 py-1.5 text-xs font-medium disabled:opacity-50">{t(targetPageResult.isFetching ? "common.loading" : targetOutsideFilters ? "runs.relaxTargetFilters" : "runs.locateTargetPage")}</button></div>}
+          {selected ? <ExecutionDetails run={selected} tab={detailTab} onTabChange={setDetailTab} onBack={() => updateRoute({ detail: "0" }, true)} onCopy={(text, message) => void copyText(text, message)} onOpenFile={openFile} onLocateFile={locateFile} onOpenArtifact={(artifact) => void openArtifact(artifact)}
             onOpenSession={selected.correlation.session_id && selected.correlation.session_id !== sessionId ? () => openSession(selected) : undefined}
             onLocate={sessionId && selected.correlation.session_id === sessionId && selected.correlation.tool_call_id ? () => locateExecution(selected) : undefined}
             onReproduce={() => reproduce(selected)} sessionTitle={selected.correlation.session_id ? sessionTitles[selected.correlation.session_id] : undefined}
-            log={logResult.data ? { text: logText || t("runs.noLog"), complete: logResult.data.complete } : logResult.error ? { text: t("runs.logLoadFailed"), complete: false } : undefined} loadingLog={logResult.isFetching} />
+            log={logResult.data ? { text: logText || t("runs.fieldNotRecorded", { field: t("runs.log") }), complete: logResult.data.complete } : logResult.error ? { text: t("runs.logLoadFailed"), complete: false } : undefined} loadingLog={logResult.isFetching} />
             : detailError ? <div role="alert" className="p-6"><button type="button" onClick={() => updateRoute({ detail: "0" }, true)} className="runs-detail-back mb-4 text-sm text-muted">{t("runs.backToLedger")}</button><p className="text-sm text-error-text">{t(detailError instanceof ApiError && detailError.status === 404 ? "runs.targetMissing" : "runs.targetLoadError", { id: selectedId })}</p></div>
             : <EmptyState icon={<Activity size={32} />} title={t(selectedId ? "common.loading" : "runs.selectExecution")} hint={selectedId || ""} />}
         </section>
@@ -241,12 +273,12 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
     </div>
     <nav aria-label={t("runs.pagination")} className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-text">
       <button type="button" disabled={offset === 0 || loading} onClick={() => { changePage(Math.max(0, offset - PAGE_SIZE)); }} className="rounded-input border border-border px-3 py-2 disabled:opacity-40">{t("runs.previous")}</button>
-      <span>{scopeLabel} · {t("runs.pagePosition", { from: runs.length ? offset + 1 : 0, to: runs.length ? offset + runs.length : 0, total: filteredTotal })}</span>
+      <span className="text-xs text-muted">{scopeLabel}</span>
       <button type="button" disabled={offset + runs.length >= filteredTotal || loading || invalidRange} onClick={() => { changePage(offset + PAGE_SIZE); }} className="rounded-input border border-border px-3 py-2 disabled:opacity-40">{t("runs.next")}</button>
     </nav>
   </WorkspacePage>;
 }
 
-function EmptyState({ icon, title, hint }: { icon: ReactNode; title: string; hint: string }) {
-  return <div className="px-4 py-16 text-center"><div className="mx-auto mb-3 w-fit text-muted/50">{icon}</div><p className="text-sm text-text">{title}</p><p className="mt-2 break-all text-xs text-muted">{hint}</p></div>;
+function EmptyState({ icon, title, hint }: { icon: ReactNode; title: string; hint?: string }) {
+  return <div className="px-4 py-16 text-center"><div className="mx-auto mb-3 w-fit text-muted/50">{icon}</div><p className="text-sm text-text">{title}</p>{hint && <p className="mt-2 break-all text-xs text-muted">{hint}</p>}</div>;
 }

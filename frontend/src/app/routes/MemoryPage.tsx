@@ -1,3 +1,6 @@
+import { useFeedback } from "../../components/feedback/feedback-context";
+import { WorkspacePage, WorkspacePageHeader } from "../../components/layout/WorkspacePage";
+import { ErrorState, EmptyState } from "../../components/ui/controls";
 import { MemoryDialog } from "../../components/memory/MemoryDialog";
 import { MemoryReviewRecord } from "../../components/memory/MemoryReviewRecord";
 import { MemoryEditor } from "../../components/memory/MemoryEditor";
@@ -9,12 +12,12 @@ import {
   MemoryRunCard,
   type MemoryRun as Run,
 } from "../../components/memory/MemoryRunCard";
-import { memoryButton, memoryPrimary } from "../../components/memory/memory-ui";
+import { memoryButton, memoryPrimary, memoryInput } from "../../components/memory/memory-ui";
 import {
   changedMemoryFields,
   MemoryProposalDiff,
 } from "../../components/memory/MemoryProposalDiff";
-import { Settings2, Plus, Download } from "lucide-react";
+import { Plus, Download, Settings2 } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -26,7 +29,7 @@ import {
   type MemoryFilters,
 } from "../../components/memory/MemoryBrowseControls";
 import { MemoryRecordCard } from "../../components/memory/MemoryRecordCard";
-import { useUiStore } from "../../lib/ui";
+import { cn, useUiStore } from "../../lib/ui";
 type Proposal = {
   status?: string;
   id: string;
@@ -50,7 +53,9 @@ const control = memoryButton;
 export function MemoryPage() {
   const { cwd = "" } = useParams();
   const { t } = useTranslation();
+  const { confirm } = useFeedback();
   const client = useQueryClient();
+  const [organizationOpen, setOrganizationOpen] = useState(false);
   const [tab, setTab] = useState("records");
   const [params, setParams] = useSearchParams();
   const q = params.get("q") ?? "";
@@ -127,6 +132,7 @@ export function MemoryPage() {
   useEffect(() => {
     projectGeneration.current++;
     setBusy(false);
+    setOrganizationOpen(false);
     setError("");
     setNotice("");
     setNoticeReview(false);
@@ -229,8 +235,8 @@ export function MemoryPage() {
           contentHash: r.contentHash,
         })
       }
-      onDelete={() => {
-        if (window.confirm(t("memory.deleteConfirm")))
+      onDelete={async () => {
+        if (await confirm({ title: t("memory.delete"), message: `${r.title} — ${t("memory.deleteConfirm")}`, confirmLabel: t("memory.delete"), destructive: true }))
           void mutate(`/records/${r.id}`, "DELETE", {
             expectedRevision: r.revision,
             contentHash: r.contentHash,
@@ -258,58 +264,35 @@ export function MemoryPage() {
   const reviewRecord = reviews.data?.records.find(
     (r) => r.id === reviewRecordId,
   );
-  const loadError =
-    records.error ?? reviews.error ?? settings.error ?? runs.error;
+  const sectionQuery = tab === "reviews" ? reviews : tab === "runs" ? runs : records;
   return (
-    <main className="h-full overflow-y-auto p-4 sm:p-6">
-      <div className="mx-auto max-w-5xl space-y-3 sm:space-y-5">
-        <header className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h1 className="text-xl font-semibold sm:text-2xl">
-              {t("memory.title")}
-            </h1>
-            <p className="hidden text-sm text-muted sm:block">
-              {t("memory.description")}
-            </p>
-          </div>
-          <button
-            className={
-              control + " flex min-h-11 items-center justify-center gap-2"
-            }
-            aria-label={t("memory.openSettings")}
-            onClick={() => openSettings(cwd, "memory")}
-          >
-            <Settings2 size={16} className="sm:hidden" />
-            <span className="hidden sm:inline">{t("memory.openSettings")}</span>
-          </button>
-        </header>
+    <WorkspacePage>
+      <div className="space-y-3">
+        <WorkspacePageHeader className="max-sm:flex-row max-sm:justify-between max-sm:gap-3 max-sm:pb-3" title={t("memory.title")} actions={<button className={control} aria-label={t("memory.openSettings")} onClick={() => openSettings(cwd, "memory")}><Settings2 size={16} className="sm:hidden" /><span className="hidden sm:inline">{t("memory.openSettings")}</span></button>} />
         <nav
-          className="grid grid-cols-3 gap-1 sm:flex sm:flex-wrap sm:gap-2"
-          aria-label={t("memory.title")}
+          className="grid grid-cols-3 gap-1 border-b border-faint sm:flex sm:flex-wrap sm:gap-2"
+          aria-label={t("memory.sections")}
         >
           {["records", "reviews", "runs"].map((v) => (
             <button
               key={v}
               ref={v === "reviews" ? reviewTabRef : undefined}
               aria-pressed={tab === v}
-              className={
-                control +
-                " min-h-11 px-1.5 text-ui-caption sm:px-3 sm:text-sm" +
-                (tab === v ? " bg-surface-selected text-accent" : "")
-              }
+              className={cn("inline-flex min-h-11 items-center justify-center gap-1.5 border-b-2 bg-transparent px-3.5 text-ui-body font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent", tab === v ? "border-accent text-accent" : "border-transparent text-muted hover:text-text")}
               onClick={() => setTab(v)}
             >
               {t(`memory.${v}`)}
               {v === "reviews" &&
-                ` (${(reviews.data?.records.length ?? 0) + (reviews.data?.proposals.length ?? 0)})`}
+                ` (${reviews.isError ? t("common.unknownCount") : reviews.data ? reviews.data.records.length + reviews.data.proposals.length : "…"})`}
             </button>
           ))}
         </nav>
-        {(error || loadError) && (
-          <p role="alert" className="text-error-text">
-            {error || String(loadError)}
-          </p>
-        )}
+        {error && <p role="alert" className="text-error-text">{error}</p>}
+        {sectionQuery.isError && <ErrorState retry={() => void sectionQuery.refetch()} retryLabel={t("common.retry")} busy={sectionQuery.isFetching}>{t("common.loadFailed", { section: t(`memory.${tab}`) })}{sectionQuery.data && <p>{t("common.refreshFailed")}</p>}</ErrorState>}
+        {settings.isError && <ErrorState retry={() => void settings.refetch()} retryLabel={t("common.retry")}>{t("common.loadFailed", { section: t("memory.settings") })}</ErrorState>}
+        {sectionQuery.isPending && <p role="status" className="text-ui-body text-muted">{t("common.loading")}</p>}
+        {tab === "reviews" && reviews.isSuccess && !reviews.data.records.length && !reviews.data.proposals.length && <EmptyState>{t("memory.emptyState", { section: t("memory.reviews") })}</EmptyState>}
+        {tab === "runs" && runs.isSuccess && !runs.data.runs.length && <EmptyState>{t("memory.emptyState", { section: t("memory.runs") })}</EmptyState>}
         {notice && (
           <div role="status" className="flex items-center gap-3">
             <p>{notice}</p>
@@ -327,7 +310,7 @@ export function MemoryPage() {
           <>
             <div className="flex min-w-0 gap-2">
               <input
-                className={control + " min-w-0 flex-1"}
+                className={memoryInput + " flex-1"}
                 aria-label={t("memory.search")}
                 maxLength={500}
                 placeholder={t("memory.search")}
@@ -336,7 +319,7 @@ export function MemoryPage() {
               />
               <button
                 className={
-                  control +
+                  memoryPrimary +
                   " flex min-h-11 shrink-0 items-center justify-center"
                 }
                 aria-label={t("memory.create")}
@@ -394,20 +377,20 @@ export function MemoryPage() {
             >
               {records.isFetching
                 ? t("common.loading")
-                : t("memory.matchCount", { count: total })}
+                : records.data
+                  ? t("memory.matchCount", { count: total }) +
+                    (totalPages > 1
+                      ? ` · ${t("memory.pageInfo", { page: currentPage, pages: totalPages })}`
+                      : "")
+                  : t("common.unknownCount")}
             </div>
-            <details className="space-y-3">
-              <summary className="cursor-pointer text-sm text-muted">
-                {t("memory.organization")}
-              </summary>
-              <MemoryOrganization cwd={cwd} busy={busy} mutate={mutate} />
-            </details>
+            <button type="button" className="text-ui-caption text-link" onClick={() => setOrganizationOpen(true)}>{t("memory.organization")}</button>
             <div className="space-y-2">
               {records.data?.records.map((r) => card(r))}
             </div>
-            {records.data?.records.length === 0 && (
+            {!records.isError && records.data?.records.length === 0 && (
               <p className="text-ui-caption text-muted">
-                {t(activeFilters ? "memory.noMatches" : "memory.empty")}
+                {t("memory.emptyState", { section: t("memory.title") })}
               </p>
             )}
             {totalPages > 1 && (
@@ -415,12 +398,6 @@ export function MemoryPage() {
                 aria-label={t("memory.pagination")}
                 className="flex flex-wrap items-center justify-between gap-2 border-t border-faint pt-3 text-ui-caption"
               >
-                <span className="text-muted">
-                  {t("memory.pageInfo", {
-                    page: currentPage,
-                    pages: totalPages,
-                  })}
-                </span>
                 <div className="flex gap-2">
                   <button
                     className={control}
@@ -456,11 +433,11 @@ export function MemoryPage() {
                   className="flex items-start justify-between gap-5 rounded-card border border-faint bg-surface p-4"
                 >
                   <div className="min-w-0 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="break-words text-ui-label font-semibold">
+                    <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+                      <h2 className="break-words text-ui-body font-semibold text-text">
                         {r.title}
                       </h2>
-                      <span className="rounded bg-accent-soft px-2 py-0.5 text-ui-caption text-accent">
+                      <span className="text-ui-caption font-medium text-accent">
                         {t(
                           r.status === "needs_review"
                             ? "memory.changeRecheck"
@@ -468,10 +445,10 @@ export function MemoryPage() {
                         )}
                       </span>
                     </div>
-                    <p className="line-clamp-2 text-ui-caption leading-5 text-muted">
+                    <p className="line-clamp-2 text-ui-label leading-relaxed text-muted">
                       {r.body}
                     </p>
-                    <p className="text-ui-caption text-muted">
+                    <p className="text-ui-caption tabular-nums text-muted">
                       {t("memory.version", { version: r.revision })} ·{" "}
                       {t(`memory.kindLabel.${r.kind}`)}
                     </p>
@@ -493,11 +470,11 @@ export function MemoryPage() {
                   className="flex items-start justify-between gap-5 rounded-card border border-faint bg-surface p-4"
                 >
                   <div className="min-w-0 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="break-words text-ui-label font-semibold">
+                    <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+                      <h2 className="break-words text-ui-body font-semibold text-text">
                         {p.candidate.title}
                       </h2>
-                      <span className="rounded bg-accent-soft px-2 py-0.5 text-ui-caption text-accent">
+                      <span className="text-ui-caption font-medium text-accent">
                         {t(
                           p.candidate.status === "archived"
                             ? "memory.changeArchive"
@@ -505,7 +482,7 @@ export function MemoryPage() {
                         )}
                       </span>
                       {staleProposal(p) && (
-                        <span className="text-ui-caption text-error-text">
+                        <span className="text-ui-caption font-medium text-error-text">
                           {t("memory.stale")}
                         </span>
                       )}
@@ -548,8 +525,8 @@ export function MemoryPage() {
             <button
               className={control + " ml-2"}
               disabled={busy}
-              onClick={() => {
-                if (window.confirm(t("memory.forceConfirm")))
+              onClick={async () => {
+                if (await confirm({ title: t("memory.forceScan"), message: t("memory.forceConfirm"), confirmLabel: t("common.ok") }))
                   void mutate("/dream/run", "POST", {
                     forceScan: true,
                     confirmedForceScan: true,
@@ -571,6 +548,7 @@ export function MemoryPage() {
             </div>
           </>
         )}
+        {organizationOpen && <MemoryDialog title={t("memory.organization")} close={() => setOrganizationOpen(false)}><MemoryOrganization cwd={cwd} busy={busy} mutate={mutate} /></MemoryDialog>}
         {(creating || editing) && (
           <MemoryEditor
             key={editing ? `${editing.id}:${editing.revision}` : "create"}
@@ -781,7 +759,7 @@ export function MemoryPage() {
           </MemoryDialog>
         )}
       </div>
-    </main>
+    </WorkspacePage>
   );
 }
 function MemoryOrganization({
@@ -808,12 +786,14 @@ function MemoryOrganization({
       memoryRequest<{ autoRecall: boolean }>(cwd, "/project-settings"),
   });
   return (
-    <section className="space-y-3 border border-border p-4 rounded-card">
-      <h2>{t("memory.organization")}</h2>
-      <label className="flex gap-2">
+    <section className="space-y-3 rounded-card bg-surface p-5">
+      {categories.isError && <ErrorState retry={() => void categories.refetch()} retryLabel={t("common.retry")}>{t("common.loadFailed", { section: t("memory.filter.categoryId") })}</ErrorState>}
+      {project.isError && <ErrorState retry={() => void project.refetch()} retryLabel={t("common.retry")}>{t("common.loadFailed", { section: t("memory.projectRecall") })}</ErrorState>}
+      <h2 className="text-ui-body font-semibold text-text">{t("memory.organization")}</h2>
+      <label className="flex cursor-pointer select-none items-center gap-2.5 text-ui-label text-text">
         <input
           type="checkbox"
-          checked={project.data?.autoRecall ?? true}
+          checked={project.data?.autoRecall ?? false}
           disabled={busy || !project.data}
           onChange={(e) =>
             void mutate("/project-settings", "PATCH", {
@@ -824,7 +804,7 @@ function MemoryOrganization({
         {t("memory.projectRecall")}
       </label>
       {categories.data?.categories.map((c) => (
-        <label className="flex gap-2" key={c.id}>
+        <label className="flex cursor-pointer select-none items-center gap-2.5 text-ui-label text-text" key={c.id}>
           <input
             type="checkbox"
             checked={!!c.autoRecall}
@@ -837,8 +817,8 @@ function MemoryOrganization({
               })
             }
           />
-          {c.name}
-          <span className="text-xs text-muted">{c.id}</span>
+          <span>{c.name}</span>
+          <span className="font-mono text-ui-caption text-muted">{c.id}</span>
         </label>
       ))}
       <form

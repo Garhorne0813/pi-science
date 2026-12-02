@@ -54,6 +54,11 @@ export function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+export function promptAcceptedResponse(init?: RequestInit): Response {
+  const { client_message_id } = JSON.parse(String(init?.body));
+  return jsonResponse({ ok: true, status: "accepted", client_message_id }, 202);
+}
+
 export function state(sessionId: string, overrides: Record<string, unknown> = {}) {
   return {
     ok: true,
@@ -82,6 +87,8 @@ export function installRuntimeTestEnvironment(): void {
     vi.stubGlobal("EventSource", FakeEventSource);
     const storage = new Map<string, string>();
     vi.stubGlobal("localStorage", {
+      get length() { return storage.size; },
+      key: (index: number) => Array.from(storage.keys())[index] ?? null,
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => storage.set(key, value),
       removeItem: (key: string) => storage.delete(key),
@@ -110,6 +117,7 @@ export function installRuntimeTestEnvironment(): void {
       historySnapshotVersion: "",
       working: false,
       promptDeliveryNotice: null,
+      promptRequestToDismiss: null,
       turnLifecycle: "settled",
       model: null,
       thinking: null,
@@ -124,6 +132,10 @@ export function installRuntimeTestEnvironment(): void {
       pendingInteractionQueue: [],
       pendingQuestionnaire: null,
       fileRevision: 0,
+      queuedMessages: [],
+      queueSessionId: null,
+      queuePaused: false,
+
       draft: "",
     });
   });

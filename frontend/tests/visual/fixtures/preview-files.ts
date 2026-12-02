@@ -45,5 +45,5 @@ export const previewFiles: Record<string, { data: string | Buffer; mime?: string
   "sample.bed": { data: "chr1\t0\t100\tgene_A\t900\t+\nchr1\t120\t280\tgene_B\t400\t-\nchr2\t0\t80\tgene_C\t500\t+\n" },
   "sample.stl": { data: Buffer.from(mesh) },
   "sample.fits": { data: fitsImage() },
-  "sample.pdb": { data: readFileSync(new URL("../../../../demos/molecular-playground/data/1LYS.pdb", import.meta.url), "utf8") },
+  "sample.pdb": { data: readFileSync(new URL("../../fixtures/1LYS.pdb", import.meta.url), "utf8") },
 };

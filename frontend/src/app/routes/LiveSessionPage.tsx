@@ -1,17 +1,18 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, ReactNode, Ref } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import type { VirtuosoHandle, VirtuosoProps } from "react-virtuoso";
 import { getClient, getSessionName } from "../../lib/client/pi-science-client";
 import { queryClient } from "../../lib/client/query-client";
 import { useRuntimeStore } from "../../lib/agent-runtime";
+import { replayPendingPrompts } from "../../lib/agent-runtime/recovery/prompt-replay";
 import { useUiStore } from "../../lib/ui";
 import { cn } from "../../lib/ui";
 import { useRequiredWorkspaceCwd } from "../../lib/workspace";
 import { memoryRequest, useMemorySettings } from "../../lib/memory";
-import { agentActionTextByBlock } from "../../lib/conversation";
+import { agentActionTextByTurns } from "../../lib/conversation";
 import { ConversationComposer } from "../../components/conversation/ConversationComposer";
 import { ConversationWelcome } from "../../components/conversation/ConversationWelcome";
 import { ConversationInteractionDock } from "../../components/conversation/ConversationInteractionDock";
@@ -51,6 +52,7 @@ export function renderConversationTurnSlot(
 export function LiveSessionPage() {
   const { t } = useTranslation();
   const { sessionId } = useParams<{ sessionId: string }>();
+  const navigate = useNavigate();
   const workspaceCwd = useRequiredWorkspaceCwd();
   const [searchParams] = useSearchParams();
   const showRuns = searchParams.get("view") === "runs";
@@ -97,22 +99,44 @@ export function LiveSessionPage() {
   }, queryClient);
 
   useEffect(() => {
-    connect(workspaceCwd, sessionId || undefined);
+    let cancelled = false;
+    const connecting = connect(workspaceCwd, sessionId || undefined);
+    // A refresh while the first prompt was still creating its session leaves
+    // the text in the local ledger and the URL on the bare workspace route.
+    // Replay it once the workspace has connected, then adopt the session it
+    // landed in, so the page the user comes back to is their conversation
+    // rather than a landing that merely carries the text.
+    if (!sessionId) {
+      void connecting
+        .then(async () => {
+          if (cancelled) return;
+          const replayed = await replayPendingPrompts(workspaceCwd, useRuntimeStore.getState);
+          if (cancelled || !replayed) return;
+          navigate(`/workspace/${encodeURIComponent(workspaceCwd)}/session/${replayed}`, { replace: true });
+        })
+        .catch(() => undefined);
+    }
     const workspacePrefix = `/workspace/${encodeURIComponent(workspaceCwd)}`;
     return () => {
+      cancelled = true;
       // Keep the conversation stream alive while the user inspects files,
       // notebooks, runs, or project knowledge in the same workspace. A later
       // session connect will replace it, and leaving the workspace closes it.
       if (!window.location.pathname.startsWith(workspacePrefix)) disconnect();
     };
-  }, [sessionId, workspaceCwd, connect, disconnect]);
+  }, [sessionId, workspaceCwd, connect, disconnect, navigate]);
 
   const turns = useMemo(() => buildTurnPresentations(thread.blocks, { lastTurnLifecycle: turnLifecycle, lastTurnId: thread.foldState?.activeTurnId }), [thread.blocks, thread.foldState?.activeTurnId, turnLifecycle]);
   // Copy-button eligibility computed across the WHOLE thread (not per group):
-  // agentActionTextByBlock needs the trailing tool blocks after an agent block
-  // to decide whether it is the final answer. A per-group computation would
-  // give every agent block a copy button.
-  const actionTextByBlock = useMemo(() => agentActionTextByBlock(thread.blocks), [thread.blocks]);
+  // the final-agent decision needs the trailing tool blocks after an agent
+  // block, which the turn presentations already hold. Reusing `turns` keeps a
+  // streamed delta to a single pass over the thread.
+  const actionTextByBlock = useMemo(() => agentActionTextByTurns(turns), [turns]);
+  // Stable so memoized turns are not invalidated on every streamed token.
+  const openExecution = useCallback((executionId: string) => {
+    navigate(`/workspace/${encodeURIComponent(workspaceCwd)}/runs?execution=${encodeURIComponent(executionId)}`);
+  }, [navigate, workspaceCwd]);
+  const conversationCodeRunner = useMemo(() => ({ cwd: workspaceCwd, sessionId: activeSessionId ?? "scratch", onOpenRun: openExecution }), [workspaceCwd, activeSessionId, openExecution]);
 
   const { suggestions, setSuggestions } = useTurnEffects(working, thread.blocks);
 
@@ -237,13 +261,14 @@ export function LiveSessionPage() {
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
-      <header className="flex h-11 shrink-0 items-center border-b border-faint px-6 pr-24">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className={cn("h-2 w-2 rounded-full shrink-0",
-            status === "ready" ? "bg-ok" : status === "connecting" ? "bg-warn animate-pulse" : status === "error" ? "bg-error" : "bg-muted"
+      <header className="relative flex h-11 shrink-0 items-center border-b border-faint bg-bg/95 px-6 pr-24 backdrop-blur-sm">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className={cn("h-2 w-2 shrink-0 rounded-full transition-colors duration-normal",
+            working ? "bg-accent" : status === "ready" ? "bg-ok" : status === "connecting" ? "bg-warn" : status === "error" ? "bg-error" : "bg-muted"
           )} title={status} />
-          <h1 className="min-w-0 truncate text-[13px] font-medium text-text">{title}</h1>
+          <h1 className="min-w-0 truncate text-ui-label font-semibold tracking-[-0.01em] text-text">{title}</h1>
         </div>
+        {working && <div aria-hidden="true" className="stream-header-bar" />}
       </header>
 
       {showRuns ? (
@@ -252,21 +277,17 @@ export function LiveSessionPage() {
         </Suspense>
       ) : (
       <>
-      {/* Welcome layout: this top region and the spacer below the composer both
-          grow equally, so the composer card lands on the vertical centre while
-          the welcome copy hangs off its bottom edge. */}
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      {/* In an empty conversation the regions above and below the composer
+          grow equally. The greeting sits at the bottom of the upper region. */}
+      <div className={cn("relative flex min-h-0 flex-1 flex-col", showWelcome && "welcome-aura")}>
         {/* Thread */}
-        <div className={cn("min-h-0 flex-1 overflow-hidden [overflow-anchor:none]", showWelcome && "flex flex-col justify-end")}>
-          {/* 824 = 760 composer column + the px-8 gutters, so thread content lines up with the composer's edges.
-              w-full is required: an auto horizontal margin on a flex item suppresses the stretch,
-              which would shrink this column to its widest child and centre it. */}
+        <div className={cn("flex-1 overflow-hidden [overflow-anchor:none]", showWelcome ? "flex min-h-min flex-col justify-end" : "min-h-0")}>
           <div className={cn(
             thread.blocks.length > 0
               ? "h-full w-full"
               : cn(
                 "mx-auto flex w-full max-w-[calc(var(--conversation-content-width)+4rem)] flex-col px-8",
-                showWelcome ? "gap-3 pb-3 pt-6" : "gap-4 py-6",
+                showWelcome ? "pb-5" : "gap-4 py-6",
               ),
           )}>
             {thread.blocks.length === 0 && !working && status === "connecting" && activeSessionId && (
@@ -296,7 +317,7 @@ export function LiveSessionPage() {
                         {(historyLoading || navigationLoading) && (
                           <div className="flex items-center gap-2 text-xs text-muted" role="status">
                             <Loader2 size={13} className="animate-spin text-accent" />
-                            {navigationLoading ? "Locating message…" : "Loading earlier messages…"}
+                            {navigationLoading ? t("conversation.locatingMessage") : t("conversation.loadingEarlier")}
                           </div>
                         )}
                       </div>
@@ -304,7 +325,7 @@ export function LiveSessionPage() {
                   }}
                   itemContent={(_index, turn) => renderConversationTurnSlot(turn, (safeTurn) => (
                     <div className="mx-auto w-full max-w-[calc(var(--conversation-content-width)+4rem)] px-8 pb-3">
-                      {renderTurn(safeTurn, { cwd: workspaceCwd, sessionId: activeSessionId ?? "scratch" }, actionTextByBlock)}
+                      {renderTurn(safeTurn, conversationCodeRunner, actionTextByBlock)}
                       {showSuggestions && safeTurn.blocks.some((block) => block.id === suggestionAnchorBlockId) && (
                         <div className="mt-3 flex flex-wrap gap-2" aria-label={t("conversation.suggestions")}>
                           {suggestions.map((suggestion) => (
@@ -319,7 +340,7 @@ export function LiveSessionPage() {
                                 composer.setInput(suggestion);
                                 composer.inputRef.current?.focus();
                               }}
-                              className="min-h-9 rounded-full border border-border bg-surface px-3 py-1 text-left text-xs text-muted transition-colors hover:text-text disabled:opacity-50"
+                              className="min-h-9 rounded-card border border-border bg-surface-raised px-3.5 py-1.5 text-left text-ui-caption text-muted shadow-sm transition-[color,border-color,background-color] duration-fast ease-standard hover:border-accent-border hover:bg-surface hover:text-text disabled:opacity-50"
                             >
                               {suggestion}
                             </button>

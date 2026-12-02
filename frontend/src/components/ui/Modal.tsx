@@ -75,7 +75,7 @@ export function Modal({
   return createPortal(
     <div
       ref={overlayRef}
-      className={cn("fixed inset-0 z-[115] flex items-center justify-center bg-black/40 p-4", overlayClassName)}
+      className={cn("fixed inset-0 z-[115] flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]", overlayClassName)}
       role="presentation"
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
       onKeyDown={handleKeyDown}
@@ -87,18 +87,18 @@ export function Modal({
           aria-labelledby={titleId}
           tabIndex={-1}
           className={cn(
-            "flex max-h-[86vh] w-[min(560px,calc(100vw-32px))] flex-col overflow-hidden rounded-large border border-border bg-surface-raised shadow-pop outline-none",
+            "ui-dialog flex max-h-[86vh] w-[min(560px,calc(100vw-32px))] flex-col overflow-hidden rounded-large outline-none",
             contentClassName,
           )}
         >
-          <header className="flex shrink-0 items-center justify-between gap-3 border-b border-faint px-5 py-3">
-            <h2 id={titleId} className="text-ui-title font-medium tracking-tight text-text">{title}</h2>
-            <button type="button" aria-label={t("common.close")} onClick={onClose} className="rounded-full p-1.5 text-muted hover:bg-surface-2 hover:text-text">
+          <header className="flex shrink-0 items-center justify-between gap-3 border-b border-faint px-6 py-4">
+            <h2 id={titleId} className="text-ui-title font-semibold tracking-[-0.025em] text-text">{title}</h2>
+            <button type="button" aria-label={t("common.close")} onClick={onClose} className="flex h-8 w-8 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-hover hover:text-text">
               <X size={16} />
             </button>
           </header>
-          <div className={cn("min-h-0 flex-1 overflow-y-auto px-5 py-4", bodyClassName)}>{children}</div>
-          {footer && <footer className="shrink-0 border-t border-faint px-5 py-3">{footer}</footer>}
+          <div className={cn("min-h-0 flex-1 overflow-y-auto px-6 py-5", bodyClassName)}>{children}</div>
+          {footer && <footer className="shrink-0 border-t border-faint bg-surface/50 px-6 py-3.5">{footer}</footer>}
         </div>
     </div>,
     document.body,

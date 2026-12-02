@@ -1,36 +1,29 @@
 # Server service boundaries
 
-The public classes and route registration functions retain their existing
-imports and signatures. Their implementation modules depend on typed ports or
+The public facade imports remain compatible. See [server code conventions](server-code-conventions.md) for dependency ownership, typed Memory commands, domain errors and the automated boundary/format checks. Their implementation modules depend on typed ports or
 lower-level protocols, rather than importing the facade that composes them.
 This refactor preserves persistence formats, route behavior, admission order,
 credential ownership and recovery budgets.
 
-## Model resources
+## Model configuration
 
-`apps/server/src/model-resources/model-resource-service.ts` owns one repository,
-credential store, settings store and optional runtime catalog. It creates one
-`operations/context.ts` port; each operation module receives a `Pick` of only
-the dependencies it needs. Cross-operation callbacks look up the facade method
-at call time, so overrides and failure injection continue to affect nested use
-cases. Private read/health helpers receive smaller field-only ports.
+`apps/server/src/model-config/` owns the native `models.json` authority. `ModelConfigService`
+is the only writer, `ModelRegistryService` compiles Pi providers, and
+`ModelCredentialAdapter` resolves explicit credential mappings. Provider views
+and Settings projections are read-only projections of the same native snapshot.
 
-| Module under `model-resources/operations/` | Owns |
-| --- | --- |
-| `reads.ts` | Provider/model projections, runtime catalog reads and availability |
-| `providers.ts` | Provider CRUD and archived provider adaptation |
-| `custom-providers.ts` | Aggregate creation, connection changes, deletion and compensation |
-| `endpoints.ts` | Endpoint validation, CRUD, enablement, probing and health updates |
-| `bindings.ts` | Provider/endpoint binding CRUD and reference checks |
-| `models.ts` | Model overrides, capabilities and deletion |
-| `discovery.ts`, `discovery-http.ts` | Prospective probes, discovery, bounded responses and secret redaction |
-| `capabilities.ts`, `validation.ts`, `compatibility.ts`, `types.ts` | Pure normalization and compatibility DTOs |
+Discovery lives in `model-config/discovery/` and accepts only protocol, base URL
+and explicit auth input; it does not read the archived resource graph. The
+`model-config/migration/` module contains `ModelConfigMigration` plus the
+read-only `LegacyModelResourceReader`; migration keeps its lock, revision,
+explicit-exclusion and backup checks. No current runtime path writes
+`model-resources.json`.
 
-Operations share the facade's exact repository and credential objects. Creating
-an aggregate still compensates the resources it created on failure. Deleting or
-changing authentication still respects shared endpoint/credential ownership.
-`ensureMigrated` remains the archived-tooling no-op; extracting operations does
-not reactivate legacy settings migration during normal native model-config use.
+`apps/server/src/credentials/credential-store.ts` is the shared credential
+backend for model and MCP credentials, including environment references, OAuth
+rotation, ownership checks, atomic writes and POSIX permissions. The retired
+Provider/Endpoint/Binding/Model CRUD subsystem no longer exists in production
+code.
 
 ## Conversation events
 
@@ -87,22 +80,22 @@ values must not be copied into a stale context snapshot.
 | `startup.ts` | Create/open, attach event observers, apply the initial snapshot, then activate |
 | `commands.ts` | Prompt/control commands, notifications and model configuration |
 | `approval.ts` | Revision checks, capability retirement, persistence and resource revocation |
-| `legacy-import.ts` | Validate/copy a legacy transcript before registering ownership or starting a worker |
 | `supervision.ts` | Progress deadlines, single-flight recovery, bounded restart attempts and timer cleanup |
 | `lifecycle.ts` | Reload, resume/state, fork/delete, stats and orderly shutdown |
 | `resources.ts`, `resource-policy.ts` | Worker environment, credential variable names, composer catalog and skill policy |
 | `queries.ts`, `identity.ts`, `types.ts` | Ownership/liveness queries, canonical identities and shared state types |
 
 The facade keeps workspace admission and the single per-session mutation lock.
-Operation callbacks dynamically dispatch through its methods, preserving the
-same lock/recovery state across modules. Runtime binding must apply its first
+Same-capability implementations call their functions directly. Named capability contexts expose only cross-capability ports and the shared state they need, preserving the same lock/recovery state across modules. Runtime binding must apply its first
 snapshot before activation. Approval changes retain their verified shutdown
 fallback. A watchdog probe must still validate live identity and operation
 progress before initiating recovery; successful IPC alone is not progress.
 
-`resource-policy.ts` resolves `harness/AGENTS.md` relative to its deeper source
-or compiled directory. The additional path level is intentional; source
-worker tests and a compiled policy-load check validate asset resolution after relocation.
+`prompts/compose.ts` resolves `harness/SYSTEM.md` and the main role relative to
+its source or compiled directory. Interactive children share the core and add
+their role; isolated background tasks use their own prompts. Workspace-root
+`AGENTS.md` is optional, user-owned and refreshed as ephemeral context subject
+to read capabilities and execution scope. See [Agent prompts](agent-prompts.md).
 
 ## Settings HTTP adapters
 

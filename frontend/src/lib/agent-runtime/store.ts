@@ -26,6 +26,7 @@ export const useRuntimeStore = create<RuntimeState>((set, get) => ({
   historySnapshotVersion: "",
   working: false,
   promptDeliveryNotice: null,
+  promptRequestToDismiss: null,
   turnLifecycle: "settled",
   model: null,
   thinking: null,
@@ -40,6 +41,10 @@ export const useRuntimeStore = create<RuntimeState>((set, get) => ({
   pendingInteractionQueue: [],
   pendingQuestionnaire: null,
   fileRevision: 0,
+  queuedMessages: [],
+  queueSessionId: null,
+  queuePaused: false,
+
   draft: "",
 
   ...createRuntimeActions(set, get),

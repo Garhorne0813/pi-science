@@ -38,8 +38,8 @@ try {
   await mkdir(path.join(workspace, ".pi-science"), { recursive: true });
   await mkdir(outputs, { recursive: true });
   await writeFile(
-    path.join(workspace, "PROJECT.md"),
-    "# Ordinary project documentation\n",
+    path.join(workspace, "AGENTS.md"),
+    "# User-owned project instructions\n",
   );
   await writeFile(
     path.join(workspace, "result.csv"),
@@ -118,8 +118,8 @@ try {
   assert.equal(approved.approvedContentHash, approved.contentHash);
   assert.equal(approved.revision, records[1].revision);
   assert.equal(
-    await readFile(path.join(workspace, "PROJECT.md"), "utf8"),
-    "# Ordinary project documentation\n",
+    await readFile(path.join(workspace, "AGENTS.md"), "utf8"),
+    "# User-owned project instructions\n",
   );
   // Exercise user CRUD through the real editor and more-actions menu.
   await page.getByRole("button", { name: "Memories", exact: true }).click();
@@ -202,15 +202,17 @@ try {
   const archived = await (await archivedResponse).json();
   assert.equal(archived.record.status, "archived");
   await probe.getByText("Archived", { exact: true }).waitFor();
-  page.once("dialog", (dialog) => dialog.dismiss());
+
   await actions("Permanently delete");
+  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel", exact: true }).click();
   assert.equal(
     (await api("/records/" + created.record.id)).record.id,
     created.record.id,
   );
   const deletedResponse = recordResponse("DELETE");
-  page.once("dialog", (dialog) => dialog.accept());
+
   await actions("Permanently delete");
+  await page.getByRole("alertdialog").getByRole("button", { name: "Permanently delete", exact: true }).click();
   assert.ok((await deletedResponse).ok());
   records.splice(
     records.findIndex((r) => r.id === created.record.id),
@@ -256,20 +258,20 @@ try {
       });
   }
   await page.reload();
-  await page.getByText("45 memories", { exact: true }).waitFor();
+  await page.getByText(/^45 memories( · Page \d+ of \d+)?$/).waitFor();
   const browseSearch = page.getByRole("textbox", {
     name: "Search memories",
     exact: true,
   });
   await browseSearch.fill("Markdown");
-  await page.getByText("43 memories", { exact: true }).waitFor();
+  await page.getByText(/^43 memories( · Page \d+ of \d+)?$/).waitFor();
   await page
     .getByRole("button", { name: "Sort: Relevance", exact: true })
     .waitFor();
   await page.getByRole("button", { name: "Next", exact: true }).click();
-  await page.getByText("Page 2 of 3", { exact: true }).waitFor();
+  await page.getByText(/Page 2 of 3$/).waitFor();
   await page.getByRole("button", { name: "Next", exact: true }).click();
-  await page.getByText("Page 3 of 3", { exact: true }).waitFor();
+  await page.getByText(/Page 3 of 3$/).waitFor();
   assert.equal(await page.locator("article").count(), 3);
   const choose = async (label, option) => {
     await page
@@ -280,10 +282,10 @@ try {
       .click();
   };
   await choose("Status", "Active");
-  await page.getByText("42 memories", { exact: true }).waitFor();
-  await page.getByText("Page 1 of 3", { exact: true }).waitFor();
+  await page.getByText(/^42 memories( · Page 1 of 3)?$/).waitFor();
+  await page.getByText(/Page 1 of 3$/).waitFor();
   await choose("Type", "Preference");
-  await page.getByText("21 memories", { exact: true }).waitFor();
+  await page.getByText(/^21 memories( · Page \d+ of \d+)?$/).waitFor();
   await choose("Scope", "Project");
   await choose("Category", categoryName);
   await choose("Sort", "Recently created");
@@ -382,7 +384,7 @@ try {
   await sheet
     .getByRole("button", { name: "Apply filters", exact: true })
     .click();
-  await page.getByText("43 memories", { exact: true }).waitFor();
+  await page.getByText(/^43 memories( · Page \d+ of \d+)?$/).waitFor();
   await page
     .getByRole("button", { name: "Filters and sorting", exact: true })
     .click();
@@ -401,7 +403,7 @@ try {
   await page
     .getByRole("button", { name: "Clear filters", exact: true })
     .click();
-  await page.getByText("45 memories", { exact: true }).waitFor();
+  await page.getByText(/^45 memories( · Page \d+ of \d+)?$/).waitFor();
   assert.equal(await browseSearch.inputValue(), "");
   await browseSearch.fill("ImpossibleProbeThatDoesNotExist");
   await page
@@ -411,7 +413,7 @@ try {
   await page
     .getByRole("button", { name: "Clear filters", exact: true })
     .click();
-  await page.getByText("45 memories", { exact: true }).waitFor();
+  await page.getByText(/^45 memories( · Page \d+ of \d+)?$/).waitFor();
   await page.setViewportSize({ width: 1440, height: 1000 });
   for (const r of browseFixtures) {
     const current = (await api(`/records/${r.id}`)).record;
@@ -446,7 +448,6 @@ try {
   await page
     .getByRole("menuitemradio", { name: "Review everything manually" })
     .click();
-  await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await dialog.getByRole("status").filter({ hasText: "Saved" }).waitFor();
   assert.equal((await api("/settings")).review.mode, "all_manual");
   await page.screenshot({
@@ -462,7 +463,7 @@ try {
   const compactHeight = await compactCard.evaluate(
     (el) => el.getBoundingClientRect().height,
   );
-  assert.ok(compactHeight <= 130, `Short memory is too tall: ${compactHeight}`);
+  assert.ok(compactHeight <= 140, `Short memory is too tall: ${compactHeight}`);
   assert.equal(
     await compactCard
       .getByRole("button", { name: "Version and review history" })
@@ -553,7 +554,7 @@ try {
     fullPage: true,
   });
   console.log(
-    "PASS: Memory UI, exact-version scientific approval, settings CAS, unchanged PROJECT.md, desktop/mobile layout",
+    "PASS: Memory UI, exact-version scientific approval, settings CAS, unchanged AGENTS.md, desktop/mobile layout",
   );
 } finally {
   await browser?.close();

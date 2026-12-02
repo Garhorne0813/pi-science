@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useRuntimeStore } from "./index";
-import { FakeEventSource, installRuntimeTestEnvironment, jsonResponse, state } from "./test-helpers";
+import { FakeEventSource, installRuntimeTestEnvironment, jsonResponse, state, promptAcceptedResponse } from "./test-helpers";
 import * as fileRevision from "./file-revision";
 
 
@@ -203,12 +203,12 @@ describe("runtime event subscription", () => {
   });
 
   it("shows work immediately, handles extension questions, and settles on idle", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/messages")) return jsonResponse({ messages: [] });
       if (url.includes("/state")) return jsonResponse(state("session-a"));
       if (url.startsWith("/api/sessions?")) return jsonResponse([]);
-      if (url.includes("/prompt")) return jsonResponse({ ok: true, id: "session-a" });
+      if (url.includes("/prompts?")) return promptAcceptedResponse(init);
       if (url.includes("/interactions/")) return jsonResponse({ ok: true });
       throw new Error(`Unexpected request: ${url}`);
     });
@@ -239,6 +239,42 @@ describe("runtime event subscription", () => {
     source.emit("operation.settled", { type: "operation.settled", status: "completed", sessionId: "session-a" });
     expect(useRuntimeStore.getState().working).toBe(false);
     expect(useRuntimeStore.getState().status).toBe("ready");
+  });
+
+  it("keeps locale-neutral presentation keys on the pending interaction", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/messages")) return jsonResponse({ messages: [] });
+      if (url.includes("/state")) return jsonResponse(state("session-presentation"));
+      if (url.startsWith("/api/sessions?")) return jsonResponse([]);
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    await useRuntimeStore.getState().connect("/workspace", "session-presentation");
+    const source = FakeEventSource.instances[0];
+    source.open();
+    source.emit("interaction.requested", {
+      type: "interaction.requested",
+      sessionId: "session-presentation",
+      requestId: "permission-presentation",
+      method: "confirm",
+      kind: "permission",
+      title: "Allow echo: echo?",
+      message: "Arguments: {}",
+      presentation: {
+        titleKey: "interaction.mcpPermission.title",
+        titleParams: { connector: "echo", tool: "echo" },
+        messageKey: "interaction.mcpPermission.arguments",
+        messageParams: { preview: "{}" },
+        optionLabelKeys: { allow: "interaction.networkApproval.alwaysAllow" },
+      },
+    });
+    expect(useRuntimeStore.getState().pendingInteraction?.presentation).toEqual({
+      titleKey: "interaction.mcpPermission.title",
+      titleParams: { connector: "echo", tool: "echo" },
+      messageKey: "interaction.mcpPermission.arguments",
+      messageParams: { preview: "{}" },
+      optionLabelKeys: { allow: "interaction.networkApproval.alwaysAllow" },
+    });
   });
 
   it("queues parallel approvals and advances after both POST and SSE resolution", async () => {
@@ -565,12 +601,12 @@ describe("runtime event subscription", () => {
   });
 
   it("keeps a locally rendered command when an extension handles it without an agent turn", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/messages")) return jsonResponse({ messages: [] });
       if (url.includes("/state")) return jsonResponse(state("session-a"));
       if (url.startsWith("/api/sessions?")) return jsonResponse([]);
-      if (url.includes("/prompt")) return jsonResponse({ ok: true, id: "session-a" });
+      if (url.includes("/prompts?")) return promptAcceptedResponse(init);
       throw new Error(`Unexpected request: ${url}`);
     });
     vi.stubGlobal("fetch", fetchMock);

@@ -1,15 +1,14 @@
-import { createMcpFetch } from "../runtime-fetch.js";
 import { z } from "zod";
+import { envelope, numeric, object, singleEnvelope } from "./shared/envelope.js";
+import { getJson, requestJson, requestText, type Json, type ScientificDependencies } from "./shared/http.js";
+import { oneBasedPage, pageSize, searchText, zeroBasedPage } from "./shared/schemas.js";
 
-const pageSize = z.number().int().min(1).max(100).default(20);
-const offset = z.number().int().min(0).max(10_000).default(0);
 const identifier = z.string().trim().min(1).max(300);
-const searchText = z.string().trim().min(1).max(1_000);
 
 export const openAlexSearchInput = z.strictObject({
   query: searchText,
   per_page: pageSize,
-  page: z.number().int().min(1).max(10_000).default(1),
+  page: oneBasedPage,
   publication_year_from: z.number().int().min(1600).max(2200).optional(),
   publication_year_to: z.number().int().min(1600).max(2200).optional(),
   work_type: z.string().regex(/^[a-z][a-z0-9-]*$/).optional().describe("OpenAlex work type, for example article, preprint, dataset, or book-chapter."),
@@ -24,7 +23,7 @@ export const openAlexSearchInput = z.strictObject({
 export const openAlexWorkInput = z.strictObject({ work_id: identifier.describe("OpenAlex W-id, DOI, PMID, or canonical URL.") });
 export const openAlexCitationsInput = z.strictObject({ work_id: identifier, per_page: pageSize, cursor: z.string().min(1).max(2_000).default("*") });
 export const openAlexReferencesInput = z.strictObject({ work_id: identifier, limit: z.number().int().min(1).max(100).default(50) });
-export const openAlexAuthorSearchInput = z.strictObject({ query: searchText, per_page: pageSize, page: z.number().int().min(1).max(10_000).default(1) });
+export const openAlexAuthorSearchInput = z.strictObject({ query: searchText, per_page: pageSize, page: oneBasedPage });
 
 export const clinicalTrialsSearchInput = z.strictObject({
   query: searchText.optional().describe("General AREA/Essie query."),
@@ -45,7 +44,7 @@ export const pdbSearchInput = z.strictObject({
   query: searchText,
   return_type: z.enum(["entry", "polymer_entity"]).default("entry"),
   limit: pageSize,
-  offset,
+  offset: zeroBasedPage,
 });
 export const pdbEntryInput = z.strictObject({ pdb_id: z.string().trim().regex(/^[0-9][A-Za-z0-9]{3}$/).transform((value) => value.toUpperCase()) });
 export const alphaFoldInput = z.strictObject({ uniprot_accession: z.string().trim().regex(/^[A-Z0-9][A-Z0-9-]{4,19}$/i).transform((value) => value.toUpperCase()) });
@@ -55,7 +54,7 @@ export const myGeneInput = z.strictObject({
   species: z.union([z.enum(["human", "mouse", "rat", "all"]), z.number().int().positive()]).default("human"),
   fields: z.array(z.string().regex(/^[A-Za-z0-9_.-]+$/)).max(30).default(["symbol", "name", "entrezgene", "ensembl.gene", "uniprot.Swiss-Prot", "taxid"]),
   size: pageSize,
-  offset,
+  offset: zeroBasedPage,
 });
 export const ontologySearchInput = z.strictObject({
   query: searchText,
@@ -63,7 +62,7 @@ export const ontologySearchInput = z.strictObject({
   exact: z.boolean().default(false),
   include_obsolete: z.boolean().default(false),
   rows: pageSize,
-  start: offset,
+  start: zeroBasedPage,
 });
 export const reactomePathwayInput = z.strictObject({
   uniprot_accession: z.string().trim().regex(/^[A-Z0-9][A-Z0-9-]{4,19}$/i).transform((value) => value.toUpperCase()),
@@ -91,9 +90,6 @@ export const ensemblVepInput = z.strictObject({
 
 export const cellTypeSearchInput = z.strictObject({ query: searchText, limit: z.number().int().min(1).max(50).default(20) });
 export const cellTypeInput = z.strictObject({ cell_ontology_id: z.string().trim().regex(/^CL:\d{7}$/i).transform((value) => value.toUpperCase()) });
-
-export type ScientificDependencies = { fetch?: typeof fetch; now?: () => Date; sleep?: (milliseconds: number) => Promise<void> };
-type Json = Record<string, unknown>;
 
 export async function searchOpenAlexWorks(input: z.infer<typeof openAlexSearchInput>, dependencies: ScientificDependencies = {}) {
   const url = new URL("https://api.openalex.org/works");
@@ -235,33 +231,8 @@ async function cellGuideMetadata(dependencies: ScientificDependencies): Promise<
 }
 
 let cellGuideCache: { value: { snapshot: string; metadata: Record<string, Json> }; expiresAt: number } | null = null;
-const connectorIds: Record<string, string> = {
-  literature_graph: "mcp_builtin_literature_graph", clinical_trials: "mcp_builtin_clinical_trials", structures: "mcp_builtin_structures", genes_ontologies: "mcp_builtin_genes_ontologies", genomes: "mcp_builtin_genomes", cellguide: "mcp_builtin_cellguide",
-  protein_annotation: "mcp_builtin_protein_annotation", omics_archives: "mcp_builtin_omics_archives", chemistry: "mcp_builtin_chemistry", regulation: "mcp_builtin_regulation", biomart: "mcp_builtin_biomart", drug_regulatory: "mcp_builtin_drug_regulatory", human_genetics: "mcp_builtin_human_genetics",
-  protein_records: "mcp_builtin_protein_records", nucleotide_archives: "mcp_builtin_nucleotide_archives", target_discovery: "mcp_builtin_target_discovery", chembl: "mcp_builtin_chembl",
-};
-export async function getJson(domain: string, url: URL, dependencies: ScientificDependencies) { return requestJson(domain, url, dependencies, { headers: { accept: "application/json" } }); }
-export async function requestJson(domain: string, url: URL, dependencies: ScientificDependencies, init: RequestInit = {}): Promise<unknown> { return JSON.parse(await requestText(domain, url, dependencies, init)); }
-export async function requestText(domain: string, url: URL, dependencies: ScientificDependencies, init: RequestInit = {}): Promise<string> {
-  return (await requestTextWithHeaders(domain, url, dependencies, init)).text;
-}
-export async function requestTextWithHeaders(domain: string, url: URL, dependencies: ScientificDependencies, init: RequestInit = {}): Promise<{ text: string; headers: Headers }> {
-  const fetcher = dependencies.fetch ?? createMcpFetch({ connectorId: connectorIds[domain] ?? `mcp_builtin_${domain}`, endpoint: url.origin, allowPrivate: false }); const sleep = dependencies.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const response = await fetcher(url, { ...init, headers: { "user-agent": "Pi-Science scientific-data/1.0", ...Object.fromEntries(new Headers(init.headers).entries()) }, signal: init.signal ?? AbortSignal.timeout(25_000) });
-    if (response.ok) { const text = await response.text(); if (text.length > 15_000_000) throw new Error(`${url.hostname} response exceeded 15 MB`); return { text, headers: response.headers }; }
-    if (attempt < 2 && (response.status === 429 || response.status >= 500)) { const retry = Number(response.headers.get("retry-after")); await response.body?.cancel(); await sleep(Number.isFinite(retry) ? Math.min(retry * 1_000, 30_000) : 500 * 2 ** attempt); continue; }
-    const detail = (await response.text()).slice(0, 300).replace(/\s+/g, " "); throw new Error(`${url.hostname} returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`);
-  }
-  throw new Error(`${url.hostname} request failed`);
-}
-
 function addOpenAlexIdentity(url: URL) { const key = process.env.OPENALEX_API_KEY?.trim(); if (key) url.searchParams.set("api_key", key); const email = process.env.PI_SCIENCE_CONTACT_EMAIL?.trim(); if (email) url.searchParams.set("mailto", email); }
 function normalizeOpenAlexWorkId(value: string) { const trimmed = value.trim(); if (/^W\d+$/i.test(trimmed)) return trimmed.toUpperCase(); if (/^https?:\/\/openalex\.org\/W\d+$/i.test(trimmed)) return openAlexId(trimmed); if (/^PMID:\d+$/i.test(trimmed)) return trimmed.toLowerCase(); if (/^https?:\/\/doi\.org\//i.test(trimmed)) return trimmed; if (/^10\.\d{4,9}\//.test(trimmed)) return `https://doi.org/${trimmed}`; return trimmed; }
 function openAlexId(value: string) { return value.split("/").at(-1)?.toUpperCase() ?? value; }
 function compactOpenAlexWork(work: Json) { const primary = object(work.primary_location); const source = object(primary.source); return { openalex_id: work.id, doi: work.doi, title: work.title ?? work.display_name, publication_year: work.publication_year, publication_date: work.publication_date, type: work.type, cited_by_count: work.cited_by_count, open_access: work.open_access, authors: Array.isArray(work.authorships) ? work.authorships.slice(0, 50).map((item) => object(object(item).author).display_name).filter(Boolean) : [], source: source.display_name, landing_page_url: primary.landing_page_url, referenced_works: work.referenced_works }; }
 function compactTrial(study: Json) { const protocol = object(study.protocolSection); const identification = object(protocol.identificationModule); const status = object(protocol.statusModule); const design = object(protocol.designModule); const conditions = object(protocol.conditionsModule); const contacts = object(protocol.contactsLocationsModule); return { nct_id: identification.nctId, brief_title: identification.briefTitle, official_title: identification.officialTitle, overall_status: status.overallStatus, start_date: object(status.startDateStruct).date, completion_date: object(status.completionDateStruct).date, phases: design.phases, study_type: design.studyType, conditions: conditions.conditions, keywords: conditions.keywords, locations: Array.isArray(contacts.locations) ? contacts.locations.slice(0, 20) : [], url: identification.nctId ? `https://clinicaltrials.gov/study/${identification.nctId}` : null }; }
-export function envelope(source: string, request: Json, records: Json[], total: number | null, dependencies: ScientificDependencies, next?: unknown, warnings: string[] = []) { return { source, retrieved_at: (dependencies.now?.() ?? new Date()).toISOString(), request, count: records.length, total, ...(next ? { next_page_token: next } : {}), ...(warnings.length ? { warnings } : {}), records }; }
-export function singleEnvelope(source: string, request: Json, record: Json, dependencies: ScientificDependencies) { return { source, retrieved_at: (dependencies.now?.() ?? new Date()).toISOString(), request, record }; }
-export function object(value: unknown): Json { return value && typeof value === "object" && !Array.isArray(value) ? value as Json : {}; }
-export function numeric(value: unknown): number | null { const result = Number(value); return Number.isFinite(result) ? result : null; }

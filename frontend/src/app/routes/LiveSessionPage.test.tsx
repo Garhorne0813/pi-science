@@ -18,7 +18,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Ref } from "react";
-import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import type { VirtuosoHandle } from "react-virtuoso";
 
 const { virtuosoProps } = vi.hoisted(() => ({ virtuosoProps: [] as Array<Record<string, unknown>> }));
@@ -63,6 +63,7 @@ import { FeedbackContext } from "../../components/feedback/feedback-context";
 import { useRuntimeStore } from "../../lib/agent-runtime";
 import { useUiStore } from "../../lib/ui";
 import { queryClient } from "../../lib/client/query-client";
+import { promptContentDigest, saveLocalPromptRequest } from "../../lib/client/prompt-request-cache";
 import type { PendingInteraction, PendingQuestionnaire } from "../../lib/agent-runtime";
 import i18n from "../../i18n";
 import type { ThreadBlock } from "../../types/thread";
@@ -90,7 +91,7 @@ function defaultFetch(url: string, init: RequestInit): Promise<Response> {
   if (url.startsWith("/api/settings/subagents/discovery")) {
     return Promise.resolve(jsonResponse({ agents: [
       { name: "reviewer", description: "Review work", source: "builtin" },
-      { name: "scout", description: "Gather context", source: "builtin" },
+      { name: "explorer", description: "Gather context", source: "builtin" },
     ] }));
   }
   if (url.startsWith("/api/sessions/s1/messages/index")) {
@@ -274,6 +275,8 @@ beforeEach(() => {
     setItem: (key: string, value: string) => storage.set(key, value),
     removeItem: (key: string) => storage.delete(key),
     clear: () => storage.clear(),
+    get length() { return storage.size; },
+    key: (index: number) => [...storage.keys()][index] ?? null,
   });
   queryClient.clear();
   useUiStore.setState({ inspectorOpen: false, inspectorData: null, workspaceReferences: [], settingsOpen: false, settingsScope: null, });
@@ -338,10 +341,10 @@ describe("composer send-failure restore", () => {
     expect(screen.getByRole("heading", { name: "Persisted experiment title" })).toBeInTheDocument();
   });
 
-  it("uses compact spacing for the composer toolbar", async () => {
+  it("uses compact bottom padding on the composer toolbar", async () => {
     await renderReady();
     const toolbar = screen.getByLabelText("Send message").parentElement?.parentElement;
-    expect(toolbar).toHaveClass("pb-1");
+    expect(toolbar).toHaveClass("px-3", "pb-2");
   });
 
   it("loads the configured model and sends from a workspace without an active session", async () => {
@@ -409,10 +412,11 @@ describe("composer send-failure restore", () => {
 });
 
 describe("conversation without workflow shortcuts", () => {
-  it("does not render the five research shortcut buttons for a new conversation", async () => {
+  it("shows the official logo and omits research shortcuts in a new conversation", async () => {
     renderWorkspaceLanding();
     await screen.findByTestId("model-control");
 
+    expect(screen.getByRole("img", { name: "Pi Science" })).toHaveAttribute("src", "/favicon.png");
     for (const label of ["Research loop", "Optimize", "Compare approaches", "Evaluate results", "Reproduce experiment"]) {
       expect(screen.queryByRole("button", { name: label })).toBeNull();
     }
@@ -630,7 +634,7 @@ describe("turn-completion effects", () => {
       });
     });
 
-    const generatedFiles = await screen.findByLabelText("Generated files");
+    const generatedFiles = await screen.findByLabelText(/generated/i);
     const suggestions = await screen.findByLabelText("Suggested follow-ups");
     expect(generatedFiles.compareDocumentPosition(suggestions) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
   });
@@ -646,8 +650,8 @@ describe("Composer interaction dock", () => {
     const input = textarea();
     fireEvent.change(input, { target: { value: "Keep my chat draft" } });
     act(() => { useRuntimeStore.setState({ pendingInteraction: interaction, pendingQuestionnaire: questionnaire }); });
-    const form = await screen.findByRole("region", { name: "Answer a few questions" });
-    expect(screen.getAllByRole("region", { name: "Answer a few questions" })).toHaveLength(1);
+    const form = await screen.findByRole("region", { name: "Which mode?" });
+    expect(screen.getAllByRole("region", { name: "Which mode?" })).toHaveLength(1);
     expect(input).not.toBeVisible();
     expect(input).toBeInTheDocument();
     expect(input).toHaveValue("Keep my chat draft");
@@ -664,7 +668,7 @@ describe("Composer interaction dock", () => {
     expect(input).not.toBeVisible();
     expect(screen.getByRole("status")).toHaveTextContent("Preparing the question");
     act(() => { useRuntimeStore.setState({ pendingQuestionnaire: null }); });
-    expect(screen.queryByRole("region", { name: "Answer a few questions" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Which mode?" })).not.toBeInTheDocument();
     expect(input).toBeVisible();
     expect(input).toHaveValue("Keep my chat draft");
     expect(input).toHaveFocus();
@@ -675,7 +679,7 @@ describe("Composer interaction dock", () => {
     const interaction: PendingInteraction = { requestId: "focus-request", method: "input", title: "Questionnaire", questionnaire: true, toolCallId: "focus-tool" };
     const questionnaire: PendingQuestionnaire = { toolCallId: "focus-tool", questions: [{ question: "Which mode?", header: "Mode", multiSelect: false, options: [{ label: "Fast", description: "Run quickly." }] }] };
     act(() => { useRuntimeStore.setState({ pendingInteraction: interaction, pendingQuestionnaire: questionnaire }); });
-    await screen.findByRole("region", { name: "Answer a few questions" });
+    await screen.findByRole("region", { name: "Which mode?" });
     render(kind === "editor" ? <div role="textbox" aria-label="File editor" contentEditable suppressContentEditableWarning /> : <button type="button">Open files</button>);
     const other = kind === "editor" ? screen.getByRole("textbox", { name: "File editor" }) : screen.getByRole("button", { name: "Open files" });
     other.focus();
@@ -711,7 +715,7 @@ describe("model change optimistic rollback", () => {
 
     await waitFor(() => expect(screen.getByTestId("model-control")).toHaveAttribute("data-model", "prov/m1"));
     expect(screen.getByTestId("model-control")).toHaveAttribute("data-thinking", "high");
-    expect(screen.getByTitle("settings unavailable")).toBeInTheDocument();
+    expect(screen.getByText("settings unavailable").closest("[role=alert]")).toBeInTheDocument();
   });
 
   it("rolls back a failed thinking-level change", async () => {
@@ -724,7 +728,7 @@ describe("model change optimistic rollback", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "pick thinking low" }));
 
-    await waitFor(() => expect(screen.getByTitle("thinking rejected")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("thinking rejected").closest("[role=alert]")).toBeInTheDocument());
     expect(screen.getByTestId("model-control")).toHaveAttribute("data-thinking", "high");
     expect(screen.getByTestId("model-control")).toHaveAttribute("data-model", "prov/m1");
   });
@@ -1284,6 +1288,7 @@ describe("defensive thread shape and copy actions (docs/pr30markdown.md 3.4/3.5/
       thread: { blocks: "garbage" as unknown as ThreadBlock[], index: {}, loaded: true },
     });
     await renderReady();
+    expect(screen.getByRole("heading", { name: "What are you researching today?" })).toBeInTheDocument();
     expect(screen.getByLabelText("Send message")).toBeInTheDocument();
   });
 
@@ -1614,5 +1619,70 @@ describe("route-level completion lifecycle", () => {
     expect(within(screen.getByRole("listbox")).queryByText("/summarize")).toBeNull();
     expect(within(screen.getByRole("listbox")).getByText("/summaries")).toBeInTheDocument();
 
+  });
+});
+
+describe("prompt replay on the landing route", () => {
+  const CLIENT_MESSAGE_ID = "8fd824aa-51d3-4f63-839c-09e021b7970b";
+
+  function renderLandingWithLocation() {
+    let location: string | null = null;
+    function LocationProbe() {
+      location = useLocation().pathname;
+      return null;
+    }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <FeedbackContext.Provider value={{ toast: vi.fn(), confirm: async () => true }}>
+          <MemoryRouter initialEntries={[`/workspace/${CWD}`]}>
+            <LocationProbe />
+            <Routes>
+              <Route path="/workspace/:cwd" element={<WorkspaceProvider><LiveSessionPage /></WorkspaceProvider>} />
+              {/* The replay adopts a session route this harness does not render. */}
+              <Route path="*" element={null} />
+            </Routes>
+          </MemoryRouter>
+        </FeedbackContext.Provider>
+      </QueryClientProvider>,
+    );
+    return () => location;
+  }
+
+  function seedStrandedPrompt() {
+    saveLocalPromptRequest({
+      cwd: CWD,
+      sessionId: "",
+      clientMessageId: CLIENT_MESSAGE_ID,
+      contentDigest: promptContentDigest("draw the curve"),
+      text: "draw the curve",
+      createdAt: Date.now(),
+      status: "pending",
+    });
+  }
+
+  it("replays a prompt stranded by a refresh during session creation and adopts its session", async () => {
+    useRuntimeStore.setState({ sessions: [], activeSessionId: null });
+    const sendPrompt = vi.fn(async (): Promise<string | null> => "session-created");
+    const connect = vi.fn(async () => undefined);
+    useRuntimeStore.setState({ connect, sendPrompt });
+    seedStrandedPrompt();
+
+    const location = renderLandingWithLocation();
+
+    await waitFor(() => expect(location()).toBe(`/workspace/${CWD}/session/session-created`));
+    // The recorded id is what makes the create idempotent on the server.
+    expect(sendPrompt).toHaveBeenCalledWith("draw the curve", CLIENT_MESSAGE_ID);
+    expect(connect).toHaveBeenCalledWith(CWD, undefined);
+  });
+
+  it("does not replay on a route that already names a session", async () => {
+    const sendPrompt = vi.fn(async (): Promise<string | null> => "session-created");
+    useRuntimeStore.setState({ sendPrompt });
+    seedStrandedPrompt();
+
+    renderReady();
+    await act(async () => { await Promise.resolve(); });
+
+    expect(sendPrompt).not.toHaveBeenCalled();
   });
 });

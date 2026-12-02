@@ -53,29 +53,30 @@ export function ProgressTab({ config }: { config?: Pick<SettingsConfig, "progres
   const reset = () => updateProgressAppearance(configFrom(undefined));
 
   return <div className="space-y-4">
-    <section className="overflow-hidden rounded-card border border-faint bg-surface-2/40">
-      <div className="flex min-h-14 items-center justify-between gap-3 border-b border-faint px-4 py-2">
-        <div><h2 className="text-[13px] font-semibold text-text">{t("settings.progress.title")}</h2><p className="mt-0.5 text-ui-caption text-muted">{t("settings.progress.description")}</p></div>
-        <button type="button" disabled={saving} onClick={reset} className="flex min-h-8 items-center gap-1.5 rounded-input px-2 text-ui-caption text-muted hover:bg-surface-hover hover:text-text"><RotateCcw size={13} />{t("settings.progress.reset")}</button>
+    <section className="settings-studio-card overflow-hidden rounded-card">
+      <div className="flex min-h-14 items-center justify-between gap-3 border-b border-faint px-5 py-3.5">
+        <div><h2 className="text-ui-body font-semibold tracking-[-0.015em] text-text">{t("settings.progress.title")}</h2></div>
+        <button type="button" disabled={saving} onClick={reset} className="flex min-h-8 items-center gap-1.5 rounded-input border border-border/70 bg-surface px-2.5 text-ui-caption font-medium text-muted transition-colors hover:border-strong hover:bg-surface-hover hover:text-text"><RotateCcw size={13} />{t("settings.progress.reset")}</button>
       </div>
-      {saveError && dirty && <div className="border-b border-faint bg-error-fill/40 px-4 py-2 text-ui-caption text-error-text" role="status">{t("settings.progress.saveError")}</div>}
+      {saveError && dirty && <div className="border-b border-faint bg-error/10 px-5 py-2.5 text-ui-caption text-error-text" role="status">{t("settings.progress.saveError")}</div>}
       <div className="divide-y divide-faint">
         <SettingRow label={t("settings.progress.preset")}><SettingsSelectMenu variant="row" className={PROGRESS_SELECT_CLASS} selectionClassName="bg-surface-selected" ariaLabel={t("settings.progress.preset")} value={draft.preset} options={["quiet", "research", "science", "custom"].map((value) => ({ value, label: t(`settings.progress.preset.${value}`) }))} onSelect={(value) => updatePreset(value as ProgressAppearance["preset"])} /></SettingRow>
         <SettingRow label={t("settings.progress.motion")}><SettingsSelectMenu variant="row" className={PROGRESS_SELECT_CLASS} selectionClassName="bg-surface-selected" ariaLabel={t("settings.progress.motion")} value={draft.motion} options={["system", "full", "off"].map((value) => ({ value, label: t(`settings.progress.motion.${value}`) }))} onSelect={(value) => update({ motion: value as ProgressAppearance["motion"] })} /></SettingRow>
-        <SettingRow label={t("settings.progress.color")}><div className="flex items-center gap-2"><SettingsSelectMenu variant="row" className={PROGRESS_SELECT_CLASS} selectionClassName="bg-surface-selected" ariaLabel={t("settings.progress.color")} value={draft.colorMode} options={["semantic", "custom"].map((value) => ({ value, label: t(`settings.progress.color.${value}`) }))} onSelect={(value) => update({ colorMode: value as ProgressAppearance["colorMode"] })} />{draft.colorMode === "custom" && <input aria-label={t("settings.progress.customColor")} type="color" value={draft.customColor || "#679efe"} onChange={(event) => update({ customColor: event.target.value })} className="h-8 w-10 cursor-pointer rounded-input border border-border bg-transparent p-0.5" />}</div></SettingRow>
-        <SettingRow label={t("settings.progress.speed")}><input aria-label={t("settings.progress.speed")} type="range" min="0.5" max="2" step="0.25" value={draft.speed} onChange={(event) => update({ speed: Number(event.target.value) })} className="w-40 accent-accent" /><span className="w-10 text-right font-mono text-ui-caption text-muted">{draft.speed}x</span></SettingRow>
+        <SettingRow label={t("settings.progress.color")}><div className="flex items-center gap-2"><SettingsSelectMenu variant="row" className={PROGRESS_SELECT_CLASS} selectionClassName="bg-surface-selected" ariaLabel={t("settings.progress.color")} value={draft.colorMode} options={["semantic", "custom"].map((value) => ({ value, label: t(`settings.progress.color.${value}`) }))} onSelect={(value) => update({ colorMode: value as ProgressAppearance["colorMode"] })} />{draft.colorMode === "custom" && <input aria-label={t("settings.progress.customColor")} type="color" value={draft.customColor || "#325df5"} onChange={(event) => update({ customColor: event.target.value })} className="h-8 w-10 cursor-pointer rounded-input border border-border bg-transparent p-0.5" />}</div></SettingRow>
+        {draft.motion !== "off" && <SettingRow label={t("settings.progress.speed")}><input aria-label={t("settings.progress.speed")} type="range" min="0.5" max="2" step="0.25" value={draft.speed} onChange={(event) => update({ speed: Number(event.target.value) })} className="w-40 accent-accent" /><span className="w-10 text-right text-ui-caption tabular-nums text-muted">{draft.speed}x</span></SettingRow>}
       </div>
     </section>
 
-    <section className="overflow-hidden rounded-card border border-faint bg-surface-2/40">
-      <div className="border-b border-faint px-4 py-3"><h2 className="text-[13px] font-semibold text-text">{t("settings.progress.patterns")}</h2></div>
+    {draft.motion !== "off" && <section className="settings-studio-card overflow-hidden rounded-card">
+      <div className="border-b border-faint px-5 py-3.5"><h2 className="text-ui-body font-semibold tracking-[-0.015em] text-text">{t("settings.progress.patterns")}</h2></div>
       <div className="divide-y divide-faint">
         {SLOTS.map((slot) => <SettingRow key={slot.id} label={t(slot.labelKey)} preview={<ProgressVisual slot={slot.id} config={draft} compact state={slot.id === "completed" ? "completed" : "running"} text={t(slot.sampleKey)} />}><SettingsSelectMenu variant="row" className={PROGRESS_SELECT_CLASS} selectionClassName="bg-surface-selected" ariaLabel={t(slot.labelKey)} value={draft.patterns[slot.id]} options={patternsForSlot(slot.id).map((pattern) => ({ value: pattern.id, label: t(pattern.labelKey) }))} onSelect={(value) => updateProgressPattern(slot.id, value as ProgressAppearance["patterns"][ProgressSlot])} /></SettingRow>)}
       </div>
-    </section>
+    </section>}
+    <p role="status" className="text-ui-caption text-muted">{t(saving ? "common.saving" : dirty ? "settings.redesign.unsaved" : "settings.consistency.autoSave")}</p>
   </div>;
 }
 
 function SettingRow({ label, children, preview }: { label: string; children: ReactNode; preview?: ReactNode }) {
-  return <div className="flex min-h-14 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2"><span className="min-w-[9rem] flex-1 text-ui-label font-medium text-text">{label}</span><div className="flex min-w-[12rem] flex-[0_1_20rem] items-center justify-end gap-3">{preview && <span className="flex h-8 min-w-12 shrink-0 items-center justify-center text-muted">{preview}</span>}{children}</div></div>;
+  return <div className="flex min-h-14 flex-wrap items-center gap-x-4 gap-y-2 px-5 py-2.5"><span className="min-w-[9rem] flex-1 text-ui-label font-medium text-text">{label}</span><div className="flex min-w-[12rem] flex-[0_1_20rem] items-center justify-end gap-3">{preview && <span className="flex h-8 min-w-12 shrink-0 items-center justify-center rounded-small border border-faint bg-surface px-2 text-accent">{preview}</span>}{children}</div></div>;
 }

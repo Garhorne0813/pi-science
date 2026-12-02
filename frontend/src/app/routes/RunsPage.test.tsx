@@ -8,15 +8,23 @@ import type { ExecutionRecord } from "@pi-science/contracts";
 import { RunsPage } from "./RunsPage";
 import { localDatetime } from "../../components/runs/RunsToolbar";
 
-const { toastMock, openInspectorMock, setDraftMock } = vi.hoisted(() => ({
+async function pickMenu(label: string, option: string) {
+  const trigger = screen.getByRole("button", { name: new RegExp(`^${label}:`) });
+  fireEvent.pointerDown(trigger);
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: option }));
+}
+
+const { toastMock, openInspectorMock, revealInFileTreeMock, setDraftMock } = vi.hoisted(() => ({
   toastMock: vi.fn(),
   openInspectorMock: vi.fn(),
+  revealInFileTreeMock: vi.fn(),
   setDraftMock: vi.fn(),
 }));
 
 vi.mock("../../lib/ui", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/ui")>();
-  return { ...actual, useUiStore: (selector: (state: { openInspector: typeof openInspectorMock }) => unknown) => selector({ openInspector: openInspectorMock }) };
+  return { ...actual, useUiStore: (selector: (state: { openInspector: typeof openInspectorMock; revealInFileTree: typeof revealInFileTreeMock }) => unknown) => selector({ openInspector: openInspectorMock, revealInFileTree: revealInFileTreeMock }) };
 });
 
 vi.mock("../../lib/agent-runtime", () => ({
@@ -150,6 +158,7 @@ function renderPage(initial = "/workspace/project/runs") {
         <Routes>
           <Route path="/workspace/:cwd/runs" element={<><RunsPage /><LocationProbe /></>} />
           <Route path="/workspace/:cwd" element={<LocationProbe />} />
+          <Route path="/workspace/:cwd/files" element={<LocationProbe />} />
           <Route path="/workspace/:cwd/session/:sessionId" element={<LocationProbe />} />
         </Routes>
       </MemoryRouter>
@@ -178,6 +187,7 @@ beforeEach(() => {
   fetchMock.mockReset().mockImplementation(defaultFetch);
   toastMock.mockClear();
   openInspectorMock.mockClear();
+  revealInFileTreeMock.mockClear();
   setDraftMock.mockClear();
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } });
@@ -226,15 +236,15 @@ describe("RunsPage execution ledger", () => {
     });
 
     fireEvent.change(screen.getByLabelText("Search executions"), { target: { value: "" } });
-    fireEvent.change(screen.getByLabelText("Filter by execution type"), { target: { value: "job" } });
+    await pickMenu("Filter by execution type", "Job");
     await waitFor(() => {
       expect(screen.getByLabelText("location")).toHaveTextContent("kind=job");
       expect(screen.getByRole("button", { name: /node train\.js/ })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /analysis\.ipynb/ })).toBeNull();
     });
 
-    fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "succeeded" } });
-    expect(await screen.findByText("No matching executions")).toBeInTheDocument();
+    await pickMenu("Filter by status", "Succeeded");
+    expect(await screen.findByText("No executions to show")).toBeInTheDocument();
   });
 
   it("shows input, files, artifacts, timing, and lazily loaded output", async () => {
@@ -269,6 +279,17 @@ describe("RunsPage execution ledger", () => {
     fireEvent.click(screen.getByRole("button", { name: /artifact-result/ }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("/api/artifacts/artifact-result"), expect.anything()));
     expect(openInspectorMock).toHaveBeenLastCalledWith(expect.objectContaining({ path: "outputs/result.csv" }));
+  });
+
+  it("locates a recorded run file in the workspace tree", async () => {
+    renderPage("/workspace/project/runs?execution=exec_kernel");
+    await screen.findByText("node-kernel-gateway");
+    fireEvent.click(screen.getByRole("tab", { name: "Files" }));
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Reveal in file tree" })[1]!);
+
+    expect(revealInFileTreeMock).toHaveBeenCalledWith("/workspace", "outputs/result.csv");
+    expect(screen.getByLabelText("location")).toHaveTextContent("/workspace/%2Fworkspace/files");
   });
 
   it("copies execution evidence and drafts a reproduction in the originating session", async () => {
@@ -324,19 +345,19 @@ describe("execution scope and timeline", () => {
     renderPage("/workspace/project/runs?session_id=session-1");
     await screen.findByText("agent-event-observer");
     expect(screen.queryByRole("button", { name: /node train\.js/ })).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Execution scope")).toHaveValue("session");
-    fireEvent.change(screen.getByLabelText("Execution scope"), { target: { value: "workspace" } });
+    expect(screen.getByRole("button", { name: "Execution scope: Current session" })).toBeInTheDocument();
+    await pickMenu("Execution scope", "Entire workspace");
     await screen.findByRole("button", { name: /node train\.js/ });
     expect(screen.getByLabelText("location")).toHaveTextContent("scope=workspace");
     expect(screen.getByLabelText("location")).toHaveTextContent("session_id=session-1");
-    fireEvent.change(screen.getByLabelText("Execution scope"), { target: { value: "session" } });
+    await pickMenu("Execution scope", "Current session");
     await waitFor(() => expect(screen.queryByRole("button", { name: /node train\.js/ })).not.toBeInTheDocument());
   });
 
   it("defaults workspace entry to all records and links timeline selections to details", async () => {
     renderPage();
     await screen.findByText("agent-event-observer");
-    expect(screen.getByLabelText("Execution scope")).toHaveValue("workspace");
+    expect(screen.getByRole("button", { name: "Execution scope: Entire workspace" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Execution timeline" }));
     expect(screen.getByLabelText("Execution timeline")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /node train\.js/ }));
@@ -442,8 +463,13 @@ describe("review regressions", () => {
     expect(await screen.findByText(/outside the current page/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Execution timeline" }));
     expect(screen.getByLabelText("location")).toHaveTextContent(`execution=${target.execution_id}`);
+    const locationCalls = () => fetchMock.mock.calls.filter(([input]) =>
+      new URL(String(input), "http://localhost").searchParams.has("target_id"),
+    );
+    expect(locationCalls()).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Go to execution page" }));
     await waitFor(() => expect(screen.getByLabelText("location")).toHaveTextContent(`offset=${Math.floor((position - 1) / 50) * 50}`));
+    expect(locationCalls()).toHaveLength(1);
     expect(await screen.findByRole("button", { name: /analysis\.ipynb/ })).toBeInTheDocument();
   });
 
@@ -479,7 +505,7 @@ describe("review regressions", () => {
       fireEvent.click(screen.getByRole("button", { name: /node train\.js/ }));
       await screen.findByText("node-job-coordinator");
     }
-    fireEvent.change(screen.getByLabelText("Execution scope"), { target: { value: "session" } });
+    await pickMenu("Execution scope", "Current session");
     await waitFor(() => {
       expect(screen.getByLabelText("location")).toHaveTextContent(`execution=${deepLink ? "exec_job" : "exec_tool"}`);
       expect(screen.getByRole("button", { name: /write/ })).toBeInTheDocument();
@@ -490,7 +516,7 @@ describe("review regressions", () => {
       expect(screen.queryByText("node-job-coordinator")).toBeNull();
       expect(screen.queryByText(/outside the current scope or filters/)).toBeNull();
     }
-    fireEvent.change(screen.getByLabelText("Filter by execution type"), { target: { value: "kernel_cell" } });
+    await pickMenu("Filter by execution type", "Kernel cell");
     await waitFor(() => {
       expect(screen.getByLabelText("location")).toHaveTextContent("kind=kernel_cell");
       expect(screen.getByLabelText("location")).toHaveTextContent(`execution=${deepLink ? "exec_job" : "exec_kernel"}`);
@@ -515,6 +541,21 @@ describe("review regressions", () => {
     expect(screen.getByLabelText("location")).toHaveTextContent("execution=exec_job");
   });
 
+  it("checks whether a deep link matches the filters only on demand", async () => {
+    renderPage("/workspace/project/runs?kind=tool&execution=exec_job");
+    await screen.findByText("node-job-coordinator");
+    const locate = await screen.findByRole("button", { name: "Go to execution page" });
+    expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining("target_id="), expect.anything());
+
+    fireEvent.click(locate);
+    const clearFilters = await screen.findByRole("button", { name: "Show workspace and clear filters" });
+    expect(screen.getByLabelText("location")).toHaveTextContent("kind=tool");
+    fireEvent.click(clearFilters);
+    await screen.findByRole("button", { name: /node train\.js/ });
+    expect(screen.getByLabelText("location")).toHaveTextContent("execution=exec_job");
+    expect(screen.getByLabelText("location")).not.toHaveTextContent("kind=tool");
+  });
+
   it("restores URL mode, paging, window and selection across browser navigation", async () => {
     renderPage("/workspace/project/runs?session_id=session-1&scope=workspace&view=timeline&execution=exec_job&from=2026-08-15T00%3A00%3A00Z&to=2026-08-16T00%3A00%3A00Z&offset=100");
     await screen.findByText("node-job-coordinator");
@@ -534,12 +575,19 @@ describe("review regressions", () => {
     renderPage("/workspace/project/runs?session_id=session-1");
     await screen.findByText("agent-event-observer");
     expect(screen.getByRole("button", { name: "Execution timeline" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.queryByLabelText("Group by session (current page)")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Group by session")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Zoom in" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
     expect(screen.getByTestId("timeline-canvas")).toHaveStyle({ width: "200%" });
     fireEvent.click(screen.getByRole("button", { name: "Fit range" }));
     expect(screen.getByTestId("timeline-canvas")).toHaveStyle({ width: "100%" });
+  });
+
+  it("describes the grouping control with its page limitation", async () => {
+    renderPage();
+    const group = await screen.findByRole("checkbox", { name: "Group by session" });
+    expect(group).toHaveAttribute("aria-describedby", "runs-group-session-hint");
+    expect(document.getElementById("runs-group-session-hint")).toHaveTextContent("Applies to the executions on this page.");
   });
 
   it("shows code, results and actual output filenames without expanding raw JSON", async () => {
@@ -556,6 +604,6 @@ describe("review regressions", () => {
 
 it.each(["constructor", "__proto__"])("uses the raw session ID %s when no real title is known", async (id) => {
   renderPage(`/workspace/project/runs?session_id=${id}`);
-  await waitFor(() => expect(screen.getByLabelText("Execution scope")).toHaveValue("session"));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Execution scope: Current session" })).toBeInTheDocument());
   expect(screen.getByText(`Current session · ${id}`)).toBeInTheDocument();
 });

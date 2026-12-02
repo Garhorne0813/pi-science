@@ -78,8 +78,8 @@ export function CompletionMenu({ id, label, items, activeIndex, onSelect, onActi
       onMouseDown={(event) => event.preventDefault()}
       onMouseEnter={() => onActiveChange(index)}
       onClick={() => onSelect(item)}
-      // tailwind-merge does not know the custom font-size names and treats text-ui-caption
-      // as a color, dropping it when text-text/text-muted follows. Keep the size explicit.
+      // A plain template string, not `cn()`: nothing merges here, so the size and the colour
+      // both reach the DOM. (`cn()` registers the `ui-*` steps for the call sites that do merge.)
       className={`flex min-w-0 w-full items-center gap-2 rounded-input px-2 py-1.5 text-left text-ui-caption ${index === activeIndex ? "bg-surface-2 text-text" : "text-muted hover:bg-surface-2"}`}
     >
       {item.kind === "directory" && <FolderOpen size={12} className="shrink-0 text-accent" />}
@@ -96,7 +96,7 @@ export function CompletionMenu({ id, label, items, activeIndex, onSelect, onActi
   return (
     <div ref={menuRef} className="ui-popover absolute bottom-full left-0 right-0 z-50 mb-1 max-h-56 w-full max-w-full overflow-y-auto rounded-card p-1">
       {breadcrumbs && breadcrumbs.length > 0 && navigate && (
-        <nav aria-label={t("conversation.completion.workspacePath")} className="flex flex-wrap items-center gap-1 px-2 py-1 text-ui-meta text-muted">
+        <nav aria-label={t("conversation.completion.workspaceRoot")} className="flex flex-wrap items-center gap-1 px-2 py-1 text-ui-meta text-muted">
           <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => navigate("")} className="hover:text-text">{t("conversation.completion.workspaceRoot")}</button>
           {breadcrumbs.map((breadcrumb, index) => (
             <span key={breadcrumb.path} className="flex items-center gap-1">

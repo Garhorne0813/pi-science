@@ -28,10 +28,10 @@ function invalidateSkills(cwd?: string | null) {
   invalidateSettings();
 }
 
-const sourceBadge: Record<string, string> = {
-  project: "bg-accent/10 text-accent",
-  user: "bg-surface-2 text-muted",
-  builtin: "bg-surface-2 text-muted",
+const sourceTone: Record<string, string> = {
+  project: "text-accent",
+  user: "text-muted",
+  builtin: "text-muted",
 };
 
 function SkillTable({
@@ -60,14 +60,14 @@ function SkillTable({
 
   return (
     <section aria-labelledby={id} className="space-y-2">
-      <div className="flex items-center justify-between gap-3 px-1">
-        <h2 id={id} className="text-ui-label font-semibold text-text">{title}</h2>
-        <span className="rounded-full bg-surface-2 px-2 py-0.5 text-[11px] text-muted">{skills.length}</span>
+      <div className="flex items-baseline justify-between gap-3 px-1">
+        <h2 id={id} className="text-ui-body font-semibold text-text">{title}</h2>
+        <span className="text-ui-caption tabular-nums text-muted">{skills.length}</span>
       </div>
-      <div className="ui-card-flat overflow-hidden rounded-card">
+      <div className="settings-studio-card overflow-hidden rounded-card">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[620px] text-left">
-            <thead className="border-b border-border bg-surface-2/50">
+            <thead className="border-b border-faint bg-surface">
               <tr>
                 <th scope="col" className="px-4 py-2.5 text-ui-caption font-medium text-muted">{t("skills.tableName")}</th>
                   <th scope="col" className="px-4 py-2.5 text-ui-caption font-medium text-muted">{t("skills.tableDescription")}</th>
@@ -91,9 +91,9 @@ function SkillTable({
                         <div className="flex min-w-44 items-start gap-2">
                           <Package size={16} className="mt-0.5 shrink-0 text-muted" />
                           <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-text">
+                            <div className="flex flex-wrap items-baseline gap-2 text-ui-body font-medium text-text">
                               <span className="truncate">{skill.name}</span>
-                              {skill.source && <span className={`rounded px-1.5 py-0.5 text-[10px] uppercase tracking-wide ${sourceBadge[skill.source]}`}>{skill.source}</span>}
+                              {skill.source && <span className={`text-ui-caption font-normal ${sourceTone[skill.source]}`}>{skill.source}</span>}
                             </div>
                             {!!skill.requirements?.length && <p className="mt-1 text-[10px] text-muted">{t("skills.requirements")}: {skill.requirements.map((item) => `${item.name}${item.version ? ` ${item.version}` : ""}`).join(", ")}</p>}
                           </div>
@@ -128,7 +128,7 @@ function SkillTable({
                       <td className="px-4 py-3 text-center">
                         <div className="flex items-center justify-center gap-2">
                           {saving === skill.name && <Loader2 size={12} className="shrink-0 animate-spin text-muted" />}
-                          <input type="checkbox" aria-label={t("skills.enable", { name: skill.name })} checked={skill.enabled !== false} disabled={saving !== null} onChange={(event) => onToggle(skill, event.target.checked)} className="h-4 w-4 accent-[var(--accent)]" />
+                          <input type="checkbox" aria-label={t("skills.enable", { name: skill.name })} checked={skill.enabled !== false} disabled={saving !== null} onChange={(event) => onToggle(skill, event.target.checked)} />
                         </div>
                       </td>
                     </tr>
@@ -257,7 +257,7 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {configured && (
-            <button type="button" onClick={() => void reset()} disabled={saving !== null} className="flex min-h-9 items-center gap-1.5 rounded-input border border-border px-3 text-ui-caption text-muted hover:bg-surface-2 hover:text-text disabled:opacity-50">
+            <button type="button" onClick={() => void reset()} disabled={saving !== null} className="flex min-h-10 items-center gap-1.5 rounded-input border border-border px-3 text-ui-caption text-muted hover:bg-surface-2 hover:text-text disabled:opacity-50">
               {saving === "reset" ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />}
               {t("skills.resetDiscovery")}
             </button>
@@ -265,7 +265,7 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
           {workspaceCwd && (
             <DropdownMenu.Root>
               <DropdownMenu.Trigger asChild>
-                <button type="button" disabled={saving !== null} className="flex min-h-9 items-center gap-1.5 rounded-input bg-accent px-3 text-ui-caption text-white hover:opacity-90 disabled:opacity-50">
+                <button type="button" disabled={saving !== null} className="flex min-h-10 items-center gap-1.5 rounded-input bg-accent px-3 text-ui-caption text-white hover:opacity-90 disabled:opacity-50">
                   <Plus size={12} />
                   {t("skills.add")}
                   <ChevronDown size={12} />
@@ -273,16 +273,16 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
               </DropdownMenu.Trigger>
               <DropdownMenu.Portal>
                 <DropdownMenu.Content align="end" sideOffset={6} collisionPadding={8} className="ui-popover z-[110] min-w-[15rem] rounded-card p-1.5 text-ui-label text-text outline-none">
-                  <DropdownMenu.Item onSelect={() => { setEditing(null); setEditorOpen(true); }} className="flex min-h-9 cursor-default select-none items-center gap-2 rounded-input px-2.5 py-2 outline-none data-[highlighted]:bg-surface-hover">
+                  <DropdownMenu.Item onSelect={() => { setEditing(null); setEditorOpen(true); }} className="flex min-h-10 cursor-default select-none items-center gap-2 rounded-input px-2.5 py-2 outline-none data-[highlighted]:bg-surface-hover">
                     {t("skills.writeFromScratch")}
                   </DropdownMenu.Item>
-                  <DropdownMenu.Item onSelect={() => setUploadOpen(true)} className="flex min-h-9 cursor-default select-none items-center gap-2 rounded-input px-2.5 py-2 outline-none data-[highlighted]:bg-surface-hover">
+                  <DropdownMenu.Item onSelect={() => setUploadOpen(true)} className="flex min-h-10 cursor-default select-none items-center gap-2 rounded-input px-2.5 py-2 outline-none data-[highlighted]:bg-surface-hover">
                     {t("skills.uploadSkill")}
                   </DropdownMenu.Item>
-                  <DropdownMenu.Item onSelect={() => setGithubOpen(true)} className="flex min-h-9 cursor-default select-none items-center gap-2 rounded-input px-2.5 py-2 outline-none data-[highlighted]:bg-surface-hover">
+                  <DropdownMenu.Item onSelect={() => setGithubOpen(true)} className="flex min-h-10 cursor-default select-none items-center gap-2 rounded-input px-2.5 py-2 outline-none data-[highlighted]:bg-surface-hover">
                     {t("skills.githubImport")}
                   </DropdownMenu.Item>
-                  <DropdownMenu.Item onSelect={() => setChatOpen(true)} className="flex min-h-9 cursor-default select-none items-center gap-2 rounded-input px-2.5 py-2 outline-none data-[highlighted]:bg-surface-hover">
+                  <DropdownMenu.Item onSelect={() => setChatOpen(true)} className="flex min-h-10 cursor-default select-none items-center gap-2 rounded-input px-2.5 py-2 outline-none data-[highlighted]:bg-surface-hover">
                     {t("skills.chatWithClaude")}
                   </DropdownMenu.Item>
                 </DropdownMenu.Content>
@@ -323,8 +323,8 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
             <h2 className="text-ui-title font-medium text-text">{t("skills.deleteTitle", { name: deleteConfirm.name })}</h2>
             <p className="mt-2 text-ui-body text-muted">{t("skills.deleteMessage", { name: deleteConfirm.name })}</p>
             <div className="mt-4 flex justify-end gap-2">
-              <button type="button" className="rounded-input border border-border px-3 py-1.5 text-ui-caption text-muted hover:bg-surface-2" onClick={() => setDeleteConfirm(null)}>{t("common.cancel")}</button>
-              <button type="button" onClick={() => void confirmDelete(deleteConfirm)} className="rounded-input bg-error px-3 py-1.5 text-ui-caption text-white">{t("skills.deleteConfirm")}</button>
+              <button type="button" className="min-h-10 rounded-input border border-border px-3 text-ui-caption text-muted hover:bg-surface-2" onClick={() => setDeleteConfirm(null)}>{t("common.cancel")}</button>
+              <button type="button" onClick={() => void confirmDelete(deleteConfirm)} className="min-h-10 rounded-input bg-error px-3 text-ui-caption text-white">{t("skills.deleteConfirm")}</button>
             </div>
           </div>
         </div>

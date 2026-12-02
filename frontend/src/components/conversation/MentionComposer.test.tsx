@@ -24,7 +24,7 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
   return new Response(JSON.stringify({
     agents: [
       { name: "reviewer", description: "Review work", source: "builtin" },
-      { name: "scout", description: "Gather context", source: "builtin" },
+      { name: "explorer", description: "Gather context", source: "builtin" },
     ],
   }), { status: 200, headers: { "Content-Type": "application/json" } });
 });
@@ -229,9 +229,9 @@ describe("MentionComposer", () => {
   });
 
   it("crosses adjacent entities one at a time in both directions", () => {
-    const { container } = renderComposer("before @data/protein.csv@scout after", [referenceEntity, { kind: "mention", id: "scout", name: "scout", start: 24, end: 30 }]);
+    const { container } = renderComposer("before @data/protein.csv@explorer after", [referenceEntity, { kind: "mention", id: "explorer", name: "explorer", start: 24, end: 33 }]);
     const composer = input();
-    composer.setSelectionRange(30, 30);
+    composer.setSelectionRange(33, 33);
     fireEvent.keyDown(composer, { key: "ArrowLeft" });
     expect(composer.selectionStart).toBe(24);
     expect(composer.selectionEnd).toBe(24);
@@ -242,9 +242,9 @@ describe("MentionComposer", () => {
     expect(composer.selectionStart).toBe(24);
     expect(composer.selectionEnd).toBe(24);
     fireEvent.keyDown(composer, { key: "ArrowRight" });
-    expect(composer.selectionStart).toBe(30);
-    expect(composer.selectionEnd).toBe(30);
-    expect([...container.querySelectorAll("[aria-hidden='true'] span")].map((node) => node.textContent)).toEqual(["@data/protein.csv", "@scout"]);
+    expect(composer.selectionStart).toBe(33);
+    expect(composer.selectionEnd).toBe(33);
+    expect([...container.querySelectorAll("[aria-hidden='true'] span")].map((node) => node.textContent)).toEqual(["@data/protein.csv", "@explorer"]);
   });
 
   it("leaves plain-text arrows and modified arrows to the browser", () => {
@@ -450,15 +450,15 @@ describe("MentionComposer", () => {
     await waitFor(() => expect(input()).toHaveValue("@reviewer "));
     expect(container.querySelector("span")?.textContent).toBe("@reviewer");
 
-    await typeAt("@reviewer @sco");
+    await typeAt("@reviewer @exp");
     fireEvent.keyDown(input(), { key: "Enter" });
-    await waitFor(() => expect(input()).toHaveValue("@reviewer @scout "));
-    expect([...container.querySelectorAll("span")].map((node) => node.textContent)).toEqual(expect.arrayContaining(["@reviewer", "@scout"]));
+    await waitFor(() => expect(input()).toHaveValue("@reviewer @explorer "));
+    expect([...container.querySelectorAll("span")].map((node) => node.textContent)).toEqual(expect.arrayContaining(["@reviewer", "@explorer"]));
 
     input().setSelectionRange("@reviewer".length, "@reviewer".length);
     fireEvent(input(), new InputEvent("beforeinput", { inputType: "deleteContentBackward", bubbles: true, cancelable: true }));
-    fireEvent.change(input(), { target: { value: "@reviewe @scout " } });
-    await waitFor(() => expect(input()).toHaveValue(" @scout "));
+    fireEvent.change(input(), { target: { value: "@reviewe @explorer " } });
+    await waitFor(() => expect(input()).toHaveValue(" @explorer "));
     expect(container.textContent).not.toContain("@reviewer");
   });
 
@@ -521,6 +521,8 @@ describe("MentionComposer", () => {
   it("grows with its content, scrolls at the maximum height, and shrinks again", async () => {
     renderComposer();
     const composer = input();
+    expect(composer).toHaveAttribute("rows", "1");
+    expect(composer.style.height).toBe("48px");
 
     Object.defineProperty(composer, "scrollHeight", { configurable: true, value: 120 });
     await typeAt("one\ntwo\nthree");
@@ -534,7 +536,7 @@ describe("MentionComposer", () => {
 
     Object.defineProperty(composer, "scrollHeight", { configurable: true, value: 20 });
     await typeAt("");
-    expect(composer.style.height).toBe("64px");
+    expect(composer.style.height).toBe("48px");
     expect(composer.style.overflowY).toBe("hidden");
   });
 
@@ -569,7 +571,7 @@ describe("MentionComposer", () => {
     const mirror = container.querySelector("[aria-hidden='true']");
 
     expect(clippingFrame).toHaveClass("overflow-hidden", "rounded-t-composer");
-    expect(mirror).toHaveClass("[clip-path:inset(8px_12px)]");
+    expect(mirror).toHaveClass("p-3", "[clip-path:inset(12px)]");
   });
 });
 

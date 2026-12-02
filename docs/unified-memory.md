@@ -30,10 +30,9 @@ Retain the original files/export until the reviewed transfer is verified.
 
 ## Enabling and reviewing
 
-Memory, Extraction and Dream start disabled. Enable Memory in application
-Settings → Memory, then independently opt into Extraction or Dream.
-Persistent SQLite state is required outside tests; disabling it with
-`PI_SCIENCE_SQLITE_STATE=0` prevents enabling Memory.
+Memory starts enabled with automatic recall and smart review. Extraction and
+Dream can be enabled independently in Settings → Memory.
+Memory requires persistent SQLite state outside tests.
 
 The application currently has a trusted local owner, authenticated through the
 existing control-plane token/cookie. Model-supplied owner/origin/reviewer strings
@@ -75,9 +74,10 @@ content revision and hash. Validation traverses a bounded, cycle-checked evidenc
 chain; upstream edits, archive/rejection or deletion invalidate active dependents
 transitively. Approval rechecks these pins atomically; old unpinned references
 require a new revision rather than silently binding to current evidence.
-File/Artifact digests are checked again on approval and automatic recall; changed
-or missing evidence removes the record from automatic recall and flags it for
-review. Literature can be cited through a local file or published Artifact;
+File and Artifact digests are checked again on approval and automatic recall.
+A confirmed evidence change or deletion flags the record for review. If evidence
+cannot be verified during recall, the record is skipped for that generation and
+can be recalled again once verification succeeds. Literature can be cited through a local file or published Artifact;
 remote citation strings are not silently treated as verified evidence.
 
 ## Scope and recall
@@ -97,8 +97,9 @@ trigger a new Agent generation; tools can explicitly search/read Artifact memory
 Chinese character unigrams/bigrams and preserved ASCII/code identifiers feed
 FTS5/BM25 and Jaccard ranking, combined with reciprocal-rank fusion. Owner,
 project, status, category and Artifact constraints restrict eligible candidates;
-hidden records cannot consume result slots. Defaults cap task recall at six,
-Profile at twelve/approximately 1,600 tokens, and total context at approximately
+hidden records cannot consume result slots. Profile records are selected separately
+from task results. Defaults cap task recall at six, Profile at twelve/approximately
+1,600 tokens, and total context at approximately
 2,500 tokens. The token bound uses a conservative character estimate. Recall is
 ephemeral lower-priority reference data, inserted before the actual conversation
 through the Harness context transform. Raw memory never enters the system prompt
@@ -264,8 +265,11 @@ content consistently into a new destination. Restore only while the service is
 stopped. Memory's UI JSON export is an interchange/audit export, not a replacement
 for a whole-StateStore backup.
 
-`PROJECT.md` stays an ordinary project document, exposed through
-`/api/project/document`. It is never rewritten when memory is approved. Run,
+Optional workspace `AGENTS.md` is user-owned and never rewritten when Memory
+is approved. Its current content is supplied as project guidance only to
+authorized interactive requests; users may edit, empty or delete it. The old
+`/api/project/document` endpoint is removed. Existing `PROJECT.md` files remain
+ordinary user files, without automatic loading or migration. Run,
 Artifact, Provenance, notebook execution, Skills and execution/file approvals
 remain independent. Historical research archives remain under Run history and
 `/api/project/archives`; the old Memory/Knowledge APIs return 404.
@@ -279,39 +283,29 @@ standard already exists in `publication-figures`.
 Run `pnpm typecheck`, `pnpm build`, and `pnpm test`. The Memory tests include
 cross-worker writes, review races, mode changes during background runs, forged
 sources, cancellation, lease recovery, evidence changes, hard deletion, WAL
-snapshot restore, Chinese recall, cross-midnight and DST windows. The frontend
-tests check exact-version submissions, conflict feedback and settings CAS.
+snapshot restore, Chinese recall, cross-midnight and DST windows. The route tests
+check disabled Memory feedback and the worker tests verify that each write is
+linked to its actual user message. The frontend tests check exact-version
+submissions, conflict feedback and settings CAS.
 
 Against an isolated running backend and its built frontend, run
 `pnpm --filter frontend test:uat:memory`. The browser UAT verifies user creation, keyword search, editing, revision history,
 archiving, deletion cancellation, hard deletion and the resulting 404/empty search.
 It also verifies combined filters, complete-match totals, pagination, sorting,
 empty results, the mobile filter sheet, human scientific approval, settings persistence, unchanged
-`PROJECT.md`, and desktop/mobile layout.
+user-owned `AGENTS.md`, and desktop/mobile layout.
 It temporarily changes the isolated server's global Memory settings, restores
 them in cleanup, and does not call a paid model.
 
-### Live model validation
+### Historical live model validation
 
-After building, run `node scripts/uat-memory-agent.mjs` for an opt-in test against
-the configured real provider. It copies only model configuration/credentials into
-a private temporary home, starts an isolated backend and workspace, and removes
-that home and its credentials on exit. The operator's settings and data stay
-untouched. It verifies disabled feedback, an ID-free Agent write linked to the
-exact user message, pending review of a professional identity, approval of its
-exact revision/hash, and recall in a new conversation. The synthetic report is
-written to the system temporary directory as `pi-science-memory-agent-live-report.json`.
-Use `PI_SCIENCE_LIVE_SOURCE_HOME`, `PI_SCIENCE_LIVE_MODEL` and
-`PI_SCIENCE_LIVE_REPORT` to override configuration input, model and report path.
-This command makes paid model requests; it is not part of `pnpm test`.
-
-A separate DeepSeek Flash integration exercise on 2026-10-26 verified actual
+A DeepSeek Flash integration exercise on 2026-10-26 verified actual
 Agent writes/search, both review modes, switching Smart to all-manual while an
 extraction was running, extraction and Dream completion, and human approval of an
 exact scientific content version. The exercise used artificial project data and
 an environment-backed credential; the credential was not stored in the checkout.
 
-The live exercise also covers proxy-side DNS when private destinations are
+The live exercise also covered proxy-side DNS when private destinations were
 explicitly permitted (strict public-only validation still fails closed), adaptive
 background output budgets, known failure-spend accounting, historical message
 sources bounded to Dream's collected evidence, and normalization of absent

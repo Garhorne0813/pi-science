@@ -21,7 +21,7 @@ import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { FIXTURES, VISUAL_CWD, VISUAL_LANDING_CWD } from "./data.mjs";
+import { FIXTURES, VISUAL_ACTIVITY_SESSION, VISUAL_CWD, VISUAL_LANDING_CWD, VISUAL_SESSION } from "./data.mjs";
 
 const distRoot = resolve(fileURLToPath(new URL("../../../dist", import.meta.url)));
 const port = Number(process.env.PORT || 4173);
@@ -98,6 +98,9 @@ async function handleApi(req, res, url) {
     return json(res, 200, { paths: [] });
   }
 
+  // Native model configuration; keep this in sync with the live settings contract.
+  if (method === "GET" && pathname === "/api/model-config") return json(res, 200, { schema_version: 1, backend: "pi_ai_v1", revision: 1, config: { providers: {} }, credential_refs: {}, keyless_providers: [], legacy_providers: [], aliases: {}, providers: [] });
+  if (method === "GET" && pathname === "/api/model-config/catalog") return json(res, 200, { revision: 1, providers: [{ id: "deepseek", name: "DeepSeek", configured: true, source: "builtin", editable: true, legacy: false, revision: 1, config: null, authentication: { source: "managed", resolved: true }, auth_capabilities: { api_key: true, environment: true, keyless: false, subscription: false }, allowed_actions: ["details", "credential"], models: FIXTURES.config.available_models.map(m => ({ id: m.model, name: m.label, available: true, contextWindow: m.context_window, maxTokens: 8192, thinking_levels: m.thinking_levels, input: ["text"], source: "configured" })) }] });
   // Settings / model config.
   if (method === "GET" && pathname === "/api/provider-views") return json(res, 200, providerViewsFixture(FIXTURES.config));
   if (method === "GET" && pathname === "/api/settings/config") {
@@ -161,12 +164,12 @@ async function handleApi(req, res, url) {
     }
     if (method === "GET" && sub === "/messages/index") {
       log();
-      return json(res, 200, FIXTURES.userMessageIndex);
+      return json(res, 200, sessionId === VISUAL_ACTIVITY_SESSION ? FIXTURES.activityUserMessageIndex : FIXTURES.userMessageIndex);
     }
     if (method === "GET" && sub === "/messages") {
       log();
       return json(res, 200, {
-        messages: sessionId === FIXTURES.sessions[0].id ? FIXTURES.history : [],
+        messages: sessionId === VISUAL_ACTIVITY_SESSION ? FIXTURES.activityHistory : sessionId === FIXTURES.sessions[0].id ? FIXTURES.history : [],
         next_cursor: null,
         has_more: false,
         snapshot_version: "fixture-v1",
@@ -174,11 +177,11 @@ async function handleApi(req, res, url) {
     }
     if (method === "GET" && sub === "/state") {
       log();
-      return json(res, 200, FIXTURES.sessionState);
+      return json(res, 200, { ...FIXTURES.sessionState, id: sessionId });
     }
     if (method === "GET" && sub === "/artifacts") {
       log();
-      return json(res, 200, { turns: FIXTURES.artifactTurns });
+      return json(res, 200, { turns: sessionId === VISUAL_ACTIVITY_SESSION ? [] : FIXTURES.artifactTurns });
     }
     if (method === "GET" && sub === "/events") {
       log();
@@ -229,6 +232,8 @@ async function handleApi(req, res, url) {
 
 
   // Unified Memory and independently retained research archives.
+  if(method==='GET'&&pathname==='/api/memory/categories')return json(res,200,{categories:[]});
+  if(method==='GET'&&pathname==='/api/memory/project-settings')return json(res,200,{autoRecall:true});
   if(method==='GET'&&pathname==='/api/memory/summary')return json(res,200,{pendingCount:0,enabled:false});
   if(method==='GET'&&pathname==='/api/memory/records')return json(res,200,{records:[]});
   if(method==='GET'&&pathname==='/api/memory/reviews')return json(res,200,{records:[],proposals:[]});
@@ -237,7 +242,9 @@ async function handleApi(req, res, url) {
   if(method==='GET'&&pathname==='/api/project/archives')return json(res,200,{archives:[]});
   if (method === "GET" && pathname === "/api/executions") {
     log();
-    return json(res, 200, { executions: [], total: 0, filtered_total: 0, offset: 0, limit: 50 });
+    const sessionId = searchParams.get("session_id");
+    const executions = sessionId === VISUAL_SESSION ? FIXTURES.executions : [];
+    return json(res, 200, { executions, total: executions.length, filtered_total: executions.length, offset: 0, limit: 50 });
   }
   if (method === "GET" && pathname === "/api/executions/events") {
     log();

@@ -1,6 +1,4 @@
-/** Browser acceptance for the unified composer completion (PRD
- *  docs/archive/prd-pr114-main-adaptation.md §7 AC-01, AC-05, AC-07, AC-10, AC-22,
- *  AC-23, AC-24 and §8.5).
+/** Browser acceptance for the unified composer completion.
  *
  *  The fixture server answers the endpoints the other visual specs need, so
  *  this spec re-routes the four the completion layer reads (command catalogue,
@@ -8,10 +6,8 @@
  *  POSTs. Accepting a candidate must only edit the input, so the counter has to
  *  stay at zero for the whole file, the accessibility test included.
  *
- *  This file also carries the browser acceptance for the inline structured
- *  references (PRD docs/archive/prd-composer-inline-structured-references.md §7.1 and
- *  §8C): a real keyboard undo/redo, and edits that reach the composer without
- *  an input transaction.
+ *  Inline reference coverage includes keyboard undo/redo and edits that reach
+ *  the composer without an input transaction.
  *
  *  No baseline: every assertion here is DOM text or geometry, so the matrix
  *  runs without adding screenshots.
@@ -40,7 +36,7 @@ const COMMANDS = {
 const AGENTS = {
   agents: [
     { name: "reviewer", description: "Review work", source: "builtin" },
-    { name: "scout", description: "Gather context", source: "builtin" },
+    { name: "explorer", description: "Gather context", source: "builtin" },
   ],
 };
 
@@ -205,7 +201,7 @@ test("AC-22 a key pressed on a settings control is not consumed by completion", 
   await expect(page.getByRole("listbox")).toHaveCount(0);
   await expect(composer).toHaveValue("/sum");
 
-  const general = dialog.getByRole("tab", { name: "General" });
+  const general = dialog.getByRole("tab", { name: "General & appearance" });
   await general.click();
   await expect(general).toHaveAttribute("aria-selected", "true");
 

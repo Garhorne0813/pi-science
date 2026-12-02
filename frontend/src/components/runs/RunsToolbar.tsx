@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Search, SlidersHorizontal, CalendarDays, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ExecutionRecord } from "@pi-science/contracts";
+import { formatDateTime } from "../../i18n/format";
+import { SettingsSelectMenu } from "../settings/SettingsSelectMenu";
 
 export const RUN_KINDS: ExecutionRecord["kind"][] = ["tool", "kernel_cell", "job", "research_agent", "research_evaluation"];
 export const RUN_STATUSES: ExecutionRecord["status"][] = ["pending", "running", "succeeded", "failed", "timed_out", "cancelled", "interrupted", "lost"];
@@ -59,12 +61,12 @@ export function RunsToolbar({ search, kind, status, from, to, onChange, onClear 
     </details>
     <details className="relative" onKeyDown={(e) => { if (e.key === "Escape") { e.currentTarget.open = false; e.currentTarget.querySelector("summary")?.focus(); } }}>
       <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 rounded-input border border-border bg-surface px-3 text-sm text-text"><SlidersHorizontal size={16} />{t("runs.filters")}{filters > 0 && <span className="rounded bg-surface-2 px-1.5 text-xs">{filters}</span>}</summary>
-      <div className="absolute right-0 top-full mt-2 w-[min(260px,80vw)] space-y-3 rounded-card border border-border bg-surface p-4 shadow-lg">
-        <label className="block text-sm text-text">{t("runs.kindFilter")}<select aria-label={t("runs.kindFilter")} value={kind || "all"} onChange={(e) => onChange({ kind: e.target.value === "all" ? null : e.target.value })} className={`${inputClass} mt-1`}><option value="all">{t("runs.allKinds")}</option>{RUN_KINDS.map((value) => <option key={value} value={value}>{t(`runs.kind.${value}`)}</option>)}</select></label>
-        <label className="block text-sm text-text">{t("runs.statusFilter")}<select aria-label={t("runs.statusFilter")} value={status || "all"} onChange={(e) => onChange({ status: e.target.value === "all" ? null : e.target.value })} className={`${inputClass} mt-1`}><option value="all">{t("runs.allStatuses")}</option>{RUN_STATUSES.map((value) => <option key={value} value={value}>{t(`runs.status.${value}`)}</option>)}</select></label>
+      <div className="absolute right-0 top-full mt-2 w-[min(260px,80vw)] space-y-3 rounded-card border border-border bg-surface-raised p-4 shadow-pop">
+        <div className="text-sm text-text"><span className="mb-1 block text-ui-caption font-medium text-muted">{t("runs.kindFilter")}</span><SettingsSelectMenu variant="field" ariaLabel={t("runs.kindFilter")} value={kind || "all"} options={[{ value: "all", label: t("runs.allKinds") }, ...RUN_KINDS.map((value) => ({ value, label: t(`runs.kind.${value}`) }))]} onSelect={(next) => onChange({ kind: next === "all" ? null : next })} /></div>
+        <div className="text-sm text-text"><span className="mb-1 block text-ui-caption font-medium text-muted">{t("runs.statusFilter")}</span><SettingsSelectMenu variant="field" ariaLabel={t("runs.statusFilter")} value={status || "all"} options={[{ value: "all", label: t("runs.allStatuses") }, ...RUN_STATUSES.map((value) => ({ value, label: t(`runs.status.${value}`) }))]} onSelect={(next) => onChange({ status: next === "all" ? null : next })} /></div>
       </div>
     </details>
     {active && <button type="button" onClick={clear} className="flex min-h-10 items-center gap-1.5 px-2 text-sm text-muted hover:text-text"><X size={14} />{t("runs.clearFilters")}</button>}
-    {(kind || status || from || to) && <p className="basis-full text-xs text-muted" aria-live="polite">{[kind && t(`runs.kind.${kind}`), status && t(`runs.status.${status}`), from && `${t("runs.from")} ${new Date(from).toLocaleString()}`, to && `${t("runs.to")} ${new Date(to).toLocaleString()}`].filter(Boolean).join(" · ")}</p>}
+    {(kind || status || from || to) && <p className="basis-full text-xs text-muted" aria-live="polite">{[kind && t(`runs.kind.${kind}`), status && t(`runs.status.${status}`), from && `${t("runs.from")} ${formatDateTime(from)}`, to && `${t("runs.to")} ${formatDateTime(to)}`].filter(Boolean).join(" · ")}</p>}
   </div>;
 }

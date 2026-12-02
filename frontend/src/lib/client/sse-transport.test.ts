@@ -149,6 +149,114 @@ describe("PiScienceClient conversation transport", () => {
     source.onerror?.({} as Event);
     expect(FakeEventSource.instances).toHaveLength(1);
   });
+
+  it("recovers after the server was offline for more than a minute", () => {
+    vi.useFakeTimers();
+    try {
+      const client = new PiScienceClient();
+      const events: string[] = [];
+      client.onEvent((event) => events.push(event.type));
+      client.connect("session-a", "/workspace");
+      for (const delay of [250, 500, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000]) {
+        const source = FakeEventSource.instances.at(-1)!;
+        source.readyState = FakeEventSource.CLOSED;
+        source.onerror?.({} as Event);
+        vi.advanceTimersByTime(delay);
+      }
+      const recovered = FakeEventSource.instances.at(-1)!;
+      recovered.open();
+      expect(FakeEventSource.instances).toHaveLength(10);
+      expect(recovered.url).toContain("pi-recovery-sentinel");
+      expect(events).toContain("connection.open");
+      expect(events).not.toContain("error");
+      client.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resets the reconnect budget after the stream stays open", () => {
+    vi.useFakeTimers();
+    try {
+      const client = new PiScienceClient();
+      client.connect("session-a", "/workspace");
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const source = FakeEventSource.instances.at(-1)!;
+        source.open();
+        source.readyState = FakeEventSource.CONNECTING;
+        source.onerror?.({} as Event);
+        vi.advanceTimersByTime([250, 500, 1_000][attempt]);
+      }
+      const source = FakeEventSource.instances.at(-1)!;
+      source.open();
+      vi.advanceTimersByTime(30_000);
+      source.readyState = FakeEventSource.CONNECTING;
+      source.onerror?.({} as Event);
+      vi.advanceTimersByTime(250);
+      expect(FakeEventSource.instances).toHaveLength(5);
+      expect(client.isConnected).toBe(true);
+      client.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reconnects from the last applied cursor rather than a rejected event", () => {
+    vi.useFakeTimers();
+    try {
+      const client = new PiScienceClient();
+      client.onEvent((event) => event.type === "message.delta" && event.text === "rejected" ? false : undefined);
+      client.connect("session-a", "/workspace");
+      const source = FakeEventSource.instances[0];
+      source.open();
+      source.emit("message.delta", { type: "message.delta", sessionId: "session-a", text: "applied" }, "epoch:1");
+      source.emit("message.delta", { type: "message.delta", sessionId: "session-a", text: "rejected" }, "epoch:2");
+      source.readyState = FakeEventSource.CONNECTING;
+      source.onerror?.({} as Event);
+      vi.advanceTimersByTime(250);
+      expect(FakeEventSource.instances[1].url).toContain("lastEventId=epoch%3A1");
+      client.disconnect();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("uses a recovery sentinel after losing a stream with no applied cursor", () => {
+    vi.useFakeTimers();
+    try {
+      const client = new PiScienceClient();
+      client.connect("session-a", "/workspace");
+      const source = FakeEventSource.instances[0];
+      source.open();
+      source.readyState = FakeEventSource.CONNECTING;
+      source.onerror?.({} as Event);
+      vi.advanceTimersByTime(250);
+      expect(FakeEventSource.instances[1].url).toContain("lastEventId=pi-recovery-sentinel%3A0");
+      client.disconnect();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("uses a recovery sentinel when explicitly rebuilding a stream without a cursor", () => {
+    const client = new PiScienceClient();
+    client.connect("session-a", "/workspace");
+    FakeEventSource.instances[0].open();
+    client.reconnect("session-a", "/workspace");
+    expect(FakeEventSource.instances[1].url).toContain("lastEventId=pi-recovery-sentinel%3A0");
+    client.disconnect();
+  });
+
+  it("cancels a scheduled reconnect when the user disconnects", () => {
+    vi.useFakeTimers();
+    try {
+      const client = new PiScienceClient();
+      client.connect("session-a", "/workspace");
+      const source = FakeEventSource.instances[0];
+      source.open();
+      source.readyState = FakeEventSource.CONNECTING;
+      source.onerror?.({} as Event);
+      client.disconnect();
+      vi.advanceTimersByTime(2_000);
+      expect(FakeEventSource.instances).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
 });
 
 describe("PiScienceClient SSE cursor resumption", () => {
@@ -304,6 +412,40 @@ describe("PiScienceClient SSE cursor resumption", () => {
     // return stream.gap after the live subscriber is already registered.
     await expect(client.getConversationResumeCursor("session-fresh", "/workspace"))
       .resolves.toBe("pi-recovery-sentinel:0");
+  });
+
+  it("reconnects when only heartbeats arrive after installing a gap snapshot", async () => {
+    vi.useFakeTimers();
+    const client = new PiScienceClient();
+    try {
+      client.connect("gap", "/workspace");
+      const source = FakeEventSource.instances[0]!;
+      source.open();
+      source.emit("stream.gap", { type: "stream.gap", sessionId: "gap" });
+      client.setResumeCursor("/workspace", "gap", "epoch:10");
+      await vi.advanceTimersByTimeAsync(15_000);
+      source.emit("stream.heartbeat", {});
+      await vi.advanceTimersByTimeAsync(15_250);
+      expect(FakeEventSource.instances).toHaveLength(2);
+      expect(FakeEventSource.instances[1]?.url).toContain("lastEventId=epoch%3A10");
+    } finally { client.disconnect(); vi.useRealTimers(); }
+  });
+
+  it("stops reconnecting after an authenticated cursor probe confirms a permanent error", async () => {
+    vi.useFakeTimers();
+    const client = new PiScienceClient();
+    try {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 403 })));
+      const listener = vi.fn();
+      client.onEvent(listener);
+      client.connect("private", "/workspace");
+      const source = FakeEventSource.instances[0]!;
+      source.readyState = FakeEventSource.CLOSED;
+      source.onerror?.({} as Event);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(FakeEventSource.instances).toHaveLength(1);
+      expect(listener).toHaveBeenCalledWith(expect.objectContaining({ type: "connection.error", retryExhausted: true }));
+    } finally { client.disconnect(); vi.useRealTimers(); }
   });
 
   it("does not reconnect after a gap if a listener disconnected during emit", () => {

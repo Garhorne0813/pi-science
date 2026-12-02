@@ -1,17 +1,45 @@
+import { ApplicationError } from "../../modules/application-error.js";
 import { executeMemory } from "../../memory/repository.js";
+import {
+  executionMatchesSearch,
+  parseExecutionRecord,
+} from "../../runtime/executions/execution-search.js";
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
-import type { Migration, SqlStatement, SqliteErrorResponse, SqliteRequest, SqliteResponse } from "./protocol.js";
+import type {
+  Migration,
+  SqlStatement,
+  SqliteErrorResponse,
+  SqliteRequest,
+  SqliteResponse,
+} from "./protocol.js";
 
 if (!parentPort) throw new Error("SQLite worker requires a parent port");
 const port = parentPort;
 
-const databasePath = String((workerData as { databasePath?: unknown } | undefined)?.databasePath ?? "");
+const databasePath = String(
+  (workerData as { databasePath?: unknown } | undefined)?.databasePath ?? "",
+);
 if (!databasePath) throw new Error("SQLite worker database path is missing");
 
 const database = new DatabaseSync(databasePath, { timeout: 5_000, allowExtension: false });
-database.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;");
-const journalMode = String((database.prepare("PRAGMA journal_mode").get() as { journal_mode?: unknown } | undefined)?.journal_mode ?? "unknown").toLowerCase();
+// Match JSONL behavior for Unicode search and imported timestamp formats.
+database.function("execution_timestamp", { deterministic: true }, (value) => {
+  const timestamp = typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(timestamp) ? timestamp : null;
+});
+database.function("execution_matches_search", { deterministic: true }, (json, needle) => {
+  if (typeof json !== "string" || typeof needle !== "string") return 0;
+  const record = parseExecutionRecord(json);
+  return record && executionMatchesSearch(record, needle) ? 1 : 0;
+});
+database.exec(
+  "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;",
+);
+const journalMode = String(
+  (database.prepare("PRAGMA journal_mode").get() as { journal_mode?: unknown } | undefined)
+    ?.journal_mode ?? "unknown",
+).toLowerCase();
 port.postMessage({ type: "ready", journalMode });
 
 let closing = false;
@@ -23,7 +51,9 @@ port.on("message", (request: SqliteRequest) => {
   }
   try {
     switch (request.type) {
-      case "memory": respond(request.id, executeMemory(database, request.command)); break;
+      case "memory":
+        respond(request.id, executeMemory(database, request.command));
+        break;
       case "get": {
         const value = database.prepare(request.sql).get(...request.params);
         respond(request.id, value ?? null);
@@ -63,37 +93,74 @@ port.on("message", (request: SqliteRequest) => {
 function runBatch(statements: SqlStatement[]) {
   database.exec("BEGIN IMMEDIATE");
   try {
-    const results = statements.map((statement) => database.prepare(statement.sql).run(...(statement.params ?? [])));
+    const results = statements.map((statement) =>
+      database.prepare(statement.sql).run(...(statement.params ?? [])),
+    );
     database.exec("COMMIT");
     return results;
   } catch (error) {
-    try { database.exec("ROLLBACK"); } catch { /* preserve the original failure */ }
+    try {
+      database.exec("ROLLBACK");
+    } catch {
+      /* preserve the original failure */
+    }
     throw error;
   }
 }
 
 function runMigrations(migrations: Migration[]) {
-  database.exec("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, checksum TEXT NOT NULL, applied_at INTEGER NOT NULL) STRICT");
-  const applied = database.prepare("SELECT version, name, checksum FROM schema_migrations ORDER BY version").all() as Array<{ version: number; name: string; checksum: string }>;
-  const appliedByVersion = new Map(applied.map((row) => [row.version, row]));
+  database.exec(
+    "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, checksum TEXT NOT NULL, applied_at INTEGER NOT NULL) STRICT",
+  );
+  const applied = database
+    .prepare("SELECT version, name, checksum FROM schema_migrations ORDER BY version")
+    .all() as Array<{ version: number; name: string; checksum: string }>;
   for (const row of applied) {
     const migration = migrations.find((item) => item.version === row.version);
-    if (!migration || migration.name !== row.name || (migration.checksum !== row.checksum && !migration.compatibleChecksums?.includes(row.checksum))) {
+    if (!migration || migration.name !== row.name || migration.checksum !== row.checksum) {
       throw new Error(`SQLite migration checksum mismatch at version ${row.version} (${row.name})`);
     }
   }
   const latestApplied = applied.at(-1)?.version ?? 0;
   const latestSupported = migrations.at(-1)?.version ?? 0;
-  if (latestApplied > latestSupported) throw new Error(`SQLite database schema version ${latestApplied} is newer than supported version ${latestSupported}`);
-  const pending = migrations.filter((migration) => !appliedByVersion.has(migration.version));
+  if (latestApplied > latestSupported)
+    throw new Error(
+      `SQLite database schema version ${latestApplied} is newer than supported version ${latestSupported}`,
+    );
+  const pending = migrations.filter(
+    (migration) => !applied.some((row) => row.version === migration.version),
+  );
+  const readApplied = database.prepare(
+    "SELECT name, checksum FROM schema_migrations WHERE version = ?",
+  );
   for (const migration of pending) {
     database.exec("BEGIN IMMEDIATE");
     try {
-      database.exec(migration.sql);
-      database.prepare("INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)").run(migration.version, migration.name, migration.checksum, Date.now());
+      // A second process may have applied this migration while we waited for the lock.
+      const existing = readApplied.get(migration.version) as
+        | { name: string; checksum: string }
+        | undefined;
+      if (existing) {
+        if (existing.name !== migration.name || existing.checksum !== migration.checksum) {
+          throw new Error(
+            `SQLite migration checksum mismatch at version ${migration.version} (${existing.name})`,
+          );
+        }
+      } else {
+        database.exec(migration.sql);
+        database
+          .prepare(
+            "INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)",
+          )
+          .run(migration.version, migration.name, migration.checksum, Date.now());
+      }
       database.exec("COMMIT");
     } catch (error) {
-      try { database.exec("ROLLBACK"); } catch { /* preserve the original failure */ }
+      try {
+        database.exec("ROLLBACK");
+      } catch {
+        /* preserve the original failure */
+      }
       throw error;
     }
   }
@@ -106,7 +173,13 @@ function respond(id: number, value: unknown): void {
 }
 
 function respondError(id: number, error: unknown, forcedCode?: string): void {
-  const value = error as { name?: unknown; message?: unknown; stack?: unknown; code?: unknown; statusCode?: number };
+  const value = error as {
+    name?: unknown;
+    message?: unknown;
+    stack?: unknown;
+    code?: unknown;
+    statusCode?: number;
+  };
   const message: SqliteErrorResponse = {
     type: "response",
     id,
@@ -114,8 +187,14 @@ function respondError(id: number, error: unknown, forcedCode?: string): void {
     error: {
       name: typeof value?.name === "string" ? value.name : "SqliteWorkerError",
       message: typeof value?.message === "string" ? value.message : String(error),
-      ...((value.statusCode || value.name === "ZodError") ? { statusCode: value.statusCode ?? 400 } : {}),
-      ...(forcedCode || typeof value?.code === "string" ? { code: forcedCode ?? String(value.code) } : {}),
+      ...(error instanceof ApplicationError
+        ? { kind: error.kind, details: error.details }
+        : value.name === "ZodError"
+          ? { kind: "invalid_input" as const }
+          : {}),
+      ...(forcedCode || typeof value?.code === "string"
+        ? { code: forcedCode ?? String(value.code) }
+        : {}),
       ...(typeof value?.stack === "string" ? { stack: value.stack } : {}),
     },
   };

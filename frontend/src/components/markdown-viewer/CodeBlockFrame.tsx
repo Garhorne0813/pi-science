@@ -12,12 +12,14 @@ export function CodeBlockFrame({
   code,
   preClassName,
   bannerExtra,
+  streaming = false,
   children,
 }: {
   language?: string | null;
   code: string;
   preClassName?: string;
   bannerExtra?: React.ReactNode;
+  streaming?: boolean;
   children: React.ReactNode;
 }) {
   const { t } = useTranslation();
@@ -39,13 +41,13 @@ export function CodeBlockFrame({
   };
 
   return (
-    <div className="my-3 rounded-card bg-surface-2 text-[13px] leading-5">
+    <div className={cn("my-3 rounded-card bg-surface-2/75 text-[13px] leading-5", streaming && "code-stream-bar")}>
       {/* The banner is chrome, not message prose: its language label and action
           labels must not land in a text selection, or a quote would report words
           the message never contained. */}
-      <div className="sticky top-0 z-[6] flex select-none items-center gap-2 rounded-t-card border-b border-faint bg-surface-2 px-3 py-1.5">
+      <div className="sticky top-0 z-[6] flex select-none items-center gap-2 rounded-t-card bg-surface-2/95 px-3 py-1.5 backdrop-blur-sm">
         {language && (
-          <span className="min-w-0 truncate font-mono text-[11px] text-muted">{language}</span>
+          <span className="min-w-0 truncate font-mono text-[11px] font-medium text-muted">{language}</span>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
           {bannerExtra}
@@ -54,7 +56,10 @@ export function CodeBlockFrame({
             onClick={() => void copy()}
             aria-label={copied ? t("conversation.copied") : t("conversation.copy")}
             title={copied ? t("conversation.copied") : t("conversation.copy")}
-            className="flex h-6 w-6 items-center justify-center rounded text-muted transition-colors hover:bg-surface-raised hover:text-text"
+            className={cn(
+              "flex h-6 w-6 items-center justify-center rounded-small transition-colors hover:bg-surface-raised",
+              copied ? "text-ok-text" : "text-muted hover:text-text",
+            )}
           >
             {copied ? <Check size={12} /> : <Copy size={12} />}
           </button>

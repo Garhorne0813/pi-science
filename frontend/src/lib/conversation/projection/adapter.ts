@@ -1,5 +1,8 @@
+import { ACTIVITY_LITERATURE_TOOLS } from "@pi-science/contracts";
 import type { Thread } from "../../agent-runtime/event-fold";
+import { selectToolProgressDisplay } from "@pi-science/contracts";
 import type { AgentMessageBlock, ConversationBlockIdentity, ThreadBlock, ToolCallBlock, TurnArtifactItem } from "../../../types/thread";
+import { activityToolName, isMcpTool } from "../activity-presenters";
 import { activityPolicy } from "../activity-policy";
 import { buildTurnPresentations, type TurnLifecycle, type TurnPresentation } from "../turn-presentation";
 import type {
@@ -13,24 +16,14 @@ import type {
   InteractionProjection,
   ProjectionSessionState,
   RevisionedProjection,
+  StructuredProgress,
   TurnProjection,
   UserMessageProjection,
 } from "./types";
 
-const LITERATURE_TOOLS = new Set([
-  "search_pubmed",
-  "search_arxiv",
-  "search_crossref",
-  "search_biorxiv_preprints",
-  "get_europe_pmc_full_text",
-  // Keep the legacy aliases explicit rather than treating the broad research
-  // domain as a renderer selector.
-  "pubmed",
-  "crossref",
-  "semantic_scholar",
-  "search_semantic_scholar",
-  "literature",
-]);
+// The legacy aliases stay in the name list rather than widening the renderer
+// selector to the whole research domain; the list itself is the shared one.
+const LITERATURE_TOOLS = new Set(ACTIVITY_LITERATURE_TOOLS);
 
 export const LEGACY_STREAM_EPOCH = "legacy";
 
@@ -126,6 +119,7 @@ function projectActivity(block: Extract<ThreadBlock, { kind: "agent" | "thinking
  * event-fold compatibility model. */
 export function projectToolActivity(block: ToolCallBlock): ActivityProjection {
   const kind = activityKind(block);
+  const progress = projectProgress(block);
   return {
     // event-fold already makes retries/attempts distinct in the block id;
     // an enclosing protocol item id is not necessarily attempt-specific.
@@ -136,6 +130,7 @@ export function projectToolActivity(block: ToolCallBlock): ActivityProjection {
     title: block.presentation?.title ?? block.title ?? block.tool,
     ...(block.presentation?.description ? { subtitle: block.presentation.description } : {}),
     toolName: block.tool,
+    ...(progress ? { progress } : {}),
     ...(block.input ? { inputSummary: block.input } : {}),
     ...(block.output ?? block.partialOutput ? { outputSummary: block.output ?? block.partialOutput } : {}),
     detailRef: block.id,
@@ -147,6 +142,15 @@ export function projectToolActivity(block: ToolCallBlock): ActivityProjection {
       importance: block.presentation?.importance === "interrupt" ? "high" : "normal",
     },
   };
+}
+
+function projectProgress(block: ToolCallBlock): StructuredProgress | undefined {
+  const display = selectToolProgressDisplay(block.status, block.progress);
+  if (display.mode === "hidden") return undefined;
+  if (display.mode === "indeterminate") return { indeterminate: true, ...(display.label ? { label: display.label } : {}) };
+  if (display.mode === "count") return { scopeLabel: display.scopeLabel, current: display.value, ...(display.unit ? { unit: display.unit } : {}), ...(display.phase ? { phase: display.phase } : {}) };
+  if (display.mode === "percent") return { scopeLabel: display.scopeLabel, percent: display.value, ...(display.phase ? { phase: display.phase } : {}) };
+  return { scopeLabel: display.scopeLabel, current: display.current, total: display.total, percent: display.percent, ...(display.unit ? { unit: display.unit } : {}), ...(display.phase ? { phase: display.phase } : {}) };
 }
 
 function projectInteraction(block: ToolCallBlock): InteractionProjection {
@@ -201,16 +205,19 @@ function projectArtifact(turn: TurnPresentation, summaryId: string, artifact: Tu
 }
 
 export function activityKind(block: ToolCallBlock): ActivityKind {
-  const tool = block.tool.trim().toLowerCase();
+  if (isMcpTool(block.tool)) return "tool";
+  const tool = activityToolName(block.tool);
   if (block.childSessionId || tool.includes("subagent") || tool.includes("agent")) return "subagent";
   // File-backed notebook reads/edits do not execute a kernel. Keep them on the
   // generic file path; only execution-oriented notebook tools use the kernel
   // renderer.
   if (tool === "notebook_read" || tool === "notebook_edit") return "file";
+  if (block.presentation?.kind === "verify" || ["test", "vitest", "pytest", "jest", "typecheck", "lint", "build", "compile", "check"].includes(tool)) return "test";
+  if (["bash", "shell", "exec", "execute"].includes(tool)) return "shell";
   if (tool.includes("python") || tool.includes("kernel") || tool === "r" || tool === "notebook" || tool === "notebook_run" || tool === "run_cell" || tool === "execute_code") return "kernel";
   if (LITERATURE_TOOLS.has(tool)) return "literature";
   if (/dataset|csv|parquet|table/.test(tool)) return "dataset";
-  if (tool === "ls" || /read|write|file|grep|glob|find|list/.test(tool)) return "file";
+  if (tool === "ls" || /read|write|edit|patch|file|grep|glob|find|list/.test(tool)) return "file";
   if (/environment|package|install|dependency/.test(tool)) return "environment";
   if (/research|candidate|optimization/.test(tool)) return "research";
   return block.tool ? "tool" : "unknown";

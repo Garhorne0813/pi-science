@@ -1,8 +1,9 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Code2, Eye, ExternalLink, FileSearch, GitCompare, History, Loader2, Pencil, X } from "lucide-react";
+import { Check, Code2, Eye, ExternalLink, FileSearch, GitCompare, History, Loader2, LocateFixed, Pencil, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { FilePreviewInspector as FilePreviewInspectorT, FileRoot } from "../../types/thread";
 import { previewKindForName, type PreviewKind } from "@/lib/artifacts";
+import { codeViewLanguage } from "@/lib/artifacts/highlight-policy";
 import {
   base64ToBytes,
   openArtifactExternally,
@@ -19,7 +20,7 @@ import { MarkdownViewer } from "@/components/markdown-viewer/MarkdownViewer";
 import { CitationNumberingProvider } from "@/components/markdown-viewer/CitationNumbering";
 import { numberCitations } from "@/lib/citations/numbering";
 import { IconButton } from "@/components/ui/Icon";
-import { ImagePreview } from "./ImagePreview";
+import { WorkspaceImagePreview } from "./WorkspaceImagePreview";
 import { PreviewZoomControls, clampPreviewScale } from "./PreviewZoomControls";
 import { ProvenancePanel } from "./ProvenancePanel";
 import { ArtifactDiffPanel } from "./ArtifactDiffPanel";
@@ -38,10 +39,10 @@ import { BandView } from "./BandView";
 import { QCodeView } from "./QCodeView";
 import { AnomalyMapView } from "./AnomalyMapView";
 import { PhaseView } from "./PhaseView";
-import { useScrollMemory } from "@/lib/ui";
-import { cn } from "@/lib/ui";
+import { cn, useScrollMemory } from "@/lib/ui";
 import { previewPolicy } from "@/lib/artifacts/preview-policy";
 import { isSelectAllShortcut, selectAllWithin } from "@/lib/ui/select-all-within";
+import { revealWorkspaceFile } from "@/lib/files";
 
 /** Keep the Markdown DOM bounded. Full text is fetched only when requested. */
 const MARKDOWN_PREVIEW_BYTES = 2 * 1024 * 1024;
@@ -297,9 +298,7 @@ export function FilePreviewInspector({
       <header className={cn("preview-toolbar", compactHeader ? "min-h-9" : "min-h-12")}>
         {showTitle && <span className="truncate text-sm font-medium text-text">{data.filename}</span>}
         {data.sha256 && <span className="rounded bg-surface-2 px-1.5 py-0.5 text-xs text-muted">{t(data.versionSource === "latest" ? "filePreview.latestPublishedVersion" : "filePreview.publishedVersion", { version: data.version ? `v${data.version}` : data.sha256.slice(0, 8) })}</span>}
-        <span className="rounded bg-surface-2 px-1.5 py-0.5 text-xs text-muted">
-          {data.artifact || t("filePreview.file")}
-        </span>
+        {data.artifact && <span className="rounded bg-surface-2 px-1.5 py-0.5 text-xs text-muted">{data.artifact}</span>}
         {canToggle && (
           <div className="ml-2 flex items-center gap-1 rounded-input bg-surface-2 p-0.5">
             {/* eslint-disable-next-line i18next/no-literal-string -- "preview" is an internal tab id, not display text (the visible label is t("filePreview.tabs.preview")) */}
@@ -375,6 +374,15 @@ export function FilePreviewInspector({
             onClick={() => void openArtifactExternally(data.path, data.root, cwd)}
           />
         )}
+        {data.root === "workspace" && (
+          <IconButton
+            icon={LocateFixed}
+            label={t("files.revealInTree")}
+            size="compact"
+            className="text-text"
+            onClick={() => revealWorkspaceFile(cwd, data.path)}
+          />
+        )}
         {controls}
         {showClose && (
           <IconButton
@@ -408,7 +416,7 @@ export function FilePreviewInspector({
         )}
         {!showHistory && !showDiff && !editing && loading && (
           <div className="flex items-center gap-2 p-4 text-sm text-muted">
-            <Loader2 size={15} className="animate-spin" /> {t("filePreview.loadingFile", { filename: data.filename })}
+            <Loader2 size={15} className="animate-spin" /> {t("filePreview.loading")}
           </div>
         )}
         {!showHistory && !showDiff && !editing && !loading && error && (
@@ -422,8 +430,9 @@ export function FilePreviewInspector({
           />
         )}
         {!showHistory && !showDiff && !editing && !loading && !error && (
-          <Suspense fallback={<Note text={t("filePreview.loadingScientificViewer")} />}>
+          <Suspense fallback={<Note text={t("filePreview.loading")} />}>
             <Body
+              source={data}
               textScale={textScale}
               kind={kind}
               url={url}
@@ -434,11 +443,7 @@ export function FilePreviewInspector({
               fullTextError={fullTextError}
               onLoadFullText={() => void loadFullText()}
               showCode={tab === "code"}
-              filename={data.filename}
-              path={data.path}
-              language={data.language}
               cwd={cwd}
-              root={data.root}
             />
           </Suspense>
         )}
@@ -457,6 +462,7 @@ function MarkdownDocument({ text, textScale, cwd, root, path }: { text: string; 
 }
 
 function Body({
+  source,
   textScale,
   kind,
   url,
@@ -467,12 +473,9 @@ function Body({
   fullTextError,
   onLoadFullText,
   showCode,
-  filename,
-  path,
-  language,
   cwd,
-  root,
 }: {
+  source: FilePreviewInspectorT;
   textScale: number;
   kind: PreviewKind;
   url: string | null;
@@ -483,14 +486,11 @@ function Body({
   fullTextError: string | null;
   onLoadFullText: () => void;
   showCode: boolean;
-  filename: string;
-  path: string;
-  language?: string;
-  /** Workspace root for resolving relative markdown references. */
-  cwd?: string;
-  root?: FileRoot;
+  cwd: string;
 }) {
+  const { filename, path, language, root } = source;
   const { t } = useTranslation();
+  const codeLanguage = codeViewLanguage(kind, language);
   if (kind === "docx" || kind === "xlsx" || kind === "pptx") {
     // Office views scroll internally (the outer pane never does), so they
     // carry their own scroll memory, keyed apart from the outer container's.
@@ -554,7 +554,7 @@ function Body({
     if (showCode) {
       return text !== null ? (
         <div>
-          <CodeViewer fontSize={12.5 * textScale} code={text} language={language} className="w-full rounded-none border-0" />
+          <CodeViewer fontSize={12.5 * textScale} code={text} language={codeLanguage} className="w-full rounded-none border-0" />
         </div>
       ) : (
         <Note text={t("filePreview.openInDesktop")} />
@@ -570,7 +570,7 @@ function Body({
     if (showCode) {
       return text !== null ? (
         <div>
-          <CodeViewer fontSize={12.5 * textScale} code={text} language={language} className="w-full rounded-none border-0" />
+          <CodeViewer fontSize={12.5 * textScale} code={text} language={codeLanguage} className="w-full rounded-none border-0" />
         </div>
       ) : (
         <Note text={t("filePreview.openInDesktop")} />
@@ -676,7 +676,7 @@ function Body({
   }
   if (kind === "image") {
     return url ? (
-      <ImagePreview key={url} url={url} filename={filename} />
+      <WorkspaceImagePreview key={url} url={url} source={source} cwd={cwd} />
     ) : (
       <Note text={t("filePreview.loading")} />
     );
@@ -705,7 +705,7 @@ function Body({
   }
   return text !== null ? (
     <div>
-      <CodeViewer fontSize={12.5 * textScale} code={text} language={language} className="w-full rounded-none border-0" />
+      <CodeViewer fontSize={12.5 * textScale} code={text} language={codeLanguage} className="w-full rounded-none border-0" />
     </div>
   ) : (
     <Note text={t("filePreview.loading")} />
@@ -826,7 +826,6 @@ export function PreviewError({
     <div className="p-4">
       <div className="ui-card-flat rounded-card p-4 text-sm text-muted">
         <div className="mb-1 font-medium text-text">{t("filePreview.tooLargeTitle", { filename })}</div>
-        <p className="mb-3">{t("filePreview.tooLargeBody")}</p>
         <div className="flex flex-wrap gap-2">
           {path && (
             <button
@@ -835,7 +834,7 @@ export function PreviewError({
               disabled={probing}
             >
               {probing ? <Loader2 size={13} className="animate-spin" /> : <FileSearch size={13} />}
-              {t("filePreview.inspectWithoutLoading")}
+              <span className="sr-only">{t("filePreview.inspectWithoutLoading")}</span>
             </button>
           )}
           {onOpenExternally && (

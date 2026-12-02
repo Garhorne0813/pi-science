@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ScientificDependencies } from "./scientific-data.js";
+import type { ScientificDependencies } from "./shared/http.js";
 import {
   chemblActivitySearchInput, genbankSequenceInput, getEnaSequence, getGenbankSequence,
   getOpenTargetsTarget, getUniprotEntry, openTargetsSearchInput, searchChemblActivities,

@@ -3,13 +3,33 @@ import { describe, expect, it, vi } from "vitest";
 import { convertHistoryToBlocks, mergeHistoryWindow, replaceHistoryTail, useRuntimeStore } from "./index";
 import { emptyThread, foldEvent, mergeHistoryWithLive, prependHistoryMessages, threadFromMessages, type Thread } from "./event-fold";
 import type { HistoryMessage, PiScienceEvent } from "../client/types";
-import type { ThreadBlock } from "../../types/thread";
+import type { ThreadBlock, ToolCallBlock } from "../../types/thread";
 import { FakeEventSource, installRuntimeTestEnvironment, jsonResponse, state } from "./test-helpers";
+import { buildTurnPresentations } from "../conversation/turn-presentation";
 
 
 installRuntimeTestEnvironment();
 
 describe("transport event folding", () => {
+
+  it("preserves explicit transport truncation metadata on tool output", () => {
+    const thread = foldEvent(emptyThread(), {
+      sessionId: "s",
+      type: "tool.completed",
+      callId: "large-output",
+      tool: "bash",
+      status: "done",
+      output: "bounded tail",
+      outputTruncated: true,
+      originalOutputBytes: 2_400_000,
+    });
+    expect(thread.blocks).toContainEqual(expect.objectContaining({
+      kind: "tool",
+      callId: "large-output",
+      outputTruncated: true,
+      originalOutputBytes: 2_400_000,
+    }));
+  });
 
   it("preserves older user messages when a settled tail is refreshed", () => {
     const current = { blocks: convertHistoryToBlocks([
@@ -256,6 +276,54 @@ describe("transport event folding", () => {
     const settled = idle.blocks.find((block) => block.kind === "thinking");
     expect(settled?.kind === "thinking" && settled.partial).toBe(false);
     expect(settled?.kind === "thinking" && typeof settled.endedAt).toBe("string");
+  });
+
+  it("keeps the measured tool progress across updates that omit it", () => {
+    let thread = foldEvent(emptyThread(), { sessionId: "s", type: "tool.started", turnId: "t1", runId: "r1", callId: "c1", tool: "python", status: "running", progress: { version: 1, scopeId: "cells", scopeLabel: "Cells", current: 3, total: 10, totalKind: "fixed", unit: "cells" } });
+    thread = foldEvent(thread, { sessionId: "s", type: "tool.updated", turnId: "t1", runId: "r1", callId: "c1", tool: "python", status: "running", partialOutput: "running cell 4" });
+    thread = foldEvent(thread, { sessionId: "s", type: "tool.completed", turnId: "t1", runId: "r1", callId: "c1", tool: "python", status: "done" });
+
+    const tool = thread.blocks.find((block) => block.kind === "tool") as ToolCallBlock;
+    expect(tool).toMatchObject({ status: "done", progress: { scopeId: "cells", current: 3, total: 10, determinate: true } });
+  });
+
+  it("keeps the highest count inside one progress scope", () => {
+    let thread = foldEvent(emptyThread(), { sessionId: "s", type: "tool.started", turnId: "t1", runId: "r1", callId: "c1", tool: "python", status: "running", progress: { version: 1, scopeId: "cells", scopeLabel: "Cells", current: 8, total: 20, totalKind: "fixed" } });
+    thread = foldEvent(thread, { sessionId: "s", type: "tool.updated", turnId: "t1", runId: "r1", callId: "c1", tool: "python", status: "running", progress: { version: 1, scopeId: "cells", scopeLabel: "Cells", current: 5, total: 20, totalKind: "fixed", phase: "Retrying" } });
+
+    const tool = thread.blocks.find((block) => block.kind === "tool") as ToolCallBlock;
+    expect(tool.progress).toMatchObject({ current: 8, total: 20, phase: "Retrying" });
+  });
+
+  it("never shares progress between two call ids", () => {
+    let thread = foldEvent(emptyThread(), { sessionId: "s", type: "tool.started", turnId: "t1", runId: "r1", callId: "c1", tool: "python", status: "running", progress: { version: 1, scopeId: "cells", scopeLabel: "Cells", current: 9, total: 10, totalKind: "fixed" } });
+    thread = foldEvent(thread, { sessionId: "s", type: "tool.started", turnId: "t1", runId: "r1", callId: "c2", tool: "python", status: "running", progress: { version: 1, scopeId: "cells", scopeLabel: "Cells", current: 1, total: 10, totalKind: "fixed" } });
+
+    const tools = thread.blocks.filter((block) => block.kind === "tool") as ToolCallBlock[];
+    expect(tools.map((tool) => [tool.callId, tool.progress?.current])).toEqual([["c1", 9], ["c2", 1]]);
+  });
+
+  it("does not reopen a settled row when a late update arrives", () => {
+    let thread = foldEvent(emptyThread(), { sessionId: "s", type: "tool.started", turnId: "t1", runId: "r1", callId: "c1", tool: "bash", status: "running", progress: { version: 1, scopeId: "scan:1", scopeLabel: "Scanning files", current: 3, total: 5, totalKind: "fixed" } });
+    thread = foldEvent(thread, { sessionId: "s", type: "tool.completed", turnId: "t1", runId: "r1", callId: "c1", tool: "bash", status: "done", endedAt: "2026-09-08T00:00:05.000Z" });
+    const settledAt = (thread.blocks.find((block) => block.kind === "tool") as ToolCallBlock).endedAt;
+    // A final progress notification can trail the completion on the wire; it
+    // may update the measured value, but never resurrect the running row.
+    thread = foldEvent(thread, { sessionId: "s", type: "tool.updated", turnId: "t1", runId: "r1", callId: "c1", tool: "bash", status: "running", progress: { version: 1, scopeId: "scan:1", scopeLabel: "Scanning files", current: 5, total: 5, totalKind: "fixed" } });
+
+    const tool = thread.blocks.find((block) => block.kind === "tool") as ToolCallBlock;
+    expect(tool).toMatchObject({ status: "done", endedAt: settledAt, progress: { current: 5, total: 5 } });
+    expect(tool.statusHistory).toEqual(["running", "done"]);
+  });
+
+  it("restores a settled tool's progress from the persisted result details", () => {
+    const thread = threadFromMessages([
+      { id: "u1", role: "user", content: [{ type: "text", text: "scan" }], timestamp: "2026-09-08T00:00:00.000Z" },
+      { id: "a1", role: "assistant", content: [{ type: "toolCall", id: "call-1", name: "bash" }], timestamp: "2026-09-08T00:00:01.000Z" },
+      { id: "r1", role: "toolResult", toolCallId: "call-1", toolName: "bash", content: [{ type: "text", text: "scanned" }], details: { progress: { version: 1, scopeId: "scan:1", scopeLabel: "Scanning files", current: 3, total: 5, unit: "files", totalKind: "fixed" } }, timestamp: "2026-09-08T00:00:03.000Z" },
+    ]);
+    const tool = thread.blocks.find((block) => block.kind === "tool") as ToolCallBlock;
+    expect(tool).toMatchObject({ status: "done", progress: { scopeId: "scan:1", current: 3, total: 5, determinate: true } });
   });
 
   it("rebuilds thinking rows from persisted assistant thinking parts", () => {
@@ -966,6 +1034,72 @@ describe("mergeHistoryWithLive", () => {
       { id: "O", role: "user", client_message_id: "new-status", content: [{ type: "text", text: "status" }] },
     ]));
     expect(mergeHistoryWithLive(durableCopy, live).blocks.map((block) => block.id)).toEqual(["A", "B", "O"]);
+  });
+
+  it("keeps a live prompt before a mid-turn window instead of appending it after that window", () => {
+    // History begins at a step: the user message that opened this turn is older
+    // than the window. The cached thread still holds it.
+    const history = threadOf(convertHistoryToBlocks([
+      { id: "step-1", role: "assistant", content: [{ type: "text", text: "working" }], timestamp: "2026-09-23T00:44:10.000Z" },
+      { id: "tool-1", role: "toolResult", toolCallId: "call-1", toolName: "bash", content: [{ type: "text", text: "ok" }], timestamp: "2026-09-23T00:44:11.000Z" },
+    ]));
+    const live = threadOf([optimisticUser("user-missing", "do the thing", "2026-09-23T00:44:00.000Z"), ...history.blocks]);
+    expect(mergeHistoryWithLive(history, live).blocks.map((block) => block.id)).toEqual(["step-1", "tool-call-1"]);
+    const turns = buildTurnPresentations(mergeHistoryWithLive(history, live).blocks, { lastTurnLifecycle: "settled" });
+    expect(turns).toHaveLength(1);
+    expect(turns[0]!.user).toBeNull();
+  });
+
+  it("does not duplicate a prompt the expanded window already carries by send ID", () => {
+    // The snapshot starts at the durable user, so the optimistic copy of the same
+    // send would otherwise stay in the older prefix as a second bubble.
+    const messages: HistoryMessage[] = [
+      { id: "user-durable", role: "user", client_message_id: "send-1", content: [{ type: "text", text: "hello" }] },
+      { id: "step-1", role: "assistant", turnId: "turn-1", content: [{ type: "toolCall", id: "call-1", name: "bash" }] },
+      { id: "tool-1", role: "toolResult", toolCallId: "call-1", toolName: "bash", content: [{ type: "text", text: "ok" }] },
+    ];
+    const durable = threadFromMessages(messages);
+    const toolBlock = durable.blocks.find((block) => block.kind === "tool")!;
+    const current = threadOf([optimisticUser("user-temp", "hello", "2026-09-23T00:44:00.000Z", "send-1"), toolBlock]);
+
+    const merged = mergeHistoryWindow(current, messages, { keepLiveExtras: true, windowComplete: false });
+
+    expect(merged.thread.blocks.map((block) => block.id)).toEqual(["user-durable", "tool-call-1"]);
+    expect(merged.thread.blocks.filter((block) => block.kind === "user")).toHaveLength(1);
+  });
+
+  it("keeps an optimistic prompt whose send ID the window does not carry", () => {
+    const messages: HistoryMessage[] = [
+      { id: "user-durable", role: "user", client_message_id: "send-other", content: [{ type: "text", text: "hello" }] },
+      { id: "step-1", role: "assistant", turnId: "turn-1", content: [{ type: "toolCall", id: "call-1", name: "bash" }] },
+      { id: "tool-1", role: "toolResult", toolCallId: "call-1", toolName: "bash", content: [{ type: "text", text: "ok" }] },
+    ];
+    const durable = threadFromMessages(messages);
+    const toolBlock = durable.blocks.find((block) => block.kind === "tool")!;
+    const current = threadOf([optimisticUser("user-temp", "hello", "2026-09-23T00:44:00.000Z", "send-1"), toolBlock]);
+
+    const merged = mergeHistoryWindow(current, messages, { keepLiveExtras: true, windowComplete: false });
+
+    expect(merged.thread.blocks.filter((block) => block.kind === "user")).toHaveLength(2);
+  });
+
+  it("keeps a new prompt even when the window starts mid-turn", () => {
+    const history = threadOf(convertHistoryToBlocks([
+      { id: "step-1", role: "assistant", content: [{ type: "text", text: "working" }], timestamp: "2026-09-23T00:44:10.000Z" },
+    ]));
+    const live = threadOf([...history.blocks, optimisticUser("user-new", "next", "2026-09-23T00:45:00.000Z", "send-next")]);
+    expect(mergeHistoryWithLive(history, live).blocks.map((block) => block.id)).toEqual(["step-1", "user-new"]);
+  });
+
+  it("keeps a turn-boundary window as one group owned by its user message", () => {
+    const history = threadOf(convertHistoryToBlocks([
+      { id: "user-2", role: "user", content: [{ type: "text", text: "run" }], timestamp: "2026-09-23T00:44:00.000Z" },
+      { id: "step-1", role: "assistant", content: [{ type: "text", text: "working" }], timestamp: "2026-09-23T00:44:10.000Z" },
+    ]));
+    const live = threadOf([history.blocks[0]!, history.blocks[1]!]);
+    const turns = buildTurnPresentations(mergeHistoryWithLive(history, live).blocks, { lastTurnLifecycle: "active" });
+    expect(turns).toHaveLength(1);
+    expect(turns[0]!.user?.id).toBe("user-2");
   });
 
   it("keeps identical text with two different explicit send IDs as two messages", () => {

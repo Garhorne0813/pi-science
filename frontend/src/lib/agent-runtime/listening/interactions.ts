@@ -1,7 +1,7 @@
 /** Interpret questionnaire and interaction payloads without bypassing the event fold. */
 import { enqueueInteraction, resolveInteraction } from "../interaction-queue";
 import type { PiScienceEvent } from "../../client/pi-science-client";
-import { bumpConversationGeneration } from "../generations";
+import { bumpConversationGeneration, bumpTurnStateGeneration } from "../generations";
 import { runtimeStore } from "../store-access";
 import type { PendingInteraction, PendingQuestionnaire } from "../types";
 
@@ -9,6 +9,32 @@ type InteractionKind = NonNullable<PendingInteraction["kind"]>;
 
 function interactionKind(value: unknown): InteractionKind | undefined {
   return value === "permission" || value === "confirmation" || value === "question" ? value : undefined;
+}
+
+function interactionParams(value: unknown): Record<string, string | number> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const entries = Object.entries(value as Record<string, unknown>).flatMap(([key, item]) =>
+    typeof item === "string" || typeof item === "number" ? [[key, item] as const] : []);
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
+function interactionPresentation(value: unknown): PendingInteraction["presentation"] | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const source = value as Record<string, unknown>;
+  if (typeof source.titleKey !== "string" || !source.titleKey) return undefined;
+  const titleParams = interactionParams(source.titleParams);
+  const messageParams = interactionParams(source.messageParams);
+  const optionLabelKeys = source.optionLabelKeys && typeof source.optionLabelKeys === "object" && !Array.isArray(source.optionLabelKeys)
+    ? Object.fromEntries(Object.entries(source.optionLabelKeys as Record<string, unknown>).flatMap(([key, item]) =>
+      typeof item === "string" && item ? [[key, item] as const] : []))
+    : undefined;
+  return {
+    titleKey: source.titleKey,
+    ...(titleParams ? { titleParams } : {}),
+    ...(typeof source.messageKey === "string" && source.messageKey ? { messageKey: source.messageKey } : {}),
+    ...(messageParams ? { messageParams } : {}),
+    ...(optionLabelKeys && Object.keys(optionLabelKeys).length ? { optionLabelKeys } : {}),
+  };
 }
 
 function questionnaireQuestions(value: unknown): PendingQuestionnaire["questions"] {  if (!Array.isArray(value)) return [];
@@ -46,6 +72,7 @@ export function applyInteractionEvent(event: PiScienceEvent): void {
     // position just the same: fold it instead of dropping it.
     if (questions.length > 0) {
       bumpConversationGeneration();
+      bumpTurnStateGeneration();
       runtimeStore.setState({
         working: true,
         turnLifecycle: "waiting",
@@ -65,6 +92,7 @@ export function applyInteractionEvent(event: PiScienceEvent): void {
     const questionnaireMatches = current.pendingQuestionnaire?.toolCallId === toolCallId;
     const interactionMatches = current.pendingInteraction?.questionnaire === true
       && current.pendingInteraction.toolCallId === toolCallId;
+    if (questionnaireMatches || interactionMatches) bumpTurnStateGeneration();
     runtimeStore.setState({
       ...(questionnaireMatches ? { pendingQuestionnaire: null } : {}),
       ...(interactionMatches ? resolveInteraction(current, current.pendingInteraction!.requestId) : {}),
@@ -81,6 +109,7 @@ export function applyInteractionEvent(event: PiScienceEvent): void {
     // still consumed, so it is folded below rather than dropped.
     if (interactionId) {
       bumpConversationGeneration();
+      bumpTurnStateGeneration();
       const method = String(event.method || payload.method || "input") as PendingInteraction["method"];
       const kind = interactionKind(event.kind) ?? interactionKind(payload.kind) ?? (method === "confirm" ? "confirmation" : "question");
       const rawGrant = event.mcpGrant ?? payload.mcpGrant;
@@ -90,6 +119,9 @@ export function applyInteractionEvent(event: PiScienceEvent): void {
         && typeof grant?.connectorId === "string" && grant.connectorId
         && typeof grant?.toolName === "string" && grant.toolName
         ? { connectorId: grant.connectorId, toolName: grant.toolName } : undefined;
+      const presentation = event.questionnaire === true
+        ? undefined
+        : interactionPresentation(event.presentation ?? payload.presentation);
       runtimeStore.setState({
         working: true,
         turnLifecycle: "waiting",
@@ -106,6 +138,7 @@ export function applyInteractionEvent(event: PiScienceEvent): void {
           operation: String(event.operation || payload.operation || ""),
           scope: String(event.scope || payload.scope || ""),
           effect: String(event.effect || payload.effect || ""),
+          ...(presentation ? { presentation } : {}),
           ...(mcpGrant ? { mcpGrant } : {}),
           ...(event.toolCallId ? { toolCallId: String(event.toolCallId) } : {}),
           ...(event.questionnaire === true ? { questionnaire: true } : {}),
@@ -116,6 +149,7 @@ export function applyInteractionEvent(event: PiScienceEvent): void {
     // separate state dimension and must not be hidden by process folding.
   } else if (event.type === "interaction.resolved") {
     bumpConversationGeneration();
+    bumpTurnStateGeneration();
     const interactionId = String(event.interactionId || event.requestId || payload.interactionId || payload.requestId || event.itemId || "");
     const current = runtimeStore.getState();
     const remaining = resolveInteraction(current, interactionId);

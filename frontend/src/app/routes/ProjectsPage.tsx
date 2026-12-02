@@ -1,7 +1,10 @@
+import { clearLocalPromptRequests } from "../../lib/client/prompt-request-cache";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { FolderOpen, Plus, Loader2, MessageSquare, FolderInput, Pin, PinOff, Pencil, Trash2, Activity, Search, Grid2X2, LayoutList, ArrowRight, Clock3, Sparkles, X, Settings } from "lucide-react";
+import { FolderOpen, Plus, Loader2, MessageSquare, FolderInput, Pin, PinOff, Pencil, Trash2, Activity, Search, Grid2X2, LayoutList, ArrowRight, Clock3, X, Settings, MoreHorizontal } from "lucide-react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { cn, useUiStore } from "../../lib/ui";
+import { SettingsSelectMenu } from "../../components/settings/SettingsSelectMenu";
 import { preloadSettingsContent } from "../../components/settings/settings-loading";
 import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { useTranslation } from "react-i18next";
@@ -12,6 +15,7 @@ import { queryClient } from "../../lib/client/query-client";
 import { timeAgo } from "../../lib/shared";
 import { workspacePathLeaf } from "../../lib/workspace";
 import { randomIdSuffix } from "../../lib/client/random-id";
+import { Modal } from "../../components/ui/Modal";
 
 interface Workspace {
   name: string;
@@ -64,6 +68,8 @@ export function ProjectsPage() {
   const settingsOpen = useUiStore((state) => state.settingsOpen);
   const { toast, confirm: confirmAction } = useFeedback();
   const [creating, setCreating] = useState(false);
+  const [createDialogOpen, setCreateDialogOpen] = useState(false);
+  const [createName, setCreateName] = useState("");
   const [editingName, setEditingName] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
   const [importingFolder, setImportingFolder] = useState(false);
@@ -87,25 +93,25 @@ export function ProjectsPage() {
   const loading = workspacesResult.isPending;
 
   const handleCreate = async () => {
+    const name = createName.trim();
+    if (!name || creating) return;
     setCreating(true);
     try {
-      const name = `Untitled Workspace ${randomIdSuffix(8)}`;
-      await apiRequest("/api/workspaces", {
+      const created = await apiRequest<Workspace>("/api/workspaces", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
       });
       invalidateWorkspaces();
-      const updated = await queryClient.fetchQuery(workspacesQuery);
-      const newest = updated.find((w: Workspace) => w.name === name);
-      if (newest) {
-        setSearch("");
-        setEditingName(newest.path);
-        setEditValue("");
-        setTimeout(() => nameInputRef.current?.focus(), 50);
-      }
+      setCreateDialogOpen(false);
+      setCreateName("");
+      navigate(`/workspace/${encodeURIComponent(created.path)}/new`);
     } catch {
       toast(t("projects.createError"), "error");
     }
     finally { setCreating(false); }
+  };
+  const openCreateDialog = () => {
+    setCreateName("");
+    setCreateDialogOpen(true);
   };
 
   const handleRename = async (oldPath: string) => {
@@ -143,6 +149,7 @@ export function ProjectsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path }),
       });
+      clearLocalPromptRequests(path);
       // Also unpin if pinned (server-side)
       if (pinned.has(path)) {
         await apiRequest("/api/workspaces/unpin", {
@@ -157,6 +164,7 @@ export function ProjectsPage() {
       toast(t("projects.deleted", { name }), "success");
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) {
+        clearLocalPromptRequests(path);
         invalidateWorkspaces();
         await loadWorkspaces();
         return;
@@ -253,7 +261,7 @@ export function ProjectsPage() {
   return (
     <ErrorBoundary>
       <div className="h-full overflow-y-auto bg-bg">
-        <div className="mx-auto w-full max-w-[1360px] px-card pb-16 pt-8 sm:px-page lg:px-10 lg:pt-12">
+        <div className="mx-auto w-full max-w-[1320px] px-card pb-16 pt-6 sm:px-page lg:px-10 lg:pt-8">
           <input
             ref={dirInputRef}
             type="file"
@@ -263,135 +271,166 @@ export function ProjectsPage() {
             aria-label={t("projects.openFolder")}
           />
 
-          <header className="mb-8 flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
-            <div>
-              <div className="mb-2 flex items-center gap-2 text-ui-caption font-semibold uppercase tracking-[0.16em] text-accent">
-                <span className="h-1.5 w-1.5 rounded-full bg-accent" />
-                {t("projects.workbench")}
-              </div>
-              <h1 className="text-3xl font-semibold tracking-[-0.035em] text-text sm:text-4xl">{t("nav.projects")}</h1>
-              <p className="mt-2 max-w-xl text-sm leading-6 text-muted">{t("projects.description")}</p>
+          {/* Compact single-line masthead with strong brand wordmark */}
+          <nav aria-label={t("nav.projects")} className="mb-8 flex items-center justify-between gap-3 border-b border-faint pb-4">
+            <div className="flex min-w-0 shrink-0 items-center gap-2.5">
+              <img src="/favicon.png" alt="" className="h-8 w-8 shrink-0 rounded-input" />
+              <span className="whitespace-nowrap text-[18px] font-semibold tracking-[-0.03em] text-text sm:text-[19px]">pi-science</span>
+              <h1 className="sr-only">{t("nav.projects")}</h1>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
               <button type="button" aria-expanded={settingsOpen}
+                aria-label={t("nav.settings")}
                 onClick={() => { preloadSettingsContent(); openSettings(null); }}
                 onPointerEnter={preloadSettingsContent} onFocus={preloadSettingsContent}
-                className="inline-flex h-primary items-center gap-2 rounded-input border border-border bg-surface-raised px-4 text-ui-body font-medium text-text transition-colors hover:bg-surface-2">
-                <Settings size={16} />
-                {t("nav.settings")}
+                className="inline-flex h-control w-control items-center justify-center gap-2 whitespace-nowrap rounded-input border border-border bg-surface-raised text-ui-label font-medium text-text transition-colors hover:border-strong hover:bg-surface-hover sm:w-auto sm:px-3.5">
+                <Settings size={15} className="shrink-0 text-muted" />
+                <span className="hidden sm:inline">{t("nav.settings")}</span>
               </button>
               <button type="button" onClick={handleOpenFolder} disabled={creating || importingFolder}
-                className="inline-flex h-primary items-center gap-2 rounded-input border border-border bg-surface-raised px-4 text-ui-body font-medium text-text transition-colors hover:bg-surface-2 disabled:opacity-50">
-                {importingFolder ? <Loader2 size={16} className="animate-spin" /> : <FolderInput size={16} />}
-                {t("projects.openFolder")}
+                aria-label={t("projects.openFolder")}
+                className="inline-flex h-control w-control items-center justify-center gap-2 whitespace-nowrap rounded-input border border-border bg-surface-raised text-ui-label font-medium text-text transition-colors hover:border-strong hover:bg-surface-hover disabled:opacity-50 sm:w-auto sm:px-3.5">
+                {importingFolder ? <Loader2 size={15} className="shrink-0 animate-spin text-muted" /> : <FolderInput size={15} className="shrink-0 text-muted" />}
+                <span className="hidden sm:inline">{t("projects.openFolder")}</span>
               </button>
-              <button type="button" onClick={handleCreate} disabled={creating || importingFolder}
-                className="inline-flex h-primary items-center gap-2 rounded-input bg-accent-fill px-4 text-ui-body font-semibold text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50">
-                {creating ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
+              <button type="button" onClick={openCreateDialog} disabled={creating || importingFolder}
+                className="inline-flex h-control items-center gap-1.5 whitespace-nowrap rounded-input bg-accent-fill px-3 text-ui-caption font-semibold text-accent-fg shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50 sm:gap-2 sm:px-4 sm:text-ui-label">
+                {creating ? <Loader2 size={15} className="shrink-0 animate-spin" /> : <Plus size={15} className="shrink-0" />}
                 {t("projects.newWorkspace")}
               </button>
             </div>
+          </nav>
+
+          <header className="mb-8">
+            <h1 className="text-[32px] font-semibold leading-[1.15] tracking-[-0.035em] text-text sm:text-[38px]">{t("nav.projects")}</h1>
           </header>
 
           {workspacesFailed ? (
-            <div role="alert" className="rounded-2xl border border-border bg-surface-raised px-6 py-16 text-center">
+            <div role="alert" className="rounded-large border border-border bg-surface px-6 py-16 text-center">
               <p className="text-ui-body text-muted">{t("projects.loadError")}</p>
               <button type="button" onClick={() => void loadWorkspaces()} disabled={workspacesResult.isFetching}
-                className="mt-4 rounded-input bg-accent-fill px-4 py-2 text-ui-body text-accent-fg disabled:opacity-50">{t("common.refresh")}</button>
+                className="mt-4 inline-flex h-control items-center rounded-input bg-accent-fill px-4 text-ui-label font-medium text-accent-fg disabled:opacity-50">{t("common.refresh")}</button>
             </div>
           ) : (
           <>
-          <div className="mb-9 grid gap-3 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
-            <section className="relative flex min-h-[215px] flex-col justify-between overflow-hidden rounded-2xl border border-border bg-surface-2 p-6 sm:p-7">
-              <div className="pointer-events-none absolute -right-14 -top-24 h-64 w-64 rounded-full border-[35px] border-accent/5" />
-              <div className="pointer-events-none absolute -bottom-28 right-20 h-52 w-52 rounded-full border-[26px] border-accent/5" />
-              <div className="relative">
-                <span className="mb-3 inline-flex items-center gap-2 rounded-full border border-accent/15 bg-accent/5 px-3 py-1 text-ui-caption font-medium text-text">
-                  <Sparkles size={13} /> {t("projects.overview")}
-                </span>
-                <h2 className="max-w-lg text-xl font-semibold leading-snug tracking-tight text-text sm:text-2xl">{t("projects.overviewTitle")}</h2>
-                <p className="mt-2 max-w-lg text-ui-body leading-6 text-muted">{t("projects.overviewDescription")}</p>
+          <div className="mb-10 hidden gap-4 lg:grid lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
+            <section className="flex min-h-[196px] flex-col justify-between rounded-large bg-surface p-6 shadow-sm sm:p-7">
+              <div>
+                <h2 className="max-w-lg text-ui-title font-semibold leading-snug tracking-[-0.025em] text-text sm:text-[22px]">{t("projects.overviewTitle")}</h2>
               </div>
-              <div className="relative mt-6 flex flex-wrap items-end gap-x-9 gap-y-4">
-                <div><p className="text-2xl font-semibold tracking-tight tabular-nums text-text">{workspaces.length}</p><p className="mt-1 text-ui-caption text-muted">{t("projects.totalProjects")}</p></div>
-                <div><p className="text-2xl font-semibold tracking-tight tabular-nums text-text">{sessionsTotal}</p><p className="mt-1 text-ui-caption text-muted">{t("projects.totalSessions")}</p></div>
-                <div><p className="text-2xl font-semibold tracking-tight tabular-nums text-text">{pinnedTotal}</p><p className="mt-1 text-ui-caption text-muted">{t("projects.pinnedProjects")}</p></div>
+              <div className="mt-6 flex flex-wrap items-end gap-x-10 gap-y-4 border-t border-faint pt-5">
+                <div>
+                  <p className="text-2xl font-semibold tracking-[-0.03em] tabular-nums text-text">{workspaces.length}</p>
+                  <p className="mt-0.5 text-ui-caption text-muted">{t("projects.totalProjects")}</p>
+                </div>
+                <div>
+                  <p className="text-2xl font-semibold tracking-[-0.03em] tabular-nums text-text">{sessionsTotal}</p>
+                  <p className="mt-0.5 text-ui-caption text-muted">{t("projects.totalSessions")}</p>
+                </div>
+                <div>
+                  <p className="text-2xl font-semibold tracking-[-0.03em] tabular-nums text-text">{pinnedTotal}</p>
+                  <p className="mt-0.5 text-ui-caption text-muted">{t("projects.pinnedProjects")}</p>
+                </div>
               </div>
             </section>
-            <section className="flex min-h-[215px] flex-col justify-between rounded-2xl border border-border bg-surface-raised p-6 sm:p-7">
-              <div className="flex items-center gap-2 text-ui-caption font-medium text-muted"><Clock3 size={15} />{t("projects.lastEdited")}</div>
+            <section className="flex min-h-[196px] flex-col justify-between rounded-large border border-border bg-surface-raised p-6 shadow-card sm:p-7">
+              <div className="flex items-center gap-2 text-ui-caption font-medium text-muted">
+                <Clock3 size={14} className="text-accent" />
+                <span>{t("projects.lastEdited")}</span>
+              </div>
               {lastWorkspace ? (
-                <div className="mt-5 min-w-0">
-                  <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-accent-soft text-accent"><FolderOpen size={20} /></div>
-                  <h3 className="truncate text-lg font-semibold tracking-tight text-text" title={lastWorkspace.name}>{lastWorkspace.name}</h3>
-                  <p className="mt-1 text-ui-caption text-muted">{t("projects.editedAgo", { time: timeAgo(lastWorkspace.last_activity_at ?? lastWorkspace.last_modified) })}</p>
-                  <Link to={"/workspace/" + encodeURIComponent(lastWorkspace.path)}
-                    className="mt-4 inline-flex items-center gap-1.5 text-ui-body font-semibold text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
-                    {t("projects.continueProject")} <ArrowRight size={15} />
-                  </Link>
+                <div className="mt-5 flex flex-1 flex-col justify-between min-w-0">
+                  <div className="min-w-0">
+                    <h3 className="truncate text-ui-title font-semibold tracking-[-0.025em] text-text" title={lastWorkspace.name}>{lastWorkspace.name}</h3>
+                    <p className="mt-1 truncate text-ui-caption text-muted" title={lastWorkspace.path}>
+                      {t("projects.editedAgo", { time: timeAgo(lastWorkspace.last_activity_at ?? lastWorkspace.last_modified) })}
+                    </p>
+                  </div>
+                  <div className="mt-5 border-t border-faint pt-4">
+                    <Link to={"/workspace/" + encodeURIComponent(lastWorkspace.path)}
+                      className="group/resume inline-flex items-center gap-2 text-ui-body font-semibold text-accent transition-colors hover:text-accent/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+                      {t("projects.continueProject")}
+                      <ArrowRight size={15} className="transition-transform duration-fast ease-standard group-hover/resume:translate-x-0.5" />
+                    </Link>
+                  </div>
                 </div>
               ) : (
-                <div className="mt-5"><h3 className="text-lg font-semibold text-text">{t("projects.startHere")}</h3><p className="mt-2 text-ui-body leading-6 text-muted">{t("projects.startHereDescription")}</p></div>
+                <div className="mt-5">
+                  <h3 className="text-ui-title font-semibold tracking-[-0.025em] text-text">{t("projects.startHere")}</h3>
+                  <p className="mt-2 text-ui-body leading-relaxed text-muted">{t("projects.startHereDescription")}</p>
+                </div>
               )}
             </section>
           </div>
 
           <section aria-labelledby="projects-library-title">
-            <div className="mb-4 flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
-              <div>
-                <h2 id="projects-library-title" className="text-lg font-semibold tracking-tight text-text">{t("projects.library")}</h2>
-                <p className="mt-1 text-ui-body text-muted">{t("projects.workspaceCount", { count: workspaces.length })}</p>
+            <div className="mb-5 flex flex-col justify-between gap-4 border-b border-faint pb-4 lg:flex-row lg:items-end">
+              <div className="flex items-baseline gap-3">
+                <h2 id="projects-library-title" className="text-ui-title font-semibold tracking-[-0.025em] text-text">{t("projects.library")}</h2>
+                <p className="text-ui-label tabular-nums text-muted">{t("projects.workspaceCount", { count: workspaces.length })}</p>
               </div>
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                 <div className="relative min-w-0 sm:w-64">
-                  <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+                  <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
                   <input type="search" value={search} onChange={e => setSearch(e.target.value)}
                     placeholder={t("projects.searchPlaceholder")} aria-label={t("projects.searchPlaceholder")}
-                    className="h-control w-full rounded-input border border-border bg-surface-raised pl-9 pr-9 text-ui-body text-text outline-none placeholder:text-muted/70 focus:border-accent/50 focus:ring-2 focus:ring-accent/10" />
+                    className="h-control w-full rounded-input border border-border bg-surface-raised pl-9 pr-9 text-ui-label text-text outline-none transition-[border-color,box-shadow] duration-fast ease-standard placeholder:text-muted/75 focus:border-accent focus:ring-2 focus:ring-accent/15" />
                   {search && <button type="button" onClick={() => setSearch("")} aria-label={t("projects.clearSearch")}
                     className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted hover:text-text"><X size={14} /></button>}
                 </div>
-                <select value={sort} onChange={e => setSort(e.target.value as ProjectSort)}
-                  aria-label={t("projects.sortLabel")}
-                  className="h-control rounded-input border border-border bg-surface-raised px-3 text-ui-body text-text outline-none focus:border-accent/50 focus:ring-2 focus:ring-accent/10">
-                  <option value="recent">{t("projects.sortRecent")}</option>
-                  <option value="name">{t("projects.sortName")}</option>
-                  <option value="sessions">{t("projects.sortSessions")}</option>
-                </select>
-                <div role="group" aria-label={t("projects.viewLabel")} className="inline-flex h-control w-fit shrink-0 gap-0.5 rounded-input border border-border bg-surface-raised p-1">
+                <SettingsSelectMenu
+                  variant="compact"
+                  align="end"
+                  ariaLabel={t("projects.sortLabel")}
+                  value={sort}
+                  options={[
+                    { value: "recent", label: t("projects.sortRecent") },
+                    { value: "name", label: t("projects.sortName") },
+                    { value: "sessions", label: t("projects.sortSessions") },
+                  ]}
+                  onSelect={(next) => setSort(next as ProjectSort)}
+                  className="h-control bg-surface-2/85 hover:bg-surface-hover"
+                />
+                <div role="group" aria-label={t("projects.viewLabel")} className="inline-flex h-control w-fit shrink-0 gap-0.5 rounded-input border border-border bg-surface p-0.5">
                   <button type="button" onClick={() => setViewMode("grid")} aria-label={t("projects.gridView")} aria-pressed={viewMode === "grid"}
-                    className={cn("flex h-full w-8 items-center justify-center rounded-md", viewMode === "grid" ? "bg-accent/10 text-accent" : "text-muted hover:bg-surface-2")}><Grid2X2 size={16} /></button>
+                    className={cn("flex h-full w-8 items-center justify-center rounded-small transition-colors", viewMode === "grid" ? "bg-surface-raised text-accent shadow-sm" : "text-muted hover:text-text")}><Grid2X2 size={15} /></button>
                   <button type="button" onClick={() => setViewMode("list")} aria-label={t("projects.listView")} aria-pressed={viewMode === "list"}
-                    className={cn("flex h-full w-8 items-center justify-center rounded-md", viewMode === "list" ? "bg-accent/10 text-accent" : "text-muted hover:bg-surface-2")}><LayoutList size={16} /></button>
+                    className={cn("flex h-full w-8 items-center justify-center rounded-small transition-colors", viewMode === "list" ? "bg-surface-raised text-accent shadow-sm" : "text-muted hover:text-text")}><LayoutList size={15} /></button>
                 </div>
               </div>
             </div>
 
             {workspaces.length === 0 ? (
-              <div className="flex flex-col items-center rounded-2xl border border-dashed border-border bg-surface/40 px-6 py-16 text-center">
-                <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-accent/10 text-accent"><FolderOpen size={26} /></div>
-                <h3 className="text-lg font-semibold text-text">{t("projects.emptyTitle")}</h3>
-                <p className="mt-2 max-w-sm text-ui-body leading-6 text-muted">{t("projects.empty")}</p>
-                <button type="button" onClick={handleCreate} disabled={creating || importingFolder} className="mt-5 inline-flex h-primary items-center gap-2 rounded-input bg-accent-fill px-4 text-ui-body font-medium text-accent-fg disabled:opacity-50"><Plus size={16} />{t("projects.newWorkspace")}</button>
+              <div className="flex flex-col items-center rounded-large border border-dashed border-border bg-surface/60 px-6 py-16 text-center">
+                <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-card bg-accent-soft text-accent"><FolderOpen size={22} /></div>
+                <h3 className="text-ui-title font-semibold tracking-tight text-text">{t("projects.emptyTitle")}</h3>
+                <p className="mt-2 max-w-[44ch] text-ui-body leading-relaxed text-muted">{t("projects.empty")}</p>
+                <button type="button" onClick={openCreateDialog} disabled={creating || importingFolder} className="mt-5 inline-flex h-primary items-center gap-2 rounded-input bg-accent-fill px-4 text-ui-label font-semibold text-accent-fg shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"><Plus size={15} />{t("projects.newWorkspace")}</button>
               </div>
             ) : visible.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-border bg-surface/40 px-6 py-14 text-center">
-                <Search size={24} className="mx-auto text-muted" />
-                <h3 className="mt-3 text-base font-semibold text-text">{t("projects.noResults")}</h3>
-                <p className="mt-1 text-ui-body text-muted">{t("projects.noResultsDescription")}</p>
-                <button type="button" onClick={() => setSearch("")} className="mt-4 text-ui-body font-semibold text-accent hover:underline">{t("projects.clearSearch")}</button>
+              <div className="rounded-large border border-dashed border-border bg-surface/60 px-6 py-14 text-center">
+                <Search size={22} className="mx-auto text-muted" />
+                <h3 className="mt-3 text-ui-body font-semibold text-text">{t("projects.noResults")}</h3>
+                <p className="mt-1 text-ui-label text-muted">{t("projects.noResultsDescription")}</p>
+                <button type="button" onClick={() => setSearch("")} className="mt-4 text-ui-label font-semibold text-accent hover:underline">{t("projects.clearSearch")}</button>
               </div>
             ) : (
               <div className="space-y-8">
                 {pinnedWs.length > 0 && (
                   <div>
-                    <div className="mb-3 flex items-center gap-2.5"><Pin size={15} className="text-accent" /><h3 className="text-ui-body font-semibold text-text">{t("projects.pinned")}</h3><span className="rounded-full bg-surface-2 px-2 py-0.5 text-ui-meta tabular-nums text-muted">{pinnedWs.length}</span></div>
+                    <div className="mb-3 flex items-baseline gap-2.5">
+                      <h3 className="text-ui-body font-semibold text-text">{t("projects.pinned")}</h3>
+                      <span className="text-ui-caption tabular-nums text-muted">{pinnedWs.length}</span>
+                    </div>
                     {cards(pinnedWs)}
                   </div>
                 )}
                 {unpinnedWs.length > 0 && (
                   <div>
-                    <div className="mb-3 flex items-center gap-2.5"><FolderOpen size={15} className="text-accent" /><h3 className="text-ui-body font-semibold text-text">{t("projects.allProjects")}</h3><span className="rounded-full bg-surface-2 px-2 py-0.5 text-ui-meta tabular-nums text-muted">{unpinnedWs.length}</span></div>
+                    <div className="mb-3 flex items-baseline gap-2.5">
+                      <h3 className="text-ui-body font-semibold text-text">{t("projects.otherProjects")}</h3>
+                      <span className="text-ui-caption tabular-nums text-muted">{unpinnedWs.length}</span>
+                    </div>
                     {cards(unpinnedWs)}
                   </div>
                 )}
@@ -402,11 +441,28 @@ export function ProjectsPage() {
           )}
         </div>
       </div>
+      {createDialogOpen && <Modal title={t("projects.createTitle")} onClose={() => { if (!creating) setCreateDialogOpen(false); }} footer={<div className="flex justify-end gap-2"><button type="button" disabled={creating} onClick={() => setCreateDialogOpen(false)} className="min-h-9 rounded-input border border-border px-3 text-ui-caption text-text hover:bg-surface-hover disabled:opacity-40">{t("common.cancel")}</button><button type="button" disabled={creating || !createName.trim()} onClick={() => void handleCreate()} className="min-h-9 rounded-input bg-accent-fill px-3 text-ui-caption font-medium text-accent-fg disabled:opacity-40">{creating ? <Loader2 size={14} className="animate-spin" /> : t("projects.createAction")}</button></div>}>
+        <label className="block text-ui-caption font-medium text-text" htmlFor="new-project-name">{t("projects.nameLabel")}</label>
+        <input id="new-project-name" autoFocus disabled={creating} value={createName} onChange={event => setCreateName(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void handleCreate(); } }} placeholder={t("projects.namePlaceholder")} className="mt-2 min-h-10 w-full rounded-input border border-border bg-bg px-3 py-2 text-ui-label text-text outline-none focus:border-accent disabled:opacity-60" />
+      </Modal>}
     </ErrorBoundary>
   );
 }
 
 /* ── Workspace Card ── */
+
+const WORKSPACE_ICON_TONES = [
+  "bg-accent-soft text-accent ring-accent/15",
+  "bg-ok/10 text-ok-text ring-ok/20",
+  "bg-warn/10 text-warn-text ring-warn/20",
+  "bg-surface-selected text-text ring-border",
+] as const;
+
+function workspaceIconTone(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  return WORKSPACE_ICON_TONES[Math.abs(hash) % WORKSPACE_ICON_TONES.length]!;
+}
 
 export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingName, editValue, setEditValue, handleRename, handleDelete, nameInputRef, navigate, timeAgo, viewMode = "grid" }: {
   w: Workspace;
@@ -427,7 +483,7 @@ export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingNam
   const isPinned = pinned.has(w.path);
   const isList = viewMode === "list";
 
-  const startEdit = (e: React.MouseEvent) => {
+  const startEdit = (e: { stopPropagation(): void }) => {
     e.stopPropagation();
     setEditingName(w.path);
     setEditValue(w.name);
@@ -436,58 +492,64 @@ export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingNam
 
   return (
     <article className={cn(
-      "group relative min-w-0 overflow-hidden rounded-xl border border-border bg-surface-raised transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:border-accent/30 hover:shadow-card focus-within:border-accent/40",
-      isPinned && "border-accent/20",
-      isList ? "flex flex-wrap items-center gap-4 px-4 py-3 sm:px-5" : "flex min-h-[208px] flex-col p-5",
+      "group relative min-w-0 overflow-hidden rounded-card border border-border bg-surface-raised transition-[border-color,box-shadow,transform] duration-normal ease-standard hover:-translate-y-0.5 hover:border-accent-border hover:shadow-card focus-within:border-accent-border",
+      isPinned && "border-accent/25",
+      isList ? "flex flex-wrap items-center gap-4 px-4 py-3.5 sm:px-5" : "flex min-h-[188px] flex-col p-5",
     )}>
       <Link
         to={"/workspace/" + encodeURIComponent(w.path)}
         aria-label={t("projects.open", { name: w.name })}
-        className="absolute inset-0 z-[1] cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+        className="absolute inset-0 z-[1] cursor-pointer rounded-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
       >
         <span className="sr-only">{t("projects.open", { name: w.name })}</span>
       </Link>
-      <div className={cn("flex shrink-0 items-center justify-center rounded-xl bg-accent/10 text-accent", isList ? "h-11 w-11" : "h-12 w-12")}>
-        <FolderOpen size={isList ? 21 : 23} strokeWidth={1.75} />
+      <div className={cn("flex h-10 w-10 shrink-0 items-center justify-center rounded-input ring-1 ring-inset transition-transform duration-fast ease-standard group-hover:scale-[1.03]", workspaceIconTone(w.project_id || w.name))}>
+        <FolderOpen size={19} strokeWidth={1.75} />
       </div>
-      <div className={cn("min-w-0", isList ? "min-w-[110px] flex-1" : "mt-4 flex-1")}>
-        {editingName === w.path ? (
-          <input
-            ref={nameInputRef}
-            value={editValue}
-            onChange={(e) => setEditValue(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); }
-              if (e.key === "Escape") { e.preventDefault(); setEditValue(""); setEditingName(null); }
-            }}
-            onBlur={() => handleRename(w.path)}
-            onClick={(e) => e.stopPropagation()}
-            placeholder={w.name}
-            aria-label={t("projects.rename")}
-            className="relative z-20 w-full rounded-input border border-accent bg-surface px-2 py-1 text-ui-body font-semibold text-text outline-none"
-          />
-        ) : (
-          <h4 className="truncate text-ui-body font-semibold text-text" title={w.name}>{w.name}</h4>
-        )}
-        <p className="mt-1 truncate text-ui-caption text-muted/80" title={w.path}>{w.path}</p>
-        <div className={cn("flex flex-wrap items-center gap-x-4 gap-y-1 text-ui-caption text-muted", isList ? "mt-1.5" : "mt-4")}>
+      <div className={cn("min-w-0", isList ? "min-w-[110px] flex-1" : "mt-4 flex flex-1 flex-col justify-between")}>
+        <div className="min-w-0">
+          {editingName === w.path ? (
+            <input
+              ref={nameInputRef}
+              value={editValue}
+              onChange={(e) => setEditValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); }
+                if (e.key === "Escape") { e.preventDefault(); setEditValue(""); setEditingName(null); }
+              }}
+              onBlur={() => handleRename(w.path)}
+              onClick={(e) => e.stopPropagation()}
+              placeholder={w.name}
+              aria-label={t("projects.rename")}
+              className="relative z-20 w-full rounded-input border border-accent bg-surface px-2.5 py-1 text-ui-body font-semibold text-text outline-none"
+            />
+          ) : (
+            <h4 className="truncate text-ui-body font-semibold tracking-tight text-text transition-colors group-hover:text-accent" title={w.name}>{w.name}</h4>
+          )}
+          <p className="mt-1 truncate text-ui-caption text-muted" title={w.path}>{w.path}</p>
+        </div>
+        <div className={cn("flex flex-wrap items-center gap-x-4 gap-y-1 text-ui-caption tabular-nums text-muted", isList ? "mt-1.5" : "mt-4 border-t border-faint pt-3")}>
           <span className="inline-flex items-center gap-1.5"><MessageSquare size={13} />{t("projects.sessionCount", { count: w.session_count })}</span>
           <span className="inline-flex items-center gap-1.5"><Clock3 size={13} />{timeAgo(w.last_activity_at ?? w.last_modified)}</span>
+          {!isList && <ArrowRight size={14} aria-hidden="true" className="ml-auto text-accent opacity-0 transition-[opacity,transform] duration-fast ease-standard group-hover:translate-x-0.5 group-hover:opacity-100" />}
         </div>
       </div>
-      <div className={cn("relative z-10 flex shrink-0 items-center gap-1", isList ? "ml-auto" : "absolute right-3 top-3")}>
+      <div className={cn("relative z-10 flex shrink-0 items-center gap-0.5", isList ? "ml-auto" : "absolute right-3 top-3")}>
         <button type="button" onClick={() => togglePin(w.path)}
           title={isPinned ? t("projects.unpin") : t("projects.pin")}
           aria-label={isPinned ? t("projects.unpin") : t("projects.pin")}
-          className={cn("flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-surface-2", isPinned ? "text-accent" : "text-muted hover:text-text")}>
-          {isPinned ? <Pin size={15} fill="currentColor" /> : <PinOff size={15} />}
+          className={cn("flex h-8 w-8 items-center justify-center rounded-small transition-colors hover:bg-surface-hover", isPinned ? "text-accent" : "text-muted hover:text-text")}>
+          {isPinned ? <Pin size={14} fill="currentColor" /> : <PinOff size={14} />}
         </button>
-        <button type="button" onClick={startEdit} title={t("projects.rename")} aria-label={t("projects.rename")}
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface-2 hover:text-text"><Pencil size={15} /></button>
-        <button type="button" onClick={() => handleDelete(w.path)} title={t("projects.deleteTitle")} aria-label={t("projects.deleteTitle")}
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-error/10 hover:text-error-text"><Trash2 size={15} /></button>
-        <button type="button" onClick={() => navigate("/workspace/" + encodeURIComponent(w.path) + "/runs")} title={t("runs.viewAll")} aria-label={t("runs.viewAll")}
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface-2 hover:text-accent"><Activity size={15} /></button>
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger asChild><button type="button" aria-label={t("projects.manage", { name: w.name })} className="flex h-8 w-8 items-center justify-center rounded-small text-muted transition-colors hover:bg-surface-hover hover:text-text"><MoreHorizontal size={16} /></button></DropdownMenu.Trigger>
+          <DropdownMenu.Portal><DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8} className="ui-popover z-[110] min-w-40 rounded-card p-1 text-ui-label text-text shadow-lg">
+            <DropdownMenu.Item onSelect={startEdit} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 outline-none data-[highlighted]:bg-surface-hover"><Pencil size={14} />{t("projects.rename")}</DropdownMenu.Item>
+            <DropdownMenu.Item onSelect={() => navigate("/workspace/" + encodeURIComponent(w.path) + "/runs")} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 outline-none data-[highlighted]:bg-surface-hover"><Activity size={14} />{t("runs.viewAll")}</DropdownMenu.Item>
+            <DropdownMenu.Separator className="my-1 h-px bg-faint" />
+            <DropdownMenu.Item onSelect={() => void handleDelete(w.path)} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 text-error-text outline-none data-[highlighted]:bg-surface-hover"><Trash2 size={14} />{t("projects.deleteTitle")}</DropdownMenu.Item>
+          </DropdownMenu.Content></DropdownMenu.Portal>
+        </DropdownMenu.Root>
       </div>
     </article>
   );

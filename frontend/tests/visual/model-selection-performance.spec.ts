@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import { expect, test, workspaceRoute } from "./fixtures/app.fixture";
+import { expect, selectSettingsSection, test, workspaceRoute } from "./fixtures/app.fixture";
 import { FIXTURES, VISUAL_CWD, VISUAL_SESSION } from "./fixtures/data.mjs";
 
 test("10,000-model default picker stays responsive while context settings stall or fail", async ({ page }, testInfo) => {
@@ -16,6 +16,7 @@ test("10,000-model default picker stays responsive while context settings stall 
   });
   await page.goto("/settings");
   const dialog = page.getByRole("dialog", { name: "Settings" });
+  if (testInfo.project.name === "mobile") await selectSettingsSection(dialog, "General & appearance");
   await expect(dialog.getByRole("button", { name: "Light", exact: true })).toBeVisible();
   await page.evaluate(() => {
     type Profile = Window & { selectionTasks: number[]; selectionObserver: PerformanceObserver };
@@ -26,7 +27,7 @@ test("10,000-model default picker stays responsive while context settings stall 
     target.selectionObserver.observe({ type: "longtask" });
   });
   const agentStart = Date.now();
-  await dialog.getByRole("tab", { name: "Agent", exact: true }).click();
+  await selectSettingsSection(dialog, "Agent behavior");
   const trigger = dialog.getByRole("button", { name: /^Default model:/ });
   await expect(trigger).toBeEnabled();
   const agentReadyMs = Date.now() - agentStart;
@@ -38,7 +39,6 @@ test("10,000-model default picker stays responsive while context settings stall 
   await expect(page.getByRole("menuitemradio")).toHaveCount(1);
   const searchReadyMs = Date.now() - searchStart;
   await page.getByRole("menuitemradio", { name: "Model 09999", exact: true }).click();
-  await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await expect(dialog.getByText("Default model saved", { exact: true })).toBeVisible();
   expect(defaults.model).toBe(models[9999].id);
   expect(writes).toBe(1);
@@ -47,7 +47,7 @@ test("10,000-model default picker stays responsive while context settings stall 
   release();
   await expect(dialog.getByText(/Default model saved. Context settings could not refresh/)).toBeVisible();
   await expect(trigger).toBeEnabled();
-  await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "Save default model", exact: true })).toHaveCount(0);
   await trigger.click();
   await expect(page.getByRole("menuitemradio")).toHaveCount(50);
   await page.keyboard.press("Escape");
@@ -126,4 +126,20 @@ test("10,000-model Composer menu limits mounted items and meets interaction budg
   await writeFile(artifact, JSON.stringify({ metrics, budgets, longTasks: tasks }, null, 2));
   await testInfo.attach("composer-model-performance", { path: artifact, contentType: "application/json" });
   for (const [key, budget] of Object.entries(budgets)) expect(metrics[key as keyof typeof budgets], `${key} exceeds ${budget}ms`).toBeLessThanOrEqual(budget);
+});
+
+// Mobile-only focus guard. It asserts no timing budget: each performance test above
+// starts and stops its own clock, so this case cannot shift their measurements.
+test("keeps focus in the search field while the narrow model list filters", async ({ page }) => {
+  test.skip(test.info().project.name !== "mobile", "the panel replaces the menu below the sm breakpoint");
+  await page.goto(workspaceRoute(VISUAL_CWD, `/session/${VISUAL_SESSION}`));
+  await page.getByRole("button", { name: "Select model and thinking level and view context", exact: true }).click();
+  await page.getByRole("menuitem", { name: /^Model/ }).click();
+  const search = page.getByRole("textbox", { name: "Search models", exact: true });
+  await expect(search).toBeVisible();
+  await expect(search).toBeFocused();
+  await page.waitForTimeout(200);
+  await search.pressSequentially("mode");
+  await expect(search).toHaveValue("mode");
+  await expect(search).toBeFocused();
 });

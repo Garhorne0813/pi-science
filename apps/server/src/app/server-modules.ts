@@ -1,12 +1,23 @@
+import { AgentCoreSessionService } from "../runtime/agent/agent-core-session-service.js";
+import { withWorkspaceAdmission } from "../runtime/workspace/workspace-lifecycle.js";
+import { AgentRuntimeManager } from "../runtime/agent/agent-runtime-manager.js";
+import { AgentSessionRegistry } from "../runtime/agent/agent-session-registry.js";
+import { DurableTurnLifecycle } from "../runtime/artifacts/turn-lifecycle.js";
+import { DurableEventStore } from "../runtime/events/event-store.js";
+import {
+  PromptSubmissionService,
+  ApprovalInteractionService,
+} from "../runtime/node/session-use-cases.js";
+import { ExecutionRepository } from "../runtime/executions/execution-repository.js";
+import type { SessionServerOptions } from "../runtime/agent/session/types.js";
 import { MemoryService } from "../memory/service.js";
 import { MemoryBackground } from "../memory/background.js";
 import { ConversationEventHub } from "../runtime/events/conversation-event-hub.js";
 import { NodeSessionService } from "../runtime/node/node-session-service.js";
 import type { RuntimeCatalogService } from "../runtime/agent/runtime-catalog.js";
 import { AgentCoreCatalogService } from "../runtime/agent/agent-core-catalog.js";
-import { SessionRepository } from "../runtime/node/session-repository.js";
+import { AgentSessionRepository } from "../runtime/agent/agent-session-repository.js";
 import { SettingsStore } from "../storage/settings-store.js";
-import { ModelResourceService } from "../model-resources/model-resource-service.js";
 import { JobCoordinator } from "../runtime/jobs/job-coordinator.js";
 import type { ServerConfig } from "../config/config.js";
 import { WorkspaceEnvironmentService } from "../runtime/workspace/workspace-environment.js";
@@ -22,12 +33,14 @@ import { McpConnectorService } from "../mcp/connector-service.js";
 import { McpRuntimeProjection } from "../mcp/runtime-projection.js";
 
 export interface ServerModules {
+  readonly promptSubmissions: PromptSubmissionService;
+  readonly approvalInteractions: ApprovalInteractionService;
+  readonly executions: ExecutionRepository;
   readonly sessions: NodeSessionService;
   readonly events: ConversationEventHub;
-  readonly sessionRepository: SessionRepository;
+  readonly sessionRepository: AgentSessionRepository;
   readonly runtimeCatalog: Pick<RuntimeCatalogService, "getCatalog">;
   readonly settings: SettingsStore;
-  readonly modelResources: ModelResourceService;
   readonly jobs: JobCoordinator;
   readonly environments: WorkspaceEnvironmentService;
   readonly kernels: NodeKernelManager;
@@ -49,18 +62,28 @@ export interface ServerModuleOptions {
 }
 
 /** Creates an app-owned module graph. No mutable runtime state is shared across apps. */
-export function createServerModules(config?: ServerConfig, options: ServerModuleOptions = {}): ServerModules {
+export function createServerModules(
+  config?: ServerConfig,
+  options: ServerModuleOptions = {},
+): ServerModules {
   const configuredSqlite = process.env.PI_SCIENCE_SQLITE_STATE;
-  const sqliteEnabled = options.sqliteEnabled
-    ?? (configuredSqlite === "1" || (configuredSqlite !== "0" && process.env.NODE_ENV !== "test"));
-  const stateStore = options.stateStore ?? new SqliteStateStore({ path: sqliteEnabled ? configPath("state.sqlite") : ":memory:" });
+  const sqliteEnabled =
+    options.sqliteEnabled ?? (configuredSqlite === "1" || process.env.NODE_ENV !== "test");
+  const stateStore =
+    options.stateStore ??
+    new SqliteStateStore({ path: sqliteEnabled ? configPath("state.sqlite") : ":memory:" });
   const workspaces = new WorkspaceRepository(stateStore);
   const environmentRepository = new EnvironmentRepository(stateStore);
   const jobRepository = new JobRepository(stateStore, workspaces);
-  const events = new ConversationEventHub();
-  const sessionRepository = new SessionRepository();
+  const eventStore = new DurableEventStore();
+  const events = new ConversationEventHub(eventStore);
+  const executions = new ExecutionRepository(stateStore);
+  const sessionRepository = new AgentSessionRepository();
   const runtimeCatalog = new AgentCoreCatalogService();
-  const environments = new WorkspaceEnvironmentService(undefined, config?.micromambaExecutable, sqliteEnabled ? environmentRepository : undefined);
+  const environments = new WorkspaceEnvironmentService(
+    config?.micromambaExecutable,
+    sqliteEnabled ? environmentRepository : undefined,
+  );
   const kernels = new NodeKernelManager();
   const notebooks = new NotebookService({
     micromambaExecutable: config?.micromambaExecutable,
@@ -68,20 +91,118 @@ export function createServerModules(config?: ServerConfig, options: ServerModule
     environments,
   });
   const settings = new SettingsStore();
-  const modelResources = new ModelResourceService({ settings, runtimeCatalog });
-  const coreServer = { backendUrl: config ? `http://127.0.0.1:${config.port}` : undefined, internalToken: config?.internalToken, onWorkerExit: (cwd: string, owner: string) => kernels.shutdownOwner(cwd, owner), hasApprovalResources: (cwd: string, owner: string) => kernels.hasOwner(cwd, owner), revokeApprovalResources: (cwd: string, owner: string) => kernels.revokeOwner(cwd, owner) };
-  const memory = new MemoryService(stateStore, workspaces, sqliteEnabled || process.env.NODE_ENV === "test");
-  const sessionServer = {
+  const sessionServer: SessionServerOptions &
+    Required<
+      Pick<
+        SessionServerOptions,
+        "onWorkerExit" | "hasApprovalResources" | "revokeApprovalResources"
+      >
+    > = {
     backendUrl: config ? `http://127.0.0.1:${config.port}` : undefined,
     internalToken: config?.internalToken,
-    onWorkerExit: coreServer.onWorkerExit,
+    onWorkerExit: (cwd: string, owner: string) => kernels.shutdownOwner(cwd, owner),
+    hasApprovalResources: (cwd: string, owner: string) => kernels.hasOwner(cwd, owner),
+    revokeApprovalResources: (cwd: string, owner: string) => kernels.revokeOwner(cwd, owner),
   };
-  const sessions = new NodeSessionService(events, sessionRepository, environments, null, undefined, modelResources, sessionServer);
+  const memory = new MemoryService(
+    stateStore,
+    workspaces,
+    sessionRepository,
+    executions,
+    sqliteEnabled || process.env.NODE_ENV === "test",
+  );
+  const agentCore = new AgentCoreSessionService(events, environments, sessionServer, {
+    manager: new AgentRuntimeManager(
+      sessionServer.onWorkerExit,
+      stateStore.databasePath !== ":memory:" ? stateStore.databasePath : undefined,
+      async (cwd, operation, signal) => {
+        signal.throwIfAborted();
+        const current =
+          operation.action === "install"
+            ? await withWorkspaceAdmission(cwd, () =>
+                environments.installPackages(cwd, {
+                  manager: "pip",
+                  packages: operation.packages,
+                  expectedRevisionId: operation.expectedRevisionId,
+                  signal,
+                }),
+              )
+            : await environments.status(cwd);
+        if (current.error) throw new Error(current.error);
+        return current.ready && current.revision_id && current.environment_id
+          ? {
+              revisionId: current.revision_id,
+              environmentId: current.environment_id,
+              prefix: current.prefix,
+            }
+          : null;
+      },
+    ),
+    repository: sessionRepository,
+    registry: new AgentSessionRegistry(),
+    turns: new DurableTurnLifecycle(events),
+    executions,
+  });
+  const sessions = new NodeSessionService(
+    events,
+    sessionRepository,
+    environments,
+    eventStore,
+    sessionServer,
+    agentCore,
+  );
   const mcpRepository = new McpRepository(stateStore);
-  const mcp = new McpConnectorService(mcpRepository, workspaces, settings, sessions, new McpRuntimeProjection(mcpRepository));
+  const mcp = new McpConnectorService(
+    mcpRepository,
+    workspaces,
+    sessions,
+    new McpRuntimeProjection(mcpRepository),
+  );
   if (sqliteEnabled) sessions.configureBeforeRuntimeStart((cwd) => mcp.materializeWorkspace(cwd));
-  const jobs = new JobCoordinator(environments, {}, undefined, sqliteEnabled ? jobRepository : undefined);
-  const memoryBackground = new MemoryBackground(memory, sessions, jobs);
-  sessions.configureMemory({ settled: (cwd, sessionId, turnId, status) => memoryBackground.turnCompleted(cwd, sessionId, turnId, status), deleted: async (cwd, sessionId) => { const {context} = await memory.context(cwd); await memory.command(context, "frame.delete", {sessionId}); } });
-  return { sessions, events, sessionRepository, runtimeCatalog, settings, modelResources, jobs, memory, memoryBackground, environments, kernels, notebooks, stateStore, workspaces, environmentRepository, jobRepository, sqliteEnabled, mcp, configureBackendUrl: (url: string) => { coreServer.backendUrl = url; sessionServer.backendUrl = url; } };
+  const promptSubmissions = new PromptSubmissionService(sessions, sessionRepository);
+  const approvalInteractions = new ApprovalInteractionService(
+    sessions,
+    sqliteEnabled ? { mcp, events } : undefined,
+    (message, code) => console.warn(message, code),
+  );
+  const jobs = new JobCoordinator(
+    environments,
+    {},
+    executions,
+    sqliteEnabled ? jobRepository : undefined,
+  );
+  const memoryBackground = new MemoryBackground(memory, sessions, jobs, sessionRepository);
+  sessions.configureMemory({
+    settled: (cwd, sessionId, turnId, status) =>
+      memoryBackground.turnCompleted(cwd, sessionId, turnId, status),
+    deleted: async (cwd, sessionId) => {
+      const { context } = await memory.context(cwd);
+      await memory.command(context, "frame.delete", { sessionId });
+    },
+  });
+  return {
+    promptSubmissions,
+    approvalInteractions,
+    executions,
+    sessions,
+    events,
+    sessionRepository,
+    runtimeCatalog,
+    settings,
+    jobs,
+    memory,
+    memoryBackground,
+    environments,
+    kernels,
+    notebooks,
+    stateStore,
+    workspaces,
+    environmentRepository,
+    jobRepository,
+    sqliteEnabled,
+    mcp,
+    configureBackendUrl: (url: string) => {
+      sessionServer.backendUrl = url;
+    },
+  };
 }

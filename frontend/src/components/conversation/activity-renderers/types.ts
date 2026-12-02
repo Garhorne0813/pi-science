@@ -13,6 +13,12 @@ export interface ActivityRendererProps {
 export interface ActivityCompactView {
   title: string;
   detail?: string;
+  fileChange?: {
+    path: string;
+    additions: number;
+    deletions: number;
+    truncated?: boolean;
+  };
 }
 
 export interface ActivityDetailView {
@@ -20,8 +26,11 @@ export interface ActivityDetailView {
   value: string;
   plain?: boolean;
   pre?: boolean;
+  diff?: boolean;
   fullValue?: string;
   partial?: boolean;
+  transportTruncated?: boolean;
+  originalBytes?: number;
 }
 
 export interface ActivityRenderer {

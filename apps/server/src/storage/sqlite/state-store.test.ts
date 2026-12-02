@@ -1,10 +1,19 @@
+import { createHash } from "node:crypto";
+import {
+  persistArtifactBytes,
+  resolveArtifactContent,
+} from "../../runtime/artifacts/artifact-content-store.js";
+import { appendJsonLine, workspaceFile } from "../persistence.js";
+import { ExecutionRepository } from "../../runtime/executions/execution-repository.js";
 import { copyFile, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { setImmediate } from "node:timers/promises";
+import { Worker } from "node:worker_threads";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JobRecord } from "../../runtime/jobs/job-coordinator.js";
 import { JobRepository } from "./repositories/job-repository.js";
-import { fingerprintPaths, WorkspaceRepository } from "./repositories/workspace-repository.js";
+import { WorkspaceRepository } from "./repositories/workspace-repository.js";
 import { loadMigrations } from "./migrations.js";
 import { InMemorySqliteStateStore, SqliteStateStore } from "./state-store.js";
 
@@ -13,7 +22,9 @@ const directories: string[] = [];
 
 afterEach(async () => {
   await Promise.allSettled(stores.splice(0).map((store) => store.close()));
-  await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+  await Promise.all(
+    directories.splice(0).map((path) => rm(path, { recursive: true, force: true })),
+  );
 });
 
 async function store(): Promise<InMemorySqliteStateStore> {
@@ -63,34 +74,154 @@ function runningJob(cwd: string): JobRecord {
 describe("SQLite state store", () => {
   it("starts the worker, applies migrations, and rolls back a failed batch", async () => {
     const state = await store();
-    expect(state.diagnostics()).toMatchObject({ status: "ready", schema_version: 7 });
+    expect(state.diagnostics()).toMatchObject({ status: "ready", schema_version: 10 });
+    expect(
+      await state.get("SELECT name FROM sqlite_master WHERE name = 'legacy_imports'"),
+    ).toBeNull();
 
-    await expect(state.batch([
-      { sql: "INSERT INTO projects (project_id, name, manifest_version, created_at, updated_at, last_seen_at) VALUES (?, ?, 1, 1, 1, 1)", params: ["project-one", "one"] },
-      { sql: "INSERT INTO projects (project_id, name, manifest_version, created_at, updated_at, last_seen_at) VALUES (?, ?, 1, 1, 1, 1)", params: ["project-one", "duplicate"] },
-    ])).rejects.toThrow();
+    await expect(
+      state.batch([
+        {
+          sql: "INSERT INTO projects (project_id, name, manifest_version, created_at, updated_at, last_seen_at) VALUES (?, ?, 1, 1, 1, 1)",
+          params: ["project-one", "one"],
+        },
+        {
+          sql: "INSERT INTO projects (project_id, name, manifest_version, created_at, updated_at, last_seen_at) VALUES (?, ?, 1, 1, 1, 1)",
+          params: ["project-one", "duplicate"],
+        },
+      ]),
+    ).rejects.toThrow();
 
-    expect(await state.get<{ count: number }>("SELECT COUNT(*) AS count FROM projects")).toEqual({ count: 0 });
+    expect(await state.get<{ count: number }>("SELECT COUNT(*) AS count FROM projects")).toEqual({
+      count: 0,
+    });
   });
 
-  it("accepts checksums from the previously shipped compatible MCP migrations", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pi-science-compatible-migrations-"));
+  it("atomically persists a current Job with its Execution and published Artifact across restart", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "pi-science-current-state-"));
+    directories.push(cwd);
+    const job = completedJob(await realpath(cwd));
+    job.execution_id = "execution-current-job";
+    job.artifact_ids = ["current-table"];
+    const contents = Buffer.from("value\n42\n");
+    const sha256 = createHash("sha256").update(contents).digest("hex");
+    await persistArtifactBytes(job.cwd, sha256, contents);
+    await appendJsonLine(workspaceFile(job.cwd, "artifacts.jsonl"), {
+      artifact_id: "current-table",
+      version: 1,
+      path: "current-table.csv",
+      sha256,
+    });
+    const state = new SqliteStateStore({ path: join(cwd, "state.sqlite") });
+    stores.push(state);
+    await state.start();
+    const jobs = new JobRepository(state);
+    const execution = {
+      kind: "job",
+      surface: "local",
+      producer: "fixture",
+      correlation: { job_id: job.job_id },
+      artifacts: [{ artifact_id: "current-table", version: 1, relation: "output" }],
+    } as const;
+    const input = { ...execution, artifacts: [...execution.artifacts] };
+    await state.run(`CREATE TRIGGER reject_fixture BEFORE INSERT ON execution_records
+      BEGIN SELECT RAISE(ABORT, 'fixture execution failure'); END`);
+    await expect(jobs.save(job, input)).rejects.toThrow();
+    expect(await jobs.get(job.cwd, job.job_id)).toBeNull();
+    await state.run("DROP TRIGGER reject_fixture");
+    await jobs.save(job, input);
+    await state.close();
+    await state.start();
+    expect(await jobs.get(job.cwd, job.job_id)).toMatchObject({
+      execution_id: job.execution_id,
+      artifact_ids: job.artifact_ids,
+    });
+    expect(await new ExecutionRepository(state).get(job.cwd, job.execution_id)).toMatchObject({
+      status: "succeeded",
+      correlation: execution.correlation,
+      artifacts: execution.artifacts,
+    });
+    const artifact = await resolveArtifactContent(job.cwd, "current-table.csv", sha256);
+    try {
+      expect(await artifact.handle.readFile()).toEqual(contents);
+    } finally {
+      await artifact.handle.close();
+    }
+  }, 15_000);
+
+  it("rejects a mismatched migration checksum on reopen", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pi-science-checksum-mismatch-"));
     directories.push(root);
     const path = join(root, "state.sqlite");
     const initial = new SqliteStateStore({ path });
     let reopened: SqliteStateStore | undefined;
     try {
       await initial.start();
-      await initial.run("UPDATE schema_migrations SET checksum = '502092b1102857c4affd53158935ed0b1b862245397077da72e25c0a547b8a96' WHERE version = 3");
-      await initial.run("UPDATE schema_migrations SET checksum = 'd89e957d8ad3894af8b0ea976658055e2477bea5e0ba4cc13e26ef128693410c' WHERE version = 4");
+      await initial.run("UPDATE schema_migrations SET checksum = ? WHERE version = 3", [
+        "0".repeat(64),
+      ]);
       await initial.close();
 
       reopened = new SqliteStateStore({ path });
-      await expect(reopened.start()).resolves.toBeUndefined();
-      expect(reopened.diagnostics().schema_version).toBe(7);
+      await expect(reopened.start()).rejects.toThrow(
+        "SQLite migration checksum mismatch at version 3",
+      );
     } finally {
       await reopened?.close();
       await initial.close();
+    }
+  }, 15_000);
+
+  it("waits for a failed worker across concurrent closes and can restart afterward", async () => {
+    const state = new InMemorySqliteStateStore();
+    let allowWorkerExit!: () => void;
+    const workerExitGate = new Promise<void>((resolve) => {
+      allowWorkerExit = resolve;
+    });
+    const terminateWorker = Worker.prototype.terminate;
+    const terminate = vi
+      .spyOn(Worker.prototype, "terminate")
+      .mockImplementationOnce(async function (this: Worker) {
+        await workerExitGate;
+        return terminateWorker.call(this);
+      });
+    const postMessage = vi.spyOn(Worker.prototype, "postMessage").mockImplementationOnce(() => {
+      throw new Error("injected migration request failure");
+    });
+
+    try {
+      await expect(state.start()).rejects.toThrow("injected migration request failure");
+      expect(state.diagnostics().status).toBe("failed");
+      expect(terminate).toHaveBeenCalledTimes(1);
+
+      let completedCloses = 0;
+      const firstClose = state.close().then(() => {
+        completedCloses++;
+      });
+      const secondClose = state.close().then(() => {
+        completedCloses++;
+      });
+      try {
+        await setImmediate();
+        expect(completedCloses).toBe(0);
+        expect(state.diagnostics().status).toBe("closing");
+      } finally {
+        allowWorkerExit();
+        await Promise.all([firstClose, secondClose]);
+      }
+
+      expect(completedCloses).toBe(2);
+      expect(terminate).toHaveBeenCalledTimes(1);
+      expect(state.diagnostics().status).toBe("closed");
+
+      await state.start();
+      expect(state.diagnostics().status).toBe("ready");
+      expect(await state.get("SELECT 1 AS value")).toEqual({ value: 1 });
+    } finally {
+      allowWorkerExit();
+      postMessage.mockRestore();
+      terminate.mockRestore();
+      await state.close();
     }
   }, 15_000);
 
@@ -103,25 +234,43 @@ describe("SQLite state store", () => {
     let upgraded: SqliteStateStore | undefined;
     try {
       await legacy.start();
-      await legacy.run("INSERT INTO projects (project_id, name, manifest_version, created_at, updated_at, last_seen_at) VALUES ('project-1', 'one', 1, 1, 1, 1)");
+      await legacy.run(
+        "INSERT INTO projects (project_id, name, manifest_version, created_at, updated_at, last_seen_at) VALUES ('project-1', 'one', 1, 1, 1, 1)",
+      );
       await legacy.run(
         `INSERT INTO mcp_connectors (connector_id, name, display_name, description, source, transport, endpoint_url, command, args_json, socket_path, runtime_config_json, credential_ref, revision, created_at, updated_at)
          VALUES ('mcp-1', 'papers', 'Papers', '', 'custom', 'stdio', NULL, 'node', '[]', NULL, '{"lifecycle":"lazy","expose_resources":true,"include_tools":[],"exclude_tools":[],"environment":{},"headers":{},"auth":"none","allow_private":false}', NULL, 1, 1, 1)`,
       );
-      await legacy.run("INSERT INTO mcp_project_bindings (project_id, connector_id, enabled, include_tools_json, exclude_tools_json, approval_mode, revision, created_at, updated_at) VALUES ('project-1', 'mcp-1', 1, '[\"search\"]', '[]', 'custom', 1, 1, 2)");
-      await legacy.run("INSERT INTO mcp_tool_grants (project_id, connector_id, tool_name, decision, updated_at) VALUES ('project-1', 'mcp-1', 'search', 'allow', 3)");
+      await legacy.run(
+        "INSERT INTO mcp_project_bindings (project_id, connector_id, enabled, include_tools_json, exclude_tools_json, approval_mode, revision, created_at, updated_at) VALUES ('project-1', 'mcp-1', 1, '[\"search\"]', '[]', 'custom', 1, 1, 2)",
+      );
+      await legacy.run(
+        "INSERT INTO mcp_tool_grants (project_id, connector_id, tool_name, decision, updated_at) VALUES ('project-1', 'mcp-1', 'search', 'allow', 3)",
+      );
       await legacy.close();
 
       upgraded = new SqliteStateStore({ path });
       await upgraded.start();
-      expect(await upgraded.get("SELECT enabled, include_tools_json, approval_mode FROM mcp_connectors WHERE connector_id = 'mcp-1'"))
-        .toEqual({ enabled: 1, include_tools_json: '["search"]', approval_mode: "custom" });
-      expect(await upgraded.get("SELECT decision FROM mcp_global_tool_grants WHERE connector_id = 'mcp-1' AND tool_name = 'search'"))
-        .toEqual({ decision: "allow" });
-      expect(await upgraded.get("SELECT decision FROM mcp_project_tool_grants WHERE project_id = 'project-1' AND connector_id = 'mcp-1' AND tool_name = 'search'"))
-        .toEqual({ decision: "allow" });
-      expect(await upgraded.get<{ count: number }>("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN ('mcp_project_bindings', 'mcp_tool_grants')"))
-        .toEqual({ count: 0 });
+      expect(
+        await upgraded.get(
+          "SELECT enabled, include_tools_json, approval_mode FROM mcp_connectors WHERE connector_id = 'mcp-1'",
+        ),
+      ).toEqual({ enabled: 1, include_tools_json: '["search"]', approval_mode: "custom" });
+      expect(
+        await upgraded.get(
+          "SELECT decision FROM mcp_global_tool_grants WHERE connector_id = 'mcp-1' AND tool_name = 'search'",
+        ),
+      ).toEqual({ decision: "allow" });
+      expect(
+        await upgraded.get(
+          "SELECT decision FROM mcp_project_tool_grants WHERE project_id = 'project-1' AND connector_id = 'mcp-1' AND tool_name = 'search'",
+        ),
+      ).toEqual({ decision: "allow" });
+      expect(
+        await upgraded.get<{ count: number }>(
+          "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN ('mcp_project_bindings', 'mcp_tool_grants')",
+        ),
+      ).toEqual({ count: 0 });
     } finally {
       await upgraded?.close();
       await legacy.close();
@@ -137,30 +286,61 @@ describe("SQLite state store", () => {
     let upgraded: SqliteStateStore | undefined;
     try {
       await legacy.start();
-      await legacy.run("INSERT INTO projects (project_id, name, manifest_version, created_at, updated_at, last_seen_at) VALUES ('project-1', 'one', 1, 1, 1, 1)");
-      await legacy.run("INSERT INTO projects (project_id, name, manifest_version, created_at, updated_at, last_seen_at) VALUES ('project-2', 'two', 1, 1, 1, 1)");
+      await legacy.run(
+        "INSERT INTO projects (project_id, name, manifest_version, created_at, updated_at, last_seen_at) VALUES ('project-1', 'one', 1, 1, 1, 1)",
+      );
+      await legacy.run(
+        "INSERT INTO projects (project_id, name, manifest_version, created_at, updated_at, last_seen_at) VALUES ('project-2', 'two', 1, 1, 1, 1)",
+      );
       await legacy.run(
         `INSERT INTO mcp_connectors (connector_id, name, display_name, description, source, transport, endpoint_url, command, args_json, socket_path, runtime_config_json, credential_ref, revision, created_at, updated_at)
          VALUES ('mcp-conflict', 'conflict', 'Conflict', '', 'custom', 'stdio', NULL, 'node', '[]', NULL, '{"lifecycle":"lazy","expose_resources":true,"include_tools":[],"exclude_tools":[],"environment":{},"headers":{},"auth":"none","allow_private":false}', NULL, 1, 1, 1)`,
       );
-      await legacy.run("INSERT INTO mcp_project_bindings (project_id, connector_id, enabled, include_tools_json, exclude_tools_json, approval_mode, revision, created_at, updated_at) VALUES ('project-1', 'mcp-conflict', 1, '[\"search\"]', '[]', 'custom', 1, 1, 2)");
-      await legacy.run("INSERT INTO mcp_project_bindings (project_id, connector_id, enabled, include_tools_json, exclude_tools_json, approval_mode, revision, created_at, updated_at) VALUES ('project-2', 'mcp-conflict', 0, '[\"other\"]', '[]', 'ask', 1, 1, 3)");
-      await legacy.run("INSERT INTO mcp_tool_grants (project_id, connector_id, tool_name, decision, updated_at) VALUES ('project-1', 'mcp-conflict', 'search', 'allow', 4)");
-      await legacy.run("INSERT INTO mcp_tool_grants (project_id, connector_id, tool_name, decision, updated_at) VALUES ('project-2', 'mcp-conflict', 'search', 'deny', 5)");
+      await legacy.run(
+        "INSERT INTO mcp_project_bindings (project_id, connector_id, enabled, include_tools_json, exclude_tools_json, approval_mode, revision, created_at, updated_at) VALUES ('project-1', 'mcp-conflict', 1, '[\"search\"]', '[]', 'custom', 1, 1, 2)",
+      );
+      await legacy.run(
+        "INSERT INTO mcp_project_bindings (project_id, connector_id, enabled, include_tools_json, exclude_tools_json, approval_mode, revision, created_at, updated_at) VALUES ('project-2', 'mcp-conflict', 0, '[\"other\"]', '[]', 'ask', 1, 1, 3)",
+      );
+      await legacy.run(
+        "INSERT INTO mcp_tool_grants (project_id, connector_id, tool_name, decision, updated_at) VALUES ('project-1', 'mcp-conflict', 'search', 'allow', 4)",
+      );
+      await legacy.run(
+        "INSERT INTO mcp_tool_grants (project_id, connector_id, tool_name, decision, updated_at) VALUES ('project-2', 'mcp-conflict', 'search', 'deny', 5)",
+      );
       await legacy.close();
 
       upgraded = new SqliteStateStore({ path });
       await upgraded.start();
-      expect(await upgraded.get("SELECT enabled, include_tools_json, approval_mode FROM mcp_connectors WHERE connector_id = 'mcp-conflict'"))
-        .toEqual({ enabled: 0, include_tools_json: "[]", approval_mode: "ask" });
-      expect(await upgraded.get("SELECT decision FROM mcp_global_tool_grants WHERE connector_id = 'mcp-conflict' AND tool_name = 'search'"))
-        .toEqual({ decision: "ask" });
-      expect(await upgraded.get<{ count: number }>("SELECT COUNT(*) AS count FROM mcp_scope_migration_conflicts WHERE connector_id = 'mcp-conflict'"))
-        .toEqual({ count: 4 });
-      const conflict = await upgraded.get<{ project_ids_json: string }>("SELECT project_ids_json FROM mcp_scope_migration_conflicts WHERE connector_id = 'mcp-conflict' AND conflict_kind = 'tool_grant' AND tool_name = 'search'");
-      expect(JSON.parse(conflict!.project_ids_json)).toEqual(expect.arrayContaining(["project-1", "project-2"]));
-      expect(await upgraded.all("SELECT project_id, decision FROM mcp_project_tool_grants WHERE connector_id = 'mcp-conflict' AND tool_name = 'search' ORDER BY project_id"))
-        .toEqual([{ project_id: "project-1", decision: "allow" }, { project_id: "project-2", decision: "deny" }]);
+      expect(
+        await upgraded.get(
+          "SELECT enabled, include_tools_json, approval_mode FROM mcp_connectors WHERE connector_id = 'mcp-conflict'",
+        ),
+      ).toEqual({ enabled: 0, include_tools_json: "[]", approval_mode: "ask" });
+      expect(
+        await upgraded.get(
+          "SELECT decision FROM mcp_global_tool_grants WHERE connector_id = 'mcp-conflict' AND tool_name = 'search'",
+        ),
+      ).toEqual({ decision: "ask" });
+      expect(
+        await upgraded.get<{ count: number }>(
+          "SELECT COUNT(*) AS count FROM mcp_scope_migration_conflicts WHERE connector_id = 'mcp-conflict'",
+        ),
+      ).toEqual({ count: 4 });
+      const conflict = await upgraded.get<{ project_ids_json: string }>(
+        "SELECT project_ids_json FROM mcp_scope_migration_conflicts WHERE connector_id = 'mcp-conflict' AND conflict_kind = 'tool_grant' AND tool_name = 'search'",
+      );
+      expect(JSON.parse(conflict!.project_ids_json)).toEqual(
+        expect.arrayContaining(["project-1", "project-2"]),
+      );
+      expect(
+        await upgraded.all(
+          "SELECT project_id, decision FROM mcp_project_tool_grants WHERE connector_id = 'mcp-conflict' AND tool_name = 'search' ORDER BY project_id",
+        ),
+      ).toEqual([
+        { project_id: "project-1", decision: "allow" },
+        { project_id: "project-2", decision: "deny" },
+      ]);
     } finally {
       await upgraded?.close();
       await legacy.close();
@@ -177,29 +357,51 @@ describe("SQLite state store", () => {
     let upgraded: SqliteStateStore | undefined;
     try {
       await legacy.start();
-      await legacy.run("INSERT INTO projects (project_id, name, manifest_version, created_at, updated_at, last_seen_at) VALUES ('project-1', 'one', 1, 1, 1, 1)");
-      await legacy.run("INSERT INTO projects (project_id, name, manifest_version, created_at, updated_at, last_seen_at) VALUES ('project-2', 'two', 1, 1, 1, 1)");
+      await legacy.run(
+        "INSERT INTO projects (project_id, name, manifest_version, created_at, updated_at, last_seen_at) VALUES ('project-1', 'one', 1, 1, 1, 1)",
+      );
+      await legacy.run(
+        "INSERT INTO projects (project_id, name, manifest_version, created_at, updated_at, last_seen_at) VALUES ('project-2', 'two', 1, 1, 1, 1)",
+      );
       await legacy.run(
         `INSERT INTO mcp_connectors (connector_id, name, display_name, description, source, transport, endpoint_url, command, args_json, socket_path, runtime_config_json, credential_ref, revision, created_at, updated_at)
          VALUES ('mcp-partial', 'partial', 'Partial', '', 'custom', 'stdio', NULL, 'node', '[]', NULL, '{"lifecycle":"lazy","expose_resources":true,"include_tools":[],"exclude_tools":[],"environment":{},"headers":{},"auth":"none","allow_private":false}', NULL, 1, 1, 1)`,
       );
       for (const project of ["project-1", "project-2"]) {
-        await legacy.run("INSERT INTO mcp_project_bindings (project_id, connector_id, enabled, include_tools_json, exclude_tools_json, approval_mode, revision, created_at, updated_at) VALUES (?, 'mcp-partial', 1, '[]', '[]', 'custom', 1, 1, 2)", [project]);
+        await legacy.run(
+          "INSERT INTO mcp_project_bindings (project_id, connector_id, enabled, include_tools_json, exclude_tools_json, approval_mode, revision, created_at, updated_at) VALUES (?, 'mcp-partial', 1, '[]', '[]', 'custom', 1, 1, 2)",
+          [project],
+        );
       }
-      await legacy.run("INSERT INTO mcp_tool_grants (project_id, connector_id, tool_name, decision, updated_at) VALUES ('project-1', 'mcp-partial', 'search', 'allow', 3)");
+      await legacy.run(
+        "INSERT INTO mcp_tool_grants (project_id, connector_id, tool_name, decision, updated_at) VALUES ('project-1', 'mcp-partial', 'search', 'allow', 3)",
+      );
       await legacy.close();
 
       upgraded = new SqliteStateStore({ path });
       stores.push(upgraded);
       await upgraded.start();
-      expect(await upgraded.get("SELECT decision FROM mcp_global_tool_grants WHERE connector_id = 'mcp-partial' AND tool_name = 'search'"))
-        .toEqual({ decision: "ask" });
-      expect(await upgraded.get("SELECT decision FROM mcp_project_tool_grants WHERE project_id = 'project-1' AND connector_id = 'mcp-partial' AND tool_name = 'search'"))
-        .toEqual({ decision: "allow" });
-      expect(await upgraded.get("SELECT decision FROM mcp_project_tool_grants WHERE project_id = 'project-2' AND connector_id = 'mcp-partial' AND tool_name = 'search'"))
-        .toBeNull();
-      const conflict = await upgraded.get<{ project_ids_json: string }>("SELECT project_ids_json FROM mcp_scope_migration_conflicts WHERE connector_id = 'mcp-partial' AND conflict_kind = 'tool_grant' AND tool_name = 'search'");
-      expect(JSON.parse(conflict!.project_ids_json)).toEqual(expect.arrayContaining(["project-1", "project-2"]));
+      expect(
+        await upgraded.get(
+          "SELECT decision FROM mcp_global_tool_grants WHERE connector_id = 'mcp-partial' AND tool_name = 'search'",
+        ),
+      ).toEqual({ decision: "ask" });
+      expect(
+        await upgraded.get(
+          "SELECT decision FROM mcp_project_tool_grants WHERE project_id = 'project-1' AND connector_id = 'mcp-partial' AND tool_name = 'search'",
+        ),
+      ).toEqual({ decision: "allow" });
+      expect(
+        await upgraded.get(
+          "SELECT decision FROM mcp_project_tool_grants WHERE project_id = 'project-2' AND connector_id = 'mcp-partial' AND tool_name = 'search'",
+        ),
+      ).toBeNull();
+      const conflict = await upgraded.get<{ project_ids_json: string }>(
+        "SELECT project_ids_json FROM mcp_scope_migration_conflicts WHERE connector_id = 'mcp-partial' AND conflict_kind = 'tool_grant' AND tool_name = 'search'",
+      );
+      expect(JSON.parse(conflict!.project_ids_json)).toEqual(
+        expect.arrayContaining(["project-1", "project-2"]),
+      );
     } finally {
       await upgraded?.close();
       await legacy.close();
@@ -244,43 +446,15 @@ describe("SQLite state store", () => {
     const jobs = new JobRepository(state, workspaces);
 
     const saved = await jobs.save(runningJob(source));
-    await copyFile(join(source, ".pi-science", "project.json"), join(copy, ".pi-science", "project.json"));
+    await copyFile(
+      join(source, ".pi-science", "project.json"),
+      join(copy, ".pi-science", "project.json"),
+    );
     await workspaces.rememberWorkspace(copy);
 
     expect(await jobs.list(copy, 10)).toEqual([]);
     expect(await jobs.get(copy, saved.job_id)).toBeNull();
     expect(await jobs.cancel(copy, saved.job_id, Date.now())).toBeNull();
     expect((await jobs.get(source, saved.job_id))?.status).toBe("running");
-  });
-
-  it("reconciles pins removed from a changed legacy source", async () => {
-    const root = await mkdtemp(join(tmpdir(), "pi-science-sqlite-pins-"));
-    directories.push(root);
-    const workspace = join(root, "workspace");
-    await mkdir(join(workspace, ".pi-science"), { recursive: true });
-    const canonicalWorkspace = await realpath(workspace);
-    const state = await store();
-    const workspaces = new WorkspaceRepository(state);
-    const managedFingerprint = fingerprintPaths([]);
-
-    await workspaces.importLegacy({
-      registered_paths: [canonicalWorkspace],
-      pinned_paths: [canonicalWorkspace],
-      managed_paths: [],
-      registered_fingerprint: "registered-v1",
-      pinned_fingerprint: "pinned-v1",
-      managed_fingerprint: managedFingerprint,
-    });
-    expect((await workspaces.listPinned()).map((location) => location.path)).toEqual([canonicalWorkspace]);
-
-    await workspaces.importLegacy({
-      registered_paths: [canonicalWorkspace],
-      pinned_paths: [],
-      managed_paths: [],
-      registered_fingerprint: "registered-v1",
-      pinned_fingerprint: "pinned-v2",
-      managed_fingerprint: managedFingerprint,
-    });
-    expect(await workspaces.listPinned()).toEqual([]);
   });
 });

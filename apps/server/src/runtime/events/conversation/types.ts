@@ -1,18 +1,38 @@
 import type { ProductInput } from "../product-input.js";
 import type { EventPublishGuard, SseEventRecord } from "../event-store.js";
 
+export type SubscriberAbandonReason = "delivery_failed" | "replay_backlog_overflow";
+
+export type SubscribeOptions = {
+  beforeReplayRecord?: () => Promise<void>;
+  signal?: AbortSignal;
+  onAbandon?: (reason: SubscriberAbandonReason) => void;
+};
+
 export type Subscriber = {
   ready: boolean;
   pending: SseEventRecord[];
+  pendingBytes: number;
   delivered: Set<string>;
   cancelled: boolean;
   deliver: (record: SseEventRecord) => unknown;
+  abandon: (reason: SubscriberAbandonReason) => void;
 };
 
 export type EventStore = {
   append(cwd: string, sessionId: string, event: SseEventRecord): Promise<void>;
-  appendConditional?: (cwd: string, sessionId: string, event: SseEventRecord, guard: EventPublishGuard) => Promise<boolean>;
-  readAfter(cwd: string, sessionId: string, lastEventId?: string | null): Promise<SseEventRecord[]>;
+  appendConditional?: (
+    cwd: string,
+    sessionId: string,
+    event: SseEventRecord,
+    guard: EventPublishGuard,
+  ) => Promise<boolean>;
+  readAfter(
+    cwd: string,
+    sessionId: string,
+    lastEventId?: string | null,
+    replayLimit?: number,
+  ): Promise<SseEventRecord[]>;
   nextSequence?: (cwd: string, sessionId: string) => Promise<number>;
 };
 
@@ -28,14 +48,22 @@ export type ConversationEventHubOptions = {
 
 export type BindingOptions = {
   activeSessionId: () => string | null;
+  /** Worker startup cost measured by the runtime client, for the startup log line. */
+  startupMs?: number;
   onBusy: (busy: boolean) => void;
   onExit: () => void;
-  observe?: (event: ProductInput, sessionId: string, identity: { turnId: string; turnOrdinal: number } | undefined) => Promise<void> | void;
+  observe?: (
+    event: ProductInput,
+    sessionId: string,
+    identity: { turnId: string; turnOrdinal: number } | undefined,
+  ) => Promise<void> | void;
 };
 
 export type TurnState = {
   hadText: boolean;
   hadError: boolean;
+  /** A model attempt failed on its own; a retry may still complete the run. */
+  sawModelError: boolean;
   lastRuntimeError?: string;
   hadActivity: boolean;
   /** Accumulated assistant content deltas keyed by `${messageKey}:${contentIndex}`.

@@ -1,12 +1,24 @@
-import { createReadStream } from "node:fs";
+import { ApplicationError } from "../../modules/application-error.js";
+import { applicationErrorStatus } from "../application-error.js";
 import { spawn } from "node:child_process";
-import { lstat, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+  apiPath,
+  normalizeApiPath,
+  readGitStatus,
+  createWorkspaceEntry,
+  resolveApiFile,
+  resolveSurfaceableApiFile,
+} from "../../runtime/workspace/workspace-files.js";
 import { isUtf8 } from "node:buffer";
-import { basename, dirname, extname, join, relative, sep } from "node:path";
-import type { FastifyInstance } from "fastify";
-import { resolveWorkspaceFile, validateWorkspaceCwd } from "../../security/workspace-security.js";
-import { isArtifactSurfaceablePath } from "../../runtime/artifacts/artifact-surface-policy.js";
-import { recordProvenance } from "./artifact-routes.js";
+import { workspaceErrorHandler } from "../error-handler.js";
+import { queryString } from "../request-input.js";
+import { requireQueryWorkspace } from "../workspace-context.js";
+import { createReadStream, watch as watchFiles } from "node:fs";
+import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, join, relative } from "node:path";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { validateWorkspaceCwd } from "../../security/workspace-security.js";
+import { recordProvenance } from "../../runtime/artifacts/provenance.js";
 import { appendJsonLine, workspaceFile } from "../../storage/persistence.js";
 
 const contentTypes: Record<string, string> = {
@@ -26,12 +38,10 @@ const contentTypes: Record<string, string> = {
   ".webp": "image/webp",
 };
 
-function queryValue(request: { query: unknown }, key: string, fallback = ""): string {
-  const query = request.query as Record<string, unknown>;
-  return typeof query[key] === "string" ? query[key] : fallback;
-}
-
-function parseMultipartUpload(body: Buffer, contentType: string): { filename: string; content?: Buffer } {
+function parseMultipartUpload(
+  body: Buffer,
+  contentType: string,
+): { filename: string; content?: Buffer } {
   const boundaryMatch = contentType.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
   const boundaryValue = boundaryMatch?.[1] ?? boundaryMatch?.[2];
   if (!boundaryValue) return { filename: "" };
@@ -55,7 +65,10 @@ function parseMultipartUpload(body: Buffer, contentType: string): { filename: st
     let contentEnd = nextBoundary;
     if (body[contentEnd - 2] === 13 && body[contentEnd - 1] === 10) contentEnd -= 2;
     return {
-      filename: header.match(/filename="([^"]+)"/i)?.[1] ?? header.match(/filename=([^;\r\n]+)/i)?.[1]?.trim() ?? "",
+      filename:
+        header.match(/filename="([^"]+)"/i)?.[1] ??
+        header.match(/filename=([^;\r\n]+)/i)?.[1]?.trim() ??
+        "",
       content: body.subarray(headerEnd + headerSeparator.length, contentEnd),
     };
   }
@@ -63,66 +76,66 @@ function parseMultipartUpload(body: Buffer, contentType: string): { filename: st
 }
 
 async function safeWorkspace(request: { query: unknown }): Promise<string> {
-  return validateWorkspaceCwd(queryValue(request, "cwd", "."));
+  return validateWorkspaceCwd(queryString(request.query, "cwd", ".", true));
 }
 
-function normalizeApiPath(path: string): string { return path.replaceAll("\\", "/"); }
-function apiPath(root: string, target: string): string { return relative(root, target).split(sep).join("/"); }
-async function resolveApiFile(root: string, path: string): Promise<string> { return resolveWorkspaceFile(root, normalizeApiPath(path)); }
-
-/** Automatic artifact surfaces must never follow symlinks. Validate every
- * lexical component with lstat, then apply the sensitive-path policy again to
- * the canonical relative path returned by resolveWorkspaceFile. This second
- * check is intentionally performed on every automatic read/serve request so a
- * file swapped after an earlier probe cannot create a TOCTOU disclosure. */
-async function resolveSurfaceableApiFile(root: string, path: string): Promise<string> {
-  const normalized = normalizeApiPath(path).replace(/^\.\//, "");
-  if (!normalized || normalized.startsWith("/") || normalized.split("/").some((part) => part === "..") || !isArtifactSurfaceablePath(normalized)) {
-    throw new Error("File is not available for automatic artifact discovery");
-  }
-  let lexical = root;
-  for (const part of normalized.split("/").filter((entry) => entry && entry !== ".")) {
-    lexical = join(lexical, part);
-    const info = await lstat(lexical);
-    if (info.isSymbolicLink()) throw new Error("Symlinks are not available for automatic artifact discovery");
-  }
-  const target = await resolveApiFile(root, normalized);
-  const canonicalPath = apiPath(root, target);
-  if (!isArtifactSurfaceablePath(canonicalPath)) {
-    throw new Error("File is not available for automatic artifact discovery");
-  }
-  return target;
-}
+const hiddenFilePath = /(?:^|[/\\])(?:\.|node_modules(?:[/\\]|$))/;
 
 export function registerFileReadRoutes(app: FastifyInstance): void {
   // Keep the public upload contract used by the browser without bringing a
   // second multipart implementation into the Python runtime.
-  app.addContentTypeParser(/^multipart\/form-data(?:;.*)?$/, { parseAs: "buffer" }, (_request, body, done) => done(null, body));
+  app.addContentTypeParser(
+    /^multipart\/form-data(?:;.*)?$/,
+    { parseAs: "buffer" },
+    (_request, body, done) => done(null, body),
+  );
+  void app.register(async (scope) => {
+    scope.setErrorHandler(workspaceErrorHandler);
+    registerFileRoutes(scope);
+  });
+}
+
+function registerFileRoutes(app: FastifyInstance): void {
   app.get("/api/files", async (request, reply) => {
-    let root: string;
-    try { root = await safeWorkspace(request); } catch (error) { return reply.code(403).send({ error: String(error) }); }
-    const subdir = queryValue(request, "subdir", ".");
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
+    const subdir = queryString(request.query, "subdir", ".", true);
     let target: string;
-    try { target = await resolveApiFile(root, subdir); } catch (error) { return reply.code(403).send({ error: String(error) }); }
     try {
+      target = await resolveApiFile(root, subdir);
+    } catch (error) {
+      return reply.code(403).send({ error: String(error) });
+    }
+    try {
+      const includeMetadata = queryString(request.query, "metadata") !== "false";
       const entries = await readdir(target, { withFileTypes: true });
+      const directoryPath = apiPath(root, target);
       const rows = [];
       for (const entry of entries) {
         if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
-        const path = join(target, entry.name);
-        const metadata = await stat(path);
-        rows.push({ path: relative(root, path).split(sep).join("/"), name: entry.name, isDir: entry.isDirectory(), size: metadata.size, modified: metadata.mtimeMs / 1000 });
+        const row = {
+          path: directoryPath ? `${directoryPath}/${entry.name}` : entry.name,
+          name: entry.name,
+          isDir: entry.isDirectory(),
+        };
+        if (includeMetadata) {
+          const metadata = await stat(join(target, entry.name));
+          rows.push({ ...row, size: metadata.size, modified: metadata.mtimeMs / 1000 });
+        } else {
+          rows.push(row);
+        }
       }
-      return rows.sort((left, right) => Number(right.isDir) - Number(left.isDir) || left.name.localeCompare(right.name));
+      return rows.sort(
+        (left, right) =>
+          Number(right.isDir) - Number(left.isDir) || left.name.localeCompare(right.name),
+      );
     } catch {
       return [];
     }
   });
 
   app.get("/api/files/breadcrumbs", async (request, reply) => {
-    let root: string;
-    try { root = await safeWorkspace(request); } catch (error) { return reply.code(403).send({ error: String(error) }); }
-    const subdir = queryValue(request, "subdir", "");
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
+    const subdir = queryString(request.query, "subdir");
     if (!subdir) return [];
     try {
       const target = await resolveApiFile(root, subdir);
@@ -133,41 +146,178 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
     }
   });
 
+  app.get("/api/files/git-status", async (request) => {
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
+    return readGitStatus(root);
+  });
+
+  app.get("/api/files/events", async (request, reply) => {
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    });
+    const push = (event: unknown) => {
+      if (!reply.raw.destroyed && !reply.raw.writableEnded)
+        reply.raw.write(`data: ${JSON.stringify(event)}\n\n`);
+    };
+    reply.raw.write(": connected\n\n");
+    let watcher: ReturnType<typeof watchFiles>;
+    try {
+      // Keep event filtering for runtimes that do not support the ignore option.
+      const options = { recursive: true, ignore: hiddenFilePath };
+      watcher = watchFiles(root, options, (eventType, filename) => {
+        if (!filename) return;
+        const path = normalizeApiPath(String(filename));
+        if (hiddenFilePath.test(path)) return;
+        push({ type: eventType, path });
+      });
+    } catch {
+      reply.raw.end();
+      return;
+    }
+    const heartbeat = setInterval(() => {
+      if (!reply.raw.destroyed && !reply.raw.writableEnded) reply.raw.write(": ping\n\n");
+    }, 15_000);
+    let closed = false;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(heartbeat);
+      watcher.close();
+    };
+    watcher.once("error", () => {
+      cleanup();
+      if (!reply.raw.destroyed && !reply.raw.writableEnded) reply.raw.end();
+    });
+    request.raw.once("close", cleanup);
+    reply.raw.once("close", cleanup);
+  });
+
+  app.get("/api/files/search", async (request) => {
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
+    const query = queryString(request.query, "q").trim().toLocaleLowerCase();
+    if (!query) return [];
+
+    // Search is deliberately bounded and never follows symlinks. The regular
+    // directory endpoint remains the source of truth for expanding the tree;
+    // this endpoint only supplies a compact cross-workspace result set.
+    const pending: Array<{ absolute: string; relativePath: string }> = [
+      { absolute: root, relativePath: "" },
+    ];
+    const matches: Array<{
+      path: string;
+      name: string;
+      isDir: boolean;
+      size: number;
+      modified: number;
+    }> = [];
+    let visited = 0;
+    let directoryIndex = 0;
+    while (directoryIndex < pending.length && visited < 20_000 && matches.length < 200) {
+      const directory = pending[directoryIndex++];
+      if (!directory) break;
+      let children;
+      try {
+        children = await readdir(directory.absolute, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of children) {
+        if (visited >= 20_000 || matches.length >= 200) break;
+        if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.isSymbolicLink())
+          continue;
+        visited += 1;
+        const relativePath = directory.relativePath
+          ? `${directory.relativePath}/${entry.name}`
+          : entry.name;
+        const absolute = join(directory.absolute, entry.name);
+        if (entry.isDirectory()) pending.push({ absolute, relativePath });
+        if (
+          !entry.name.toLocaleLowerCase().includes(query) &&
+          !relativePath.toLocaleLowerCase().includes(query)
+        )
+          continue;
+        try {
+          const metadata = await stat(absolute);
+          matches.push({
+            path: relativePath,
+            name: entry.name,
+            isDir: entry.isDirectory(),
+            size: metadata.size,
+            modified: metadata.mtimeMs / 1000,
+          });
+        } catch {
+          /* Entry changed during the search. */
+        }
+      }
+    }
+    return matches.sort(
+      (left, right) =>
+        Number(right.isDir) - Number(left.isDir) ||
+        left.path.localeCompare(right.path, undefined, { numeric: true, sensitivity: "base" }),
+    );
+  });
+
   app.post("/api/files/upload", async (request, reply) => {
-    let root: string;
-    try { root = await safeWorkspace(request); } catch (error) { return reply.code(403).send({ error: String(error) }); }
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
     const body = request.body as Buffer | Record<string, unknown> | undefined;
-    const queryPath = queryValue(request, "path", "");
+    const queryPath = queryString(request.query, "path");
     let filename = "";
     let content: Buffer | undefined;
     if (Buffer.isBuffer(body)) {
-      ({ filename, content } = parseMultipartUpload(body, String(request.headers["content-type"] ?? "")));
+      ({ filename, content } = parseMultipartUpload(
+        body,
+        String(request.headers["content-type"] ?? ""),
+      ));
     } else if (body && typeof body === "object") {
       filename = typeof body.filename === "string" ? body.filename : "";
-      if (typeof body.content_base64 === "string") content = Buffer.from(body.content_base64, "base64");
+      if (typeof body.content_base64 === "string")
+        content = Buffer.from(body.content_base64, "base64");
       else if (typeof body.content === "string") content = Buffer.from(body.content, "utf8");
     }
-    const bodyPath = body && typeof body === "object" && !Buffer.isBuffer(body) && typeof body.path === "string" ? body.path : "";
+    const bodyPath =
+      body && typeof body === "object" && !Buffer.isBuffer(body) && typeof body.path === "string"
+        ? body.path
+        : "";
     const requestedPath = queryPath || bodyPath || (filename.split(/[\\/]/).at(-1) ?? "");
-    if (!requestedPath || requestedPath === "." || requestedPath === ".." || !content) return reply.code(400).send({ error: "Invalid upload" });
+    if (!requestedPath || requestedPath === "." || requestedPath === ".." || !content)
+      return reply.code(400).send({ error: "Invalid upload" });
     try {
       const destination = await resolveApiFile(root, requestedPath);
       const relativePath = apiPath(root, destination);
-      try { await stat(destination); return reply.code(409).send({ error: `File already exists: ${relativePath}` }); } catch { /* expected */ }
+      try {
+        await stat(destination);
+        return reply.code(409).send({ error: `File already exists: ${relativePath}` });
+      } catch {
+        /* expected */
+      }
       await mkdir(dirname(destination), { recursive: true });
       const temporary = `${destination}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
       await writeFile(temporary, content, { flag: "wx" });
       await rename(temporary, destination);
-      await appendJsonLine(workspaceFile(root, "provenance.jsonl"), { path: relativePath, version: 1, ts: Date.now() / 1000, tool: "file_upload", sessionId: "", contentHash: "", content: null });
+      await appendJsonLine(workspaceFile(root, "provenance.jsonl"), {
+        path: relativePath,
+        version: 1,
+        ts: Date.now() / 1000,
+        tool: "file_upload",
+        sessionId: "",
+        contentHash: "",
+        content: null,
+      });
       return { ok: true, path: relativePath, filename: basename(destination) };
-    } catch (error) { return reply.code(403).send({ error: String(error) }); }
+    } catch (error) {
+      return reply.code(403).send({ error: String(error) });
+    }
   });
 
   app.post("/api/files/move", async (request, reply) => moveFile(request, reply, "move"));
   app.post("/api/files/rename", async (request, reply) => moveFile(request, reply, "rename"));
   app.post("/api/files/content", async (request, reply) => {
-    let root: string;
-    try { root = await safeWorkspace(request); } catch (error) { return reply.code(403).send({ error: String(error) }); }
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
     const body = (request.body ?? {}) as { path?: unknown; content?: unknown };
     if (typeof body.path !== "string" || typeof body.content !== "string") {
       return reply.code(400).send({ error: "path and content are required" });
@@ -203,7 +353,10 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
       // Path containment/validation failures are 403 (matching the sibling file
       // routes); missing files stay 404; write-side failures (EACCES, ENOSPC)
       // surface as 500 so the client does not mistake them for a missing path.
-      if (error instanceof Error && /escapes the workspace|must be relative|metadata paths/i.test(error.message)) {
+      if (
+        error instanceof Error &&
+        /escapes the workspace|must be relative|metadata paths/i.test(error.message)
+      ) {
         return reply.code(403).send({ error: error.message });
       }
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
@@ -215,81 +368,76 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
   app.get("/api/files/probe/*", async (request, reply) => {
     try {
       const root = await safeWorkspace(request);
-      const wildcard = (request.params as { path?: string; "*"?: string }).path ?? (request.params as { "*"?: string })["*"] ?? "";
+      const wildcard =
+        (request.params as { path?: string; "*"?: string }).path ??
+        (request.params as { "*"?: string })["*"] ??
+        "";
       const target = await resolveSurfaceableApiFile(root, wildcard);
       const info = await stat(target);
-      return { path: apiPath(root, target), name: basename(target), size: info.size, modified: info.mtimeMs / 1000, is_dir: info.isDirectory() };
-    } catch (error) { return reply.code(404).send({ error: String(error) }); }
+      return {
+        path: apiPath(root, target),
+        name: basename(target),
+        size: info.size,
+        modified: info.mtimeMs / 1000,
+        is_dir: info.isDirectory(),
+      };
+    } catch (error) {
+      return reply.code(404).send({ error: String(error) });
+    }
   });
   app.delete<{ Params: { path: string } }>("/api/files/*", async (request, reply) => {
-    let root: string;
-    try { root = await safeWorkspace(request); } catch (error) { return reply.code(403).send({ error: String(error) }); }
-    const wildcard = (request.params as { path?: string; "*"?: string }).path ?? (request.params as { "*"?: string })["*"] ?? "";
-    const recursive = queryValue(request, "recursive") === "true";
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
+    const wildcard =
+      (request.params as { path?: string; "*"?: string }).path ??
+      (request.params as { "*"?: string })["*"] ??
+      "";
+    const recursive = queryString(request.query, "recursive") === "true";
     try {
       const target = await resolveApiFile(root, wildcard);
       const relativePath = apiPath(root, target);
       // The workspace root and its metadata sidecar are structural; deleting
       // either from the file browser would corrupt session/provenance state.
-      if (!relativePath || relativePath === ".pi-science" || relativePath.startsWith(".pi-science/")) {
-        return reply.code(403).send({ error: "Refusing to delete the workspace root or its .pi-science metadata directory" });
+      if (
+        !relativePath ||
+        relativePath === ".pi-science" ||
+        relativePath.startsWith(".pi-science/")
+      ) {
+        return reply.code(403).send({
+          error: "Refusing to delete the workspace root or its .pi-science metadata directory",
+        });
       }
       const info = await stat(target);
       if (info.isDirectory() && !recursive) {
-        try { await rm(target, { recursive: false }); }
-        catch (error) {
+        try {
+          await rm(target, { recursive: false });
+        } catch (error) {
           const code = (error as NodeJS.ErrnoException).code;
-          if (code === "ENOTEMPTY" || code === "EEXIST" || code === "ERR_FS_EISDIR") return reply.code(409).send({ error: "Folder is not empty; pass recursive=true after user confirmation" });
+          if (code === "ENOTEMPTY" || code === "EEXIST" || code === "ERR_FS_EISDIR")
+            return reply
+              .code(409)
+              .send({ error: "Folder is not empty; pass recursive=true after user confirmation" });
           throw error;
         }
       } else {
         await rm(target, { recursive: info.isDirectory() && recursive });
       }
-      await appendJsonLine(workspaceFile(root, "provenance.jsonl"), { path: relativePath, version: 1, ts: Date.now() / 1000, tool: "file_delete", sessionId: "", ...(recursive && info.isDirectory() ? { recursive: true } : {}) });
+      await appendJsonLine(workspaceFile(root, "provenance.jsonl"), {
+        path: relativePath,
+        version: 1,
+        ts: Date.now() / 1000,
+        tool: "file_delete",
+        sessionId: "",
+        ...(recursive && info.isDirectory() ? { recursive: true } : {}),
+      });
       return { ok: true };
-    } catch (error) { return reply.code(404).send({ error: String(error) }); }
+    } catch (error) {
+      return reply.code(404).send({ error: String(error) });
+    }
   });
-  app.post("/api/files/mkdir", async (request, reply) => {
-    let root: string;
-    try { root = await safeWorkspace(request); } catch (error) { return reply.code(403).send({ error: String(error) }); }
-    const body = (request.body ?? {}) as { path?: unknown; exclusive?: unknown };
-    const requested = String(body.path ?? "");
-    if (!requested.trim() || requested.includes("..")) return reply.code(400).send({ error: "A non-empty workspace-relative folder path is required" });
-    try {
-      const target = await resolveApiFile(root, requested);
-      const relativePath = apiPath(root, target);
-      const exclusive = body.exclusive === true;
-      try { await mkdir(target, { recursive: !exclusive }); }
-      catch (error) {
-        if (exclusive && (error as NodeJS.ErrnoException).code === "EEXIST") return reply.code(409).send({ error: `Folder already exists: ${relativePath}` });
-        throw error;
-      }
-      await appendJsonLine(workspaceFile(root, "provenance.jsonl"), { path: relativePath, version: 1, ts: Date.now() / 1000, tool: "file_mkdir", sessionId: "" });
-      return { ok: true, path: relativePath };
-    } catch (error) { return reply.code(400).send({ error: String(error) }); }
-  });
-  app.post("/api/files/create", async (request, reply) => {
-    let root: string;
-    try { root = await safeWorkspace(request); } catch (error) { return reply.code(403).send({ error: String(error) }); }
-    const body = (request.body ?? {}) as { path?: unknown };
-    const requested = String(body.path ?? "");
-    if (!requested.trim() || requested.includes("..")) return reply.code(400).send({ error: "A non-empty workspace-relative file path is required" });
-    try {
-      const target = await resolveApiFile(root, requested);
-      const relativePath = apiPath(root, target);
-      await mkdir(dirname(target), { recursive: true });
-      try { await writeFile(target, "", { flag: "wx" }); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "EEXIST") return reply.code(409).send({ error: `File already exists: ${relativePath}` });
-        throw error;
-      }
-      await appendJsonLine(workspaceFile(root, "provenance.jsonl"), { path: relativePath, version: 1, ts: Date.now() / 1000, tool: "file_create", sessionId: "" });
-      return { ok: true, path: relativePath };
-    } catch (error) { return reply.code(400).send({ error: String(error) }); }
-  });
+  app.post("/api/files/mkdir", (request, reply) => createEntry(request, reply, "folder"));
+  app.post("/api/files/create", (request, reply) => createEntry(request, reply, "file"));
   app.post("/api/files/reveal", async (request, reply) => {
-    let root: string;
-    try { root = await safeWorkspace(request); } catch (error) { return reply.code(403).send({ error: String(error) }); }
+    const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
     const body = (request.body ?? {}) as { path?: unknown };
     try {
       const target = await resolveApiFile(root, String(body.path ?? ""));
@@ -311,16 +459,43 @@ export function registerFileReadRoutes(app: FastifyInstance): void {
       child.on("error", () => undefined);
       child.unref();
       return { ok: true, path: apiPath(root, target), is_directory: isDirectory };
-    } catch (error) { return reply.code(400).send({ error: String(error) }); }
+    } catch (error) {
+      return reply.code(400).send({ error: String(error) });
+    }
   });
 
-  app.get<{ Params: { path: string } }>("/api/files/serve/*", async (request, reply) => serveFile(request, reply, "serve"));
+  app.get<{ Params: { path: string } }>("/api/files/serve/*", async (request, reply) =>
+    serveFile(request, reply, "serve"),
+  );
   app.get<{ Params: { path: string } }>("/api/files/*", async (request, reply) => {
-    const wildcard = normalizeApiPath((request.params as { path?: string; "*"?: string }).path ?? (request.params as { "*"?: string })["*"] ?? "");
-    if (wildcard.endsWith("/preview")) return previewFile(request, reply, wildcard.slice(0, -"/preview".length));
+    const wildcard = normalizeApiPath(
+      (request.params as { path?: string; "*"?: string }).path ??
+        (request.params as { "*"?: string })["*"] ??
+        "",
+    );
+    if (wildcard.endsWith("/preview"))
+      return previewFile(request, reply, wildcard.slice(0, -"/preview".length));
     if (wildcard.endsWith("/raw")) return serveFile(request, reply, "raw");
     return readWorkspaceFile(request, reply, wildcard);
   });
+}
+
+async function createEntry(request: FastifyRequest, reply: FastifyReply, kind: "file" | "folder") {
+  const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
+  const body = (request.body ?? {}) as { path?: unknown; exclusive?: unknown };
+  const requested = String(body.path ?? "");
+  if (!requested.trim() || requested.includes(".."))
+    return reply
+      .code(400)
+      .send({ error: `A non-empty workspace-relative ${kind} path is required` });
+  try {
+    const path = await createWorkspaceEntry(root, requested, kind, body.exclusive === true);
+    return { ok: true, path };
+  } catch (error) {
+    if (error instanceof ApplicationError && error.code === "workspace_entry_exists")
+      return reply.code(applicationErrorStatus(error)).send({ error: error.message });
+    return reply.code(400).send({ error: String(error) });
+  }
 }
 
 async function readWorkspaceFile(
@@ -328,31 +503,40 @@ async function readWorkspaceFile(
   reply: { code: (status: number) => { send: (body: unknown) => unknown } },
   path: string,
 ) {
-  let root: string;
-  try { root = await safeWorkspace(request); }
-  catch (error) { return reply.code(403).send({ error: String(error) }); }
+  const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
   let maxBytes: number | null = null;
-  const maxBytesRaw = queryValue(request, "maxBytes", "");
+  const maxBytesRaw = queryString(request.query, "maxBytes");
   if (maxBytesRaw !== "") {
-    if (!/^\d+$/.test(maxBytesRaw)) return reply.code(400).send({ error: "maxBytes must be a positive integer" });
+    if (!/^\d+$/.test(maxBytesRaw))
+      return reply.code(400).send({ error: "maxBytes must be a positive integer" });
     const parsed = Number(maxBytesRaw);
-    if (!Number.isSafeInteger(parsed) || parsed <= 0) return reply.code(400).send({ error: "maxBytes must be a positive integer" });
+    if (!Number.isSafeInteger(parsed) || parsed <= 0)
+      return reply.code(400).send({ error: "maxBytes must be a positive integer" });
     maxBytes = parsed;
   }
   let target: string;
-  try { target = maxBytes === null ? await resolveApiFile(root, path) : await resolveSurfaceableApiFile(root, path); }
-  catch (error) { return reply.code(403).send({ error: String(error) }); }
+  try {
+    target =
+      maxBytes === null
+        ? await resolveApiFile(root, path)
+        : await resolveSurfaceableApiFile(root, path);
+  } catch (error) {
+    return reply.code(403).send({ error: String(error) });
+  }
   try {
     const metadata = await stat(target);
     if (!metadata.isFile()) return reply.code(400).send({ error: `Not a file: ${path}` });
-    if (metadata.size > 50 * 1024 * 1024) return reply.code(400).send({ error: `File too large to read (${metadata.size} bytes). Use /api/files/probe for structure.` });
+    if (metadata.size > 50 * 1024 * 1024)
+      return reply.code(400).send({
+        error: `File too large to read (${metadata.size} bytes). Use /api/files/probe for structure.`,
+      });
     // Optional snippet read: cap the response to the first N bytes (used by
     // per-turn artifact cards to preview file content without transferring
     // the whole file). Automatic snippets re-run the surface policy here so a
     // path cannot become a sensitive symlink between probe and read.
     const truncated = maxBytes !== null && metadata.size > maxBytes;
     const data = maxBytes !== null ? await readFileChunk(target, maxBytes) : await readFile(target);
-    const forceBase64 = queryValue(request, "format", "text") === "base64";
+    const forceBase64 = queryString(request.query, "format", "text", true) === "base64";
     const encoding = !forceBase64 && isUtf8(data) ? "utf8" : "base64";
     return {
       path: apiPath(root, target),
@@ -392,39 +576,84 @@ async function readFileChunk(path: string, maxBytes: number): Promise<Buffer> {
   }
 }
 
-async function previewFile(request: { query: unknown }, reply: { code: (status: number) => { send: (body: unknown) => unknown } }, path: string) {
+async function previewFile(
+  request: { query: unknown },
+  reply: { code: (status: number) => { send: (body: unknown) => unknown } },
+  path: string,
+) {
   try {
     const root = await safeWorkspace(request);
     const target = await resolveSurfaceableApiFile(root, path);
     const info = await stat(target);
     if (!info.isFile()) return reply.code(400).send({ error: "Not a file" });
-    return { path: apiPath(root, target), name: basename(target), size: info.size, modified: info.mtimeMs / 1000, extension: extname(target), preview: null };
-  } catch (error) { return reply.code(404).send({ error: String(error) }); }
+    return {
+      path: apiPath(root, target),
+      name: basename(target),
+      size: info.size,
+      modified: info.mtimeMs / 1000,
+      extension: extname(target),
+      preview: null,
+    };
+  } catch (error) {
+    return reply.code(404).send({ error: String(error) });
+  }
 }
 
-async function moveFile(request: { query: unknown; body?: unknown }, reply: { code: (status: number) => { send: (body: unknown) => unknown } }, action: string) {
-  let root: string;
-  try { root = await safeWorkspace(request); } catch (error) { return reply.code(403).send({ error: String(error) }); }
+async function moveFile(
+  request: { query: unknown; body?: unknown },
+  reply: { code: (status: number) => { send: (body: unknown) => unknown } },
+  action: string,
+) {
+  const root = await requireQueryWorkspace(request.query, { allowEmpty: true });
   const body = (request.body ?? {}) as { source?: unknown; target?: unknown };
-  if (typeof body.source !== "string" || typeof body.target !== "string") return reply.code(400).send({ error: "source and target are required" });
+  if (typeof body.source !== "string" || typeof body.target !== "string")
+    return reply.code(400).send({ error: "source and target are required" });
   try {
     const source = await resolveApiFile(root, body.source);
     const target = await resolveApiFile(root, body.target);
-    const sourcePath = apiPath(root, source); const targetPath = apiPath(root, target);
-    try { await stat(target); return reply.code(409).send({ error: "Target already exists" }); } catch { /* expected */ }
+    const sourcePath = apiPath(root, source);
+    const targetPath = apiPath(root, target);
+    try {
+      await stat(target);
+      return reply.code(409).send({ error: "Target already exists" });
+    } catch {
+      /* expected */
+    }
     await mkdir(dirname(target), { recursive: true });
     await rename(source, target);
-    await appendJsonLine(workspaceFile(root, "provenance.jsonl"), { path: targetPath, version: 1, ts: Date.now() / 1000, tool: `file_${action}`, sessionId: "", diff: `${sourcePath} -> ${targetPath}` });
+    await appendJsonLine(workspaceFile(root, "provenance.jsonl"), {
+      path: targetPath,
+      version: 1,
+      ts: Date.now() / 1000,
+      tool: `file_${action}`,
+      sessionId: "",
+      diff: `${sourcePath} -> ${targetPath}`,
+    });
     return { ok: true, source: sourcePath, target: targetPath };
-  } catch (error) { return reply.code(400).send({ error: String(error) }); }
+  } catch (error) {
+    return reply.code(400).send({ error: String(error) });
+  }
 }
 
-async function serveFile(request: { params: { path?: string }; query: unknown }, reply: { code: (status: number) => { send: (body: unknown) => unknown }; type: (value: string) => { send: (body: unknown) => unknown }; send: (body: unknown) => unknown }, prefix: string) {
+async function serveFile(
+  request: { params: { path?: string }; query: unknown },
+  reply: {
+    code: (status: number) => { send: (body: unknown) => unknown };
+    type: (value: string) => { send: (body: unknown) => unknown };
+    send: (body: unknown) => unknown;
+  },
+  prefix: string,
+) {
   try {
     const root = await safeWorkspace(request);
-    const path = normalizeApiPath(request.params.path ?? (request.params as { "*"?: string })["*"] ?? "");
+    const path = normalizeApiPath(
+      request.params.path ?? (request.params as { "*"?: string })["*"] ?? "",
+    );
     const relativePath = prefix === "raw" ? path.replace(/\/raw$/, "") : path;
-    const file = prefix === "raw" ? await resolveApiFile(root, relativePath) : await resolveSurfaceableApiFile(root, relativePath);
+    const file =
+      prefix === "raw"
+        ? await resolveApiFile(root, relativePath)
+        : await resolveSurfaceableApiFile(root, relativePath);
     const metadata = await stat(file);
     if (!metadata.isFile()) return reply.code(400).send({ error: "Not a file" });
     const extension = file.slice(file.lastIndexOf(".")).toLowerCase();

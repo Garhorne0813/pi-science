@@ -1,0 +1,378 @@
+import { ApplicationError, type ApplicationErrorKind } from "../../modules/application-error.js";
+import {
+  closeIdleWorkspaceRuntimes,
+  hasActiveWorkspaceRuntimes,
+} from "../agent/agent-runtime-manager.js";
+import { withWorkspaceMutation, WorkspaceLifecycleBusyError } from "./workspace-lifecycle.js";
+import type { JobCoordinator } from "../jobs/job-coordinator.js";
+import type { NodeSessionService } from "../node/node-session-service.js";
+import { access, lstat, mkdir, readdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import {
+  configPath,
+  legacyMetadataRoot,
+  moveWorkspaceMetadata,
+  removeWorkspaceMetadata,
+  readJson,
+  withFileWriteLock,
+  writeJsonAtomic,
+} from "../../storage/persistence.js";
+import { ensureProject, readProject, updateProject } from "../../project/project-registry.js";
+import type { WorkspaceRepository } from "../../storage/sqlite/repositories/workspace-repository.js";
+import type { WorkspaceActivityCache } from "../../storage/workspace-activity.js";
+import { pathIsInside, userHome } from "../../support/platform-utils.js";
+import { sessionRepository } from "../agent/agent-session-repository.js";
+
+export function rootDir(): string {
+  return resolve(process.env.PI_SCIENCE_WORKSPACES ?? join(userHome(), "pi-science-workspaces"));
+}
+const REGISTERED_WORKSPACES_FILE = "registered-workspaces.json";
+
+async function rememberExternalWorkspace(
+  path: string,
+  workspaceRepository?: WorkspaceRepository,
+): Promise<void> {
+  const canonicalPath = await realpath(path);
+  const managedRoot = await realpath(rootDir()).catch(() => rootDir());
+  if (pathIsInside(managedRoot, canonicalPath, true)) return;
+  if (workspaceRepository) {
+    await workspaceRepository.rememberWorkspace(canonicalPath);
+    // Keep a one-time compatibility snapshot for pre-SQLite installations.
+    // SQLite remains the canonical writer after this bootstrap snapshot.
+    const registryPath = configPath(REGISTERED_WORKSPACES_FILE);
+    try {
+      await access(registryPath);
+    } catch {
+      await writeJsonAtomic(registryPath, [canonicalPath]);
+    }
+    return;
+  }
+  const registryPath = configPath(REGISTERED_WORKSPACES_FILE);
+  await withFileWriteLock(registryPath, async () => {
+    const registered = await readJson<string[]>(registryPath, []);
+    const paths = [...new Set([...registered.map((value) => resolve(value)), canonicalPath])];
+    await writeJsonAtomic(registryPath, paths);
+  });
+}
+
+export async function knownWorkspacePaths(
+  workspaceRepository?: WorkspaceRepository,
+): Promise<string[]> {
+  const paths = new Set<string>();
+  if (workspaceRepository) {
+    for (const location of await workspaceRepository.listKnown()) {
+      try {
+        if ((await stat(location.path)).isDirectory()) paths.add(location.path);
+        else await workspaceRepository.markMissing(location.path);
+      } catch {
+        await workspaceRepository.markMissing(location.path);
+      }
+    }
+    return [...paths];
+  }
+  try {
+    for (const name of await readdir(rootDir())) {
+      const path = join(rootDir(), name);
+      try {
+        if (!(await stat(path)).isDirectory()) continue;
+        const [project, legacy] = await Promise.all([
+          readProject(path),
+          stat(legacyMetadataRoot(path))
+            .then((value) => value.isDirectory())
+            .catch(() => false),
+        ]);
+        if (project || legacy) paths.add(path);
+      } catch {
+        /* skip */
+      }
+    }
+  } catch {
+    /* workspace root absent */
+  }
+  const [registered, pinned] = await Promise.all([
+    readJson<string[]>(configPath(REGISTERED_WORKSPACES_FILE), []),
+    readJson<string[]>(configPath("pinned.json"), []),
+  ]);
+  for (const value of [...registered, ...pinned]) {
+    const path = resolve(value);
+    try {
+      if ((await stat(path)).isDirectory()) paths.add(path);
+    } catch {
+      /* stale pin */
+    }
+  }
+  return [...paths];
+}
+export async function workspaceInfo(
+  path: string,
+  workspaceRepository: WorkspaceRepository | undefined,
+  activity: WorkspaceActivityCache,
+): Promise<Record<string, unknown>> {
+  const project = await ensureProject(path);
+  await workspaceRepository?.rememberWorkspace(path, {
+    managed: pathIsInside(rootDir(), path, true),
+    preservePath: pathIsInside(rootDir(), path, true),
+  });
+  const [sessions, metadata] = await Promise.all([sessionRepository.list(path), stat(path)]);
+  const fileActivity = activity.get(path, metadata.mtime.getTime());
+  const lastActivity = sessions.reduce(
+    (latest, session) =>
+      Math.max(latest, Date.parse(session.updated_at ?? session.created_at ?? "") || 0),
+    fileActivity,
+  );
+  return {
+    name: project.name,
+    path,
+    project_id: project.id,
+    session_count: sessions.length,
+    last_modified: metadata.mtime.toISOString(),
+    last_activity_at: new Date(lastActivity).toISOString(),
+  };
+}
+export function expandUserPath(path: string): string {
+  if (path === "~") return resolve(userHome());
+  return path.startsWith("~/") || path.startsWith("~\\")
+    ? resolve(userHome(), path.slice(2))
+    : resolve(path);
+}
+async function managedWorkspacePath(
+  pathValue: string,
+  action: "delete" | "rename",
+): Promise<string> {
+  const configuredRoot = rootDir();
+  const requested = resolve(pathValue);
+  if (!pathIsInside(configuredRoot, requested))
+    throw new Error(`Cannot ${action} outside workspaces directory`);
+  const canonicalRoot = await realpath(configuredRoot);
+  let current = configuredRoot;
+  for (const part of relative(configuredRoot, requested).split(sep).filter(Boolean)) {
+    current = join(current, part);
+    if ((await lstat(current)).isSymbolicLink())
+      throw new Error(`Cannot ${action} a workspace through a symlink or junction`);
+  }
+  const canonicalRequested = await realpath(requested);
+  if (!pathIsInside(canonicalRoot, canonicalRequested))
+    throw new Error(`Cannot ${action} outside workspaces directory`);
+  const workspaceParts = relative(canonicalRoot, canonicalRequested).split(sep).filter(Boolean);
+  if (workspaceParts.length !== 1) throw new Error(`Cannot ${action} a nested workspace path`);
+  const project = await readProject(canonicalRequested);
+  const legacy = await stat(legacyMetadataRoot(canonicalRequested))
+    .then((value) => value.isDirectory())
+    .catch(() => false);
+  if (!project && !legacy) throw new Error(`Cannot ${action} a directory that is not a workspace`);
+  return canonicalRequested;
+}
+
+async function updateWorkspaceLocation(
+  source: string,
+  destination: string,
+  workspaceRepository?: WorkspaceRepository,
+  projectId?: string,
+): Promise<void> {
+  if (workspaceRepository && projectId) {
+    const locations = await workspaceRepository.getByProject(projectId);
+    let matching: (typeof locations)[number] | undefined;
+    for (const location of locations) {
+      const canonical = await realpath(location.path).catch(async () =>
+        join(
+          await realpath(dirname(location.path)).catch(() => dirname(location.path)),
+          basename(location.path),
+        ),
+      );
+      if (canonical === source) {
+        matching = location;
+        break;
+      }
+    }
+    if (matching)
+      await workspaceRepository.moveLocation(projectId, matching.path, destination, true);
+    return;
+  }
+  const pinned = await readJson<string[]>(configPath("pinned.json"), []);
+  let changed = false;
+  const updated = await Promise.all(
+    pinned.map(async (path) => {
+      const requested = resolve(path);
+      const canonical = await realpath(requested).catch(async () =>
+        join(
+          await realpath(dirname(requested)).catch(() => dirname(requested)),
+          basename(requested),
+        ),
+      );
+      if (canonical !== source) return path;
+      changed = true;
+      return destination;
+    }),
+  );
+  if (changed) await writeJsonAtomic(configPath("pinned.json"), updated);
+}
+
+interface WorkspaceCatalog {
+  activity: WorkspaceActivityCache;
+  workspaceRepository?: WorkspaceRepository;
+  jobs?: Pick<JobCoordinator, "hasActive">;
+  sessions?: Pick<NodeSessionService, "hasActiveOperations" | "closeIdleWorkspace">;
+}
+
+function workspaceError(kind: ApplicationErrorKind, message: string) {
+  return new ApplicationError(kind, "workspace_catalog", message);
+}
+
+function workspaceName(input: unknown): string {
+  const name = String(input ?? "")
+    .trim()
+    .replace(/[\\/]/g, "-")
+    .slice(0, 100);
+  if (!name) throw workspaceError("invalid_input", "Invalid workspace name");
+  return name;
+}
+
+async function ensureWorkspaceAvailable(path: string): Promise<void> {
+  try {
+    await stat(path);
+  } catch {
+    return;
+  }
+  throw workspaceError("conflict", "Workspace already exists");
+}
+
+export async function listWorkspaces({ activity, workspaceRepository }: WorkspaceCatalog) {
+  const result = await Promise.all(
+    (await knownWorkspacePaths(workspaceRepository)).map((path) =>
+      workspaceInfo(path, workspaceRepository, activity),
+    ),
+  );
+  return result.sort((left, right) =>
+    String(right.last_activity_at).localeCompare(String(left.last_activity_at)),
+  );
+}
+
+export async function createWorkspace(
+  { activity, workspaceRepository }: WorkspaceCatalog,
+  input: unknown,
+) {
+  const path = join(rootDir(), workspaceName(input));
+  await ensureWorkspaceAvailable(path);
+  await mkdir(path, { recursive: true });
+  return workspaceInfo(path, workspaceRepository, activity);
+}
+
+export async function openWorkspace(
+  { activity, workspaceRepository }: WorkspaceCatalog,
+  input: unknown,
+) {
+  const requestedPath = expandUserPath(String(input ?? ""));
+  let path: string;
+  try {
+    if (!(await stat(requestedPath)).isDirectory())
+      throw workspaceError("invalid_input", "Not a directory");
+    path = await realpath(requestedPath);
+  } catch (error) {
+    if (error instanceof ApplicationError) throw error;
+    throw workspaceError("not_found", "Folder not found");
+  }
+  await rememberExternalWorkspace(path, workspaceRepository);
+  return workspaceInfo(path, workspaceRepository, activity);
+}
+
+async function mutableWorkspacePath(
+  { jobs, sessions }: WorkspaceCatalog,
+  input: string,
+  action: "rename" | "delete",
+) {
+  let path: string;
+  try {
+    path = await managedWorkspacePath(input, action);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR")
+      throw workspaceError("not_found", "Workspace not found");
+    throw workspaceError("forbidden", error instanceof Error ? error.message : String(error));
+  }
+  if (await jobs?.hasActive(path)) {
+    const message =
+      action === "rename"
+        ? "Pause or cancel active jobs before renaming this workspace"
+        : "Cancel active jobs before deleting this workspace";
+    throw workspaceError("conflict", message);
+  }
+  if ((await sessions?.hasActiveOperations(path)) || (await hasActiveWorkspaceRuntimes(path)))
+    throw workspaceError(
+      "conflict",
+      `Stop active conversations before ${action === "rename" ? "renaming" : "deleting"} this workspace`,
+    );
+  return path;
+}
+
+async function mutateWorkspace<T>(paths: string[], operation: () => Promise<T>): Promise<T> {
+  try {
+    return await withWorkspaceMutation(paths, operation);
+  } catch (error) {
+    if (error instanceof WorkspaceLifecycleBusyError)
+      throw workspaceError("conflict", error.message);
+    throw error;
+  }
+}
+
+async function closeWorkspaceRuntimes({ sessions }: WorkspaceCatalog, path: string): Promise<void> {
+  await sessions?.closeIdleWorkspace(path);
+  await closeIdleWorkspaceRuntimes(path);
+}
+
+export async function renameWorkspace(catalog: WorkspaceCatalog, input: unknown, newName: unknown) {
+  const { activity, workspaceRepository } = catalog;
+  const root = rootDir();
+  const name = workspaceName(newName);
+  const requested = String(input ?? "");
+  const destination = join(root, name);
+  return mutateWorkspace([requested, destination], async () => {
+    const source = await mutableWorkspacePath(catalog, requested, "rename");
+    await ensureWorkspaceAvailable(destination);
+    const sourceProject = await ensureProject(source);
+    await closeWorkspaceRuntimes(catalog, source);
+    let workspaceMoved = false;
+    let stateMoved = false;
+    let registryMoved = false;
+    try {
+      await rename(source, destination);
+      workspaceMoved = true;
+      await moveWorkspaceMetadata(source, destination);
+      stateMoved = true;
+      await updateProject(destination, { name });
+      await updateWorkspaceLocation(source, destination, workspaceRepository, sourceProject.id);
+      registryMoved = true;
+      return await workspaceInfo(destination, workspaceRepository, activity);
+    } catch (error) {
+      if (registryMoved)
+        await updateWorkspaceLocation(
+          destination,
+          source,
+          workspaceRepository,
+          sourceProject.id,
+        ).catch(() => undefined);
+      if (stateMoved) await moveWorkspaceMetadata(destination, source).catch(() => undefined);
+      if (workspaceMoved) await rename(destination, source).catch(() => undefined);
+      if (stateMoved && workspaceMoved)
+        await updateProject(source, { name: sourceProject.name }).catch(() => undefined);
+      throw workspaceError(
+        "internal",
+        error instanceof Error ? error.message : "Workspace rename failed",
+      );
+    }
+  });
+}
+
+export async function deleteWorkspace(catalog: WorkspaceCatalog, input: unknown) {
+  const requested = String(input ?? "");
+  return mutateWorkspace([requested], async () => {
+    const path = await mutableWorkspacePath(catalog, requested, "delete");
+    await closeWorkspaceRuntimes(catalog, path);
+    try {
+      await rm(path, { recursive: true });
+      await removeWorkspaceMetadata(path);
+      return { ok: true };
+    } catch {
+      throw workspaceError("not_found", "Workspace not found");
+    }
+  });
+}

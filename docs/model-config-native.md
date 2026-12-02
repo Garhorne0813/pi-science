@@ -1,8 +1,6 @@
 # Native model configuration
 
-The governing requirements are [PRD v2: 完全替换](archive/prd-model-config-v2-replacement.md).
-This replaces the v1.1 staged legacy/shadow rollout. The sole backend is
-`pi_ai_v1`, enabled by default. Setting `PI_SCIENCE_MODEL_CONFIG_BACKEND` to
+The sole backend is `pi_ai_v1`, enabled by default. Setting `PI_SCIENCE_MODEL_CONFIG_BACKEND` to
 `legacy`, `shadow`, or an unknown value fails validation. There is no runtime
 legacy adapter, automatic import, or fallback after errors.
 
@@ -16,6 +14,13 @@ API keys and old resource references are never adopted. Reads never create files
 Invalid files fail closed. A nonempty `legacy_providers` list is rejected and must
 be explicitly reconfigured; the empty field remains in schema version 1 only as
 a format constraint, not a functional compatibility mode.
+
+Source layout: `model-config/` owns native configuration, provider projection,
+discovery and the explicit legacy import; `credentials/credential-store.ts` is
+the shared credential backend for model and MCP credentials. The archived
+`model-resources.json` is read only by `model-config/migration/legacy-resource-reader.ts`
+during an explicit migration preview/import. No current runtime path writes or
+routes through the old Provider/Endpoint/Binding/Model graph.
 
 Example models.json (credentials contain only opaque IDs, never secrets):
 
@@ -41,7 +46,7 @@ Supported custom APIs: openai-completions, openai-responses, anthropic-messages.
 Builtin providers retain official factories/stream implementations. Model metadata
 and thinking maps are explicit; unknown capability metadata is shown as unknown.
 Models are selectable only with resolved authentication; selectability does not
-prove real inference. Subscription OAuth uses the installed pi-ai 0.99.2 provider adapters through the [connection UI](ai-models-connections.md#subscription-oauth-on-pi-0992). Inline keys, ambient file/env auth, shell command expansion and newer Pi configuration fields remain unsupported.
+prove real inference. Subscription OAuth uses the installed pi-ai 0.99.2 provider adapters through the [connection UI](implementation/ai-models-connections.md#subscription-oauth-on-pi-0992). Inline keys, ambient file/env auth, shell command expansion and newer Pi configuration fields remain unsupported.
 
 All writes validate the complete structural schema and provider/model semantics.
 Revision checks, a cross-process configuration lock, mode 0600 on POSIX and atomic
@@ -109,10 +114,10 @@ and OAuth requests retain their configured authentication.
 
 Old `/api/providers`, `/api/models`, `/api/endpoints`, `/api/credentials`,
 `/api/provider-endpoint-bindings`, `/api/custom-providers`, Settings api-key/custom-
-provider routes and `/api/model-config/shadow` return **410 model_config_retired**
-for all methods, including descendant/query/trailing-slash forms. CRUD handlers
-and the old Settings editor are removed. Tombstones perform no discovery or writes.
-MCP connector credential APIs are independent and remain available.
+provider routes and `/api/model-config/shadow` are not registered; requests return
+**404** for all methods, including descendant/query/trailing-slash forms, without
+reaching discovery, credentials or persistence. The old CRUD handlers and Settings
+editor are removed. MCP connector credential APIs are independent and remain available.
 
 Existing `/api/provider-views`, `/api/settings/providers`, `/api/settings/config`
 and model-selection DTOs remain for the current application, sourced only from

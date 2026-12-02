@@ -4,18 +4,22 @@ import { join } from "node:path";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { JobRepository } from "../../storage/sqlite/repositories/job-repository.js";
 import { WorkspaceRepository } from "../../storage/sqlite/repositories/workspace-repository.js";
-import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
+import { InMemorySqliteStateStore, SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { JobCoordinator } from "./job-coordinator.js";
 
 const coordinators: JobCoordinator[] = [];
-const stores: InMemorySqliteStateStore[] = [];
+const stores: SqliteStateStore[] = [];
 const directories: string[] = [];
 beforeEach(() => vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "trusted-host"));
 
 afterEach(async () => {
   await Promise.allSettled(coordinators.splice(0).map((coordinator) => coordinator.shutdown()));
   await Promise.allSettled(stores.splice(0).map((store) => store.close()));
-  await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+  await Promise.all(
+    directories
+      .splice(0)
+      .map((path) => rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })),
+  );
   vi.unstubAllEnvs();
 });
 
@@ -34,18 +38,34 @@ describe("SQLite-backed job coordination", () => {
     } as unknown as ConstructorParameters<typeof JobCoordinator>[2];
     let releaseSpawn!: () => void;
     let enteredSpawn!: () => void;
-    const spawnGate = new Promise<void>((resolve) => { releaseSpawn = resolve; });
-    const spawnEntered = new Promise<void>((resolve) => { enteredSpawn = resolve; });
-    const owner = new JobCoordinator(environment, {
-      testBeforeAuthorizedSpawn: async () => { enteredSpawn(); await spawnGate; },
-    }, executions, repository);
+    const spawnGate = new Promise<void>((resolve) => {
+      releaseSpawn = resolve;
+    });
+    const spawnEntered = new Promise<void>((resolve) => {
+      enteredSpawn = resolve;
+    });
+    const owner = new JobCoordinator(
+      environment,
+      {
+        testBeforeAuthorizedSpawn: async () => {
+          enteredSpawn();
+          await spawnGate;
+        },
+      },
+      executions,
+      repository,
+    );
     const canceller = new JobCoordinator(environment, {}, executions, repository);
     coordinators.push(owner, canceller);
 
-    const submitted = await owner.submit(cwd, { command: [process.execPath, "-e", "setTimeout(() => {}, 30000)"] });
+    const submitted = await owner.submit(cwd, {
+      command: [process.execPath, "-e", "setTimeout(() => {}, 30000)"],
+    });
     await spawnEntered;
     let cancellationSettled = false;
-    const cancellation = canceller.cancel(cwd, submitted.job_id).finally(() => { cancellationSettled = true; });
+    const cancellation = canceller.cancel(cwd, submitted.job_id).finally(() => {
+      cancellationSettled = true;
+    });
     await new Promise<void>((resolve) => setImmediate(resolve));
 
     expect(cancellationSettled).toBe(false);
@@ -56,3 +76,56 @@ describe("SQLite-backed job coordination", () => {
     expect((await repository.get(cwd, submitted.job_id))?.status).toBe("cancelled");
   }, 15_000);
 });
+
+it("commits the terminal Job and Execution projection together and reopens both", async () => {
+  const { ExecutionRepository } = await import("../executions/execution-repository.js");
+  const cwd = await mkdtemp(join(tmpdir(), "pi-science-job-projection-restart-"));
+  directories.push(cwd);
+  const path = join(cwd, "state.sqlite");
+  const state = new SqliteStateStore({ path });
+  stores.push(state);
+  await state.start();
+  const executions = new ExecutionRepository(state);
+  const finish = vi.spyOn(executions, "finish");
+  const repository = new JobRepository(state);
+  const owner = new JobCoordinator(
+    { environment: async () => ({ ...process.env }) },
+    {},
+    executions,
+    repository,
+  );
+  coordinators.push(owner);
+  const submitted = await owner.submit(cwd, {
+    command: [process.execPath, "-e", ""],
+    idempotency_key: "durable-key",
+  });
+  await owner.shutdown();
+  const durable = await repository.get(cwd, submitted.job_id);
+  expect(["succeeded", "cancelled", "failed"]).toContain(durable?.status);
+  expect(finish).not.toHaveBeenCalled();
+  expect((await executions.get(cwd, submitted.execution_id!))?.status).toBe(durable?.status);
+  await state.close();
+  const reopened = new SqliteStateStore({ path });
+  stores.push(reopened);
+  await reopened.start();
+  const reopenedExecutions = new ExecutionRepository(reopened);
+  const recovered = new JobCoordinator(
+    { environment: async () => ({ ...process.env }) },
+    {},
+    reopenedExecutions,
+    new JobRepository(reopened),
+  );
+  coordinators.push(recovered);
+  expect((await reopenedExecutions.get(cwd, submitted.execution_id!))?.status).toBe(
+    durable?.status,
+  );
+  expect(
+    (
+      await recovered.submit(cwd, {
+        command: [process.execPath, "-e", ""],
+        idempotency_key: "durable-key",
+      })
+    ).job_id,
+  ).toBe(submitted.job_id);
+  expect(await reopenedExecutions.list(cwd)).toHaveLength(1);
+}, 15_000);
