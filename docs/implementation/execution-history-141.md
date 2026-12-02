@@ -1,7 +1,8 @@
 # Execution history (#141, revised in #306)
 
 Execution history opens on the conversation it came from. Its conversation
-selector changes the list without switching the open conversation. Back returns
+selector can load older conversations and changes the list without switching
+the open conversation. Back returns
 to the originating conversation. The workspace entry defaults to the most
 recently active conversation and makes no list request when none exists.
 
@@ -26,8 +27,8 @@ API orders rows by creation time descending and uses execution ID to break ties.
 A link from artifact provenance fetches its record through
 `GET /api/executions/:execution_id`. The record determines the conversation. If
 the target is outside the loaded pages, it appears at the top until its page is
-loaded. An unassociated record opens on its own, and a missing record shows an
-error.
+loaded or the user applies a filter. An unassociated record opens on its own,
+and a missing record shows an error.
 
 The expanded row displays recorded input, result, files and artifact links.
 Exact timestamps, correlation, environment, hashes and versions remain in the

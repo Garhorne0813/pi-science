@@ -157,7 +157,12 @@ export function ExecutionDetails({
           {t("runs.advancedEvidence")}
         </summary>
         <div className="mt-3 space-y-3">
-          <EvidenceBlock title={t("runs.rawRecord")} text={JSON.stringify(run, null, 2)} wrap />
+          <EvidenceBlock
+            title={t("runs.rawRecord")}
+            text={JSON.stringify(run, null, 2)}
+            onCopy={onCopy}
+            wrap
+          />
         </div>
       </details>
 

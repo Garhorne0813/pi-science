@@ -38,6 +38,8 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
   const sessions = useRuntimeStore((state) => state.sessions);
   const sessionsLoading = useRuntimeStore((state) => state.cwd === cwd && state.sessionsLoading);
   const loadSessions = useRuntimeStore((state) => state.loadSessions);
+  const sessionsHasMore = useRuntimeStore((state) => state.cwd === cwd && state.sessionsHasMore);
+  const loadMoreSessions = useRuntimeStore((state) => state.loadMoreSessions);
   const openInspector = useUiStore((state) => state.openInspector);
   const revealInFileTree = useUiStore((state) => state.revealInFileTree);
   const [liveConnected, setLiveConnected] = useState(false);
@@ -177,18 +179,30 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
       </header>
 
       {selectedSessionId && (
-        <select
-          aria-label={t("runs.session")}
-          value={selectedSessionId}
-          onChange={(event) => selectSession(event.target.value)}
-          className="h-control w-full max-w-xs rounded-input border border-border bg-surface px-3 text-sm text-text"
-        >
-          {[...options].map(([id, name]) => (
-            <option key={id} value={id}>
-              {name}
-            </option>
-          ))}
-        </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label={t("runs.session")}
+            value={selectedSessionId}
+            onChange={(event) => selectSession(event.target.value)}
+            className="h-control w-full max-w-xs rounded-input border border-border bg-surface px-3 text-sm text-text"
+          >
+            {[...options].map(([id, name]) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+          {sessionsHasMore && (
+            <button
+              type="button"
+              disabled={sessionsLoading}
+              onClick={() => void loadMoreSessions()}
+              className="min-h-9 rounded-input border border-border bg-surface px-3 text-sm text-text hover:bg-surface-hover disabled:opacity-60"
+            >
+              {t(sessionsLoading ? "conversation.loadingSessions" : "conversation.loadMoreSessions")}
+            </button>
+          )}
+        </div>
       )}
 
       {selectedSessionId ? (
@@ -241,6 +255,7 @@ function SessionHistory({
 }) {
   const { t } = useTranslation();
   const [expandedId, setExpandedId] = useState<string | null>(target?.execution_id ?? null);
+  const [pinTarget, setPinTarget] = useState(Boolean(target));
   const [search, setSearch] = useState("");
   const [onlyErrors, setOnlyErrors] = useState(false);
   const query = useDeferredValue(search.trim());
@@ -260,7 +275,7 @@ function SessionHistory({
     }
   }
   const runs = [...runsById.values()];
-  if (target && !runsById.has(target.execution_id)) runs.unshift(target);
+  if (pinTarget && target && !runsById.has(target.execution_id)) runs.unshift(target);
 
   return (
     <>
@@ -278,10 +293,12 @@ function SessionHistory({
         onlyErrors={onlyErrors}
         onSearch={(value) => {
           setSearch(value);
+          setPinTarget(false);
           setExpandedId(null);
         }}
         onOnlyErrors={(value) => {
           setOnlyErrors(value);
+          setPinTarget(false);
           setExpandedId(null);
         }}
       />
@@ -293,7 +310,7 @@ function SessionHistory({
       {runs.length ? (
         <ExecutionLedger
           runs={runs}
-          targetId={summary && target?.execution_id}
+          targetId={pinTarget && summary ? target?.execution_id : undefined}
           expandedId={expandedId}
           onToggle={(id) => setExpandedId((open) => (open === id ? null : id))}
           renderDetails={renderDetails}

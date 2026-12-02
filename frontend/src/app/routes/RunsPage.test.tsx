@@ -110,6 +110,7 @@ const requests = () => fetchMock.mock.calls.map(([input]) => new URL(String(inpu
 const listRequests = () => requests().filter((url) => url.pathname === "/api/executions");
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
 const loadSessions = vi.fn(async () => sessions);
+const loadMoreSessions = vi.fn(async () => 0);
 const connect = vi.fn();
 const sendPrompt = vi.fn();
 const writeText = vi.fn(async () => undefined);
@@ -141,7 +142,7 @@ function EmbeddedRuns() {
 beforeAll(async () => { await i18n.changeLanguage("en"); });
 beforeEach(() => {
   records = [toolExecution, jobInB, kernelExecution];
-  useRuntimeStore.setState({ cwd: "/workspace", activeSessionId: "A", sessions, sessionsLoading: false, loadSessions, connect, sendPrompt, sessionDrafts: {} });
+  useRuntimeStore.setState({ cwd: "/workspace", activeSessionId: "A", sessions, sessionsHasMore: false, sessionsLoading: false, loadSessions, loadMoreSessions, connect, sendPrompt, sessionDrafts: {} });
   useUiStore.setState({ openInspector });
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
@@ -204,6 +205,34 @@ it("loads the workspace conversation list for a cold URL without activating a co
   expect(connect).not.toHaveBeenCalled();
 });
 
+it("loads conversations beyond the first 30 without changing the opening conversation", async () => {
+  const firstPage = [sessions[0]!, ...Array.from({ length: 29 }, (_, index) => ({
+    id: `newer-${index}`, name: `Newer conversation ${index}`, cwd: "/workspace",
+  }))];
+  useRuntimeStore.setState({ sessions: firstPage, sessionsHasMore: true });
+  loadMoreSessions.mockImplementationOnce(async () => {
+    useRuntimeStore.setState({ sessions: [...firstPage, sessions[1]!], sessionsHasMore: false });
+    return 1;
+  });
+
+  show("/workspace/%2Fworkspace/session/A?view=runs");
+  await screen.findByText("No executions to show");
+  const picker = screen.getByRole("combobox", { name: "Conversation" });
+  expect(within(picker).getAllByRole("option")).toHaveLength(30);
+  fireEvent.click(screen.getByRole("button", { name: "Load older conversations" }));
+  expect(await within(picker).findByRole("option", { name: "Conversation B" })).toBeInTheDocument();
+  expect(loadMoreSessions).toHaveBeenCalledOnce();
+  expect(picker).toHaveValue("A");
+
+  fireEvent.change(picker, { target: { value: "B" } });
+  expect(await screen.findByRole("button", { name: /node train.js/ })).toBeVisible();
+  expect(listRequests().map((url) => url.searchParams.get("session_id"))).toEqual(["A", "B"]);
+  expect(connect).not.toHaveBeenCalled();
+  expect(useRuntimeStore.getState().activeSessionId).toBe("A");
+  fireEvent.click(screen.getByRole("link", { name: "Back to conversation" }));
+  expect(await screen.findByRole("heading", { name: "Returned to A" })).toBeVisible();
+});
+
 it("loads later pages and sends both filters to the server before pagination", async () => {
   records = Array.from({ length: 125 }, (_, index) => ({
     ...toolExecution, execution_id: `exec-${index}`, request: { title: `Task ${index}` },
@@ -243,6 +272,8 @@ it("loads one inline detail at a time and supports scrollable copied evidence, f
   const evidence = screen.getByLabelText("Original execution record");
   expect(evidence).toHaveTextContent("example-hash");
   expect(evidence).toHaveTextContent('"version": 2');
+  fireEvent.click(screen.getByRole("button", { name: "Copy Original execution record" }));
+  expect(writeText).toHaveBeenCalledWith(expect.stringContaining('"sha256": "example-hash"'));
   fireEvent.click(screen.getByRole("button", { name: "data/input.csv" }));
   expect(openInspector).toHaveBeenCalledWith(expect.objectContaining({ path: "data/input.csv" }));
   fireEvent.click(screen.getByRole("button", { name: /artifact-result/ }));
@@ -282,6 +313,28 @@ it("opens an older direct record in its actual conversation and deduplicates it 
   expect(screen.getAllByRole("button", { name: /print\('ok'\)/ })).toHaveLength(1);
 });
 
+it.each(["only errors", "search"])("drops the direct target after applying %s and keeps the browse session", async (filter) => {
+  show("/workspace/%2Fworkspace/session/A?view=runs&execution=exec_kernel");
+  expect(await screen.findByRole("region", { name: "Execution details" })).toBeVisible();
+
+  if (filter === "only errors") {
+    fireEvent.click(screen.getByRole("checkbox", { name: "Only errors" }));
+    expect(await screen.findByRole("button", { name: /node train.js/ })).toBeVisible();
+    expect(listRequests().at(-1)?.searchParams.get("only_errors")).toBe("true");
+  } else {
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "no match" } });
+    expect(await screen.findByText("No executions to show")).toBeVisible();
+    expect(listRequests().at(-1)?.searchParams.get("search")).toBe("no match");
+  }
+
+  expect(screen.queryByRole("button", { name: /print\('ok'\)/ })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Execution details" })).toBeNull();
+  expect(screen.getByRole("combobox")).toHaveValue("B");
+  expect(listRequests().every((url) => url.searchParams.get("session_id") === "B")).toBe(true);
+  fireEvent.click(screen.getByRole("link", { name: "Back to conversation" }));
+  expect(await screen.findByRole("heading", { name: "Returned to A" })).toBeVisible();
+});
+
 it("shows a sessionless direct execution without listing executions or offering Ask Agent", async () => {
   records = [jobExecution];
   show("/workspace/%2Fworkspace/runs?execution=exec_job");
@@ -297,12 +350,28 @@ it("reports a missing explicit execution without substituting other executions",
   expect(listRequests()).toEqual([]);
 });
 
-it("updates the list and its full session counts on execution invalidation", async () => {
+it("refreshes loaded pages and their session counts without duplicating rows", async () => {
+  records = Array.from({ length: 52 }, (_, index) => ({
+    ...toolExecution,
+    execution_id: `exec-${index}`,
+    request: { title: `Task ${index}` },
+    status: index === 50 ? "running" : "succeeded",
+  }));
   show("/workspace/%2Fworkspace/runs?session_id=B");
   expect(await screen.findByText("1 running execution")).toBeVisible();
-  records = [{ ...toolExecution, execution_id: "recently-added", request: { title: "New execution" } }, ...records.map((run) => ({ ...run, status: "succeeded" as const }))];
+  fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+  expect(await screen.findByText("Task 51")).toBeVisible();
+
+  records = [
+    { ...toolExecution, execution_id: "recently-added", request: { title: "New execution" } },
+    ...records.map((run) => ({ ...run, status: "succeeded" as const })),
+  ];
   await queryClient.invalidateQueries({ queryKey: runsKey("/workspace") });
-  expect(await screen.findByRole("button", { name: /New execution/ })).toBeVisible();
-  expect(await screen.findByText("4 recorded executions")).toBeVisible();
-  expect(screen.queryByText("1 problem")).toBeNull();
+
+  expect(await screen.findByText("New execution")).toBeVisible();
+  expect(screen.getByText("53 recorded executions")).toBeVisible();
+  expect(screen.getByText("1 running execution")).toBeVisible();
+  expect(screen.getByText("Task 51")).toBeVisible();
+  expect(screen.getAllByText("Task 49")).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
 });
