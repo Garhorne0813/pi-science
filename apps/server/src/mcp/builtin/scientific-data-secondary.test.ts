@@ -6,7 +6,7 @@ import {
   searchGwasAssociations, searchInterproEntries, searchJasparMatrices, searchMgnifyStudies,
   searchOpenFdaLabels, searchPrideProjects, searchPubchemCompounds,
 } from "./scientific-data-secondary.js";
-import type { ScientificDependencies } from "./scientific-data.js";
+import type { ScientificDependencies } from "./shared/http.js";
 
 const now = () => new Date("2026-09-06T00:00:00.000Z");
 function responses(...values: unknown[]): ScientificDependencies & { requests: Array<{ url: URL; init?: RequestInit }> } {

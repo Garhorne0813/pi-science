@@ -1,40 +1,37 @@
 import { z } from "zod";
-import { envelope, getJson, numeric, object, requestJson, requestText, singleEnvelope, type ScientificDependencies } from "./scientific-data.js";
+import { envelope, numeric, object, rows, singleEnvelope } from "./shared/envelope.js";
+import { delay, getJson, requestJson, requestText, type Json, type ScientificDependencies } from "./shared/http.js";
+import { oneBasedPage, pageSize, searchText, zeroBasedPage } from "./shared/schemas.js";
 
-const query = z.string().trim().min(1).max(1_000);
-const pageSize = z.number().int().min(1).max(100).default(20);
-const page = z.number().int().min(0).max(10_000).default(0);
 const uniprot = z.string().trim().regex(/^[A-Z0-9][A-Z0-9-]{4,19}$/i).transform((value) => value.toUpperCase());
 
-export const interproSearchInput = z.strictObject({ query, entry_type: z.enum(["all", "family", "domain", "repeat", "site", "homologous_superfamily"]).default("all"), page_size: pageSize, cursor: z.string().min(1).max(2_000).optional() });
+export const interproSearchInput = z.strictObject({ query: searchText, entry_type: z.enum(["all", "family", "domain", "repeat", "site", "homologous_superfamily"]).default("all"), page_size: pageSize, cursor: z.string().min(1).max(2_000).optional() });
 export const interproProteinInput = z.strictObject({ uniprot_accession: uniprot, page_size: pageSize, cursor: z.string().min(1).max(2_000).optional() });
 export const stringNetworkInput = z.strictObject({ identifiers: z.array(z.string().trim().min(1).max(100)).min(1).max(10), species: z.number().int().positive().default(9606), required_score: z.number().int().min(0).max(1_000).default(400), network_type: z.enum(["functional", "physical"]).default("functional"), add_nodes: z.number().int().min(0).max(20).default(0) });
 
-export const geoSearchInput = z.strictObject({ query, limit: z.number().int().min(1).max(50).default(20), offset: page, sort_by: z.enum(["relevance", "date"]).default("relevance") });
-export const prideSearchInput = z.strictObject({ keyword: query, page, page_size: pageSize });
-export const mgnifySearchInput = z.strictObject({ query, page: z.number().int().min(1).max(10_000).default(1), page_size: pageSize });
+export const geoSearchInput = z.strictObject({ query: searchText, limit: z.number().int().min(1).max(50).default(20), offset: zeroBasedPage, sort_by: z.enum(["relevance", "date"]).default("relevance") });
+export const prideSearchInput = z.strictObject({ keyword: searchText, page: zeroBasedPage, page_size: pageSize });
+export const mgnifySearchInput = z.strictObject({ query: searchText, page: oneBasedPage, page_size: pageSize });
 
-export const pubchemSearchInput = z.strictObject({ name: query, max_records: z.number().int().min(1).max(100).default(20) });
+export const pubchemSearchInput = z.strictObject({ name: searchText, max_records: z.number().int().min(1).max(100).default(20) });
 export const pubchemCompoundInput = z.strictObject({ cid: z.number().int().positive(), synonym_limit: z.number().int().min(0).max(100).default(25) });
-export const chebiSearchInput = z.strictObject({ query, page: z.number().int().min(1).max(10_000).default(1), page_size: pageSize });
+export const chebiSearchInput = z.strictObject({ query: searchText, page: oneBasedPage, page_size: pageSize });
 
-export const encodeSearchInput = z.strictObject({ query, record_type: z.enum(["Experiment", "Biosample", "File", "Annotation"]).default("Experiment"), status: z.enum(["released", "archived", "revoked", "in progress"]).default("released"), limit: z.number().int().min(1).max(100).default(20) });
+export const encodeSearchInput = z.strictObject({ query: searchText, record_type: z.enum(["Experiment", "Biosample", "File", "Annotation"]).default("Experiment"), status: z.enum(["released", "archived", "revoked", "in progress"]).default("released"), limit: pageSize });
 export const encodeRecordInput = z.strictObject({ accession: z.string().trim().regex(/^ENC[A-Z0-9]{8,}$/i).transform((value) => value.toUpperCase()) });
-export const jasparSearchInput = z.strictObject({ query, collection: z.enum(["CORE", "CNE", "PHYLOFACTS", "SPLICE", "POLII", "FAM", "UNVALIDATED"]).optional(), tax_id: z.array(z.number().int().positive()).max(20).optional(), page: z.number().int().min(1).max(10_000).default(1), page_size: pageSize, order: z.enum(["matrix_id", "name", "-matrix_id", "-name"]).default("matrix_id") });
+export const jasparSearchInput = z.strictObject({ query: searchText, collection: z.enum(["CORE", "CNE", "PHYLOFACTS", "SPLICE", "POLII", "FAM", "UNVALIDATED"]).optional(), tax_id: z.array(z.number().int().positive()).max(20).optional(), page: oneBasedPage, page_size: pageSize, order: z.enum(["matrix_id", "name", "-matrix_id", "-name"]).default("matrix_id") });
 
 const biomartName = z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_.-]*$/);
 export const biomartDatasetsInput = z.strictObject({ mart: biomartName.default("ENSEMBL_MART_ENSEMBL"), include_archived: z.boolean().default(false) });
 export const biomartQueryInput = z.strictObject({ dataset: biomartName, attributes: z.array(biomartName).min(1).max(30), filters: z.record(biomartName, z.union([z.string().max(2_000), z.number(), z.boolean(), z.array(z.union([z.string().max(300), z.number()])).max(100)])).default({}), limit: z.number().int().min(1).max(10_000).default(100), unique_rows: z.boolean().default(true) });
 
-export const openFdaLabelSearchInput = z.strictObject({ query, field: z.enum(["generic_name", "brand_name", "substance_name", "manufacturer_name", "indications_and_usage"]).default("generic_name"), limit: z.number().int().min(1).max(100).default(20), skip: z.number().int().min(0).max(25_000).default(0) });
+export const openFdaLabelSearchInput = z.strictObject({ query: searchText, field: z.enum(["generic_name", "brand_name", "substance_name", "manufacturer_name", "indications_and_usage"]).default("generic_name"), limit: pageSize, skip: z.number().int().min(0).max(25_000).default(0) });
 export const openFdaLabelInput = z.strictObject({ set_id: z.string().trim().regex(/^[A-Fa-f0-9-]{20,50}$/) });
-export const drugsFdaSearchInput = z.strictObject({ query, field: z.enum(["active_ingredient", "sponsor_name", "application_number"]).default("active_ingredient"), limit: z.number().int().min(1).max(100).default(20), skip: z.number().int().min(0).max(25_000).default(0) });
+export const drugsFdaSearchInput = z.strictObject({ query: searchText, field: z.enum(["active_ingredient", "sponsor_name", "application_number"]).default("active_ingredient"), limit: pageSize, skip: z.number().int().min(0).max(25_000).default(0) });
 
-export const gwasStudiesInput = z.strictObject({ disease_trait: z.string().trim().min(1).max(500).optional(), efo_trait: z.string().trim().min(1).max(500).optional(), pubmed_id: z.number().int().positive().optional(), accession_id: z.string().trim().regex(/^GCST\d+$/i).optional(), page, page_size: pageSize }).refine((value) => Boolean(value.disease_trait || value.efo_trait || value.pubmed_id || value.accession_id), { message: "Provide at least one GWAS study filter" });
-export const gwasAssociationsInput = z.strictObject({ efo_trait: z.string().trim().min(1).max(500).optional(), rs_id: z.string().trim().regex(/^rs\d+$/i).optional(), mapped_gene: z.string().trim().min(1).max(100).optional(), accession_id: z.string().trim().regex(/^GCST\d+$/i).optional(), page, page_size: pageSize }).refine((value) => Boolean(value.efo_trait || value.rs_id || value.mapped_gene || value.accession_id), { message: "Provide at least one GWAS association filter" });
+export const gwasStudiesInput = z.strictObject({ disease_trait: z.string().trim().min(1).max(500).optional(), efo_trait: z.string().trim().min(1).max(500).optional(), pubmed_id: z.number().int().positive().optional(), accession_id: z.string().trim().regex(/^GCST\d+$/i).optional(), page: zeroBasedPage, page_size: pageSize }).refine((value) => Boolean(value.disease_trait || value.efo_trait || value.pubmed_id || value.accession_id), { message: "Provide at least one GWAS study filter" });
+export const gwasAssociationsInput = z.strictObject({ efo_trait: z.string().trim().min(1).max(500).optional(), rs_id: z.string().trim().regex(/^rs\d+$/i).optional(), mapped_gene: z.string().trim().min(1).max(100).optional(), accession_id: z.string().trim().regex(/^GCST\d+$/i).optional(), page: zeroBasedPage, page_size: pageSize }).refine((value) => Boolean(value.efo_trait || value.rs_id || value.mapped_gene || value.accession_id), { message: "Provide at least one GWAS association filter" });
 export const gwasStudyInput = z.strictObject({ accession_id: z.string().trim().regex(/^GCST\d+$/i).transform((value) => value.toUpperCase()) });
-
-type Json = Record<string, unknown>;
 
 export async function searchInterproEntries(input: z.infer<typeof interproSearchInput>, dependencies: ScientificDependencies = {}) {
   const url = new URL("https://www.ebi.ac.uk/interpro/api/entry/interpro/"); url.searchParams.set("search", input.query); url.searchParams.set("page_size", String(input.page_size)); if (input.entry_type !== "all") url.searchParams.set("type", input.entry_type); if (input.cursor) url.searchParams.set("cursor", input.cursor);
@@ -155,7 +152,6 @@ function compactEncode(item: Json) { return { accession: item.accession, type: i
 function compactLabel(item: Json) { const openfda = object(item.openfda); return { set_id: item.set_id, id: item.id, effective_time: item.effective_time, version: item.version, generic_name: openfda.generic_name, brand_name: openfda.brand_name, manufacturer_name: openfda.manufacturer_name, product_ndc: openfda.product_ndc, route: openfda.route, substance_name: openfda.substance_name, indications_and_usage: firstText(item.indications_and_usage), boxed_warning: firstText(item.boxed_warning), warnings: firstText(item.warnings), adverse_reactions: firstText(item.adverse_reactions) }; }
 function compactDrugsFda(item: Json) { return { application_number: item.application_number, sponsor_name: item.sponsor_name, openfda: item.openfda, products: item.products, submissions: Array.isArray(item.submissions) ? item.submissions.slice(0, 20) : [] }; }
 function gwasEnvelope(kind: string, input: Json, payload: Json, dependencies: ScientificDependencies) { const embedded = object(payload._embedded); const pageInfo = object(payload.page); return envelope("gwas-catalog", input, rows(embedded[kind]), numeric(pageInfo.totalElements), dependencies, object(object(payload._links).next).href); }
-function rows(value: unknown): Json[] { return Array.isArray(value) ? value.filter((item): item is Json => Boolean(item && typeof item === "object" && !Array.isArray(item))) : []; }
 function cursorFromUrl(value: unknown): string | undefined { if (typeof value !== "string") return undefined; try { return new URL(value).searchParams.get("cursor") ?? undefined; } catch { return undefined; } }
 function firstText(value: unknown): unknown { return Array.isArray(value) ? value[0] ?? null : value ?? null; }
 function addNcbiIdentity(url: URL) { url.searchParams.set("tool", "pi_science"); const email = process.env.PI_SCIENCE_CONTACT_EMAIL?.trim(); if (email) url.searchParams.set("email", email); const key = process.env.NCBI_API_KEY?.trim(); if (key) url.searchParams.set("api_key", key); }
@@ -163,4 +159,3 @@ function addOpenFdaKey(url: URL) { const key = process.env.OPENFDA_API_KEY?.trim
 function openFdaTerm(value: string) { return value.replace(/[\\"]/g, " ").replace(/\s+/g, " ").trim(); }
 function addDefined(url: URL, input: Json, keys: string[]) { for (const key of keys) if (input[key] !== undefined) url.searchParams.set(key, String(input[key])); }
 function xml(value: string) { return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"); }
-function delay(milliseconds: number) { return new Promise<void>((resolve) => setTimeout(resolve, milliseconds)); }

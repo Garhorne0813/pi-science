@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ScientificDependencies } from "./scientific-data.js";
+import type { ScientificDependencies } from "./shared/http.js";
 import {
   arrayExpressSearchInput, bindingDbLigandsInput, cellGuideMarkersInput, emdbSearchInput,
   getBindingDbLigands, getCellGuideMarkers, getChemblMechanisms, getOpenTargetsDrug,

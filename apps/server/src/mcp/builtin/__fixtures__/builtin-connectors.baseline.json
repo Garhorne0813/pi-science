@@ -1,0 +1,1191 @@
+[
+  {
+    "connector_id": "mcp_builtin_paper_search",
+    "enabled_by_default": true,
+    "definition": {
+      "name": "paper-search",
+      "display_name": "Paper Search",
+      "description": "Search PubMed, arXiv, Crossref, bioRxiv, and medRxiv, and retrieve bounded Europe PMC open-access text.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/paper-search-server.ts"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://www.crossref.org/documentation/retrieve-metadata/rest-api/",
+        "privacy_url": "https://www.nlm.nih.gov/web_policies.html"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "search_pubmed",
+        "title": "Search PubMed",
+        "description": "Search PubMed metadata with field, date, sort, and pagination controls.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_arxiv",
+        "title": "Search arXiv",
+        "description": "Search arXiv preprints with category, field, date-sort, ID, and pagination controls.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_crossref",
+        "title": "Search Crossref",
+        "description": "Search Crossref metadata with fielded queries, filters, sorting, and pagination.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_biorxiv_preprints",
+        "title": "Search bioRxiv / medRxiv Preprints",
+        "description": "List bioRxiv or medRxiv preprints by date interval and category.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_europe_pmc_full_text",
+        "title": "Get Europe PMC Full Text",
+        "description": "Retrieve bounded open-access article text by PMCID.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  },
+  {
+    "connector_id": "mcp_builtin_literature_graph",
+    "enabled_by_default": false,
+    "definition": {
+      "name": "literature-graph",
+      "display_name": "Literature Graph",
+      "description": "Search OpenAlex works and authors, then traverse citations and references.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/scientific-data-server.ts",
+        "literature_graph"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://openalex.org/terms"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "search_openalex_works",
+        "title": "Search OpenAlex Works",
+        "description": "Search scholarly works with publication, type, access, author, source, and citation filters.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_openalex_work",
+        "title": "Get OpenAlex Work",
+        "description": "Retrieve a scholarly work by OpenAlex ID, DOI, PMID, or URL.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_openalex_citations",
+        "title": "Get OpenAlex Citations",
+        "description": "List works that cite a specified OpenAlex work.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_openalex_references",
+        "title": "Get OpenAlex References",
+        "description": "Retrieve bounded works referenced by a specified OpenAlex work.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_openalex_authors",
+        "title": "Search OpenAlex Authors",
+        "description": "Search author profiles with bounded pagination.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  },
+  {
+    "connector_id": "mcp_builtin_clinical_trials",
+    "enabled_by_default": false,
+    "definition": {
+      "name": "clinical-trials",
+      "display_name": "Clinical Trials",
+      "description": "Search and retrieve ClinicalTrials.gov studies, eligibility criteria, and outcomes.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/scientific-data-server.ts",
+        "clinical_trials"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://clinicaltrials.gov/about-site/terms-conditions"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "search_clinical_trials",
+        "title": "Search Clinical Trials",
+        "description": "Search ClinicalTrials.gov with condition, intervention, location, status, phase, and study-type filters.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_clinical_trial",
+        "title": "Get Clinical Trial",
+        "description": "Retrieve the current ClinicalTrials.gov record for an NCT identifier.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_clinical_trial_eligibility",
+        "title": "Search Trial Eligibility",
+        "description": "Search eligibility modules with optional condition and location filters.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "analyze_clinical_trial_endpoints",
+        "title": "Analyze Trial Endpoints",
+        "description": "Extract outcomes and supporting design context for an NCT identifier.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  },
+  {
+    "connector_id": "mcp_builtin_structures",
+    "enabled_by_default": false,
+    "definition": {
+      "name": "structures-interactions",
+      "display_name": "Structures & Interactions",
+      "description": "Search public PDB, AlphaFold, EMDB, IntAct, and Complex Portal structure and interaction data.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/scientific-data-server.ts",
+        "structures"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://www.rcsb.org/pages/policies"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "search_pdb_entries",
+        "title": "Search PDB Entries",
+        "description": "Full-text search of RCSB PDB entries or polymer entities.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_pdb_entry",
+        "title": "Get PDB Entry",
+        "description": "Retrieve core RCSB PDB metadata for a PDB entry.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_alphafold_prediction",
+        "title": "Get AlphaFold Prediction",
+        "description": "Retrieve AlphaFold DB prediction metadata for a UniProt accession.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_emdb_entries",
+        "title": "Search EMDB Entries",
+        "description": "Search Electron Microscopy Data Bank metadata.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_emdb_entry",
+        "title": "Get EMDB Entry",
+        "description": "Retrieve an EMDB entry by EMD accession.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_intact_interactions",
+        "title": "Search IntAct Interactions",
+        "description": "Search experimentally observed molecular interactions with MI-score controls.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_complex_portal",
+        "title": "Search Complex Portal",
+        "description": "Search curated macromolecular complexes by name or participant.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  },
+  {
+    "connector_id": "mcp_builtin_genes_ontologies",
+    "enabled_by_default": false,
+    "definition": {
+      "name": "genes-ontologies",
+      "display_name": "Genes & Ontologies",
+      "description": "Resolve genes and query OLS, QuickGO, and Reactome knowledge services.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/scientific-data-server.ts",
+        "genes_ontologies"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://www.ebi.ac.uk/about/terms-of-use"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "query_mygene",
+        "title": "Query MyGene",
+        "description": "Resolve gene symbols and identifiers through MyGene.info.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_ontology_terms",
+        "title": "Search Ontology Terms",
+        "description": "Search EBI OLS ontology terms with ontology and exact-match controls.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "map_reactome_pathways",
+        "title": "Map Reactome Pathways",
+        "description": "Find Reactome pathways associated with a UniProt identifier.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_ontology_term",
+        "title": "Get Ontology Term",
+        "description": "Retrieve an OLS ontology term and optionally its direct children.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_go_annotations",
+        "title": "Get GO Annotations",
+        "description": "Retrieve QuickGO annotations for a gene product.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  },
+  {
+    "connector_id": "mcp_builtin_genomes",
+    "enabled_by_default": false,
+    "definition": {
+      "name": "genomes",
+      "display_name": "Genomes",
+      "description": "Query Ensembl annotations and consequences plus bounded UCSC Genome Browser tracks.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/scientific-data-server.ts",
+        "genomes"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://www.ensembl.org/info/about/legal/disclaimer.html"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "lookup_ensembl_id",
+        "title": "Look Up Ensembl ID",
+        "description": "Retrieve annotation for an Ensembl stable identifier.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_ensembl_sequence",
+        "title": "Get Ensembl Sequence",
+        "description": "Retrieve genomic, cDNA, CDS, or protein sequence for an Ensembl identifier.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "run_ensembl_vep",
+        "title": "Run Ensembl VEP",
+        "description": "Predict consequences for a human genomic variant.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "list_ucsc_tracks",
+        "title": "List UCSC Tracks",
+        "description": "List or filter tracks for a UCSC genome assembly.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_ucsc_track_data",
+        "title": "Get UCSC Track Data",
+        "description": "Retrieve bounded UCSC track records for a genomic interval.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  },
+  {
+    "connector_id": "mcp_builtin_cellguide",
+    "enabled_by_default": false,
+    "definition": {
+      "name": "cellguide",
+      "display_name": "CellGuide",
+      "description": "Search CELLxGENE CellGuide cell types and retrieve curated metadata.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/scientific-data-server.ts",
+        "cellguide"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://cellxgene.cziscience.com/tos"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "search_cell_types",
+        "title": "Search Cell Types",
+        "description": "Search CELLxGENE CellGuide names, synonyms, descriptions, and ontology identifiers.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_cell_type",
+        "title": "Get Cell Type",
+        "description": "Retrieve CELLxGENE CellGuide metadata for a Cell Ontology identifier.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_cell_type_markers",
+        "title": "Get Cell Type Markers",
+        "description": "Retrieve computational or canonical CellGuide marker genes.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_cell_type_sources",
+        "title": "Get Cell Type Sources",
+        "description": "Retrieve CellGuide source collections and publications.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_cell_type_tissues",
+        "title": "Get Cell Type Tissues",
+        "description": "Retrieve tissues associated with a CellGuide cell type.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  },
+  {
+    "connector_id": "mcp_builtin_protein_annotation",
+    "enabled_by_default": false,
+    "definition": {
+      "name": "protein-annotation",
+      "display_name": "Protein Annotation",
+      "description": "Query InterPro, STRING interaction networks, and Human Protein Atlas records.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/scientific-data-server.ts",
+        "protein_annotation"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://www.ebi.ac.uk/interpro/about/license/"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "search_interpro_entries",
+        "title": "Search InterPro Entries",
+        "description": "Search InterPro families, domains, sites, and other protein signatures.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_interpro_protein_annotations",
+        "title": "Get Protein Annotations",
+        "description": "Retrieve InterPro annotations for a UniProt accession.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_string_network",
+        "title": "Get STRING Network",
+        "description": "Retrieve a scored STRING protein-interaction network.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_human_protein_atlas_gene",
+        "title": "Get Human Protein Atlas Gene",
+        "description": "Retrieve a Human Protein Atlas gene record.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  },
+  {
+    "connector_id": "mcp_builtin_omics_archives",
+    "enabled_by_default": false,
+    "definition": {
+      "name": "omics-archives",
+      "display_name": "Omics Archives",
+      "description": "Search GEO, PRIDE, MGnify, ArrayExpress, and MetaboLights study metadata.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/scientific-data-server.ts",
+        "omics_archives"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://www.ebi.ac.uk/about/terms-of-use"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "search_geo_datasets",
+        "title": "Search GEO Datasets",
+        "description": "Search NCBI GEO DataSets metadata.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_pride_projects",
+        "title": "Search PRIDE Projects",
+        "description": "Search public PRIDE proteomics projects.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_mgnify_studies",
+        "title": "Search MGnify Studies",
+        "description": "Search public MGnify metagenomics studies.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_arrayexpress",
+        "title": "Search ArrayExpress",
+        "description": "Search the ArrayExpress collection in BioStudies.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_arrayexpress_study",
+        "title": "Get ArrayExpress Study",
+        "description": "Retrieve a public ArrayExpress BioStudies record.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "list_metabolights_studies",
+        "title": "List MetaboLights Studies",
+        "description": "List and filter public MetaboLights study accessions.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_metabolights_study",
+        "title": "Get MetaboLights Study",
+        "description": "Retrieve public MetaboLights study metadata.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  },
+  {
+    "connector_id": "mcp_builtin_chemistry",
+    "enabled_by_default": false,
+    "definition": {
+      "name": "chemistry",
+      "display_name": "Chemistry",
+      "description": "Query PubChem, ChEBI, BindingDB, and Rhea chemical and biochemical data.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/scientific-data-server.ts",
+        "chemistry"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://www.ncbi.nlm.nih.gov/home/about/policies/"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "search_pubchem_compounds",
+        "title": "Search PubChem Compounds",
+        "description": "Resolve a chemical name to PubChem compound properties.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_pubchem_compound",
+        "title": "Get PubChem Compound",
+        "description": "Retrieve PubChem properties and synonyms for a CID.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_chebi_entities",
+        "title": "Search ChEBI Entities",
+        "description": "Search ChEBI names, identifiers, formulae, and structures.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_bindingdb_ligands",
+        "title": "Get BindingDB Ligands",
+        "description": "Retrieve measured ligands for a UniProt target.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_bindingdb_targets",
+        "title": "Get BindingDB Targets",
+        "description": "Retrieve targets for compounds similar to a SMILES query.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_rhea_reactions",
+        "title": "Search Rhea Reactions",
+        "description": "Search curated biochemical reactions by text, ChEBI, or EC number.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_rhea_reaction",
+        "title": "Get Rhea Reaction",
+        "description": "Retrieve a curated Rhea reaction by accession.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  },
+  {
+    "connector_id": "mcp_builtin_regulation",
+    "enabled_by_default": false,
+    "definition": {
+      "name": "regulation",
+      "display_name": "Regulation",
+      "description": "Search ENCODE, JASPAR, and UniBind regulatory genomics data.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/scientific-data-server.ts",
+        "regulation"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://www.encodeproject.org/help/rest-api/"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "search_encode_records",
+        "title": "Search ENCODE Records",
+        "description": "Search released ENCODE experiments, biosamples, files, and annotations.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_encode_record",
+        "title": "Get ENCODE Record",
+        "description": "Retrieve a public ENCODE metadata record by accession.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_jaspar_matrices",
+        "title": "Search JASPAR Matrices",
+        "description": "Search JASPAR transcription-factor binding profiles.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_unibind_datasets",
+        "title": "Search UniBind Datasets",
+        "description": "Search UniBind transcription-factor binding datasets.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_unibind_dataset",
+        "title": "Get UniBind Dataset",
+        "description": "Retrieve a UniBind dataset and its prediction models.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  },
+  {
+    "connector_id": "mcp_builtin_biomart",
+    "enabled_by_default": false,
+    "definition": {
+      "name": "biomart",
+      "display_name": "BioMart",
+      "description": "List and query Ensembl BioMart datasets with explicit attributes and filters.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/scientific-data-server.ts",
+        "biomart"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://www.ensembl.org/info/about/legal/disclaimer.html"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "list_biomart_datasets",
+        "title": "List BioMart Datasets",
+        "description": "List datasets in an Ensembl BioMart mart.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "query_biomart",
+        "title": "Query BioMart",
+        "description": "Query an Ensembl BioMart dataset using validated attributes and filters.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "list_biomart_schema",
+        "title": "List BioMart Schema",
+        "description": "List available attributes or filters for a BioMart dataset.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  },
+  {
+    "connector_id": "mcp_builtin_drug_regulatory",
+    "enabled_by_default": false,
+    "definition": {
+      "name": "drug-regulatory",
+      "display_name": "Drug Regulatory",
+      "description": "Search public openFDA drug labels and Drugs@FDA application records.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/scientific-data-server.ts",
+        "drug_regulatory"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://open.fda.gov/terms/"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "search_openfda_labels",
+        "title": "Search Drug Labels",
+        "description": "Search openFDA structured product labels by a controlled field.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_openfda_label",
+        "title": "Get Drug Label",
+        "description": "Retrieve an openFDA label by SPL set identifier.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_drugs_fda",
+        "title": "Search Drugs@FDA",
+        "description": "Search Drugs@FDA applications by ingredient, sponsor, or application number.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_drugs_fda_application",
+        "title": "Get Drugs@FDA Application",
+        "description": "Retrieve a Drugs@FDA application by application number.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  },
+  {
+    "connector_id": "mcp_builtin_human_genetics",
+    "enabled_by_default": false,
+    "definition": {
+      "name": "human-genetics",
+      "display_name": "Human Genetics",
+      "description": "Search GWAS Catalog studies and associations plus FinnGen PheWAS data.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/scientific-data-server.ts",
+        "human_genetics"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://www.ebi.ac.uk/about/terms-of-use"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "search_gwas_studies",
+        "title": "Search GWAS Studies",
+        "description": "Search curated GWAS Catalog studies by trait, publication, or accession.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_gwas_associations",
+        "title": "Search GWAS Associations",
+        "description": "Search GWAS Catalog associations by trait, variant, gene, or study.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_gwas_study",
+        "title": "Get GWAS Study",
+        "description": "Retrieve a GWAS Catalog study by GCST accession.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_phewas",
+        "title": "Search FinnGen PheWAS",
+        "description": "Search FinnGen PheWeb genes and phenotypes.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_phewas_variant",
+        "title": "Get FinnGen Variant PheWAS",
+        "description": "Retrieve phenotype associations for a genomic variant.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  },
+  {
+    "connector_id": "mcp_builtin_protein_records",
+    "enabled_by_default": false,
+    "definition": {
+      "name": "protein-records",
+      "display_name": "Protein Records",
+      "description": "Search and retrieve UniProtKB protein records and sequences.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/scientific-data-server.ts",
+        "protein_records"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://www.uniprot.org/help/terms"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "search_uniprot_proteins",
+        "title": "Search UniProt Proteins",
+        "description": "Search UniProtKB when no exact accession is available. Do not call this alongside get_uniprot_entry for an accession.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_uniprot_entry",
+        "title": "Get UniProt Entry",
+        "description": "Retrieve a compact UniProtKB entry directly by exact accession. Do not also call search_uniprot_proteins.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_uniprot_sequence",
+        "title": "Get UniProt Sequence",
+        "description": "Retrieve standalone UniProtKB FASTA by accession only when sequence output is explicitly needed. Do not call it when get_uniprot_entry already uses include_sequence=true.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  },
+  {
+    "connector_id": "mcp_builtin_nucleotide_archives",
+    "enabled_by_default": false,
+    "definition": {
+      "name": "nucleotide-archives",
+      "display_name": "Nucleotide Archives",
+      "description": "Search NCBI GenBank and retrieve bounded sequence records from NCBI and ENA.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/scientific-data-server.ts",
+        "nucleotide_archives"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://www.ncbi.nlm.nih.gov/home/about/policies/"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "search_genbank_sequences",
+        "title": "Search GenBank Sequences",
+        "description": "Search NCBI Nucleotide records with organism, date, sorting, and pagination controls.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_genbank_sequence",
+        "title": "Get GenBank Sequence",
+        "description": "Retrieve a bounded GenBank or FASTA record by accession, optionally for a sequence interval.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_ena_sequence",
+        "title": "Get ENA Sequence",
+        "description": "Retrieve a bounded FASTA record from the European Nucleotide Archive.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  },
+  {
+    "connector_id": "mcp_builtin_target_discovery",
+    "enabled_by_default": false,
+    "definition": {
+      "name": "target-discovery",
+      "display_name": "Target Discovery",
+      "description": "Search Open Targets entities and retrieve ranked target-disease associations.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/scientific-data-server.ts",
+        "target_discovery"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://www.opentargets.org/terms-and-conditions"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "search_open_targets_entities",
+        "title": "Search Open Targets",
+        "description": "Search Open Targets genes, diseases, drugs, variants, and studies with controlled entity filters.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_open_targets_target",
+        "title": "Get Open Targets Target",
+        "description": "Retrieve target metadata and ranked disease associations by Ensembl gene ID.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_open_targets_disease",
+        "title": "Get Open Targets Disease",
+        "description": "Retrieve disease metadata, associated targets, and known drugs.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_open_targets_drug",
+        "title": "Get Open Targets Drug",
+        "description": "Retrieve drug metadata, mechanisms, and indications.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  },
+  {
+    "connector_id": "mcp_builtin_chembl",
+    "enabled_by_default": false,
+    "definition": {
+      "name": "chembl",
+      "display_name": "ChEMBL",
+      "description": "Search ChEMBL compounds, targets, and measured bioactivities.",
+      "transport": "stdio",
+      "endpoint_url": null,
+      "command": "<node>",
+      "args": [
+        "--import",
+        "<tsx-loader>",
+        "<mcp>/builtin/scientific-data-server.ts",
+        "chembl"
+      ],
+      "socket_path": null,
+      "runtime_config": {
+        "lifecycle": "lazy",
+        "expose_resources": false,
+        "include_tools": [],
+        "exclude_tools": [],
+        "environment": {},
+        "headers": {},
+        "auth": "none",
+        "allow_private": false,
+        "terms_url": "https://www.ebi.ac.uk/about/terms-of-use"
+      },
+      "credential_ref": null
+    },
+    "tools": [
+      {
+        "name": "search_chembl_molecules",
+        "title": "Search ChEMBL Molecules",
+        "description": "Search ChEMBL compounds with development-phase and molecule-type filters.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_chembl_targets",
+        "title": "Search ChEMBL Targets",
+        "description": "Search ChEMBL targets with organism and target-type filters.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "search_chembl_activities",
+        "title": "Search ChEMBL Activities",
+        "description": "Search measured ChEMBL bioactivities for an explicit molecule or target.",
+        "read_only": true,
+        "decision": "ask"
+      },
+      {
+        "name": "get_chembl_mechanisms",
+        "title": "Get ChEMBL Mechanisms",
+        "description": "Retrieve mechanisms of action for a ChEMBL molecule.",
+        "read_only": true,
+        "decision": "ask"
+      }
+    ]
+  }
+]
