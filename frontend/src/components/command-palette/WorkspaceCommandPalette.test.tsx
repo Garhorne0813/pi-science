@@ -444,4 +444,41 @@ describe("WorkspaceCommandPalette", () => {
     });
     expect(useUiStore.getState().inspectorData).toBeNull();
   });
+
+  it("renders local command and session matches immediately while remote file search is still pending (S4.4)", async () => {
+    const pendingRemote = deferred<{ name: string; path: string; isDir: boolean }[]>();
+    vi.spyOn(workspaceFiles, "search").mockImplementation(() => pendingRemote.promise);
+    useRuntimeStore.setState({
+      cwd: "/proj",
+      sessions: Array.from({ length: 10 }, (_, index) => ({
+        id: `s${index}`,
+        name: `Project session ${index}`,
+        updatedAt: "2026-01-01T00:00:00Z",
+      })) as never,
+    });
+    renderHarness();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    const input = within(dialog).getByRole("combobox");
+
+    // Local keyword/session match appears immediately even though workspaceFiles.search
+    // has not settled yet.
+    fireEvent.change(input, { target: { value: "s9" } });
+    expect(await within(dialog).findByRole("option", { name: /Project session 9/ })).toBeInTheDocument();
+
+    // When remote search later resolves for the same query, remote file matches merge in
+    // alongside the local results and remain selectable.
+    await act(async () => {
+      pendingRemote.resolve([{ name: "s9-report.csv", path: "runs/s9-report.csv", isDir: false }]);
+      await Promise.resolve();
+    });
+    expect(await within(dialog).findByRole("option", { name: /s9-report\.csv/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole("option", { name: /Project session 9/ })).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("option", { name: /s9-report\.csv/ }));
+    await waitFor(() => {
+      expect(pinnedFileInspector).toHaveBeenCalledWith("runs/s9-report.csv", "s9-report.csv", undefined, "/proj");
+    });
+  });
 });
