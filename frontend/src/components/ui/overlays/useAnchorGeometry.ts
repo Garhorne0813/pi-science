@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { LayerPlacement } from "@astryxdesign/core/Layer";
 import { overlayGeometry, overlayOffset } from "./overlay-geometry";
 
@@ -40,11 +40,13 @@ export function useAnchorGeometry(
   { open, offset, maxBlock, matchAnchorWidth = false, offsetFrom, placement = "below" }: AnchorGeometryOptions,
 ): AnchorGeometryState & { remeasure: () => void } {
   const [geometry, setGeometry] = useState<AnchorGeometryState>({ ...INITIAL_GEOMETRY, offset });
+  const geometryRef = useRef(geometry);
+  geometryRef.current = geometry;
 
   const measure = useCallback(() => {
     const anchor = anchorRef.current;
     const visualViewport = typeof window === "undefined" ? null : window.visualViewport;
-    setGeometry({
+    const next: AnchorGeometryState = {
       ...overlayGeometry({
         anchor,
         viewport: visualViewport
@@ -56,7 +58,18 @@ export function useAnchorGeometry(
       }),
       offset: overlayOffset({ anchor, panel: offsetFrom?.current ?? null, placement, offset }),
       measured: true,
-    });
+    };
+    const current = geometryRef.current;
+    if (
+      current.measured &&
+      current.maxBlock === next.maxBlock &&
+      current.anchorWidth === next.anchorWidth &&
+      current.offset === next.offset
+    ) {
+      return;
+    }
+    geometryRef.current = next;
+    setGeometry(next);
   }, [anchorRef, offset, maxBlock, matchAnchorWidth, offsetFrom, placement]);
 
   useLayoutEffect(() => {
@@ -65,8 +78,24 @@ export function useAnchorGeometry(
 
   useEffect(() => {
     if (!open) return;
+    const handleDocumentScroll = (event: Event) => {
+      const target = event.target;
+      if (target === document || target === document.documentElement || target === document.body) {
+        measure();
+        return;
+      }
+      if (!(target instanceof Node)) return;
+      const anchor = anchorRef.current;
+      const panel = offsetFrom?.current ?? null;
+      if (
+        (anchor !== null && target !== anchor && target.contains(anchor)) ||
+        (panel !== null && target !== panel && target.contains(panel))
+      ) {
+        measure();
+      }
+    };
     window.addEventListener("resize", measure);
-    document.addEventListener("scroll", measure, true);
+    document.addEventListener("scroll", handleDocumentScroll, true);
     const visualViewport = window.visualViewport;
     visualViewport?.addEventListener("resize", measure);
     visualViewport?.addEventListener("scroll", measure);
@@ -78,7 +107,7 @@ export function useAnchorGeometry(
     }
     return () => {
       window.removeEventListener("resize", measure);
-      document.removeEventListener("scroll", measure, true);
+      document.removeEventListener("scroll", handleDocumentScroll, true);
       visualViewport?.removeEventListener("resize", measure);
       visualViewport?.removeEventListener("scroll", measure);
       observer?.disconnect();
