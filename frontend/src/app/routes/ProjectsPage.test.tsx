@@ -242,6 +242,29 @@ describe("ProjectsPage loading", () => {
     expect(screen.queryByRole("menu")).toBeNull();
     expect(screen.getByRole("textbox", { name: "Rename" })).toHaveValue("Project 40");
 
+    // Cancel rename, verify pointercancel / drag-away never swallows next click, and Tab closes cleanly.
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Rename" }), { key: "Escape" });
+    const trigger40 = screen.getByRole("button", { name: "Manage Project 40" });
+    fireEvent.click(trigger40);
+    const menu40 = await screen.findByRole("menu", { name: "Manage Project 40" });
+    fireEvent.pointerDown(trigger40, { pointerId: 3 });
+    fireEvent.pointerCancel(window, { pointerId: 3 });
+    fireEvent.keyDown(menu40, { key: "Tab" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    fireEvent.click(trigger40);
+    const menu40Again = await screen.findByRole("menu", { name: "Manage Project 40" });
+    fireEvent.pointerDown(trigger40, { pointerId: 4 });
+    fireEvent.pointerUp(window, { pointerId: 4 });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    fireEvent.keyDown(menu40Again, { key: "Tab", shiftKey: true });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    fireEvent.click(trigger40);
+    expect(await screen.findByRole("menu", { name: "Manage Project 40" })).toBeInTheDocument();
+
     client.clear();
   });
 });

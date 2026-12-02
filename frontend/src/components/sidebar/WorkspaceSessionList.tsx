@@ -10,6 +10,7 @@ import { normalizeSessionTitle } from "../../lib/client/pi-science-client";
 import { cn } from "../../lib/ui";
 import { useFeedback } from "../feedback/feedback-context";
 import { Modal } from "../ui/Modal";
+import { usePointerClickSuppression } from "../ui/overlays/usePointerClickSuppression";
 import { useLocalDay } from "./use-local-day";
 import { closeSidebarOnNarrow } from "./workspace-navigation";
 import { blocksRootAutoNavigation, deletedSessionLandingState } from "./blank-landing";
@@ -69,16 +70,19 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
   const [openMenu, setOpenMenu] = useState<{ sessionId: string; focusMode: "first" | "last" | "container" } | null>(null);
   const triggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const activeAnchorRef = useRef<HTMLButtonElement | null>(null);
-  const suppressClickSessionRef = useRef<string | null>(null);
+  const clickSuppression = usePointerClickSuppression();
+  const localDay = useLocalDay();
+  const groups = useMemo(() => groupSessions(sessions, query, new Date(localDay), t("conversation.newSession")), [sessions, query, localDay, t]);
+  const visibleSessions = useMemo(() => groups.flatMap((group) => group.sessions), [groups]);
 
   useEffect(() => () => { if (settleTimer.current !== null) window.clearTimeout(settleTimer.current); }, []);
 
   useEffect(() => {
-    if (openMenu && !sessions.some((session) => session.id === openMenu.sessionId)) {
+    if (openMenu && !visibleSessions.some((session) => session.id === openMenu.sessionId)) {
       setOpenMenu(null);
       activeAnchorRef.current = null;
     }
-  }, [openMenu, sessions]);
+  }, [openMenu, visibleSessions]);
 
   const closeSessionMenu = useCallback((restoreFocus: boolean) => {
     setOpenMenu((current) => {
@@ -213,8 +217,6 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
     }
   };
 
-  const localDay = useLocalDay();
-  const groups = useMemo(() => groupSessions(sessions, query, new Date(localDay), t("conversation.newSession")), [sessions, query, localDay, t]);
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto pr-0.5" aria-label={t("sidebar.sessionList")}>
@@ -240,8 +242,15 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
               {regenerating.has(session.id) && <span role="status" className="shrink-0 text-muted"><Loader2 size={12} aria-hidden="true" className="animate-spin motion-reduce:animate-none" /><span className="sr-only">{t("sidebar.generatingTitle")}</span></span>}
               <button
                 ref={(node) => {
-                  if (node) triggerRefs.current.set(session.id, node);
-                  else triggerRefs.current.delete(session.id);
+                  if (node) {
+                    triggerRefs.current.set(session.id, node);
+                    if (openMenu?.sessionId === session.id) activeAnchorRef.current = node;
+                  } else {
+                    triggerRefs.current.delete(session.id);
+                    if (openMenu?.sessionId === session.id && activeAnchorRef.current && !activeAnchorRef.current.isConnected) {
+                      activeAnchorRef.current = null;
+                    }
+                  }
                 }}
                 type="button"
                 aria-label={t("sidebar.manageSession", { name: label })}
@@ -249,15 +258,14 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
                 aria-expanded={openMenu?.sessionId === session.id}
                 aria-controls={openMenu?.sessionId === session.id ? menuId : undefined}
                 disabled={deleting === session.id || forking === session.id}
-                onPointerDown={() => {
+                onPointerDown={(event) => {
                   if (openMenu?.sessionId === session.id) {
-                    suppressClickSessionRef.current = session.id;
+                    clickSuppression.arm(session.id, event.pointerId);
                   }
                 }}
                 onClick={(event) => {
                   event.stopPropagation();
-                  if (suppressClickSessionRef.current === session.id) {
-                    suppressClickSessionRef.current = null;
+                  if (clickSuppression.consume(session.id)) {
                     return;
                   }
                   if (openMenu?.sessionId === session.id) {
@@ -295,7 +303,7 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
         {query.trim() && sessionsHasMore && <p className="px-2 pb-2 text-ui-micro text-muted">{t("sidebar.searchScope")}</p>}
       </div>
       {openMenu && (() => {
-        const activeSession = sessions.find((item) => item.id === openMenu.sessionId);
+        const activeSession = visibleSessions.find((item) => item.id === openMenu.sessionId);
         if (!activeSession) return null;
         const activeLabel = activeSession.name === "New Session" ? t("conversation.newSession") : activeSession.name || activeSession.id.slice(0, 8);
         const activeIsConnected = activeSessionId === activeSession.id;

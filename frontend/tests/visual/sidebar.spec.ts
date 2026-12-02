@@ -54,6 +54,23 @@ test("conversation actions remain keyboard operable", async ({ page }, testInfo)
   }
   await page.keyboard.press("Escape");
   await expect(trigger).toBeFocused();
+
+  // Clicking the trigger while open closes it cleanly; dragging off the trigger
+  // on pointerdown (no click generated) must not swallow the next real click.
+  await trigger.click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  const box = await trigger.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box!.x + box!.width + 80, box!.y + box!.height + 80);
+  await page.mouse.up();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+
+  await trigger.click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
 });
 
 test("primary links highlight only their exact page", async ({ page }, testInfo) => {

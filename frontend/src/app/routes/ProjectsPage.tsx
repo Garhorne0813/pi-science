@@ -16,6 +16,7 @@ import { timeAgo } from "../../lib/shared";
 import { workspacePathLeaf } from "../../lib/workspace";
 import { randomIdSuffix } from "../../lib/client/random-id";
 import { Modal } from "../../components/ui/Modal";
+import { usePointerClickSuppression } from "../../components/ui/overlays/usePointerClickSuppression";
 
 interface Workspace {
   name: string;
@@ -83,7 +84,7 @@ export function ProjectsPage() {
   const [openCardMenu, setOpenCardMenu] = useState<{ path: string; focusMode: "first" | "last" | "container" } | null>(null);
   const cardTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const activeCardAnchorRef = useRef<HTMLButtonElement | null>(null);
-  const suppressCardClickPathRef = useRef<string | null>(null);
+  const cardClickSuppression = usePointerClickSuppression();
 
   const workspacesResult = useQuery(workspacesQuery);
   // Pinned paths stored server-side in ~/.pi-science/pinned.json — shared across browsers
@@ -307,7 +308,8 @@ export function ProjectsPage() {
           sharedMenu={{
             menuId: cardMenuId,
             isOpen: openCardMenu?.path === w.path,
-            suppressClickRef: suppressCardClickPathRef,
+            armClickSuppression: cardClickSuppression.arm,
+            consumeClickSuppression: cardClickSuppression.consume,
             registerTrigger: (node) => registerCardTrigger(w.path, node),
             onOpen: (focusMode, anchor) => openMenuForCard(w.path, focusMode, anchor),
             onClose: closeCardMenu,
@@ -560,7 +562,8 @@ function workspaceIconTone(seed: string): string {
 interface SharedCardMenuBinding {
   menuId: string;
   isOpen: boolean;
-  suppressClickRef: RefObject<string | null>;
+  armClickSuppression: (key: string, pointerId?: number) => void;
+  consumeClickSuppression: (key: string) => boolean;
   registerTrigger: (node: HTMLButtonElement | null) => void;
   onOpen: (focusMode: "first" | "last" | "container", anchor: HTMLButtonElement | null) => void;
   onClose: (restoreFocus: boolean) => void;
@@ -588,11 +591,12 @@ export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingNam
   const localMenuId = useId();
   const [localMenuFocus, setLocalMenuFocus] = useState<"first" | "last" | "container" | null>(null);
   const localTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const localSuppressClickRef = useRef<string | null>(null);
+  const localClickSuppression = usePointerClickSuppression();
 
   const isMenuOpen = sharedMenu ? sharedMenu.isOpen : localMenuFocus !== null;
   const activeMenuId = sharedMenu ? sharedMenu.menuId : localMenuId;
-  const suppressClickRef = sharedMenu ? sharedMenu.suppressClickRef : localSuppressClickRef;
+  const armClickSuppression = sharedMenu ? sharedMenu.armClickSuppression : localClickSuppression.arm;
+  const consumeClickSuppression = sharedMenu ? sharedMenu.consumeClickSuppression : localClickSuppression.consume;
 
   const closeLocalMenu = useCallback((restoreFocus: boolean) => {
     setLocalMenuFocus(null);
@@ -673,15 +677,15 @@ export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingNam
           aria-haspopup="menu"
           aria-expanded={isMenuOpen}
           aria-controls={isMenuOpen ? activeMenuId : undefined}
-          onPointerDown={() => {
+          onPointerDown={(event) => {
             // Native popover="auto" light-dismisses on pointerdown before click
-            // arrives; mark the active trigger so the follow-up click closes cleanly.
-            if (isMenuOpen) suppressClickRef.current = w.path;
+            // arrives; arm interaction-scoped suppression so a genuine toggle
+            // click closes cleanly while drag-away or pointercancel clears itself.
+            if (isMenuOpen) armClickSuppression(w.path, event.pointerId);
           }}
           onClick={(event) => {
             event.stopPropagation();
-            if (suppressClickRef.current === w.path) {
-              suppressClickRef.current = null;
+            if (consumeClickSuppression(w.path)) {
               return;
             }
             if (isMenuOpen) {
