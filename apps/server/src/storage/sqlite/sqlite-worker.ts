@@ -54,39 +54,41 @@ port.on("message", (request: SqliteRequest) => {
     respondError(request.id, new Error("SQLite worker is closing"), "SQLITE_CLOSED");
     return;
   }
+  const startedAt = request.measureTiming ? performance.now() : undefined;
+  const reply = (value: unknown) => respond(request.id, value, startedAt);
   try {
     switch (request.type) {
       case "memory":
-        respond(request.id, executeMemory(database, request.command));
+        reply(executeMemory(database, request.command));
         break;
       case "get": {
         const value = database.prepare(request.sql).get(...request.params);
-        respond(request.id, value ?? null);
+        reply(value ?? null);
         break;
       }
       case "all":
-        respond(request.id, database.prepare(request.sql).all(...request.params));
+        reply(database.prepare(request.sql).all(...request.params));
         break;
       case "run":
-        respond(request.id, database.prepare(request.sql).run(...request.params));
+        reply(database.prepare(request.sql).run(...request.params));
         break;
       case "batch":
-        respond(request.id, runBatch(request.statements));
+        reply(runBatch(request.statements));
         break;
       case "migrate":
-        respond(request.id, runMigrations(request.migrations));
+        reply(runMigrations(request.migrations));
         break;
       case "backup":
         database.prepare("VACUUM INTO ?").run(request.path);
-        respond(request.id, null);
+        reply(null);
         break;
       case "checkpoint":
-        respond(request.id, database.prepare("PRAGMA wal_checkpoint(TRUNCATE)").all());
+        reply(database.prepare("PRAGMA wal_checkpoint(TRUNCATE)").all());
         break;
       case "close":
         closing = true;
         database.close();
-        respond(request.id, null);
+        reply(null);
         port.close();
         break;
     }
@@ -172,8 +174,16 @@ function runMigrations(migrations: Migration[]) {
   return { schemaVersion: migrations.at(-1)?.version ?? latestApplied, journalMode };
 }
 
-function respond(id: number, value: unknown): void {
-  const message: SqliteResponse = { type: "response", id, ok: true, value };
+function respond(id: number, value: unknown, startedAt?: number): void {
+  const message: SqliteResponse = {
+    type: "response",
+    id,
+    ok: true,
+    value,
+    ...(startedAt === undefined
+      ? {}
+      : { timing: { startedAt, processingMs: performance.now() - startedAt } }),
+  };
   port.postMessage(message);
 }
 

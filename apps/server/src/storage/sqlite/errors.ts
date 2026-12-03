@@ -1,4 +1,17 @@
 import { ApplicationError, isApplicationErrorKind } from "../../modules/application-error.js";
+/** Rejected by the Store before the request was posted to the worker. */
+export class SqliteAdmissionError extends ApplicationError {
+  constructor(code: "SQLITE_OVERLOADED" | "SQLITE_REQUEST_TOO_LARGE") {
+    super(
+      code === "SQLITE_OVERLOADED" ? "unavailable" : "invalid_input",
+      code,
+      code === "SQLITE_OVERLOADED"
+        ? "SQLite request queue is full; retry later"
+        : "SQLite request exceeds the size limit",
+    );
+  }
+}
+
 export type SqliteErrorCode =
   | "SQLITE_BUSY"
   | "SQLITE_CORRUPT"

@@ -247,10 +247,16 @@ export class ExecutionRepository {
     return this.withStore(async (store) => {
       const record = executionRecordFromStart(cwd, executionId, input);
       const result = await store.run(...statementArgs(executionRecordInsert(record)));
-      if (options?.requireNew && Number(result.changes) === 0)
-        throw new ExecutionAlreadyRecordedError(
-          "Bash invocation already recorded; inspect its result before issuing a new invocation",
-        );
+      if (options?.requireNew) {
+        if (Number(result.changes) === 0)
+          throw new ExecutionAlreadyRecordedError(
+            "Bash invocation already recorded; inspect its result before issuing a new invocation",
+          );
+        // A strict admission owns the inserted row. Its ACK does not depend on
+        // submitting a second request to the reader after the commit.
+        emitExecutionEvent(cwd, eventFromRecord(record, "execution.started"));
+        return record;
+      }
       const saved = await this.readRecord(store, cwd, executionId);
       if (!saved) throw new Error(`Execution start was not persisted: ${executionId}`);
       if (Number(result.changes) > 0)
