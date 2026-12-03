@@ -182,6 +182,7 @@ export function SettingsSelectMenu({
       footer={moreFooter}
       className={cn(
         "settings-select-menu",
+        searchable && "settings-select-searchable",
         contentClassName,
       )}
       renderTrigger={(triggerProps) => (
@@ -221,11 +222,11 @@ export function SettingsSelectMenu({
                 <DropdownMenuRadioItem
                   key={option.value}
                   value={option.value}
-                  label={option.label}
+                  label={<span className="block whitespace-normal [overflow-wrap:anywhere]">{option.label}</span>}
                   endContent={
                     option.hint || checked ? (
                       <span className="settings-select-end flex min-w-0 shrink items-center gap-2" aria-hidden="true">
-                        {option.hint && <span className="max-w-[9rem] min-w-0 truncate font-mono text-ui-caption text-muted">{option.hint}</span>}
+                        {option.hint && <span className="max-w-[9rem] min-w-0 whitespace-normal font-mono text-ui-caption text-muted [overflow-wrap:anywhere]">{option.hint}</span>}
                         {checked && <Check size={14} strokeWidth={2.25} className="shrink-0 text-accent" />}
                       </span>
                     ) : undefined

@@ -9,7 +9,7 @@ export interface ConversationNavItem {
   full?: string;
 }
 
-type Preview = { id: string; top: number };
+type Preview = { id: string; top: number; left: number };
 
 const IDLE_INDICATOR_WIDTH = 8;
 
@@ -56,12 +56,19 @@ export function ConversationNavRail({
   useEffect(() => {
     const root = rootRef.current;
     if (!root) return;
-    const update = () => setPaneWidth(root.getBoundingClientRect().width || root.clientWidth || 0);
+    const update = () => {
+      setPaneWidth(root.getBoundingClientRect().width || root.clientWidth || 0);
+      const wrapper = wrapperRef.current;
+      if (wrapper) {
+        const left = wrapper.getBoundingClientRect().left + 96;
+        setPreview((current) => current && current.left !== left ? { ...current, left } : current);
+      }
+    };
     update();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(update);
-    observer.observe(root);
-    return () => observer.disconnect();
+    window.addEventListener("resize", update);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    observer?.observe(root);
+    return () => { window.removeEventListener("resize", update); observer?.disconnect(); };
   }, [rootRef]);
 
   // Track which user message occupies the top band of the viewport.
@@ -124,7 +131,8 @@ export function ConversationNavRail({
     // may have a 32–48 px rail while its tooltip is much taller.
     const viewportCenter = Math.max(52, Math.min(window.innerHeight - 52, itemCenter));
     const top = viewportCenter - wrapperRect.top;
-    setPreview((current) => current?.id === id && current.top === top ? current : { id, top });
+    const left = wrapperRect.left + 96;
+    setPreview((current) => current?.id === id && current.top === top && current.left === left ? current : { id, top, left });
   };
 
   const activateFromPointer = (event: React.MouseEvent<HTMLElement> | React.PointerEvent<HTMLElement>) => {
@@ -199,13 +207,13 @@ export function ConversationNavRail({
       {previewItem && preview && (
         <div
           role="tooltip"
-          className={cn(
-            "ui-popover pointer-events-none absolute left-24 z-30 w-80 -translate-y-1/2 rounded-card px-3.5 py-3 text-sm text-text",
-            paneWidth > 0 && paneWidth < 640 && "w-60",
-          )}
-          style={{ top: preview.top }}
+          className="ui-popover pointer-events-none absolute left-24 z-30 w-max -translate-y-1/2 rounded-card px-3.5 py-3 text-sm text-text"
+          style={{
+            top: preview.top,
+            maxWidth: `min(20rem, ${paneWidth > 0 ? Math.max(0, paneWidth - 104) : 320}px, calc(100vw - ${preview.left + 8}px))`,
+          }}
         >
-          <p className="line-clamp-3 whitespace-pre-wrap break-words leading-5">{itemPreview(previewItem)}</p>
+          <p className="line-clamp-3 whitespace-pre-wrap [overflow-wrap:anywhere] leading-5">{itemPreview(previewItem)}</p>
         </div>
       )}
     </div>

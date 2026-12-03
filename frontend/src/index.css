@@ -18,10 +18,14 @@
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-/* Astryx matches the trigger's minimum width; cap the intrinsic width as well
-   so a long option or hint cannot make this composed control wider. */
+/* Keep Astryx's trigger-sized minimum while allowing options to use a wider
+   surface. Large triggers still fit, and every menu remains within the viewport. */
 [popover]:has(.settings-select-menu) {
-  inline-size: min(anchor-size(width), calc(100vw - 16px));
+  inline-size: max-content;
+  max-inline-size: min(max(anchor-size(width), 24rem), calc(100vw - 16px));
+}
+[popover]:has(.settings-select-searchable) {
+  min-inline-size: min(max(anchor-size(width), 16rem), calc(100vw - 16px));
 }
 .settings-select-menu [role="menuitemradio"] > span:has(.settings-select-end) {
   min-width: 0;

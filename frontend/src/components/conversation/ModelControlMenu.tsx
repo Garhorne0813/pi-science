@@ -255,7 +255,7 @@ export function ModelControlMenu({
         onOpenChange={handleOpenChange}
         placement="above"
         alignment="start"
-        menuWidth={232}
+        menuWidth={narrow ? 360 : 232}
         menuMaxHeight={360}
         data-side="top"
         aria-label={open ? labels.trigger : undefined}
@@ -312,7 +312,7 @@ export function ModelControlMenu({
             </span>
           }
           presentation={submenuPresentation}
-          menuWidth={260}
+          menuWidth={360}
           onOpenChange={setModelSubOpen}
           header={modelSearchHeader}
           footer={modelPaginationFooter}
@@ -333,7 +333,7 @@ export function ModelControlMenu({
                       <DropdownMenuRadioItem
                         key={item.id}
                         value={item.id}
-                        label={item.model}
+                        label={<span className="block whitespace-normal [overflow-wrap:anywhere]">{item.model}</span>}
                         endContent={item.id === selectedModel ? <Check size={14} strokeWidth={2.25} className="shrink-0 text-accent" aria-hidden="true" /> : undefined}
                         className={cn("[&_.astryx-dropdown-menu-radio]:hidden", item.id === selectedModel && "bg-accent-soft")}
                       />

@@ -175,6 +175,25 @@ describe("ModelControlMenu", () => {
     expect(onModelChange).toHaveBeenCalledWith("prov2/gamma");
   });
 
+  it.each([false, true])("keeps long model names readable and selectable in %s narrow mode", async (narrow) => {
+    stubNarrowMatchMedia(narrow);
+    const longName = "very-long-model-identifier-with-many-segments-and-a-suffix-that-needs-to-wrap";
+    const longModel = { ...model, id: `test/${longName}`, model: longName };
+    const onModelChange = vi.fn();
+    render(<ModelControlMenu models={[longModel]} selectedModel={longModel.id} thinking="high" thinkingLevels={["high"]} onModelChange={onModelChange} onThinkingChange={vi.fn()} />);
+    const trigger = screen.getByRole("button", { name: "Select model and thinking level and view context" });
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: /Model/ }));
+
+    const item = await screen.findByRole("menuitemradio", { name: longName });
+    expect(item).toHaveAttribute("aria-checked", "true");
+    expect(item.querySelector(".lucide-check")).not.toBeNull();
+    expect(screen.getByText(longName, { selector: ".whitespace-normal" })).toHaveClass("[overflow-wrap:anywhere]");
+    fireEvent.click(item);
+    expect(onModelChange).toHaveBeenCalledWith(longModel.id);
+  });
+
   it("opens the Effort submenu and calls onThinkingChange with the picked level", async () => {
     const onThinkingChange = vi.fn();
     render(
