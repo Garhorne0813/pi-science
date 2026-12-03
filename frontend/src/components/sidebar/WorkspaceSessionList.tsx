@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { GitFork, Loader2, MoreHorizontal, Pencil, Sparkles, Trash2 } from "lucide-react";
 import { DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { useTranslation } from "react-i18next";
+import { blankComposerDraftKey } from "../../lib/client/session-key";
 import type { SessionInfo } from "../../lib/client/types";
 import { useRuntimeStore } from "../../lib/agent-runtime";
 import { regenerateSessionTitle, renameSession } from "../../lib/agent-runtime/naming";
@@ -107,8 +108,15 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
     if (!isWorkspaceRoot && ((!isConversationRoute && !isFilesRoute) || !sessionsEmpty)) return;
     if (isWorkspaceRoot && blocksRootAutoNavigation(live.current.location.state, cwd)) return;
     void loadSessions(cwd).then(merged => {
-      if (cancelled || blocksRootAutoNavigation(live.current.location.state, cwd)) return;
-      if (isWorkspaceRoot && merged.length > 0 && !useRuntimeStore.getState().activeSessionId) navigate(`${workspaceRoot}/session/${merged[0].id}`);
+      const current = live.current.location;
+      if (cancelled || blocksRootAutoNavigation(current.state, cwd)) return;
+      if (current.pathname === workspaceRoot && merged.length > 0) {
+        const { activeSessionId, composerDrafts } = useRuntimeStore.getState();
+        // Returning to a blank history entry should recover its unsent draft.
+        if (!activeSessionId && !composerDrafts[blankComposerDraftKey(cwd, current.key)]) {
+          navigate(`${workspaceRoot}/session/${merged[0].id}`);
+        }
+      }
     }).catch(error => {
       if (!cancelled) live.current.toast(error instanceof Error ? error.message : live.current.t("sidebar.loadError"), "error");
     });

@@ -3,7 +3,7 @@ import { v4 as uuidv4 } from "uuid";
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { sessionKey } from "../lib/client/session-key";
+import { blankComposerDraftKey, sessionKey } from "../lib/client/session-key";
 import { useRuntimeStore } from "../lib/agent-runtime";
 import { useUiStore } from "../lib/ui";
 import { apiRequest } from "../lib/client/api";
@@ -14,6 +14,26 @@ import { injectSubagentMentions } from "../lib/conversation";
 import { EMPTY_COMPOSER_DRAFT, inlineWorkspaceReferences, validComposerEntities, type ComposerEntity } from "../lib/conversation/composer-document";
 import { useActiveMessageQuote, useMessageQuoteStore } from "../lib/conversation/message-quote";
 import { composeQuotedPrompt } from "../lib/conversation/quoted-message";
+
+/** Keep both drafts reachable if the new session already has a draft. */
+function adoptComposerDraft(blankKey: string, sessionDraftKey: string): boolean {
+  const drafts = useRuntimeStore.getState().composerDrafts;
+  const blank = drafts[blankKey];
+  if (!blank) return true;
+  if (drafts[sessionDraftKey]) return false;
+
+  const next = { ...drafts, [sessionDraftKey]: blank };
+  delete next[blankKey];
+  useRuntimeStore.setState({ composerDrafts: next });
+  return true;
+}
+
+function uploadDraftKey(originalKey: string, upload: symbol): string | undefined {
+  const drafts = useRuntimeStore.getState().composerDrafts;
+  if (drafts[originalKey]?.uploads?.includes(upload)) return originalKey;
+  // A first send can move the draft while its upload request is still pending.
+  return Object.keys(drafts).find((key) => drafts[key]?.uploads?.includes(upload));
+}
 
 /**
  * Composer state and send pipeline: attachments, drag-and-drop, IME guards,
@@ -42,8 +62,7 @@ export function useComposer(params: {
   const enqueueMessage = useRuntimeStore((s) => s.enqueueMessage);
   const activeSessionId = useRuntimeStore((s) => s.activeSessionId);
   const referenceScope = conversationKey;
-  // A history entry can represent a new blank conversation in the same workspace.
-  const draftKey = sessionKey(cwd, conversationKey ?? `\0${location.key}`);
+  const draftKey = conversationKey ? sessionKey(cwd, conversationKey) : blankComposerDraftKey(cwd, location.key);
   const { value: input, files, entities } = useRuntimeStore(
     (s) => s.composerDrafts[draftKey] ?? EMPTY_COMPOSER_DRAFT,
   );
@@ -119,22 +138,14 @@ export function useComposer(params: {
       && previousContext?.cwd === cwd && previousContext.conversationKey === null
       && conversationKey !== null && conversationKey === activeSessionId;
     if (adoptedRegionQuestionSession) {
-      const blankKey = previousContext.draftKey;
-      const drafts = useRuntimeStore.getState().composerDrafts;
-      const blank = drafts[blankKey];
-      if (blank && !drafts[draftKey]) {
-        // The existing draft moves into the new session. Uploads started before
-        // the move keep their original identity and cannot repopulate the blank.
-        updateComposerDraft(draftKey, () => ({ ...blank, uploads: undefined }));
-        updateComposerDraft(blankKey, () => EMPTY_COMPOSER_DRAFT);
-      }
+      adoptComposerDraft(previousContext.draftKey, draftKey);
     }
     // Other surfaces can supply an initial prompt, but never overwrite a draft.
     const initialDraft = (location.state as { initialDraft?: string } | null)?.initialDraft;
     if (initialDraft && !useRuntimeStore.getState().composerDrafts[draftKey]) {
       setInput(initialDraft);
     }
-  }, [activeSessionId, conversationKey, cwd, draftKey, location.state, setInput, updateComposerDraft]);
+  }, [activeSessionId, conversationKey, cwd, draftKey, location.state, setInput]);
 
   const uploadFiles = useCallback(async (fileList: FileList | File[]) => {
     const upload = Symbol();
@@ -143,7 +154,7 @@ export function useComposer(params: {
     }));
     try {
       for (const file of Array.from(fileList)) {
-        if (!useRuntimeStore.getState().composerDrafts[draftKey]?.uploads?.includes(upload)) break;
+        if (!uploadDraftKey(draftKey, upload)) break;
         const form = new FormData();
         form.append("file", file);
         try {
@@ -151,18 +162,18 @@ export function useComposer(params: {
             method: "POST",
             body: form,
           });
-          updateComposerDraft(draftKey, (draft) => draft.uploads?.includes(upload)
-            ? { ...draft, files: [...draft.files, file] }
-            : draft);
+          const owner = uploadDraftKey(draftKey, upload);
+          if (owner) updateComposerDraft(owner, (draft) => ({ ...draft, files: [...draft.files, file] }));
         } catch (err) {
-          if (useRuntimeStore.getState().composerDrafts[draftKey]?.uploads?.includes(upload))
+          if (uploadDraftKey(draftKey, upload))
             toast(err instanceof Error ? err.message : t("conversation.uploadError"), "error");
         }
       }
     } finally {
-      updateComposerDraft(draftKey, (draft) => draft.uploads?.includes(upload)
-        ? { ...draft, uploads: draft.uploads.filter((pending) => pending !== upload) }
-        : draft);
+      const owner = uploadDraftKey(draftKey, upload);
+      if (owner) updateComposerDraft(owner, (draft) => ({
+        ...draft, uploads: draft.uploads?.filter((pending) => pending !== upload),
+      }));
     }
   }, [cwd, draftKey, t, toast, updateComposerDraft]);
 
@@ -177,7 +188,10 @@ export function useComposer(params: {
         return "requires-session";
       }
       await apiRequest(`/api/sessions/${encodeURIComponent(activeSessionId)}/compact?${new URLSearchParams({ cwd })}`, { method: "POST" });
-      if (composerContextRef.current?.sessionId === activeSessionId) setCommandNotice(t("conversation.sessionCompacted"));
+      const current = composerContextRef.current;
+      if (current?.draftKey === draftKey && current.sessionId === activeSessionId) {
+        setCommandNotice(t("conversation.sessionCompacted"));
+      }
       return "handled";
     }
     if (name === "export") {
@@ -257,10 +271,13 @@ export function useComposer(params: {
     // A quote turns the message into a real prompt, so a slash command cannot
     // swallow it. The quote would otherwise be dropped without a trace.
     if (!quote && text.startsWith("/") && mentions.length === 0 && files.length === 0 && references.length === 0) {
+      const commandRevision = composerRevisionRef.current;
       const slashResult = await runSlashCommand(text);
       if (slashResult === "requires-session") return;
       if (slashResult === "handled") {
-        clearDraft();
+        if (composerContextRef.current?.draftKey === draftKey && composerRevisionRef.current === commandRevision) {
+          clearDraft();
+        }
         return;
       }
     }
@@ -287,9 +304,10 @@ export function useComposer(params: {
         // otherwise the route stays on the bare
         // workspace path and a later connect() without a sessionId clears the
         // thread back to the blank composer.
-        if (!sentSessionId || composerContextRef.current?.draftKey !== draftKey) return;
+        if (!sentSessionId || conversationKey !== null || composerContextRef.current?.draftKey !== draftKey) return;
         if (!window.location.pathname.match(/\/session\/[^/]+$/)) {
-          navigate(`/workspace/${encodeURIComponent(cwd)}/session/${sentSessionId}`, { replace: true });
+          const replace = adoptComposerDraft(draftKey, sessionKey(cwd, sentSessionId));
+          navigate(`/workspace/${encodeURIComponent(cwd)}/session/${encodeURIComponent(sentSessionId)}`, { replace });
         }
       })
       .catch(() => {

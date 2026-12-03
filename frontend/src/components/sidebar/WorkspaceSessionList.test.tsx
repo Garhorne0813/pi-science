@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../../i18n";
+import { blankComposerDraftKey } from "../../lib/client/session-key";
 import { useRuntimeStore } from "../../lib/agent-runtime";
 import { FeedbackProvider } from "../feedback/FeedbackProvider";
 import { WorkspaceSessionList } from "./WorkspaceSessionList";
@@ -62,6 +63,32 @@ async function openRename(name: string) {
   fireEvent.click(within(menu).getByRole("menuitem", { name: "Rename conversation" }));
   return within(await screen.findByRole("dialog")).getByLabelText("Rename conversation");
 }
+
+it("stays on a workspace history entry that still owns an unsent draft", async () => {
+  const path = `/workspace/${encodeURIComponent(cwd)}`;
+  const key = "returning-to-draft";
+  const { loadSessions: originalLoadSessions, sessions } = useRuntimeStore.getState();
+  const loaded = Promise.resolve(sessions);
+  const loadSessions = vi.fn(() => loaded);
+  useRuntimeStore.setState({ loadSessions });
+  useRuntimeStore.getState().setDraft("unfinished next message", blankComposerDraftKey(cwd, key));
+  try {
+    render(
+      <MemoryRouter initialEntries={[{ pathname: path, key }]}>
+        <FeedbackProvider>
+          <WorkspaceSessionList cwd={cwd} />
+          <LocationProbe />
+        </FeedbackProvider>
+      </MemoryRouter>,
+    );
+    expect(loadSessions).toHaveBeenCalledWith(cwd);
+    await act(async () => { await loaded; });
+    expect(screen.getByTestId("location").textContent).toBe(path);
+  } finally {
+    useRuntimeStore.getState().setDraft("", blankComposerDraftKey(cwd, key));
+    useRuntimeStore.setState({ loadSessions: originalLoadSessions });
+  }
+});
 
 describe("conversation menu actions", () => {
   it("lists rename, regenerate, fork and delete in order without navigating", async () => {

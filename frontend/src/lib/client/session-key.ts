@@ -5,3 +5,8 @@
 export function sessionKey(cwd: string, sessionId: string): string {
   return `${cwd}\0${sessionId}`;
 }
+
+/** Blank conversations are identified by their browser history entry. */
+export function blankComposerDraftKey(cwd: string, locationKey: string): string {
+  return sessionKey(cwd, `\0${locationKey}`);
+}

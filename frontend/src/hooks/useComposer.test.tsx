@@ -429,6 +429,94 @@ describe("useComposer draft identity", () => {
     composer.handleFilePick({ target } as unknown as React.ChangeEvent<HTMLInputElement>);
   }
 
+  it("adopts the next draft and its pending upload when the first prompt creates a session", async () => {
+    let acknowledge!: (id: string) => void;
+    const sendPrompt = vi.fn(() => new Promise<string>((resolve) => { acknowledge = resolve; }));
+    useRuntimeStore.setState({ sendPrompt });
+    const { result, rerender } = renderDraft("/w", null);
+    act(() => result.current.setInput("first message"));
+    await act(async () => { await result.current.handleSend(); });
+    expect(sendPrompt).toHaveBeenCalledWith("first message");
+
+    const received = new File(["ready"], "ready.txt");
+    const uploading = new File(["pending"], "pending.txt");
+    const entities: ReturnType<typeof useComposer>["entities"] = [
+      { kind: "mention", id: "worker", name: "worker", start: 0, end: 7 },
+    ];
+    let finishUpload!: () => void;
+    vi.mocked(apiRequest).mockImplementationOnce(() => new Promise((resolve) => {
+      finishUpload = () => resolve(undefined);
+    }));
+    act(() => {
+      result.current.setInput("@worker next message");
+      result.current.setEntities(entities);
+      result.current.setFiles([received]);
+      pickFile(result.current, uploading);
+    });
+
+    await act(async () => { acknowledge("s1"); });
+    expect(navigateMock).toHaveBeenCalledWith("/workspace/%2Fw/session/s1", { replace: true });
+    expect(useRuntimeStore.getState().composerDrafts[blankDraftKey]).toBeUndefined();
+
+    rerender({ cwd: "/w", conversationKey: "s1" });
+    expect(result.current.input).toBe("@worker next message");
+    expect(result.current.entities).toEqual(entities);
+    expect(result.current.files).toEqual([received]);
+    await act(async () => { finishUpload(); });
+    expect(result.current.files).toEqual([received, uploading]);
+    expect(useRuntimeStore.getState().composerDrafts[sessionDraftKey]?.uploads).toEqual([]);
+    expect(useRuntimeStore.getState().composerDrafts[blankDraftKey]).toBeUndefined();
+  });
+
+  it("preserves both route entries when the new session already has its own draft", async () => {
+    let acknowledge!: (id: string) => void;
+    useRuntimeStore.setState({
+      sendPrompt: () => new Promise<string>((resolve) => { acknowledge = resolve; }),
+    });
+    const { result, rerender } = renderDraft("/w", null);
+    act(() => result.current.setInput("first message"));
+    await act(async () => { await result.current.handleSend(); });
+    act(() => {
+      result.current.setInput("next message on blank route");
+      useRuntimeStore.getState().setDraft("existing session draft", sessionDraftKey);
+    });
+
+    await act(async () => { acknowledge("s1"); });
+    expect(navigateMock).toHaveBeenCalledWith("/workspace/%2Fw/session/s1", { replace: false });
+    rerender({ cwd: "/w", conversationKey: "s1" });
+    expect(result.current.input).toBe("existing session draft");
+    rerender({ cwd: "/w", conversationKey: null });
+    expect(result.current.input).toBe("next message on blank route");
+  });
+
+  it("keeps later edits and a pending attachment when compact completes", async () => {
+    useRuntimeStore.setState({ activeSessionId: "s1" });
+    const { result } = renderDraft();
+    let finishCompact!: () => void;
+    let finishUpload!: () => void;
+    vi.mocked(apiRequest)
+      .mockImplementationOnce(() => new Promise((resolve) => { finishCompact = () => resolve(undefined); }))
+      .mockImplementationOnce(() => new Promise((resolve) => { finishUpload = () => resolve(undefined); }));
+    act(() => result.current.setInput("/compact"));
+    let command!: Promise<void>;
+    act(() => { command = result.current.handleSend(); });
+    expect(apiRequest).toHaveBeenCalledWith("/api/sessions/s1/compact?cwd=%2Fw", { method: "POST" });
+
+    const file = new File(["attachment"], "next.txt");
+    const entity = { kind: "mention", id: "worker", name: "worker", start: 0, end: 7 } as const;
+    act(() => {
+      result.current.setInput("@worker next message");
+      result.current.setEntities([entity]);
+      pickFile(result.current, file);
+    });
+    await act(async () => { finishCompact(); await command; });
+    expect(result.current.input).toBe("@worker next message");
+    expect(result.current.entities).toEqual([entity]);
+    await act(async () => { finishUpload(); });
+    expect(result.current.files).toEqual([file]);
+    expect(useRuntimeStore.getState().sendPrompt).not.toHaveBeenCalled();
+  });
+
   it("restores both structured bindings and attachments after A → B → A", () => {
     const { result, rerender } = renderDraft();
     const attachment = new File(["sheet"], "sheet.txt");
