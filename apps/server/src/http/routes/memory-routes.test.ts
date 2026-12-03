@@ -225,14 +225,14 @@ it("keeps user-owned AGENTS.md independent of Memory and exports history", async
   expect(await readFile(join(cwd, "PROJECT.md"), "utf8")).toBe("# Legacy user document\n");
 });
 
-it("loads and saves owner-wide Memory settings without a project or a phantom schedule", async () => {
+it("loads and saves owner-wide Memory settings without a project", async () => {
   const global = await app.inject({
     method: "GET",
     url: "/api/memory/settings",
   });
   expect(global.statusCode).toBe(200);
   const { revision, ...settings } = global.json();
-  settings.review.mode = "all_manual";
+  settings.proactive = false;
   const saved = await app.inject({
     method: "PATCH",
     url: "/api/memory/settings",
@@ -241,21 +241,8 @@ it("loads and saves owner-wide Memory settings without a project or a phantom sc
   expect(saved.statusCode).toBe(200);
   expect((await request("GET", "/settings")).json()).toMatchObject({
     revision: revision + 1,
-    review: { mode: "all_manual" },
+    proactive: false,
   });
-  expect(
-    await modules.stateStore.get(
-      "SELECT COUNT(*) count FROM memory_dream_schedules WHERE project_id='' OR cwd=''",
-    ),
-  ).toEqual({ count: 0 });
-});
-it("registers project scheduling without extending idle time on repeated reads", async () => {
-  await request("GET", "/records");
-  await modules.stateStore.run("UPDATE memory_dream_schedules SET last_interaction=1");
-  await request("GET", "/records");
-  expect(
-    await modules.stateStore.get("SELECT last_interaction FROM memory_dream_schedules"),
-  ).toEqual({ last_interaction: 1 });
 });
 
 it("returns validated browse metadata and current proposal content independently of the page", async () => {
@@ -295,4 +282,28 @@ it("returns validated browse metadata and current proposal content independently
   for (const query of ["page=0", "pageSize=101", "sort=unknown", "status=unknown"])
     expect((await request("GET", "/records?" + query)).statusCode).toBe(400);
   expect((await request("GET", `/records/${first.id}`)).statusCode).toBe(200);
+});
+
+it("preserves a pin applied after a content editor opened", async () => {
+  const created = await request("POST", "/records", { content: content("Use concise replies") });
+  const original = created.json().record;
+  expect(original.pinned).toBe(false);
+  const version = { expectedRevision: original.revision, contentHash: original.contentHash };
+  const pinned = await request("PATCH", `/records/${original.id}`, { ...version, pinned: true });
+  expect(pinned.json().record).toMatchObject({
+    pinned: true,
+    revision: original.revision,
+    contentHash: original.contentHash,
+  });
+
+  const edited = await request("PATCH", `/records/${original.id}`, {
+    ...version,
+    content: content("Use brief replies for summaries"),
+  });
+  expect(edited.statusCode).toBe(200);
+  expect(edited.json().record).toMatchObject({
+    pinned: true,
+    body: "Use brief replies for summaries",
+    revision: original.revision + 1,
+  });
 });

@@ -159,9 +159,6 @@ function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbo
           working={working}
           promptDeliveryNotice={onDismissPrompt ? "pending" : null}
           interactionPending={false}
-          reviewingProject={false}
-          reviewNotice={null}
-          autoReviewOn={false}
           modelControlsDisabled={false}
           showWelcome={false}
           showScrollDown={false}
@@ -169,7 +166,6 @@ function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbo
           model={model}
           research={{ prompt: "Ask anything" } as unknown as ResearchState}
           onScrollToBottom={vi.fn()}
-          onReview={vi.fn()}
           onAbort={onAbort}
           onRemoveWorkspaceReference={vi.fn()}
         />

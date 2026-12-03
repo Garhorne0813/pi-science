@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 export type PromptConfiguration =
   | { mode: "interactive"; role?: string }
   | { mode: "isolated"; system: string };
-export const PROMPT_VERSION = "3";
+export const PROMPT_VERSION = "4";
 const CORE_PATH = fileURLToPath(new URL("../../../../../../harness/SYSTEM.md", import.meta.url));
 const MAIN_PATH = fileURLToPath(
   new URL("../../../../../../harness/roles/main.md", import.meta.url),
@@ -18,9 +18,11 @@ export async function loadPrompt(configuration: PromptConfiguration = { mode: "i
     readFile(CORE_PATH, "utf8"),
     configuration.role !== undefined ? configuration.role : readFile(MAIN_PATH, "utf8"),
   ]);
+  const [rolePrompt, memory] = role.trim().split("\n## Memory\n");
   return {
+    memory: memory?.trim(),
     mode: configuration.mode,
-    base: [core.trim(), role.trim()].filter(Boolean).join("\n\n"),
+    base: [core.trim(), rolePrompt?.trim()].filter(Boolean).join("\n\n"),
     version: PROMPT_VERSION,
   };
 }

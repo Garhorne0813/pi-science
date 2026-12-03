@@ -23,8 +23,6 @@ export function useComposer(params: {
   conversationKey?: string | null;
   selectedModel: string;
   configuringModel?: boolean;
-  reviewingProject: boolean;
-  setReviewNotice: (notice: string) => void;
   research: {
     mode: ResearchStarter | null;
     setMode: (mode: ResearchStarter | null) => void;
@@ -32,7 +30,7 @@ export function useComposer(params: {
   /** Fired right before a real message is dispatched. */
   onSend?: () => void;
 }) {
-  const { cwd, conversationKey = null, selectedModel, configuringModel = false, reviewingProject, setReviewNotice, research, onSend } = params;
+  const { cwd, conversationKey = null, selectedModel, configuringModel = false, research, onSend } = params;
   const { t } = useTranslation();
   const { toast } = useFeedback();
   const navigate = useNavigate();
@@ -60,6 +58,7 @@ export function useComposer(params: {
     ? [{ id: entity.id, name: entity.name, start: entity.start, end: entity.end }] : []), [validEntities]);
   const inlineReferences = useMemo(() => inlineWorkspaceReferences(validEntities), [validEntities]);
   const [dragOver, setDragOver] = useState(false);
+  const [commandNotice, setCommandNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // Track IME composition state ourselves because some browsers fire
@@ -99,6 +98,7 @@ export function useComposer(params: {
       && previousContext?.cwd === cwd && previousContext.conversationKey === null
       && conversationKey !== null && conversationKey === activeSessionId;
     if (previousContext && (!sameDraft || previousContext.sessionId !== activeSessionId) && !adoptedDraft && !adoptedRegionQuestionSession) {
+      setCommandNotice(null);
       setInput("");
       setEntities([]);
       setFiles([]);
@@ -139,7 +139,7 @@ export function useComposer(params: {
         return "requires-session";
       }
       await apiRequest(`/api/sessions/${encodeURIComponent(activeSessionId)}/compact?${new URLSearchParams({ cwd })}`, { method: "POST" });
-      setReviewNotice("Session compacted");
+      if (composerContextRef.current?.sessionId === activeSessionId) setCommandNotice(t("conversation.sessionCompacted"));
       return "handled";
     }
     if (name === "export") {
@@ -160,7 +160,7 @@ export function useComposer(params: {
     const text = input.trim();
     const references = [...inlineReferences, ...workspaceReferences].filter((reference, index, all) =>
       all.findIndex((other) => other.cwd === reference.cwd && other.path === reference.path) === index);
-    if (!selectedModel || (!text && files.length === 0 && references.length === 0 && !quote) || reviewingProject || configuringModel) return;
+    if (!selectedModel || (!text && files.length === 0 && references.length === 0 && !quote) || configuringModel) return;
 
     const composeMessage = (body: string): string => {
       let message = body;
@@ -313,7 +313,7 @@ export function useComposer(params: {
 
   return {
     input, setInput, entities, setEntities, mentions, files, setFiles, dragOver, setDragOver,
-    fileInputRef, inputRef, composingRef, workspaceReferences, quote,
+    fileInputRef, inputRef, composingRef, workspaceReferences, quote, commandNotice,
     handleSend, handleKeyDown, handleDrop, handleDragOver, handleFilePick,
   };
 }

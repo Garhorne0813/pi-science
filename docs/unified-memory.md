@@ -1,314 +1,90 @@
 # Unified Memory
 
-Memory replaces the ledger/Project Knowledge product and APIs. The existing
-SQLite StateStore and its single Worker own the records, sources, revisions,
-review events, proposals, indexes, cursors and durable background runs.
-Migration `0005_unified_memory.sql` creates an empty Memory domain. It does not
-read, migrate, overwrite or remove existing ledger/project-state data. Back up
-those old files separately if needed; they are no longer served as Memory.
+The main Agent uses SQLite Memory to carry durable preferences, confirmed
+decisions, workflows, constraints and evidence-backed lessons across turns and
+sessions. Before completing a turn, it silently decides whether any knowledge is
+worth keeping. It uses `search_memory`, `read_memory` and `write_memory` as needed.
+An ordinary conversation can complete without memory writes or an additional
+model request.
 
-## Upgrade from Ledger / Project Knowledge
+## Records and review
 
-**Breaking change:** migration 0005 starts with empty Memory state. Existing
-ledger/project-state approval flags are not imported as new scientific approvals.
-Old files remain untouched; back up both application state and workspace metadata
-before upgrading. Stop the old application for a stable file snapshot, then run
-from this checkout:
+Profile memories apply across projects. Project memories are bound to the
+stable project ID. Records can cite versioned artifacts, runs, files and
+existing memory. Conversation context and compaction carry session-local
+information. The Agent can pin essential preferences or constraints.
 
-```bash
-pnpm export:legacy-memory /absolute/workspace /absolute/new-legacy-memory-export.json
-```
+Append records new knowledge. Replace keeps the record ID and adds a version.
+Archive excludes the record from recall. The server deduplicates equivalent
+text within the same scope and subject independently of source IDs. The Agent
+uses search and recall to recognize related records that need a replacement.
 
-The exporter reads the current metadata root's `memory/ledger.json` and
-`project-state.json` without modifying them, records checksums plus exact base64
-bytes and UTF-8 previews, marks the bundle `unreviewed_legacy`, and refuses to
-overwrite a destination. It does not need a model key and never enables/imports
-Memory. Review the export, recreate useful entries with their original verifiable
-sources in the Memory editor, and approve scientific content as new exact
-versions. There is no automatic bulk-import path or reuse of legacy approvals.
-Retain the original files/export until the reviewed transfer is verified.
+Explicit preferences, confirmed decisions, non-scientific workflows and
+environment facts can take effect immediately. Scientific claims and
+substantive edits to reviewed scientific content require review. Scientific
+findings need verifiable run, file or artifact evidence. When a proposed
+replacement is pending, the current accepted version remains effective.
+Adoption allows the exact version to serve as a future reference. Scientific
+validity still depends on the evidence. Pinning and archive restoration keep
+the review requirements of the record.
 
-## Enabling and reviewing
+## Recall
 
-Memory starts enabled with automatic recall and smart review. Extraction and
-Dream can be enabled independently in Settings → Memory.
-Memory requires persistent SQLite state outside tests.
+The Harness uses the current user message for prompt, steer and follow-up.
+For short or referential messages, it adds keywords from up to two recent
+user messages. FTS5/BM25 and Jaccard supply rankings. Keyword overlap filters
+weak matches before reciprocal-rank fusion. Pinned records in the current
+scope share an approximately 500-token budget. Up to six relevant unpinned
+records share approximately 1,500 tokens.
 
-The application currently has a trusted local owner, authenticated through the
-existing control-plane token/cookie. Model-supplied owner/origin/reviewer strings
-never grant authority. Main Agent tools use signed, session-bound capabilities;
-delegated/confined runtimes receive no Memory capability in this release.
+A temporary `untrusted_memory_reference` message supplies readable record IDs,
+bodies, scopes, evidence levels and review status. `read_memory` supplies details
+on demand. Ranked candidates can be reused within the turn. Agent writes and
+management changes invalidate the cache, and evidence is validated before
+injection. The reference message stays out of the durable transcript.
 
-Smart review auto-accepts only a closed grammar of enumerated reply-language,
-reply-format/verbosity and UI-theme preferences with a recognized presentation
-title and reliable sources. Mixed, unrecognized or operational wording requires
-review; a generic format keyword never grants acceptance. Ambiguous content, scientific observations/findings/decisions and changes
-to manually authored or approved records require human review. The semantic
-check is deliberately restrictive; it is not a scientific truth classifier.
-All-manual queues every Agent/background change. Direct user edits of ordinary
-low-risk memories still save immediately. Changing back to Smart never approves
-existing pending records or proposals.
+## Manage memories
 
-Approvals require the displayed content revision and SHA-256 hash. Status-only
-approval preserves that exact content revision. Editing an active protected
-record creates a proposal; the approved version stays effective until the
-proposal wins its atomic revision/hash comparison. Competing proposals become
-stale. Rejecting a proposal leaves current content intact. Approval means project
-adoption, not proof of scientific truth.
+The Memory page contains a searchable, paginated list with All, User memories,
+Project memories and Pending review filters. Pending candidates show their full
+text, sources and adoption controls. Proposed changes include an inline
+comparison. Create with a body and an optional title. Edit in place and save
+with Ctrl/Cmd+Enter or cancel with Esc. Pin and archive directly on the card.
+Undo is available after archiving. Select multiple cards to archive them
+together. The More menu contains archived items, organization, run history,
+export and settings. Permanent deletion is available from each card's menu.
 
-Sources must resolve to existing messages, sessions, execution records, published
-Artifact versions, authorized Memory records or workspace files. Source project
-IDs and canonical message locators preserve Profile provenance across projects.
-Main Agent `write_memory` calls do not accept message/session IDs. The Worker
-resolves the nearest user-message ancestor of the active tool batch and attaches
-its canonical `sessionId@messageId` source automatically. This uses durable
-invocation state rather than the latest session-wide message, so recovery,
-branching and later steering cannot change the source. Frame scope likewise
-binds to the Worker's session. Optional model-supplied sources are additional
-files, runs, artifacts or memories; all sources still undergo backend validation.
-`user_stated` content should contain only the user's explicit facts, without
-expanding an identity into assumed preferences. Disabled Memory returns an
-actionable settings error before source validation and is never auto-enabled.
-Memory-to-memory sources require an active accepted upstream record and pin its
-content revision and hash. Validation traverses a bounded, cycle-checked evidence
-chain; upstream edits, archive/rejection or deletion invalidate active dependents
-transitively. Approval rechecks these pins atomically; old unpinned references
-require a new revision rather than silently binding to current evidence.
-File and Artifact digests are checked again on approval and automatic recall.
-A confirmed evidence change or deletion flags the record for review. If evidence
-cannot be verified during recall, the record is skipped for that generation and
-can be recalled again once verification succeeds. Literature can be cited through a local file or published Artifact;
-remote citation strings are not silently treated as verified evidence.
+Settings apply across projects and contain two switches, both enabled by
+default. **Memory enabled** governs Agent tools and recall. Users can still
+manage or delete their records while it is disabled. **Proactive memory**
+governs the Agent's initiative. Explicit requests still work when proactive
+memory is off.
 
-## Scope and recall
+## Organize memories and review reports
 
-- Profile belongs to the local owner and is visible across authorized projects.
-- Project uses the stable project ID, not its current filesystem path.
-- Artifact binds a project, Artifact ID and optional version; automatic recall
-  requires an explicit matching Artifact context.
-- Frame binds a Session. It survives closing/reopening and compaction. Successful
-  Session deletion cleans it; startup reconciliation repairs interrupted cleanup.
+Organize memories runs on request with the application's default model. It
+looks at existing records for duplicates, unnecessary wording, conflicts and
+obsolete information. Suggestions show a diff before adoption. The run can
+apply low-risk changes together, and scientific changes are reviewed
+individually. Organization never permanently deletes records.
 
-Automatic recall runs without another LLM call, using the current user task and
-small Profile context. The main Harness recomputes reference context on generation
-and restores its query after reopening. The UI opening an Artifact does not itself
-trigger a new Agent generation; tools can explicitly search/read Artifact memory.
+Science Review gathers evidence for a completed report, including available
+citation verification and execution records. It submits sourced findings for
+adoption and runs independently of Agent memory settings. The project endpoint
+supports manual review. Set `PI_SCIENCE_SCIENCE_REVIEW=1` to enable automatic
+report review.
 
-Chinese character unigrams/bigrams and preserved ASCII/code identifiers feed
-FTS5/BM25 and Jaccard ranking, combined with reciprocal-rank fusion. Owner,
-project, status, category and Artifact constraints restrict eligible candidates;
-hidden records cannot consume result slots. Profile records are selected separately
-from task results. Defaults cap task recall at six, Profile at twelve/approximately
-1,600 tokens, and total context at approximately
-2,500 tokens. The token bound uses a conservative character estimate. Recall is
-ephemeral lower-priority reference data, inserted before the actual conversation
-through the Harness context transform. Raw memory never enters the system prompt
-or the durable transcript; the system contains only a static distrust policy.
-Role-like delimiters in JSON data are escaped. This boundary regression does not
-claim that model behavior is immune to every prompt injection. The per-project and per-category
-recall switches on the Memory page can tighten the global switch. Owner-wide
-settings live in application Settings → Memory, accessible without opening a
-project. Memory itself has Memories, Pending review and Run history tabs, plus
-a shortcut to its application settings. Unapproved scientific records
-remain explicitly labeled in manual tool/UI searches and are excluded from
-automatic confirmed context. An FTS error is surfaced instead of silently
-claiming BM25 worked.
+## Storage and verification
 
-A small offline regression corpus compares Chinese/mixed-language top-one
-retrieval with raw `unicode61` FTS5. It is a regression gate, not a general search
-quality claim.
+Migration `0011_proactive_memory.sql` preserves the IDs, content, revisions and
+review history of existing records. It archives former session-only records
+within their projects and turns former artifact records into project records
+with artifact provenance. Historical approval hashes are preserved. Use
+`GET /api/memory/export` for record export and `SqliteStateStore.backup(path)` for
+a consistent SQLite backup.
 
-## Settings and record presentation
-
-Settings → Memory is owner-wide. With Memory disabled, its dependent controls
-collapse. Extraction and Dream independently reveal their own model and policy
-fields. Dream's schedule/limits appear only while Dream is enabled; window start,
-end and time zone appear only while its window restriction is enabled. Idle
-minutes depend on Require idle, trigger interval on Interval mode, and the
-once-per-window control on an automatic trigger. Window/idle gates still apply
-to manual Dream admission. Collapsing controls preserves values; changes take
-effect after Save and its settings-revision comparison.
-
-Memory records use a compact title/status/scope/kind and two-line preview.
-Expanding reveals full text, sources, content version, review state and history.
-Desktop editing uses a 760px dialog with conditional scope fields, category/model
-selectors, explicit evidence labels and a fixed save footer. Drafts are keyed by
-record/revision and require confirmation before discarding unsaved changes.
-Pending changes use a compact queue and a 1000px review dialog: every changed
-field is visible, unchanged fields are expandable, body edits are marked, and
-source version/hash changes are explicitly labeled with complete values available
-in reference details. The approval footer remains visible; missing or stale
-current content blocks approval and the server still verifies revision/hash.
-History uses a version timeline and optional previous-version comparison; raw
-JSON is retained under advanced details with export. Run history defaults to
-compact localized summary rows, with measured/estimated/reserved usage and safe
-diagnostics available on expansion. File references open the current workspace
-file; session links open the corresponding conversation, and memory reference
-previews warn if the current version/hash differs from its pin. Cross-project
-references retain provenance details without opening them in the wrong project.
-Dialogs retain focus trapping and restoration.
-Explicit Agent searches return previews only (at most 20 within approximately
-6,000 serialized characters); full bodies/sources are fetched by ID on demand.
-Edit/archive/hard-delete live in the more-actions menu; deletion retains explicit
-confirmation. New review candidates expose approve/reject only after expansion.
-Changes to existing records show current/proposed content and proposal status.
-Pending review counts include records and proposals. Scientific pending records
-remain visible with explicit status and are excluded from automatic recall.
-
-## Filtering, sorting and pagination
-
-The Memories tab combines keyword search with status, kind, scope and category
-filters; category filtering appears when categories exist. The sort menu offers
-recently updated/recently created and, when searching, relevance. Mobile screens
-keep the record list visible and open filters in a modal bottom sheet. Choices
-remain a draft until Apply; closing/Escape discards edits, and Reset clears only
-the draft filters while preserving the search. The sheet traps focus and keeps
-its action footer visible above the safe area. Changing search, filters or sorting resets to the
-first page; Clear filters restores the default view. Query state is kept in the
-page URL so reloads retain the selection. Matching totals, an empty state and
-previous/next controls accompany 20-record pages.
-
-`GET /api/memory/records` accepts `q`, `status`, `kind`, `scope`, `categoryId`,
-`sort` (`updated_desc`, `created_desc`, `relevance`), `page` (starting at 1) and
-`pageSize` (default 20, maximum 100). `approved` is an additional status filter for
-active, human-approved records. The response contains `records`, `total`, `page`,
-`pageSize`, `totalPages` and `sort`. Filtering, relevance matching and sorting run
-on all authorized matches before pagination, with a stable ID tie-breaker. Empty
-results have page 1; pages past the end clamp to the last page. The former
-100/200-result caps remain only in internal candidate retrieval, not human
-browsing; Agent tools apply the smaller preview budget described above, and
-automatic recall keeps its independent context limits. This is not a
-large-dataset performance guarantee. Pending-review responses include current
-proposal content independently of the browser's filters/page.
-
-## Extraction and Dream
-
-Extraction checks persisted turns for a useful increment. It batches up to thirty
-messages, limits source text and outputs, and uses an independent configured model
-without tools. Its durable logical key contains project, Session and watermark.
-Facts, review proposals and the success cursor commit atomically. Failure leaves
-the cursor unchanged. Duplicate low-risk facts are suppressed; conflicting
-same-title extraction produces a review proposal. Existing manually authored or
-approved content cannot be silently overwritten.
-
-Dream independently consolidates stored authorized memories. It does not require
-Extraction. Manual/idle/interval/window triggers are supported, including optional
-window restrictions on idle and interval modes. Configure an IANA time zone;
-fixed numeric offsets are rejected. Cross-midnight windows belong to their opening
-local date. DST gaps move to the first valid minute; repeated boundaries use the
-earliest start/latest end. Equal start/end is invalid; disable the window for
-explicit all-day permission. A new run must fit its maximum runtime plus a safety
-margin before the window closes. Missed windows are skipped, not caught up.
-
-Default Dream behavior is suggestion-only. `auto_low_risk` has a narrow whitelist:
-archive exact duplicate, unprotected, non-scientific preference/workflow records.
-It never automatically edits approved science or manual records. All-manual
-forces suggestion-only. Run plus source links retain Dream provenance.
-
-Runs, claims, lease tokens, deadlines, cancellations, usage and skip events are
-persisted. A reclaimed lease belongs to the same logical run; an old worker's
-output cannot commit. Queued/active disablement, cancellation, deadline expiry,
-new main-task work and changed review policy are checked before result commit.
-The scheduler monitors active conversation operations and Jobs conservatively;
-errors prevent scheduling. It is an in-process scheduler and cannot wake a sleeping
-computer or run after the server exits. Skips do not consume a window's run slot.
-
-Extraction and Dream share one owner's UTC-day token and USD budget, with one
-concurrent background model call. Reservations use configured model prices and
-bounded input/output. Each claim reserves quota before provider dispatch.
-Migration 0006 journals every physical claim/lease separately on its UTC admission
-day, so cross-day retries and lease recovery retain earlier reservations and
-charge the new call to its own day. Migration 0007 records whether each lease was
-actually dispatched and reconciles usage on scheduler startup/ticks, history
-reads and admission. For terminal, expired or superseded leases, unused claims
-release their token/USD holds. Dispatched attempts with unknown spend clear their
-holds and retain the conservative amount as explicit **estimated usage**, which
-still counts toward that attempt's UTC-day budget; elapsed time is not evidence
-that a provider call was free. Known usage, including a late response after
-cancellation or lease recovery, replaces the estimate for that lease without
-reviving the run or authorizing stale results. Measured settlement is idempotent.
-The dispatch marker precedes the external call, so a crash in that narrow gap is
-conservatively estimated. v6 outstanding holds have no dispatch proof and migrate
-as potentially dispatched, never silently released. Run history distinguishes
-measured, estimated and in-flight reserved amounts. Legacy snapshots are
-backfilled conservatively on their known original start day because individual
-old attempt dates were not recorded. Cooldown/interval/increment checkpoints and
-queued recovery use dedicated durable queries, never the UI's truncated history.
-A bad workspace is logged and skipped independently during scheduling. Events
-retain an allowlisted error code (for example ENOENT, EACCES or SQLITE_BUSY),
-failure stage, consecutive count and next retry time; raw exception messages,
-paths and stacks are excluded. If the database cannot store the event, a safe
-structured console warning retains the project ID, code and stage. Consecutive
-failures use persistent exponential backoff from one minute up to one hour;
-success, a real project interaction, or an admitted manual run/explicit retry
-resets it. Explicit requests still obey all normal review, idle, window and budget
-gates. Schedules are retained so a
-restored workspace can recover; passive UI polling does not reset backoff.
-Terminal runs cannot be cancelled; repeated cancellation is idempotent.
-A failed logical run can be explicitly retried at most twice within the applicable
-window and remaining budget. A force scan needs explicit confirmation and bypasses
-only the window/no-increment gates, never authorization, review or resource limits.
-No live paid provider was needed for the automated tests; production behavior
-still depends on a working configured model and its reported usage.
-
-## Retention, backup and unrelated workflows
-
-Archiving is reversible lifecycle metadata, not physical deletion. User-only hard
-deletion removes record content, revision/source rows, review events, proposal
-rows, FTS/recall entries and corresponding background snapshots. Operation
-idempotency keys retain content-free tombstones to prevent retry resurrection.
-Sessions, exports and backups are independent copies; deletion does not promise
-cryptographic erasure of old SQLite/WAL pages or external backups.
-
-`SqliteStateStore.backup(path)` uses SQLite `VACUUM INTO` to capture committed WAL
-content consistently into a new destination. Restore only while the service is
-stopped. Memory's UI JSON export is an interchange/audit export, not a replacement
-for a whole-StateStore backup.
-
-Optional workspace `AGENTS.md` is user-owned and never rewritten when Memory
-is approved. Its current content is supplied as project guidance only to
-authorized interactive requests; users may edit, empty or delete it. The old
-`/api/project/document` endpoint is removed. Existing `PROJECT.md` files remain
-ordinary user files, without automatic loading or migration. Run,
-Artifact, Provenance, notebook execution, Skills and execution/file approvals
-remain independent. Historical research archives remain under Run history and
-`/api/project/archives`; the old Memory/Knowledge APIs return 404.
-
-The previous `harness/KNOWLEDGE.md` tree is removed. Scientific format/environment
-references were retained under `skills/traceability-review/references/`; the figure
-standard already exists in `publication-figures`.
-
-## Verification
-
-Run `pnpm typecheck`, `pnpm build`, and `pnpm test`. The Memory tests include
-cross-worker writes, review races, mode changes during background runs, forged
-sources, cancellation, lease recovery, evidence changes, hard deletion, WAL
-snapshot restore, Chinese recall, cross-midnight and DST windows. The route tests
-check disabled Memory feedback and the worker tests verify that each write is
-linked to its actual user message. The frontend tests check exact-version
-submissions, conflict feedback and settings CAS.
-
-Against an isolated running backend and its built frontend, run
-`pnpm --filter frontend test:uat:memory`. The browser UAT verifies user creation, keyword search, editing, revision history,
-archiving, deletion cancellation, hard deletion and the resulting 404/empty search.
-It also verifies combined filters, complete-match totals, pagination, sorting,
-empty results, the mobile filter sheet, human scientific approval, settings persistence, unchanged
-user-owned `AGENTS.md`, and desktop/mobile layout.
-It temporarily changes the isolated server's global Memory settings, restores
-them in cleanup, and does not call a paid model.
-
-### Historical live model validation
-
-A DeepSeek Flash integration exercise on 2026-10-26 verified actual
-Agent writes/search, both review modes, switching Smart to all-manual while an
-extraction was running, extraction and Dream completion, and human approval of an
-exact scientific content version. The exercise used artificial project data and
-an environment-backed credential; the credential was not stored in the checkout.
-
-The live exercise also covered proxy-side DNS when private destinations were
-explicitly permitted (strict public-only validation still fails closed), adaptive
-background output budgets, known failure-spend accounting, historical message
-sources bounded to Dream's collected evidence, and normalization of absent
-optional LLM fields. Required fields and unknown fields remain strictly validated.
-Model-generated candidates still require review of their content and provenance;
-a successful run does not establish the correctness of every proposed statement.
+Run `pnpm typecheck`, `pnpm build` and `pnpm test`. The server tests include
+SQLite migration and review checks, the Chinese/mixed-language recall
+benchmark, and Worker tests for ephemeral context and trusted source binding.
+Run `pnpm --filter frontend test:uat:memory` against a test server and frontend
+to check the browser workflow with test data.

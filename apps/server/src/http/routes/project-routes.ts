@@ -5,6 +5,7 @@ import { legacyArchives, exportLegacyArchive } from "../../project-review/legacy
 import type { FastifyInstance } from "fastify";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
 import type { MemoryService } from "../../memory/service.js";
+import { queueScienceReview, scienceReviewEnabled } from "../../project-review/science-review.js";
 import type { MemoryBackground } from "../../memory/background.js";
 export function registerProjectRoutes(
   app: FastifyInstance,
@@ -23,13 +24,15 @@ export function registerProjectRoutes(
     if (body.trigger === "auto" && (typeof body.turn_id !== "string" || !body.turn_id))
       return reply.code(400).send({ error: "turn_id is required for automatic review" });
     try {
-      const bound = await memory.context(body.cwd, "user", body.session_id);
-      return await background.enqueue(bound.context, bound.cwd, "extraction", {
-        sessionId: body.session_id,
-        automatic: body.trigger === "auto",
-        scienceReview: true,
-        ...(typeof body.turn_id === "string" ? { turnId: body.turn_id } : {}),
-      });
+      if (body.trigger === "auto" && !scienceReviewEnabled())
+        return { status: "skipped", reason: "science_review_disabled" };
+      return await queueScienceReview(
+        memory,
+        background,
+        body.cwd,
+        body.session_id,
+        body.trigger === "auto" ? String(body.turn_id) : undefined,
+      );
     } catch (error) {
       if (error instanceof ApplicationError)
         return reply.code(applicationErrorStatus(error)).send({ error: error.message });

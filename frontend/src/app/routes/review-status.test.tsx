@@ -6,9 +6,9 @@
  * non-busy status badge that links to the knowledge inbox when it is on.
  */
 
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 vi.mock("../../components/conversation/ModelControlMenu", () => ({
@@ -34,11 +34,9 @@ function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
-let autoReview = false;
 
 const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
   const url = String(input);
-  if (url.startsWith("/api/memory/settings")) return jsonResponse({ enabled: true, extraction: {enabled: autoReview} });
   if (url.startsWith("/api/model-selection/catalog")) return jsonResponse({ available_models: [] });
   if (url.includes("/model-selection?")) return jsonResponse({ scope: "session", session_id: SESSION_ID, selection: { model: null, thinking: "off" } });
   if (url.includes("/commands?")) return jsonResponse({ commands: [] });
@@ -65,7 +63,6 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  autoReview = false;
   fetchMock.mockClear();
   vi.stubGlobal("fetch", fetchMock);
   const storage = new Map<string, string>();
@@ -108,26 +105,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("composer review control", () => {
-  it("keeps the manual Review button when auto review is off", async () => {
-    renderPage();
-
-    const button = await screen.findByRole("button", { name: "Extract memory" });
-    expect(button).toHaveAttribute("aria-label", "Extract memory");
-    expect(button).toHaveAttribute("title", "Extract new memory from this conversation (Extraction must be enabled)");
-    expect(button.querySelector(".composer-review-label")).toHaveTextContent("Extract memory");
-    expect(screen.queryByRole("button", { name: "Memory extraction on" })).toBeNull();
-  });
-
-  it("replaces the manual button with a badge that opens the knowledge inbox when auto review is on", async () => {
-    autoReview = true;
-    renderPage();
-
-    const badge = await screen.findByRole("button", { name: "Memory extraction on" });
-    expect(screen.queryByRole("button", { name: "Extract memory" })).toBeNull();
-    expect(badge).not.toBeDisabled();
-
-    fireEvent.click(badge);
-    await waitFor(() => expect(screen.getByText("knowledge inbox")).toBeInTheDocument());
-  });
+it("renders the composer without a memory extraction action", async () => {
+  renderPage();
+  await screen.findByRole("button", { name: /send/i });
+  expect(screen.queryByRole("button", { name: /extract memory|memory extraction/i })).toBeNull();
 });

@@ -1,190 +1,191 @@
+import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
-import { ChevronRight, MoreHorizontal } from "lucide-react";
-import { cn } from "../../lib/ui";
+import { Archive, Ellipsis, Pencil, Pin, PinOff } from "lucide-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { MemorySources } from "./MemorySources";
-import type { MemoryCategory } from "./memory-ui";
 import type { MemoryRecord } from "@pi-science/contracts";
-import { useCallback, useRef } from "react";
+import { cn } from "../../lib/ui";
+import { MemorySources } from "./MemorySources";
+import { memoryButton, memoryPrimary } from "./memory-ui";
 
 export function MemoryRecordCard({
-  record: r,
-  review,
+  record,
+  cwd,
+  projectId,
   busy,
+  selected,
+  onSelect,
   onEdit,
+  onPin,
   onArchive,
+  onRestore,
   onDelete,
   onHistory,
   onApprove,
   onReject,
-  cwd,
-  categories = [],
 }: {
   record: MemoryRecord;
-  cwd?: string;
-  categories?: MemoryCategory[];
-  review: boolean;
+  cwd: string;
+  projectId?: string;
   busy: boolean;
+  selected: boolean;
+  onSelect: () => void;
   onEdit: () => void;
+  onPin: () => void;
   onArchive: () => void;
+  onRestore: () => void;
   onDelete: () => void;
   onHistory: () => void;
   onApprove: () => void;
   onReject: () => void;
 }) {
   const { t } = useTranslation();
-  const menuTrigger = useRef<HTMLButtonElement>(null);
-  const openingEditor = useRef(false);
-  const astryxTriggerRef = useRef<((el: HTMLElement | null) => void) | null>(null);
-  const combinedTriggerRef = useCallback((node: HTMLButtonElement | null) => {
-    menuTrigger.current = node;
-    astryxTriggerRef.current?.(node);
-  }, []);
-  const status =
-    r.status === "active" && r.reviewStatus === "approved"
-      ? "approved"
-      : r.status;
-  const pending = ["pending_review", "needs_review"].includes(r.status);
-  const actionClass =
-    "min-h-9 rounded-input border border-border px-3 text-ui-caption text-text transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/25 disabled:opacity-50";
+  const [expanded, setExpanded] = useState(false);
+  const pending = ["pending_review", "needs_review"].includes(record.status);
+  const archived = ["archived", "rejected", "superseded"].includes(record.status);
+  const long = record.body.length > 360 || record.body.split("\n").length > 5;
+  const truncated = !pending && !expanded && long;
+  const status = archived ? "archived" : pending ? "pending_review" : "active";
+  const pinLabel = t(record.pinned ? "memory.unpin" : "memory.pin");
   return (
-    <article
-      data-memory-id={r.id}
-      className="relative min-w-0 rounded-card border border-border bg-surface-raised transition-colors hover:border-strong"
-    >
-      <details className="group">
-        <summary
-          className={`cursor-pointer list-none rounded-card px-4 py-3.5 outline-none transition-colors hover:bg-surface-hover/70 focus-visible:ring-2 focus-visible:ring-accent/25 [&::-webkit-details-marker]:hidden ${review ? "" : "pr-12"}`}
-          aria-label={t("memory.viewRecord", { title: r.title })}
-        >
-          <div className="flex min-w-0 items-start gap-2.5">
-            <ChevronRight
-              size={14}
-              className="mt-1 shrink-0 text-muted transition-transform group-open:rotate-90"
-              aria-hidden="true"
-            />
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-                <h2 className="min-w-0 break-words text-ui-body font-semibold text-text line-clamp-1 group-open:line-clamp-none">
-                  {r.title}
-                </h2>
-                <span
-                  className={cn(
-                    "shrink-0 text-ui-caption font-medium",
-                    pending ? "text-accent" : "text-muted",
-                  )}
-                >
-                  {t(`memory.statusLabel.${status}`)}
-                </span>
-              </div>
-              <p className="mt-0.5 text-ui-caption text-muted">
-                {t(`memory.scopeLabel.${r.scope}`)} ·{" "}
-                {t(`memory.kindLabel.${r.kind}`)}
-                {categories.find((c) => c.id === r.categoryId)?.name && (
-                  <> · {categories.find((c) => c.id === r.categoryId)?.name}</>
-                )}
-              </p>
-              <p className="mt-1 line-clamp-2 break-words text-ui-label leading-5 text-muted group-open:hidden">
-                {r.body}
-              </p>
-            </div>
-          </div>
-        </summary>
-        <div className="space-y-3 border-t border-faint px-3 py-3 sm:pl-8">
-          <p className="whitespace-pre-wrap break-words text-ui-body leading-relaxed">
-            {r.body}
+    <article data-memory-id={record.id}>
+      <div
+        className={cn(
+          "flex flex-wrap items-start gap-2 px-4 pt-4",
+          expanded && "bg-surface-selected pb-4 dark:bg-surface",
+        )}
+      >
+        {!archived && (
+          <CheckboxInput
+            className="mt-2"
+            size="sm"
+            label={t("memory.selectRecord", { title: record.title })}
+            isLabelHidden
+            value={selected}
+            onChange={onSelect}
+          />
+        )}
+        <div className="min-w-40 flex-1">
+          <h2 className="break-words text-ui-body font-semibold">{record.title}</h2>
+          <p className="text-ui-caption text-muted">
+            {t(`memory.scopeLabel.${record.scope}`)} · {t(`memory.statusLabel.${status}`)}
           </p>
-          <div className="text-ui-caption text-muted">
-            <p>
-              {t("memory.version", { version: r.revision })} ·{" "}
-              {t(`memory.reviewLabel.${r.reviewStatus}`)}
-            </p>
-            {r.sources.length > 0 && (
-              <div className="mt-2">
-                <h3 className="font-medium">{t("memory.sourceReferences")}</h3>
-                <MemorySources
-                  sources={r.sources}
-                  cwd={cwd}
-                  projectId={r.projectId}
-                />
-              </div>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {review && (
-              <>
-                <button
-                  disabled={busy}
-                  className={cn(
-                    actionClass,
-                    "border-transparent bg-accent-fill text-accent-fg hover:bg-accent-fill/90",
-                  )}
-                  onClick={onApprove}
-                >
-                  {t("memory.approve")}
-                </button>
-                <button
-                  disabled={busy}
-                  className={actionClass}
-                  onClick={onReject}
-                >
-                  {t("memory.reject")}
-                </button>
-              </>
-            )}
-            <button disabled={busy} className={actionClass} onClick={onHistory}>
-              {t("memory.history")}
-            </button>
-          </div>
         </div>
-      </details>
-      {!review && (
-        <div className="absolute right-2 top-2">
+        <div className="ml-auto flex items-center gap-1">
+          {!archived && (
+            <>
+              <button
+                type="button"
+                className={memoryButton}
+                aria-label={pinLabel}
+                title={pinLabel}
+                aria-pressed={record.pinned}
+                disabled={busy}
+                onClick={onPin}
+              >
+                {record.pinned ? <PinOff size={15} className="text-accent" /> : <Pin size={15} />}
+              </button>
+              {!pending && (
+                <button
+                  type="button"
+                  className={memoryButton}
+                  aria-label={t("memory.edit")}
+                  title={t("memory.edit")}
+                  disabled={busy}
+                  onClick={onEdit}
+                >
+                  <Pencil size={15} />
+                </button>
+              )}
+              <button
+                type="button"
+                className={memoryButton}
+                aria-label={t("memory.archive")}
+                title={t("memory.archive")}
+                disabled={busy}
+                onClick={onArchive}
+              >
+                <Archive size={15} />
+              </button>
+            </>
+          )}
+          {record.status === "archived" && (
+            <button className={memoryButton} type="button" disabled={busy} onClick={onRestore}>
+              {t("memory.restore")}
+            </button>
+          )}
           <DropdownMenu
             placement="below"
             alignment="end"
             menuWidth={160}
-            onOpenChange={(open) => {
-              if (open) openingEditor.current = false;
-            }}
-            renderTrigger={(triggerProps) => {
-              astryxTriggerRef.current = triggerProps.ref;
-              return (
-                <button
-                  {...triggerProps}
-                  ref={combinedTriggerRef}
-                  type="button"
-                  disabled={busy}
-                  aria-label={t("memory.recordActions", { title: r.title })}
-                  className="flex h-9 w-9 items-center justify-center rounded-input text-muted hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/25 disabled:opacity-50"
-                >
-                  <MoreHorizontal size={16} />
-                </button>
-              );
-            }}
+            renderTrigger={(triggerProps) => (
+              <button {...triggerProps} type="button" className={memoryButton} aria-label={t("common.moreActions")}>
+                <Ellipsis size={16} />
+              </button>
+            )}
           >
-            {(
-              [
-                ["edit", onEdit],
-                ["archive", onArchive],
-                ["delete", onDelete],
-              ] as const
-            ).map(([action, handler]) => (
-              <DropdownMenuItem
-                key={action}
-                label={t(`memory.${action}`)}
-                isDisabled={busy}
-                variant={action === "delete" ? "destructive" : "default"}
-                onClick={() => {
-                  openingEditor.current = action === "edit";
-                  if (openingEditor.current) menuTrigger.current?.focus();
-                  handler();
-                }}
-              />
-            ))}
+            <DropdownMenuItem label={t("memory.history")} onClick={onHistory} />
+            <DropdownMenuItem label={t("memory.delete")} variant="destructive" isDisabled={busy} onClick={onDelete} />
           </DropdownMenu>
         </div>
-      )}
+      </div>
+      <div
+        className={cn(
+          "space-y-3 px-4 pb-4",
+          expanded ? "border-t border-faint bg-surface-2 pt-4" : "pt-3",
+        )}
+      >
+        {archived ? (
+          <p className="whitespace-pre-wrap break-words text-ui-label">
+            {truncated ? record.body.slice(0, 360) + "…" : record.body}
+          </p>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onEdit}
+            className="block w-full whitespace-pre-wrap break-words text-left text-ui-label"
+          >
+            {truncated ? record.body.slice(0, 360) + "…" : record.body}
+          </button>
+        )}
+        {!pending && long && (
+          <button
+            type="button"
+            className="text-ui-caption text-link"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            {t(expanded ? "memory.showLess" : "memory.showMore")}
+          </button>
+        )}
+        {record.sources.length > 0 &&
+          (pending ? (
+            <MemorySources sources={record.sources} cwd={cwd} projectId={projectId} />
+          ) : (
+            <details className="group text-ui-caption text-muted open:rounded-input open:bg-surface-2">
+              <summary className="cursor-pointer group-open:rounded-t-input group-open:bg-surface-selected group-open:px-3 group-open:py-2 dark:group-open:bg-surface">
+                {t("memory.sourceReferences")}
+              </summary>
+              <div className="p-3">
+                <MemorySources sources={record.sources} cwd={cwd} projectId={projectId} />
+              </div>
+            </details>
+          ))}
+        {pending && (
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={memoryPrimary} disabled={busy} onClick={onApprove}>
+              {t("memory.accept")}
+            </button>
+            <button type="button" className={memoryButton} disabled={busy} onClick={onEdit}>
+              {t("memory.edit")}
+            </button>
+            <button type="button" className={memoryButton} disabled={busy} onClick={onReject}>
+              {t("memory.ignore")}
+            </button>
+          </div>
+        )}
+      </div>
     </article>
   );
 }

@@ -12,13 +12,19 @@ import {
 const empty = z.object({}).passthrough();
 const id = z.object({ id: z.string() }).passthrough();
 const cas = id.extend({ expectedRevision: z.number(), contentHash: z.string() });
+export const MEMORY_APPEND_CANDIDATE_LIMIT = 3;
+const candidateVersion = z.object({
+  id: z.string().min(1).max(200),
+  revision: z.number().int().positive(),
+  contentHash: z.string().min(1).max(128),
+});
 const lease = id.extend({ leaseToken: z.string() });
 const usage = lease.extend({
   tokens: z.number(),
   costUsd: z.number(),
   model: z.string().optional(),
 });
-const kind = z.enum(["dream", "extraction"]);
+const kind = z.enum(["dream", "science_review"]);
 const search = memoryBrowseQuerySchema.partial().passthrough();
 const review = z
   .object({
@@ -33,8 +39,6 @@ const review = z
 export const memoryCommandSchemas = {
   settings: empty,
   "settings.update": z.object({ expectedRevision: z.number(), settings: settingsSchema }),
-  "project.settings": empty,
-  "project.settings.update": z.object({ autoRecall: z.boolean() }),
   browse: search,
   list: search,
   "agent.search": search,
@@ -43,46 +47,40 @@ export const memoryCommandSchemas = {
   write: z
     .object({
       id: z.string().optional(),
-      content: contentSchema.optional(),
-      operation: z.enum(["append", "replace", "remove"]).optional(),
+      content: contentSchema.extend({ pinned: z.boolean().optional() }).optional(),
+      operation: z.enum(["append", "replace", "archive"]).optional(),
       expectedRevision: z.number().optional(),
       contentHash: z.string().optional(),
       reason: z.string().optional(),
-      operationId: z.string().optional(),
+      operationKey: z.string().optional(),
+      acknowledgedCandidates: z
+        .array(candidateVersion)
+        .min(1)
+        .max(MEMORY_APPEND_CANDIDATE_LIMIT)
+        .optional(),
     })
     .passthrough(),
   approve: review,
+  "proposal.update": review.extend({ proposalId: z.string(), content: contentSchema }),
   reject: review,
   reviews: empty,
   history: id,
   delete: cas,
   "mark.stale": cas,
-  frames: empty,
-  "frame.delete": z.object({ sessionId: z.string() }),
-  categories: empty,
-  "category.write": z.object({
-    id: z.string().optional(),
-    name: z.string(),
-    autoRecall: z.boolean(),
-  }),
-  touch: z.object({ cwd: z.string() }),
-  schedules: empty,
-  "schedule.success": empty,
-  "schedule.error": z.object({ diagnostic: z.object({ code: z.string(), stage: z.string() }) }),
-  cursor: z.object({ sessionId: z.string() }),
+  restore: cas,
+  "archive.batch": z.object({ records: z.array(cas).min(1).max(100) }),
+  pin: cas.extend({ pinned: z.boolean() }),
   "run.skip": z.object({
     kind,
     reason: z.string(),
-    purpose: z.string().optional(),
-    diagnostic: z.record(z.string(), z.unknown()).optional(),
   }),
-  "run.latest": z.object({ kind }),
   "run.pending": empty,
   runs: empty,
   "run.reconcile": empty,
   "run.enqueue": z.object({ kind, logicalKey: z.string(), deadline: z.number() }).passthrough(),
   "run.claim": id,
   "run.cancel": id,
+  "run.apply": id,
   "run.get": id,
   "run.retry": id.extend({ deadline: z.number() }),
   "run.dispatch": lease,
@@ -108,35 +106,32 @@ export interface MemoryProposal {
   candidate: MemoryRecord;
   status: string;
   reason: string;
-  mode: string;
+  runId?: string;
   current?: MemoryRecord;
 }
 export interface MemoryRun {
   id: string;
-  kind: "dream" | "extraction";
+  kind: "dream" | "science_review";
   status: string;
   createdAt: number;
   deadline: number;
-  purpose?: string;
   evidence?: string;
-  watermark?: number;
   endedAt?: number;
   startedAt?: number;
   leaseUntil?: number;
   leaseToken?: string;
   sessionId?: string;
   resolvedModel?: string;
+  retryable?: boolean;
   records?: MemoryRecord[];
   messages?: Array<{ id: string; role: string; text: string }>;
   error?: string;
   reason?: string;
-  diagnostic?: Record<string, unknown>;
 }
 export type ClaimedMemoryRun = MemoryRun & { leaseToken: string; leaseUntil: number };
 export interface MemorySkip {
-  purpose?: string;
   id: string;
-  kind: "dream" | "extraction";
+  kind: "dream" | "science_review";
   status: "skipped";
   createdAt: number;
   reason: string;
@@ -144,11 +139,18 @@ export interface MemorySkip {
 export type MemoryWriteResult =
   | { record: MemoryRecord; proposal?: never }
   | { proposal: MemoryProposal; record?: never };
+export type MemoryCandidateVersion = z.infer<typeof candidateVersion>;
+export type MemoryAppendConflict = {
+  outcome: "possible_conflict";
+  candidates: Array<
+    MemoryCandidateVersion & Pick<MemoryRecord, "title" | "kind"> & { preview: string }
+  >;
+  record?: never;
+  proposal?: never;
+};
 interface MemoryOutputs {
   settings: MemorySettings;
   "settings.update": MemorySettings;
-  "project.settings": { autoRecall: boolean };
-  "project.settings.update": { autoRecall: boolean };
   browse: MemoryBrowseResult;
   list: { records: MemoryRecord[] };
   recall: { records: MemoryRecord[] };
@@ -159,29 +161,22 @@ interface MemoryOutputs {
     truncated: boolean;
   };
   read: { record: MemoryRecord };
-  write: MemoryWriteResult;
+  write: MemoryWriteResult | MemoryAppendConflict;
   approve: MemoryWriteResult;
+  "proposal.update": { proposal: MemoryProposal };
   reject: MemoryWriteResult;
   reviews: { records: MemoryRecord[]; proposals: MemoryProposal[] };
   history: { revisions: unknown[]; reviews: unknown[] };
-  frames: string[];
-  categories: { categories: Array<{ id: string; name: string; autoRecall: number }> };
-  "category.write": { id: string };
-  schedules: Array<{
-    project_id: string;
-    cwd: string;
-    last_interaction: number;
-    next_scan_at: number;
-  }>;
-  "schedule.error": MemorySkip;
-  cursor: number;
+  restore: { record: MemoryRecord };
+  "archive.batch": { records: MemoryRecord[] };
+  pin: { record: MemoryRecord };
   "run.skip": MemorySkip;
-  "run.latest": MemoryRun | null;
-  "run.pending": { runs: MemoryRun[] };
+  "run.pending": { runs: Array<{ id: string; projectId: string; cwd: string }> };
   runs: { runs: Array<MemoryRun | MemorySkip> };
   "run.enqueue": MemoryRun;
   "run.claim": ClaimedMemoryRun | null;
   "run.cancel": MemoryRun;
+  "run.apply": { applied: number };
   "run.get": MemoryRun;
   "run.retry": MemoryRun;
   "run.finish": MemoryRun;
@@ -190,15 +185,11 @@ interface MemoryOutputs {
     version: number;
     records: MemoryRecord[];
     history: unknown[];
-    categories: MemoryOutputs["categories"];
   };
 }
 type SuccessActions =
   | "delete"
   | "mark.stale"
-  | "frame.delete"
-  | "touch"
-  | "schedule.success"
   | "run.reconcile"
   | "run.dispatch"
   | "run.heartbeat"
@@ -242,7 +233,7 @@ export function parseMemoryCommand(value: unknown): MemoryCommand {
       context: z.object({
         ownerId: z.string(),
         projectId: z.string(),
-        actor: z.enum(["user", "agent", "extractor", "dream"]),
+        actor: z.enum(["user", "agent", "science_review", "dream"]),
         sessionId: z.string().optional(),
         agentKey: z.string().optional(),
       }),

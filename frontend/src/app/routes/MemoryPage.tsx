@@ -1,848 +1,529 @@
-import { useFeedback } from "../../components/feedback/feedback-context";
-import { WorkspacePage, WorkspacePageHeader } from "../../components/layout/WorkspacePage";
-import { ErrorState, EmptyState } from "../../components/ui/controls";
-import { MemoryDialog } from "../../components/memory/MemoryDialog";
-import { MemoryReviewRecord } from "../../components/memory/MemoryReviewRecord";
-import { MemoryEditor } from "../../components/memory/MemoryEditor";
-import {
-  MemoryHistory,
-  type MemoryHistoryData,
-} from "../../components/memory/MemoryHistory";
-import {
-  MemoryRunCard,
-  type MemoryRun as Run,
-} from "../../components/memory/MemoryRunCard";
-import { memoryButton, memoryPrimary, memoryInput } from "../../components/memory/memory-ui";
-import {
-  changedMemoryFields,
-  MemoryProposalDiff,
-} from "../../components/memory/MemoryProposalDiff";
-import { Plus, Download, Settings2 } from "lucide-react";
-import { useState, useRef, useEffect } from "react";
+import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
+import { Ellipsis, Plus, Search } from "lucide-react";
+import { useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import type { MemoryRecord, MemoryBrowseResult } from "@pi-science/contracts";
-import { memoryRequest, useMemorySettings } from "../../lib/memory";
+import type { MemoryBrowseResult, MemoryRecord } from "@pi-science/contracts";
+import { useFeedback } from "../../components/feedback/feedback-context";
+import { WorkspacePage, WorkspacePageHeader } from "../../components/layout/WorkspacePage";
 import {
   MemoryBrowseControls,
-  type MemoryFilters,
+  type MemoryFilter,
 } from "../../components/memory/MemoryBrowseControls";
+import { MemoryDialog } from "../../components/memory/MemoryDialog";
+import { MemoryEditor, type MemoryDraft } from "../../components/memory/MemoryEditor";
+import { MemoryHistory, type MemoryHistoryData } from "../../components/memory/MemoryHistory";
 import { MemoryRecordCard } from "../../components/memory/MemoryRecordCard";
-import { cn, useUiStore } from "../../lib/ui";
+import { MemoryReviewRecord } from "../../components/memory/MemoryReviewRecord";
+import { MemoryRunCard, type MemoryRun } from "../../components/memory/MemoryRunCard";
+import { memoryButton, memoryInput, memoryPrimary } from "../../components/memory/memory-ui";
+import { MemoryRequestError, memoryRequest, useMemorySummary } from "../../lib/memory";
+import { useUiStore } from "../../lib/ui";
+
 type Proposal = {
-  status?: string;
   id: string;
-  recordId: string;
   expectedRevision: number;
-  expectedHash?: string;
   contentHash: string;
+  status: string;
   candidate: MemoryRecord;
-  reason: string;
   current?: MemoryRecord;
+  reason: string;
+  runId?: string;
 };
-function staleProposal(p: Proposal) {
-  return (
-    p.status === "stale_proposal" ||
-    (!!p.current &&
-      (p.current.revision !== p.expectedRevision ||
-        (!!p.expectedHash && p.current.contentHash !== p.expectedHash)))
-  );
-}
-const control = memoryButton;
+type Edit =
+  | { type: "new" }
+  | { type: "record"; record: MemoryRecord }
+  | { type: "proposal"; proposal: Proposal };
+type Reviews = { records: MemoryRecord[]; proposals: Proposal[] };
+
+const version = (record: MemoryRecord) => ({
+  id: record.id,
+  expectedRevision: record.revision,
+  contentHash: record.contentHash,
+});
+const proposalVersion = (proposal: Proposal) => ({
+  expectedRevision: proposal.expectedRevision,
+  contentHash: proposal.contentHash,
+});
+
 export function MemoryPage() {
   const { cwd = "" } = useParams();
+  return <WorkspaceMemory key={cwd} cwd={cwd} />;
+}
+
+function WorkspaceMemory({ cwd }: { cwd: string }) {
   const { t } = useTranslation();
-  const { confirm } = useFeedback();
+  const { confirm, toast } = useFeedback();
   const client = useQueryClient();
-  const [organizationOpen, setOrganizationOpen] = useState(false);
-  const [tab, setTab] = useState("records");
+  const openSettings = useUiStore((state) => state.openSettings);
   const [params, setParams] = useSearchParams();
   const q = params.get("q") ?? "";
+  const scope = params.get("scope");
+  const status = params.get("status");
+  const filter: MemoryFilter =
+    status === "archived"
+      ? "archived"
+      : status === "pending_review"
+        ? "pending"
+        : scope === "project" || scope === "profile"
+          ? scope
+          : "all";
   const requestedPage = Number(params.get("page"));
   const page =
-    Number.isSafeInteger(requestedPage) &&
-    requestedPage >= 1 &&
-    requestedPage <= 1000000
+    Number.isInteger(requestedPage) && requestedPage > 0 && requestedPage <= 1000000
       ? requestedPage
       : 1;
-  const filters: MemoryFilters = {
-    status: params.get("status") ?? "",
-    kind: params.get("kind") ?? "",
-    scope: params.get("scope") ?? "",
-    categoryId: params.get("categoryId") ?? "",
-    sort: params.get("sort") ?? (q.trim() ? "relevance" : "updated_desc"),
-  };
-  const updateBrowse = (patch: Record<string, string>) => {
-    setParams(
-      (previous) => {
-        const next = new URLSearchParams(previous);
-        next.delete("page");
-        for (const [key, value] of Object.entries(patch)) {
-          if (value) next.set(key, value);
-          else next.delete(key);
-        }
-        if (!next.get("q")?.trim() && next.get("sort") === "relevance")
-          next.delete("sort");
-        return next;
-      },
-      { replace: true },
-    );
-  };
-  const clearBrowse = () =>
-    updateBrowse({
-      q: "",
-      status: "",
-      kind: "",
-      scope: "",
-      categoryId: "",
-      sort: "",
-    });
-  const activeFilters = !!(
-    q ||
-    filters.status ||
-    filters.kind ||
-    filters.scope ||
-    filters.categoryId ||
-    params.get("sort")
-  );
-  const browseQuery = new URLSearchParams({
-    q,
-    page: String(page),
-    pageSize: "20",
-    sort: filters.sort,
-  });
-  for (const key of ["status", "kind", "scope", "categoryId"] as const)
-    if (filters[key]) browseQuery.set(key, filters[key]);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [noticeReview, setNoticeReview] = useState(false);
+  const [editing, setEditing] = useState<Edit>();
+  const [selected, setSelected] = useState<MemoryRecord[]>([]);
   const [busy, setBusy] = useState(false);
-  const [editing, setEditing] = useState<MemoryRecord | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [history, setHistory] = useState<{
-    record: MemoryRecord;
-    data: MemoryHistoryData;
-  }>();
-  const [proposalId, setProposalId] = useState<string>();
-  const [reviewRecordId, setReviewRecordId] = useState<string>();
-  const historyRequest = useRef(0);
-  const projectGeneration = useRef(0);
-  const reviewTabRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    projectGeneration.current++;
-    setBusy(false);
-    setOrganizationOpen(false);
-    setError("");
-    setNotice("");
-    setNoticeReview(false);
-    setEditing(null);
-    setCreating(false);
-    setHistory(undefined);
-    setProposalId(undefined);
-    setReviewRecordId(undefined);
-    historyRequest.current++;
-  }, [cwd]);
-  const key = ["memory", cwd];
+  const [error, setError] = useState("");
+  const [history, setHistory] = useState<{ record: MemoryRecord; data?: MemoryHistoryData }>();
+  const [runsOpen, setRunsOpen] = useState(false);
+  const [runFilter, setRunFilter] = useState<string>();
+  const browse = new URLSearchParams({ q, page: String(page) });
+  if (filter === "profile" || filter === "project") browse.set("scope", filter);
+  if (filter === "pending") browse.set("pending", "true");
+  if (filter === "archived") browse.set("status", "archived");
+
+  const memoryKey = ["memory", cwd];
+  const summary = useMemorySummary(cwd);
+  const projectId = summary.data?.projectId;
   const records = useQuery({
-    queryKey: [...key, "records", browseQuery.toString()],
-    queryFn: () =>
-      memoryRequest<MemoryBrowseResult>(
-        cwd,
-        "/records?" + browseQuery.toString(),
-      ),
-  });
-  const categories = useQuery({
-    queryKey: [...key, "categories"],
-    queryFn: () =>
-      memoryRequest<{ categories: Array<{ id: string; name: string }> }>(
-        cwd,
-        "/categories",
-      ),
-  });
-  const total = records.data?.total ?? records.data?.records.length ?? 0;
-  const currentPage = records.data?.page ?? page;
-  const totalPages = records.data?.totalPages ?? 1;
-  const reviews = useQuery({
-    queryKey: [...key, "reviews"],
-    queryFn: () =>
-      memoryRequest<{ records: MemoryRecord[]; proposals: Proposal[] }>(
-        cwd,
-        "/reviews",
-      ),
+    queryKey: [...memoryKey, "records", browse.toString()],
+    queryFn: () => memoryRequest<MemoryBrowseResult>(cwd, "/records?" + browse.toString()),
     refetchInterval: 15000,
   });
-  const settings = useMemorySettings();
-  const openSettings = useUiStore((state) => state.openSettings);
-  const runs = useQuery({
-    queryKey: [...key, "runs"],
-    queryFn: () => memoryRequest<{ runs: Run[] }>(cwd, "/background-runs"),
-    refetchInterval: tab === "runs" ? 3000 : false,
+  const reviews = useQuery({
+    queryKey: [...memoryKey, "reviews"],
+    queryFn: () => memoryRequest<Reviews>(cwd, "/reviews"),
+    refetchInterval: 15000,
   });
-  async function mutate(path: string, method = "POST", body?: unknown) {
-    const generation = projectGeneration.current;
-    const isCurrentProject = () => generation === projectGeneration.current;
+  const runs = useQuery({
+    queryKey: [...memoryKey, "runs"],
+    queryFn: () => memoryRequest<{ runs: MemoryRun[] }>(cwd, "/background-runs"),
+    refetchInterval: runsOpen ? 2000 : false,
+    enabled: runsOpen,
+  });
+  const pending = (reviews.data?.records.length ?? 0) + (reviews.data?.proposals.length ?? 0);
+  const filteredProposals = (reviews.data?.proposals ?? []).filter((proposal) => {
+    if (runFilter) return proposal.runId === runFilter;
+    if (filter === "archived" || page !== 1) return false;
+    if ((filter === "profile" || filter === "project") && proposal.candidate.scope !== filter)
+      return false;
+    return (proposal.candidate.title + "\n" + proposal.candidate.body)
+      .toLowerCase()
+      .includes(q.trim().toLowerCase());
+  });
+
+  function browseTo(next: MemoryFilter, search = q, nextPage = 1) {
+    const nextParams = new URLSearchParams();
+    if (search) nextParams.set("q", search);
+    if (next === "project" || next === "profile") nextParams.set("scope", next);
+    if (next === "pending" || next === "archived")
+      nextParams.set("status", next === "pending" ? "pending_review" : "archived");
+    if (nextPage > 1) nextParams.set("page", String(nextPage));
+    setParams(nextParams, { replace: true });
+    setRunFilter(undefined);
+  }
+
+  async function mutate<T = { proposal?: Proposal }>(
+    path: string,
+    method = "POST",
+    data?: unknown,
+  ) {
     setBusy(true);
     setError("");
-    setNotice("");
-    setNoticeReview(false);
     try {
-      const result = await memoryRequest<Record<string, unknown>>(
-        cwd,
-        path,
-        method,
-        body,
-      );
-      // Refresh the originating project even if its UI is no longer visible.
-      await client.invalidateQueries({ queryKey: key });
-      if (!isCurrentProject()) return false;
-      setNotice(
-        result.proposal
-          ? t("memory.submittedForReview")
-          : result.status === "skipped"
-            ? t("memory.skipped") + ": " + String(result.reason)
-            : t("memory.saved"),
-      );
-      setNoticeReview(!!result.proposal);
-      return true;
-    } catch (e) {
-      if (isCurrentProject()) setError(String(e));
-      return false;
+      const result = await memoryRequest<T>(cwd, path, method, data);
+      await client.invalidateQueries({ queryKey: ["memory"] });
+      return result;
+    } catch (cause) {
+      if (
+        cause instanceof MemoryRequestError &&
+        cause.status === 409 &&
+        method === "PATCH" &&
+        editing
+      ) {
+        setError(t("memory.editConflict"));
+        await client.invalidateQueries({ queryKey: memoryKey });
+      } else {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      if (isCurrentProject()) setBusy(false);
+      setBusy(false);
     }
   }
-  const decide = (record: MemoryRecord, action: string) =>
-    mutate(`/records/${record.id}/${action}`, "POST", {
-      expectedRevision: record.revision,
-      contentHash: record.contentHash,
-    });
-  const card = (r: MemoryRecord, review = false) => (
-    <MemoryRecordCard
-      key={`${r.id}:${r.revision}:${r.contentHash}:${review}`}
-      record={r}
-      cwd={cwd}
-      categories={categories.data?.categories}
-      review={review}
-      busy={busy}
-      onEdit={() => {
-        setEditing(r);
-        setCreating(false);
-      }}
-      onArchive={() =>
-        void mutate(`/records/${r.id}/archive`, "POST", {
-          expectedRevision: r.revision,
-          contentHash: r.contentHash,
+
+  async function save(content: MemoryDraft, record?: MemoryRecord, proposal?: Proposal) {
+    const result = proposal
+      ? await mutate(`/dream/proposals/${proposal.id}`, "PATCH", {
+          ...proposalVersion(proposal),
+          content,
         })
-      }
-      onDelete={async () => {
-        if (await confirm({ title: t("memory.delete"), message: `${r.title} — ${t("memory.deleteConfirm")}`, confirmLabel: t("memory.delete"), destructive: true }))
-          void mutate(`/records/${r.id}`, "DELETE", {
-            expectedRevision: r.revision,
-            contentHash: r.contentHash,
+      : record
+        ? await mutate(`/records/${record.id}`, "PATCH", { ...version(record), content })
+        : await mutate("/records", "POST", { content });
+    if (result) {
+      setEditing(undefined);
+      toast(t(result.proposal ? "memory.submittedForReview" : "memory.saved"), "success");
+    }
+  }
+
+  async function pin(record: MemoryRecord) {
+    const key = [...memoryKey, "records", browse.toString()];
+    const before = client.getQueryData<MemoryBrowseResult>(key);
+    client.setQueryData<MemoryBrowseResult>(
+      key,
+      (data) =>
+        data && {
+          ...data,
+          records: data.records.map((item) =>
+            item.id === record.id ? { ...item, pinned: !record.pinned } : item,
+          ),
+        },
+    );
+    const result = await mutate(`/records/${record.id}`, "PATCH", {
+      ...version(record),
+      pinned: !record.pinned,
+    });
+    if (!result && before) client.setQueryData(key, before);
+  }
+
+  async function archive(items: MemoryRecord[]) {
+    const result =
+      items.length === 1
+        ? await mutate<{ record: MemoryRecord }>(
+            `/records/${items[0]!.id}/archive`,
+            "POST",
+            version(items[0]!),
+          )
+        : await mutate<{ records: MemoryRecord[] }>("/records/archive", "POST", {
+            records: items.map(version),
           });
-      }}
-      onHistory={() => {
-        const request = ++historyRequest.current;
-        const generation = projectGeneration.current;
-        const isCurrentRequest = () =>
-          generation === projectGeneration.current && request === historyRequest.current;
-        void memoryRequest<MemoryHistoryData>(cwd, `/records/${r.id}/history`)
-          .then((data) => {
-            if (isCurrentRequest())
-              setHistory({ record: r, data });
-          })
-          .catch((e) => {
-            if (isCurrentRequest()) setError(String(e));
-          });
-      }}
-      onApprove={() => void decide(r, "approve")}
-      onReject={() => void decide(r, "reject")}
-    />
-  );
-  const proposal = reviews.data?.proposals.find((p) => p.id === proposalId);
-  const reviewRecord = reviews.data?.records.find(
-    (r) => r.id === reviewRecordId,
-  );
-  const sectionQuery = tab === "reviews" ? reviews : tab === "runs" ? runs : records;
+    if (!result) return;
+    const archived = "records" in result ? result.records : [result.record];
+    setSelected((old) => old.filter((record) => !items.some((item) => item.id === record.id)));
+    toast(t("memory.archivedCount", { count: archived.length }), "success", {
+      label: t("memory.undo"),
+      onClick: () => {
+        void Promise.allSettled(
+          archived.map((record) =>
+            memoryRequest(cwd, `/records/${record.id}/restore`, "POST", version(record)),
+          ),
+        ).then(async (results) => {
+          await client.invalidateQueries({ queryKey: ["memory"] });
+          const failure = results.find((item) => item.status === "rejected");
+          if (failure?.status === "rejected") toast(String(failure.reason), "error");
+        });
+      },
+    });
+  }
+
+  async function deleteRecord(record: MemoryRecord) {
+    if (
+      await confirm({
+        title: t("memory.delete"),
+        message: t("memory.deleteConfirm"),
+        confirmLabel: t("memory.delete"),
+        destructive: true,
+      })
+    )
+      await mutate(`/records/${record.id}`, "DELETE", version(record));
+  }
+
+  async function openHistory(record: MemoryRecord) {
+    setHistory({ record });
+    try {
+      const data = await memoryRequest<MemoryHistoryData>(cwd, `/records/${record.id}/history`);
+      setHistory((current) => (current?.record.id === record.id ? { record, data } : current));
+    } catch (cause) {
+      setHistory(undefined);
+      setError(String(cause));
+    }
+  }
+
+  async function exportRecords() {
+    try {
+      const data = await memoryRequest(cwd, "/export");
+      const url = URL.createObjectURL(
+        new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
+      );
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "memory-export.json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (cause) {
+      setError(String(cause));
+    }
+  }
+
+  const filteredRecords = runFilter ? [] : (records.data?.records ?? []);
+  const visible =
+    editing?.type === "record" && !filteredRecords.some((record) => record.id === editing.record.id)
+      ? [...filteredRecords, editing.record]
+      : filteredRecords;
+  const proposals =
+    editing?.type === "proposal" &&
+    !filteredProposals.some((proposal) => proposal.id === editing.proposal.id)
+      ? [...filteredProposals, editing.proposal]
+      : filteredProposals;
+  const currentPage = records.data?.page ?? page;
+  const pages = records.data?.totalPages ?? 1;
+  const renderRecord = (record: MemoryRecord) =>
+    editing?.type === "record" && editing.record.id === record.id ? (
+      <MemoryEditor
+        key={record.id}
+        record={editing.record}
+        cwd={cwd}
+        projectId={projectId}
+        busy={busy}
+        save={(content) => void save(content, editing.record)}
+        cancel={() => setEditing(undefined)}
+      />
+    ) : (
+      <MemoryRecordCard
+        key={record.id}
+        record={record}
+        cwd={cwd}
+        projectId={projectId}
+        busy={busy}
+        selected={selected.some((item) => item.id === record.id)}
+        onSelect={() =>
+          setSelected((old) =>
+            old.some((item) => item.id === record.id)
+              ? old.filter((item) => item.id !== record.id)
+              : old.length < 100
+                ? [...old, record]
+                : old,
+          )
+        }
+        onEdit={() => setEditing({ type: "record", record })}
+        onPin={() => void pin(record)}
+        onArchive={() => void archive([record])}
+        onRestore={() => void mutate(`/records/${record.id}/restore`, "POST", version(record))}
+        onDelete={() => void deleteRecord(record)}
+        onHistory={() => void openHistory(record)}
+        onApprove={() => void mutate(`/records/${record.id}/approve`, "POST", version(record))}
+        onReject={() => void mutate(`/records/${record.id}/reject`, "POST", version(record))}
+      />
+    );
+
   return (
-    <WorkspacePage>
-      <div className="space-y-3">
-        <WorkspacePageHeader className="max-sm:flex-row max-sm:justify-between max-sm:gap-3 max-sm:pb-3" title={t("memory.title")} actions={<button className={control} aria-label={t("memory.openSettings")} onClick={() => openSettings(cwd, "memory")}><Settings2 size={16} className="sm:hidden" /><span className="hidden sm:inline">{t("memory.openSettings")}</span></button>} />
-        <nav
-          className="grid grid-cols-3 gap-1 border-b border-faint sm:flex sm:flex-wrap sm:gap-2"
-          aria-label={t("memory.sections")}
-        >
-          {["records", "reviews", "runs"].map((v) => (
+    <WorkspacePage
+      fixedHeader={
+        <div className="space-y-4">
+          <WorkspacePageHeader title={t("memory.title")} />
+          <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2">
+            <label className="relative min-w-0">
+              <Search
+                size={16}
+                aria-hidden="true"
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted"
+              />
+              <input
+                type="search"
+                className={memoryInput + " pl-9"}
+                aria-label={t("memory.search")}
+                placeholder={t("memory.search")}
+                maxLength={500}
+                value={q}
+                onChange={(event) => browseTo(filter, event.target.value)}
+              />
+            </label>
             <button
-              key={v}
-              ref={v === "reviews" ? reviewTabRef : undefined}
-              aria-pressed={tab === v}
-              className={cn("inline-flex min-h-11 items-center justify-center gap-1.5 border-b-2 bg-transparent px-3.5 text-ui-body font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent", tab === v ? "border-accent text-accent" : "border-transparent text-muted hover:text-text")}
-              onClick={() => setTab(v)}
+              type="button"
+              className={memoryPrimary}
+              onClick={() => setEditing({ type: "new" })}
             >
-              {t(`memory.${v}`)}
-              {v === "reviews" &&
-                ` (${reviews.isError ? t("common.unknownCount") : reviews.data ? reviews.data.records.length + reviews.data.proposals.length : "…"})`}
+              <Plus size={16} />
+              {t("memory.newRecord")}
             </button>
-          ))}
-        </nav>
-        {error && !reviewRecordId && !proposalId && <p role="alert" className="text-error-text">{error}</p>}
-        {sectionQuery.isError && <ErrorState retry={() => void sectionQuery.refetch()} retryLabel={t("common.retry")} busy={sectionQuery.isFetching}>{t("common.loadFailed", { section: t(`memory.${tab}`) })}{sectionQuery.data && <p>{t("common.refreshFailed")}</p>}</ErrorState>}
-        {settings.isError && <ErrorState retry={() => void settings.refetch()} retryLabel={t("common.retry")}>{t("common.loadFailed", { section: t("memory.settings") })}</ErrorState>}
-        {sectionQuery.isPending && <p role="status" className="text-ui-body text-muted">{t("common.loading")}</p>}
-        {tab === "reviews" && reviews.isSuccess && !reviews.data.records.length && !reviews.data.proposals.length && <EmptyState>{t("memory.emptyState", { section: t("memory.reviews") })}</EmptyState>}
-        {tab === "runs" && runs.isSuccess && !runs.data.runs.length && <EmptyState>{t("memory.emptyState", { section: t("memory.runs") })}</EmptyState>}
-        {notice && (
-          <div role="status" className="flex items-center gap-3">
-            <p>{notice}</p>
-            {noticeReview && (
-              <button className={control} onClick={() => setTab("reviews")}>
-                {t("memory.viewPendingReview")}
-              </button>
-            )}
+            <DropdownMenu
+              placement="below"
+              alignment="end"
+              menuWidth={192}
+              renderTrigger={(triggerProps) => (
+                <button {...triggerProps} type="button" className={memoryButton} aria-label={t("common.moreActions")}>
+                  <Ellipsis size={18} />
+                </button>
+              )}
+            >
+              <DropdownMenuItem label={t("memory.browse.archived")} onClick={() => browseTo("archived")} />
+              <DropdownMenuItem
+                label={t("memory.organize")}
+                isDisabled={busy}
+                onClick={() => {
+                  void mutate("/dream/run").then((result) => {
+                    if (result) setRunsOpen(true);
+                  });
+                }}
+              />
+              <DropdownMenuItem label={t("memory.runHistory")} onClick={() => setRunsOpen(true)} />
+              <DropdownMenuItem label={t("memory.export")} onClick={() => void exportRecords()} />
+              <DropdownMenuItem label={t("memory.openSettings")} onClick={() => openSettings(cwd, "memory")} />
+            </DropdownMenu>
+          </div>
+          <MemoryBrowseControls filter={filter} pending={pending} onChange={browseTo} />
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        {runFilter && (
+          <button type="button" className={memoryButton} onClick={() => setRunFilter(undefined)}>
+            {t("memory.backToList")}
+          </button>
+        )}
+        {(proposals.length > 0 ||
+          visible.some(
+            (record) => record.status === "pending_review" || record.status === "needs_review",
+          )) && <p className="text-ui-caption text-muted">{t("memory.approvalMeaning")}</p>}
+        {!!selected.length && (
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className={memoryButton}
+              disabled={busy}
+              onClick={() => void archive(selected)}
+            >
+              {t("memory.archiveSelected", { count: selected.length })}
+            </button>
+            <button type="button" className={memoryButton} onClick={() => setSelected([])}>
+              {t("memory.clearSelection")}
+            </button>
           </div>
         )}
-        {settings.data && !settings.data.enabled && (
-          <p className="text-muted">{t("memory.disabled")}</p>
+        {(error || records.error || reviews.error) && (
+          <p role="alert" className="text-error-text">
+            {error || String(records.error || reviews.error)}
+          </p>
         )}
-        {tab === "records" && (
-          <>
-            <div className="flex min-w-0 gap-2">
-              <input
-                className={memoryInput + " flex-1"}
-                aria-label={t("memory.search")}
-                maxLength={500}
-                placeholder={t("memory.search")}
-                value={q}
-                onChange={(e) => updateBrowse({ q: e.target.value })}
-              />
-              <button
-                className={
-                  memoryPrimary +
-                  " flex min-h-11 shrink-0 items-center justify-center"
-                }
-                aria-label={t("memory.create")}
-                disabled={busy}
-                onClick={() => {
-                  setCreating(true);
-                  setEditing(null);
-                }}
-              >
-                <Plus size={16} className="sm:hidden" />
-                <span className="hidden sm:inline">{t("memory.create")}</span>
-              </button>
-              <button
-                className={
-                  control +
-                  " flex min-h-11 shrink-0 items-center justify-center"
-                }
-                aria-label={t("memory.export")}
-                onClick={() => {
-                  const generation = projectGeneration.current;
-                  void memoryRequest(cwd, "/export")
-                    .then((value) => {
-                      if (generation !== projectGeneration.current) return;
-                      const url = URL.createObjectURL(
-                        new Blob([JSON.stringify(value, null, 2)], {
-                          type: "application/json",
-                        }),
-                      );
-                      const a = document.createElement("a");
-                      a.href = url;
-                      a.download = "memory-export.json";
-                      a.click();
-                      URL.revokeObjectURL(url);
-                    })
-                    .catch((e) => {
-                      if (generation === projectGeneration.current) setError(String(e));
-                    });
-                }}
-              >
-                <Download size={16} className="sm:hidden" />
-                <span className="hidden sm:inline">{t("memory.export")}</span>
-              </button>
-            </div>
-            <MemoryBrowseControls
-              filters={filters}
-              categories={categories.data?.categories ?? []}
-              hasQuery={!!q.trim()}
-              active={activeFilters}
-              update={updateBrowse}
-              clear={clearBrowse}
-            />
-            <div
-              className="flex flex-wrap items-center justify-between gap-2 text-ui-caption text-muted"
-              aria-live="polite"
-            >
-              {records.isFetching
-                ? t("common.loading")
-                : records.data
-                  ? t("memory.matchCount", { count: total }) +
-                    (totalPages > 1
-                      ? ` · ${t("memory.pageInfo", { page: currentPage, pages: totalPages })}`
-                      : "")
-                  : t("common.unknownCount")}
-            </div>
-            <button type="button" className="text-ui-caption text-link" onClick={() => setOrganizationOpen(true)}>{t("memory.organization")}</button>
-            <div className="space-y-2">
-              {records.data?.records.map((r) => card(r))}
-            </div>
-            {!records.isError && records.data?.records.length === 0 && (
-              <p className="text-ui-caption text-muted">
-                {t("memory.emptyState", { section: t("memory.title") })}
-              </p>
-            )}
-            {totalPages > 1 && (
-              <nav
-                aria-label={t("memory.pagination")}
-                className="flex flex-wrap items-center justify-between gap-2 border-t border-faint pt-3 text-ui-caption"
-              >
-                <div className="flex gap-2">
-                  <button
-                    className={control}
-                    disabled={records.isFetching || currentPage <= 1}
-                    onClick={() =>
-                      updateBrowse({ page: String(currentPage - 1) })
-                    }
-                  >
-                    {t("memory.previousPage")}
-                  </button>
-                  <button
-                    className={control}
-                    disabled={records.isFetching || currentPage >= totalPages}
-                    onClick={() =>
-                      updateBrowse({ page: String(currentPage + 1) })
-                    }
-                  >
-                    {t("memory.nextPage")}
-                  </button>
-                </div>
-              </nav>
-            )}
-          </>
-        )}
-        {tab === "reviews" && (
-          <>
-            <p className="text-sm text-muted">{t("memory.approvalMeaning")}</p>
-            <div className="space-y-2">
-              {reviews.data?.records.map((r) => (
-                <article
-                  key={r.id}
-                  data-memory-id={r.id}
-                  className="flex items-start justify-between gap-5 rounded-card border border-faint bg-surface p-4"
-                >
-                  <div className="min-w-0 space-y-2">
-                    <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-                      <h2 className="break-words text-ui-body font-semibold text-text">
-                        {r.title}
-                      </h2>
-                      <span className="text-ui-caption font-medium text-accent">
-                        {t(
-                          r.status === "needs_review"
-                            ? "memory.changeRecheck"
-                            : "memory.changeNew",
-                        )}
-                      </span>
-                    </div>
-                    <p className="line-clamp-2 text-ui-label leading-relaxed text-muted">
-                      {r.body}
-                    </p>
-                    <p className="text-ui-caption tabular-nums text-muted">
-                      {t("memory.version", { version: r.revision })} ·{" "}
-                      {t(`memory.kindLabel.${r.kind}`)}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className={control + " shrink-0"}
-                    onClick={() => setReviewRecordId(r.id)}
-                  >
-                    {t("memory.reviewCandidate")}
-                  </button>
-                </article>
-              ))}
-            </div>
-            <div className="space-y-2">
-              {reviews.data?.proposals.map((p) => (
-                <article
-                  key={p.id}
-                  className="flex items-start justify-between gap-5 rounded-card border border-faint bg-surface p-4"
-                >
-                  <div className="min-w-0 space-y-2">
-                    <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-                      <h2 className="break-words text-ui-body font-semibold text-text">
-                        {p.candidate.title}
-                      </h2>
-                      <span className="text-ui-caption font-medium text-accent">
-                        {t(
-                          p.candidate.status === "archived"
-                            ? "memory.changeArchive"
-                            : "memory.changeModify",
-                        )}
-                      </span>
-                      {staleProposal(p) && (
-                        <span className="text-ui-caption font-medium text-error-text">
-                          {t("memory.stale")}
-                        </span>
-                      )}
-                    </div>
-                    {p.reason &&
-                      !["append", "replace", "remove"].includes(p.reason) && (
-                        <p className="text-ui-caption text-muted">{p.reason}</p>
-                      )}
-                    <p className="text-ui-caption text-muted">
-                      {t("memory.version", { version: p.candidate.revision })} ·{" "}
-                      {t("memory.changedFieldCount", {
-                        count: p.current
-                          ? changedMemoryFields(p.current, p.candidate).length
-                          : 0,
-                      })}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className={control + " shrink-0"}
-                    onClick={() => setProposalId(p.id)}
-                  >
-                    {t("memory.reviewChange")}
-                  </button>
-                </article>
-              ))}
-            </div>
-          </>
-        )}
-        {tab === "runs" && (
-          <>
-            <p className="text-sm text-muted">{t("memory.runtimeLimit")}</p>
-            <button
-              className={control}
-              disabled={busy}
-              onClick={() => void mutate("/dream/run")}
-            >
-              {t("memory.runDream")}
-            </button>
-            <button
-              className={control + " ml-2"}
-              disabled={busy}
-              onClick={async () => {
-                if (await confirm({ title: t("memory.forceScan"), message: t("memory.forceConfirm"), confirmLabel: t("common.ok") }))
-                  void mutate("/dream/run", "POST", {
-                    forceScan: true,
-                    confirmedForceScan: true,
-                  });
-              }}
-            >
-              {t("memory.forceScan")}
-            </button>
-            <div className="space-y-2">
-              {runs.data?.runs.map((r) => (
-                <MemoryRunCard
-                  key={r.id}
-                  run={r}
-                  busy={busy}
-                  stop={() => void mutate(`/dream/runs/${r.id}/cancel`)}
-                  retry={() => void mutate(`/background-runs/${r.id}/retry`)}
-                />
-              ))}
-            </div>
-          </>
-        )}
-        {organizationOpen && <MemoryDialog title={t("memory.organization")} close={() => setOrganizationOpen(false)}><MemoryOrganization cwd={cwd} busy={busy} mutate={mutate} /></MemoryDialog>}
-        {(creating || editing) && (
+        {editing?.type === "new" && (
           <MemoryEditor
-            key={editing ? `${editing.id}:${editing.revision}` : "create"}
-            record={editing}
-            categories={categories.data?.categories ?? []}
+            cwd={cwd}
+            projectId={projectId}
             busy={busy}
-            error={error}
-            close={() => {
-              setCreating(false);
-              setEditing(null);
-            }}
-            save={async (content) => {
-              if (
-                await mutate(
-                  editing ? `/records/${editing.id}` : "/records",
-                  editing ? "PATCH" : "POST",
-                  {
-                    content,
-                    ...(editing
-                      ? {
-                          expectedRevision: editing.revision,
-                          contentHash: editing.contentHash,
-                        }
-                      : {}),
-                  },
-                )
-              ) {
-                setCreating(false);
-                setEditing(null);
-              }
-            }}
+            save={(content) => void save(content)}
+            cancel={() => setEditing(undefined)}
           />
         )}
-        {reviewRecordId && (
-          <MemoryDialog
-            title={reviewRecord?.title ?? t("memory.reviewCandidate")}
-            fallbackFocus={() => reviewTabRef.current}
-            size="wide"
-            busy={busy}
-            close={() => setReviewRecordId(undefined)}
-            footer={
-              <div className="flex items-center justify-between gap-4">
-                <p className="max-w-xl text-ui-caption text-muted">
-                  {t("memory.approvalMeaning")}
-                </p>
-                <div className="flex shrink-0 gap-2">
-                  {["reject", "approve"].map((action) => (
-                    <button
-                      type="button"
-                      key={action}
-                      className={action === "approve" ? memoryPrimary : control}
-                      disabled={busy || !reviewRecord}
-                      onClick={async () => {
-                        if (
-                          reviewRecord &&
-                          (await decide(reviewRecord, action))
-                        )
-                          setReviewRecordId(undefined);
-                      }}
-                    >
-                      {t(
-                        action === "approve"
-                          ? "memory.approve"
-                          : "memory.reject",
-                      )}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            }
-          >
-            {error && (
-              <p role="alert" className="mb-4 text-ui-label text-error-text">
-                {error}
-              </p>
-            )}
-            {reviewRecord ? (
-              <MemoryReviewRecord
-                record={reviewRecord}
-                cwd={cwd}
-                categories={categories.data?.categories ?? []}
-                onOpenSource={() => setReviewRecordId(undefined)}
-              />
-            ) : (
-              <p role="alert">{t("memory.candidateUnavailable")}</p>
-            )}
-          </MemoryDialog>
+        {records.isPending && <p role="status">{t("common.loading")}</p>}
+        {!records.isPending && !visible.length && !proposals.length && (
+          <p className="py-8 text-center text-ui-label text-muted">
+            {t(runFilter ? "memory.noSuggestions" : "memory.noRecords")}
+          </p>
         )}
-        {proposalId && (
-          <MemoryDialog
-            title={proposal?.candidate.title ?? t("memory.reviewChange")}
-            fallbackFocus={() => reviewTabRef.current}
-            size="wide"
-            close={() => setProposalId(undefined)}
-            busy={busy}
-            footer={
-              <div className="flex items-center justify-between gap-4">
-                <p className="max-w-xl text-ui-caption text-muted">
-                  {t("memory.approvalMeaning")}
-                </p>
-                <div className="flex shrink-0 gap-2">
-                  {["reject", "accept"].map((action) => (
-                    <button
-                      key={action}
-                      type="button"
-                      className={action === "accept" ? memoryPrimary : control}
-                      disabled={
-                        busy ||
-                        !proposal ||
-                        (action === "accept" &&
-                          (staleProposal(proposal) || !proposal.current))
-                      }
-                      onClick={async () => {
-                        if (
-                          proposal &&
-                          (await mutate(
-                            `/dream/proposals/${proposal.id}/${action}`,
-                            "POST",
-                            {
-                              expectedRevision: proposal.expectedRevision,
-                              contentHash: proposal.contentHash,
-                            },
-                          ))
-                        )
-                          setProposalId(undefined);
-                      }}
-                    >
-                      {t(
-                        action === "accept"
-                          ? "memory.approve"
-                          : "memory.reject",
-                      )}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            }
-          >
-            {error && (
-              <p role="alert" className="mb-4 text-ui-label text-error-text">
-                {error}
-              </p>
-            )}
-            {proposal ? (
-              <>
-                <div className="mb-3 space-y-2">
-                  <div className="flex gap-2 text-ui-caption text-muted">
-                    <span>
-                      {t(
-                        proposal.candidate.status === "archived"
-                          ? "memory.changeArchive"
-                          : "memory.changeModify",
-                      )}
-                    </span>
-                    <span>
-                      {t("memory.version", {
-                        version: proposal.candidate.revision,
-                      })}
-                    </span>
-                  </div>
-                  {proposal.reason &&
-                    !["append", "replace", "remove"].includes(
-                      proposal.reason,
-                    ) && (
-                      <p className="text-ui-label text-muted">
-                        {proposal.reason}
-                      </p>
-                    )}
-                  {staleProposal(proposal) && (
-                    <p role="alert" className="text-ui-label text-error-text">
-                      {t("memory.stale")}
-                    </p>
-                  )}
-                </div>
-                <MemoryProposalDiff
-                  current={proposal.current}
-                  candidate={proposal.candidate}
-                  categories={categories.data?.categories}
+        {(proposals.length > 0 || visible.length > 0) && (
+          <div className="divide-y divide-faint overflow-hidden rounded-card border border-border bg-surface-raised">
+            {proposals.map((proposal) =>
+              editing?.type === "proposal" && editing.proposal.id === proposal.id ? (
+                <MemoryEditor
+                  key={proposal.id}
+                  record={editing.proposal.candidate}
                   cwd={cwd}
-                  onOpenSource={() => setProposalId(undefined)}
+                  projectId={projectId}
+                  busy={busy}
+                  save={(content) => void save(content, undefined, editing.proposal)}
+                  cancel={() => setEditing(undefined)}
                 />
-              </>
-            ) : (
-              <p role="alert">{t("memory.proposalUnavailable")}</p>
+              ) : (
+                <MemoryReviewRecord
+                  key={proposal.id}
+                  record={proposal.candidate}
+                  current={proposal.current}
+                  reason={proposal.reason}
+                  cwd={cwd}
+                  projectId={projectId}
+                  busy={busy}
+                  stale={proposal.status === "stale_proposal"}
+                  onEdit={() => setEditing({ type: "proposal", proposal })}
+                  onAccept={() =>
+                    void mutate(
+                      `/dream/proposals/${proposal.id}/accept`,
+                      "POST",
+                      proposalVersion(proposal),
+                    )
+                  }
+                  onIgnore={() =>
+                    void mutate(
+                      `/dream/proposals/${proposal.id}/reject`,
+                      "POST",
+                      proposalVersion(proposal),
+                    )
+                  }
+                />
+              ),
             )}
-          </MemoryDialog>
+            {visible.map(renderRecord)}
+          </div>
         )}
-        {history && (
-          <MemoryDialog
-            title={t("memory.history") + " · " + history.record.title}
-            size="wide"
-            scrollBody={false}
-            close={() => {
-              historyRequest.current++;
-              setHistory(undefined);
-            }}
+        {!runFilter && pages > 1 && (
+          <nav
+            aria-label={t("memory.pagination")}
+            className="flex flex-wrap items-center gap-3 text-ui-label"
           >
-            <MemoryHistory
-              data={history.data}
-              current={history.record}
-              onOpenSource={() => {
-                historyRequest.current++;
-                setHistory(undefined);
-              }}
-              categories={categories.data?.categories ?? []}
-              cwd={cwd}
-            />
-          </MemoryDialog>
+            <button
+              type="button"
+              className={memoryButton}
+              disabled={currentPage <= 1}
+              onClick={() => browseTo(filter, q, currentPage - 1)}
+            >
+              {t("memory.previousPage")}
+            </button>
+            <span>{t("memory.pageInfo", { page: currentPage, pages })}</span>
+            <button
+              type="button"
+              className={memoryButton}
+              disabled={currentPage >= pages}
+              onClick={() => browseTo(filter, q, currentPage + 1)}
+            >
+              {t("memory.nextPage")}
+            </button>
+          </nav>
         )}
       </div>
+      {history && (
+        <MemoryDialog title={t("memory.history")} close={() => setHistory(undefined)}>
+          {history.data ? (
+            <MemoryHistory cwd={cwd} current={history.record} data={history.data} />
+          ) : (
+            <p role="status">{t("common.loading")}</p>
+          )}
+        </MemoryDialog>
+      )}
+      {runsOpen && (
+        <MemoryDialog title={t("memory.runHistory")} close={() => setRunsOpen(false)}>
+          <div className="space-y-2 p-3">
+            {runs.isPending && <p role="status">{t("common.loading")}</p>}
+            {(error || runs.error) && (
+              <p role="alert" className="text-error-text">
+                {error || String(runs.error)}
+              </p>
+            )}
+            {runs.data?.runs.length === 0 && <p>{t("memory.noRuns")}</p>}
+            {runs.data?.runs.map((run) => (
+              <MemoryRunCard
+                key={run.id}
+                run={run}
+                busy={busy}
+                stop={() => void mutate(`/dream/runs/${run.id}/cancel`)}
+                retry={() => void mutate(`/background-runs/${run.id}/retry`)}
+                review={() => {
+                  setRunFilter(run.id);
+                  setRunsOpen(false);
+                }}
+                apply={() =>
+                  void mutate<{ applied: number }>(`/dream/runs/${run.id}/apply`).then((result) => {
+                    if (result)
+                      toast(t("memory.appliedCount", { count: result.applied }), "success");
+                  })
+                }
+              />
+            ))}
+          </div>
+        </MemoryDialog>
+      )}
     </WorkspacePage>
-  );
-}
-function MemoryOrganization({
-  cwd,
-  busy,
-  mutate,
-}: {
-  cwd: string;
-  busy: boolean;
-  mutate: (path: string, method?: string, body?: unknown) => Promise<boolean>;
-}) {
-  const { t } = useTranslation();
-  const [name, setName] = useState("");
-  const categories = useQuery({
-    queryKey: ["memory", cwd, "categories"],
-    queryFn: () =>
-      memoryRequest<{
-        categories: Array<{ id: string; name: string; autoRecall: number }>;
-      }>(cwd, "/categories"),
-  });
-  const project = useQuery({
-    queryKey: ["memory", cwd, "project-settings"],
-    queryFn: () =>
-      memoryRequest<{ autoRecall: boolean }>(cwd, "/project-settings"),
-  });
-  return (
-    <section className="space-y-3 rounded-card bg-surface p-5">
-      {categories.isError && <ErrorState retry={() => void categories.refetch()} retryLabel={t("common.retry")}>{t("common.loadFailed", { section: t("memory.filter.categoryId") })}</ErrorState>}
-      {project.isError && <ErrorState retry={() => void project.refetch()} retryLabel={t("common.retry")}>{t("common.loadFailed", { section: t("memory.projectRecall") })}</ErrorState>}
-      <h2 className="text-ui-body font-semibold text-text">{t("memory.organization")}</h2>
-      <label className="flex cursor-pointer select-none items-center gap-2.5 text-ui-label text-text">
-        <input
-          type="checkbox"
-          checked={project.data?.autoRecall ?? false}
-          disabled={busy || !project.data}
-          onChange={(e) =>
-            void mutate("/project-settings", "PATCH", {
-              autoRecall: e.target.checked,
-            })
-          }
-        />
-        {t("memory.projectRecall")}
-      </label>
-      {categories.data?.categories.map((c) => (
-        <label className="flex cursor-pointer select-none items-center gap-2.5 text-ui-label text-text" key={c.id}>
-          <input
-            type="checkbox"
-            checked={!!c.autoRecall}
-            disabled={busy}
-            onChange={(e) =>
-              void mutate("/categories", "POST", {
-                id: c.id,
-                name: c.name,
-                autoRecall: e.target.checked,
-              })
-            }
-          />
-          <span>{c.name}</span>
-          <span className="font-mono text-ui-caption text-muted">{c.id}</span>
-        </label>
-      ))}
-      <form
-        className="flex flex-wrap gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void mutate("/categories", "POST", { name, autoRecall: true }).then(
-            (ok) => {
-              if (ok) setName("");
-            },
-          );
-        }}
-      >
-        <input
-          required
-          className={control}
-          aria-label={t("memory.categoryName")}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-        <button className={control} disabled={busy}>
-          {t("memory.addCategory")}
-        </button>
-      </form>
-    </section>
   );
 }

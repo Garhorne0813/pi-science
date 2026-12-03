@@ -133,7 +133,7 @@ async function fixture(
   const service = new NodeSessionService(hub, new AgentSessionRepository(), {
     environment: async () => ({}),
   });
-  service.configureMemory({ settled: review.run, deleted: async () => undefined });
+  service.configureScienceReview(review.run);
   cleanup.push(() => service.shutdownAll());
   const created = await service.create({
     cwd,
@@ -391,7 +391,7 @@ describe("agent-core product turns", () => {
     );
   }, 45000);
 
-  it("captures a fast tool write and publishes final stats and one Memory extraction check", async () => {
+  it("captures a fast tool write and publishes final stats and one Science Review notification", async () => {
     const { cwd, id, service, core, events, review } = await fixture();
     expect(
       await service.command(id, cwd, "prompt", {

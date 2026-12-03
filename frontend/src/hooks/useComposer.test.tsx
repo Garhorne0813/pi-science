@@ -42,8 +42,6 @@ function Harness({
     conversationKey,
     selectedModel: "m",
     configuringModel,
-    reviewingProject: false,
-    setReviewNotice: () => undefined,
     research: {
       mode, setMode,
     },
@@ -73,7 +71,7 @@ function renderPendingComposer() {
   let rejectSend!: (error: Error) => void;
   const sendPrompt = vi.fn(() => new Promise<string | null>((_resolve, reject) => { rejectSend = reject; }));
   useRuntimeStore.setState({ sendPrompt });
-  const hook = renderHook(() => useComposer({ cwd: "/w", conversationKey: "s1", selectedModel: "m", reviewingProject: false, setReviewNotice: () => undefined, research: { mode: null, setMode: () => undefined } }));
+  const hook = renderHook(() => useComposer({ cwd: "/w", conversationKey: "s1", selectedModel: "m", research: { mode: null, setMode: () => undefined } }));
   act(() => {
     hook.result.current.setInput("@data/protein.csv original");
     hook.result.current.setEntities([{ id: "protein", kind: "reference", start: 0, end: 17, reference: { cwd: "/w", path: "data/protein.csv", name: "protein.csv", isDir: false } }]);
@@ -183,7 +181,7 @@ describe("useComposer onSend", () => {
       { cwd: "/w", conversationKey: "s1", path: "data/a.csv", name: "a.csv", isDir: false },
       { cwd: "/w", conversationKey: "s2", path: "data/b.csv", name: "b.csv", isDir: false },
     ] });
-    const { result } = renderHook(() => useComposer({ cwd: "/w", conversationKey: "s1", selectedModel: "m", reviewingProject: false, setReviewNotice: () => undefined, research: { mode: null, setMode: () => undefined } }));
+    const { result } = renderHook(() => useComposer({ cwd: "/w", conversationKey: "s1", selectedModel: "m", research: { mode: null, setMode: () => undefined } }));
 
     expect(result.current.workspaceReferences.map((reference) => reference.path)).toEqual(["data/a.csv"]);
     await act(async () => { await result.current.handleSend(); });
@@ -193,7 +191,7 @@ describe("useComposer onSend", () => {
   });
 
   it("accepts an internal file-tree drop as a workspace reference without uploading", () => {
-    const { result } = renderHook(() => useComposer({ cwd: "/w", selectedModel: "m", reviewingProject: false, setReviewNotice: () => undefined, research: { mode: null, setMode: () => undefined } }));
+    const { result } = renderHook(() => useComposer({ cwd: "/w", selectedModel: "m", research: { mode: null, setMode: () => undefined } }));
     const reference = { cwd: "/w", path: "data/report.csv", name: "report.csv", isDir: false };
     const event = {
       preventDefault: vi.fn(),
@@ -350,8 +348,6 @@ describe("useComposer running send", () => {
         cwd: "/w",
         conversationKey: "s1",
         selectedModel: "m",
-        reviewingProject: false,
-        setReviewNotice: () => undefined,
         research: { mode: null, setMode: () => undefined },
       }),
     );

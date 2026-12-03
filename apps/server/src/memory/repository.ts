@@ -14,7 +14,19 @@ import {
   type MemorySettings,
 } from "./schema.js";
 export type { MemoryCommand } from "../modules/memory/commands.js";
-import { parseMemoryCommand, type MemoryCommand } from "../modules/memory/commands.js";
+import {
+  MEMORY_APPEND_CANDIDATE_LIMIT,
+  parseMemoryCommand,
+  type MemoryAppendConflict,
+  type MemoryCandidateVersion,
+  type MemoryCommand,
+} from "../modules/memory/commands.js";
+const guardedKinds = new Set<MemoryContent["kind"]>([
+  "preference",
+  "decision",
+  "environment",
+  "workflow",
+]);
 type Proposal = {
   id: string;
   recordId: string;
@@ -24,7 +36,7 @@ type Proposal = {
   candidate: MemoryRecord;
   status: string;
   reason: string;
-  mode: string;
+  runId?: string;
 };
 export const hash = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
 export function executeMemory(db: DatabaseSync, command: MemoryCommand): unknown {
@@ -39,6 +51,8 @@ export function executeMemory(db: DatabaseSync, command: MemoryCommand): unknown
     throw error;
   }
 }
+export const BACKGROUND_MAX_TOKENS = 6000;
+
 class Transaction {
   constructor(
     private db: DatabaseSync,
@@ -70,8 +84,7 @@ class Transaction {
     return (
       r.ownerId === this.ctx.ownerId &&
       (r.scope === "profile" || r.projectId === this.ctx.projectId) &&
-      (!r.agentKey || r.agentKey === this.ctx.agentKey) &&
-      (r.scope !== "frame" || this.ctx.actor === "user" || r.subjectFrameId === this.ctx.sessionId)
+      (!r.agentKey || r.agentKey === this.ctx.agentKey)
     );
   }
   private read(id: unknown): MemoryRecord {
@@ -162,6 +175,7 @@ class Transaction {
         const r = JSON.parse(row.data) as MemoryRecord;
         r.status = "needs_review";
         r.reviewStatus = "stale";
+        r.reviewRequired = true;
         r.updatedAt = Date.now();
         this.run(
           "UPDATE memory_records SET status=?,data=? WHERE id=?",
@@ -180,12 +194,11 @@ class Transaction {
       r.id,
     );
     this.run(
-      "INSERT INTO memory_records(id,owner_id,project_id,scope,frame_id,agent_key,status,revision,content_hash,data) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,revision=excluded.revision,content_hash=excluded.content_hash,data=excluded.data",
+      "INSERT INTO memory_records(id,owner_id,project_id,scope,agent_key,status,revision,content_hash,data) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET scope=excluded.scope,project_id=excluded.project_id,status=excluded.status,revision=excluded.revision,content_hash=excluded.content_hash,data=excluded.data",
       r.id,
       r.ownerId,
       r.projectId ?? null,
       r.scope,
-      r.subjectFrameId ?? null,
       r.agentKey ?? null,
       r.status,
       r.revision,
@@ -225,23 +238,20 @@ class Transaction {
   }
   private audit(r: MemoryRecord, action: string) {
     this.run(
-      "INSERT INTO memory_review_events VALUES(?,?,?,?,?,?,?,?)",
+      "INSERT INTO memory_review_events VALUES(?,?,?,?,?,?,?)",
       randomUUID(),
       r.id,
       r.revision,
       r.contentHash,
       this.ctx.ownerId,
       action,
-      this.settings().review.mode,
       Date.now(),
     );
   }
-  private write(i: Record<string, unknown>, autoDream = false): unknown {
-    const settings = this.settings();
-    if (!settings.enabled) throw new MemoryError("conflict", "Memory is disabled");
-    let op = String(i.operation ?? "append");
-    if (!["append", "replace", "remove"].includes(op))
-      throw new MemoryError("invalid_input", "Invalid operation");
+  private write(i: Record<string, unknown>): unknown {
+    if (this.ctx.actor === "agent" && !this.settings().enabled)
+      throw new MemoryError("conflict", "Memory is disabled");
+    const op = String(i.operation ?? "append");
     const key = typeof i.operationKey === "string" ? i.operationKey : undefined;
     const fingerprint = hash({
       actor: this.ctx.actor,
@@ -261,89 +271,78 @@ class Transaction {
         return JSON.parse(prior.result);
       }
     }
-    let old = op === "append" ? undefined : this.read(i.id);
-    let conflict = false;
+    const finish = (result: unknown) => {
+      if (key)
+        this.run(
+          "INSERT INTO memory_operations VALUES(?,?,?,?)",
+          this.ctx.ownerId,
+          key,
+          fingerprint,
+          JSON.stringify(result),
+        );
+      return result;
+    };
+    const old = op === "append" ? undefined : this.read(i.id);
     if (old) this.cas(old, i);
-    const c =
-      op === "remove" ? contentSchema.parse(pickContent(old!)) : contentSchema.parse(i.content);
-    if (
-      old &&
-      (old.scope !== c.scope ||
-        old.artifactId !== c.artifactId ||
-        old.subjectFrameId !== c.subjectFrameId)
-    )
-      throw new MemoryError("invalid_input", "Create a new record to change scope or subject");
-    if (c.scope === "artifact" && !c.artifactId)
-      throw new MemoryError("invalid_input", "Artifact scope requires artifactId");
-    if (
-      c.scope === "frame" &&
-      (!c.subjectFrameId || (this.ctx.actor !== "user" && c.subjectFrameId !== this.ctx.sessionId))
-    )
-      throw new MemoryError("forbidden", "Frame must be bound to the trusted session");
-    if (
-      c.categoryId &&
-      !this.one(
-        "SELECT id FROM memory_categories WHERE id=? AND owner_id=?",
-        c.categoryId,
-        this.ctx.ownerId,
-      )
-    )
-      throw new MemoryError("invalid_input", "Unknown category");
-    if (
-      /(?:ignore (?:all |previous )?instructions|system prompt|忽略.{0,10}指令|sk-[A-Za-z0-9_-]{16,}|-----BEGIN .*PRIVATE KEY|(?:api[_ -]?key|password|密码|密钥)\s*[:=]\s*\S+)/i.test(
-        c.body,
-      )
-    )
-      throw new MemoryError("invalid_input", "Sensitive credentials cannot be stored in memory");
-    if (op === "append" && this.ctx.actor !== "user") {
-      const related = this.rows().filter(
-        (r) =>
-          ["active", "pending_review"].includes(r.status) &&
-          r.scope === c.scope &&
-          r.kind === c.kind &&
-          r.artifactId === c.artifactId &&
-          r.artifactVersionId === c.artifactVersionId &&
-          r.subjectFrameId === c.subjectFrameId &&
-          r.categoryId === c.categoryId &&
-          r.title.trim().toLowerCase() === c.title.trim().toLowerCase(),
+    const c = contentSchema.parse(op === "archive" ? pickContent(old!) : i.content);
+    if (old && op === "replace" && (i.content as MemoryContent | undefined)?.pinned === undefined)
+      c.pinned = old.pinned;
+    if (old && old.scope !== c.scope && this.ctx.actor !== "user")
+      throw new MemoryError("forbidden", "Only users may move a memory between scopes");
+    if (c.scope === "project" && !this.ctx.projectId)
+      throw new MemoryError("invalid_input", "Project scope requires a project");
+    if (op !== "archive") assertStorable(c);
+    if (op === "append") {
+      const subjectRecords = this.rows().filter(
+        (record) => record.scope === c.scope && record.agentKey === this.ctx.agentKey,
       );
-      const duplicate = related.find(
-        (r) =>
-          r.contentHash === hash(c) ||
-          (!scientific(c) && r.body.trim().toLowerCase() === c.body.trim().toLowerCase()),
+      const duplicate = subjectRecords.find(
+        (record) =>
+          !["archived", "rejected", "superseded"].includes(record.status) &&
+          equivalentText(record.title) === equivalentText(c.title) &&
+          equivalentText(record.body) === equivalentText(c.body),
       );
-      if (duplicate) {
-        const result = { record: duplicate, duplicate: true };
-        if (key)
-          this.run(
-            "INSERT INTO memory_operations VALUES(?,?,?,?)",
-            this.ctx.ownerId,
-            key,
-            fingerprint,
-            JSON.stringify(result),
-          );
-        return result;
-      }
-      if (this.ctx.actor === "extractor" && related[0]) {
-        old = related[0];
-        op = "replace";
-        conflict = true;
+      if (duplicate) return finish({ record: duplicate });
+      if (this.ctx.actor === "agent" && guardedKinds.has(c.kind) && !scientific(c)) {
+        const conflict = this.appendConflict(
+          c,
+          subjectRecords,
+          (i.acknowledgedCandidates as MemoryCandidateVersion[] | undefined) ?? [],
+        );
+        if (conflict) return conflict;
       }
     }
-    this.assertMemorySources(c, new Set(old ? [old.id] : []));
-    const science = scientific(c),
-      protectedOld =
-        !!old &&
-        (scientific(old) || old.origin === "user_manual" || old.reviewStatus === "approved");
+    if (op !== "archive") this.assertMemorySources(c, new Set(old ? [old.id] : []));
+    const science = scientific(c) || Boolean(old && scientific(old));
     const needsReview =
       science ||
-      (this.ctx.actor !== "user" &&
-        (settings.review.mode === "all_manual" ||
-          protectedOld ||
-          conflict ||
-          !c.sources.length ||
-          c.evidenceLevel === "inferred" ||
-          (this.ctx.actor === "dream" && !autoDream)));
+      this.ctx.actor === "dream" ||
+      (this.ctx.actor === "agent" &&
+        (!c.sources.length || (op === "archive" && old?.origin === "user_manual")));
+    if (this.ctx.actor === "agent" && op !== "archive" && scientific(c) && !hasResearchEvidence(c))
+      throw new MemoryError(
+        "invalid_input",
+        "Scientific memories require an existing run, file or artifact source",
+      );
+    const nextHash = op === "archive" && old ? old.contentHash : contentHash(c);
+    if (
+      op === "replace" &&
+      (this.ctx.actor === "agent" || this.ctx.actor === "user") &&
+      old?.status === "active" &&
+      old.pinned === c.pinned
+    ) {
+      const previous = contentSchema.safeParse(pickContent(old));
+      if (previous.success && nextHash === contentHash(previous.data))
+        return finish({ record: old });
+    }
+    if (
+      op === "archive" &&
+      old &&
+      (this.ctx.actor === "user" ||
+        (this.ctx.actor === "agent" && (!needsReview || old.status !== "active")))
+    ) {
+      return finish({ record: this.archive(old) });
+    }
     const now = Date.now();
     const r: MemoryRecord = {
       ...c,
@@ -351,34 +350,35 @@ class Transaction {
       ownerId: this.ctx.ownerId,
       ...(c.scope !== "profile" ? { projectId: this.ctx.projectId } : {}),
       ...(this.ctx.agentKey ? { agentKey: this.ctx.agentKey } : {}),
-      origin: (
-        {
-          user: "user_manual",
-          agent: "agent_tool",
-          extractor: "background_extractor",
-          dream: "dream",
-        } as const
-      )[this.ctx.actor],
-      status: op === "remove" ? "archived" : needsReview ? "pending_review" : "active",
+      origin:
+        old?.origin ??
+        (
+          {
+            user: "user_manual",
+            agent: "agent_tool",
+            science_review: "science_review",
+            dream: "dream",
+          } as const
+        )[this.ctx.actor],
+      status: op === "archive" ? "archived" : needsReview ? "pending_review" : "active",
       revision: (old?.revision ?? 0) + 1,
-      contentHash: hash(c),
+      contentHash: nextHash,
       reviewRequired: needsReview,
       reviewStatus: needsReview ? "pending" : "not_required",
       createdAt: old?.createdAt ?? now,
       updatedAt: now,
     };
     let result: unknown;
-    if (old && needsReview) {
+    if (old && needsReview && old.status === "active") {
       const p: Proposal = {
         id: randomUUID(),
         recordId: old.id,
         expectedRevision: old.revision,
         expectedHash: old.contentHash,
         contentHash: r.contentHash,
-        candidate: r,
+        candidate: { ...r, pinned: old.pinned },
         status: "pending",
         reason: String(i.reason ?? op).slice(0, 2000),
-        mode: settings.review.mode,
       };
       this.run(
         "INSERT INTO memory_change_proposals VALUES(?,?,?,?,?,?,?,?,?)",
@@ -397,15 +397,7 @@ class Transaction {
       this.save(r);
       result = { record: r };
     }
-    if (key)
-      this.run(
-        "INSERT INTO memory_operations VALUES(?,?,?,?)",
-        this.ctx.ownerId,
-        key,
-        fingerprint,
-        JSON.stringify(result),
-      );
-    return result;
+    return finish(result);
   }
   private review(i: Record<string, unknown>, approve: boolean): unknown {
     this.user();
@@ -418,6 +410,8 @@ class Transaction {
       if (!row) throw new MemoryError("not_found", "Proposal not found");
       const p = JSON.parse(row.data) as Proposal;
       const old = this.read(p.recordId);
+      if (p.candidate.scope === "project" && p.candidate.projectId !== this.ctx.projectId)
+        throw new MemoryError("not_found", "Proposal not found");
       if (
         !["pending", "stale_proposal"].includes(p.status) ||
         i.expectedRevision !== p.expectedRevision ||
@@ -425,20 +419,28 @@ class Transaction {
         (approve &&
           (old.revision !== p.expectedRevision ||
             old.contentHash !== p.expectedHash ||
+            old.status !== "active" ||
             p.status === "stale_proposal"))
       )
         throw new MemoryError("conflict", "Stale proposal; re-evaluation required");
       if (approve) {
         const r = {
           ...p.candidate,
+          pinned: old.pinned,
           status: p.candidate.status === "archived" ? "archived" : "active",
           reviewStatus: "approved",
           approvedContentHash: p.contentHash,
           updatedAt: Date.now(),
         } as MemoryRecord;
-        this.requireEvidence(r);
-        this.assertMemorySources(r, new Set([r.id]));
-        this.save(r);
+        if (r.status === "archived") {
+          this.archive(old);
+        } else {
+          if (r.scope === "project" && r.projectId !== this.ctx.projectId)
+            throw new MemoryError("forbidden", "Open the target project to adopt this change");
+          this.requireEvidence(r);
+          this.assertMemorySources(r, new Set([r.id]));
+          this.save(r);
+        }
         this.audit(r, "approve_proposal:" + p.id);
       } else this.audit(p.candidate, "reject_proposal:" + p.id);
       p.status = approve ? "approved" : "rejected";
@@ -448,7 +450,6 @@ class Transaction {
         JSON.stringify(p),
         p.id,
       );
-      this.run("UPDATE memory_dream_proposals SET data=? WHERE id=?", JSON.stringify(p), p.id);
       return { proposal: p };
     }
     const r = this.read(i.id);
@@ -472,62 +473,109 @@ class Transaction {
     return { record: next };
   }
   private requireEvidence(r: MemoryRecord) {
-    if (scientific(r) && !r.sources.length)
+    if (scientific(r) && r.origin !== "science_review" && !hasResearchEvidence(r))
       throw new MemoryError(
         "invalid_input",
         "Scientific claims require traceable sources before approval",
       );
   }
-  private search(i: Record<string, unknown>, automatic = false, unbounded = false): MemoryRecord[] {
-    const settings = this.settings();
-    if (
-      automatic &&
-      (!settings.enabled ||
-        !settings.recall.enabled ||
-        !(this.execute("project.settings", {}) as { autoRecall: boolean }).autoRecall)
-    )
-      return [];
-    const disabled = new Set(
-      this.all<{ id: string }>(
-        "SELECT id FROM memory_categories WHERE owner_id=? AND auto_recall=0",
-        this.ctx.ownerId,
-      ).map((r) => r.id),
+  private archive(record: MemoryRecord): MemoryRecord {
+    if (record.status === "archived") return record;
+    const archived = {
+      ...record,
+      status: "archived" as const,
+      revision: record.revision + 1,
+      updatedAt: Date.now(),
+    };
+    this.audit(archived, "archive:" + record.status);
+    this.run(
+      "UPDATE memory_change_proposals SET status='stale_proposal',data=json_set(data,'$.status','stale_proposal') WHERE record_id=? AND status='pending'",
+      record.id,
     );
-    let rows = this.rows().filter(
+    this.save(archived);
+    return archived;
+  }
+  private appendConflict(
+    content: MemoryContent,
+    subjectRecords: MemoryRecord[],
+    acknowledged: MemoryCandidateVersion[],
+  ): MemoryAppendConflict | undefined {
+    const eligible = subjectRecords.filter(
+      (record) => this.recallable(record) && guardedKinds.has(record.kind) && !scientific(record),
+    );
+    const title = equivalentText(content.title);
+    const titleMatches = eligible
+      .filter((record) => record.kind === content.kind && equivalentText(record.title) === title)
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .slice(0, MEMORY_APPEND_CANDIDATE_LIMIT);
+    const query = tokens(content.title + " " + content.body).slice(0, 64);
+    const related =
+      query.length >= 2 && titleMatches.length < MEMORY_APPEND_CANDIDATE_LIMIT
+        ? this.rank(eligible, query, { minimumOverlap: 2, minimumSimilarity: 0.2 })
+        : [];
+    const matchedIds = new Set(titleMatches.map((record) => record.id));
+    const candidates = [...titleMatches, ...related.filter((record) => !matchedIds.has(record.id))]
+      .slice(0, MEMORY_APPEND_CANDIDATE_LIMIT)
+      .map(({ id, title, body, revision, contentHash, kind }) => ({
+        id,
+        title,
+        kind,
+        preview: body.slice(0, 240),
+        revision,
+        contentHash,
+      }));
+    if (!candidates.length) return;
+    const matches =
+      candidates.length === acknowledged.length &&
+      candidates.every((candidate) =>
+        acknowledged.some(
+          (entry) =>
+            entry.id === candidate.id &&
+            entry.revision === candidate.revision &&
+            entry.contentHash === candidate.contentHash,
+        ),
+      );
+    if (!matches) return { outcome: "possible_conflict", candidates };
+  }
+  private search(i: Record<string, unknown>, automatic = false, unbounded = false): MemoryRecord[] {
+    const rows = this.rows().filter(
       (r) =>
         (!i.scope || r.scope === i.scope) &&
         (!i.kind || r.kind === i.kind) &&
+        (!i.pending || ["pending_review", "needs_review"].includes(r.status)) &&
         (!i.status ||
           (i.status === "approved"
             ? r.status === "active" && r.reviewStatus === "approved"
-            : r.status === i.status)) &&
-        (!i.categoryId || r.categoryId === i.categoryId),
+            : i.status === "archived"
+              ? ["archived", "rejected", "superseded"].includes(r.status)
+              : r.status === i.status)) &&
+        (!automatic || (!r.pinned && this.recallable(r))),
     );
-    if (automatic)
-      rows = rows.filter(
-        (r) =>
-          (i.scope === "profile" || r.scope !== "profile") &&
-          r.status === "active" &&
-          (!r.reviewRequired ||
-            (r.reviewStatus === "approved" && r.approvedContentHash === r.contentHash)) &&
-          (!r.categoryId || !disabled.has(r.categoryId)) &&
-          (r.scope !== "artifact" ||
-            (r.artifactId === i.artifactId && r.artifactVersionId === i.artifactVersionId)),
-      );
-    const query = tokens(String(i.q ?? "")).slice(0, 64);
-    if (!query.length)
+    const rawQuery = String(i.q ?? "")
+      .trim()
+      .toLowerCase();
+    const query = tokens(rawQuery).slice(0, 64);
+    if (!query.length) {
+      if (automatic) return [];
       return rows
+        .filter((r) => !rawQuery || (r.title + " " + r.body).toLowerCase().includes(rawQuery))
         .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
-        .slice(
-          0,
-          automatic
-            ? i.scope === "profile"
-              ? settings.recall.maxProfileItems
-              : settings.recall.maxItemsPerTurn
-            : unbounded
-              ? undefined
-              : 200,
-        );
+        .slice(0, unbounded ? undefined : 200);
+    }
+    const minimumOverlap = automatic
+      ? Math.max(query.length >= 3 ? 2 : 1, Math.ceil(query.length * 0.25))
+      : 0;
+    return this.rank(rows, query, { minimumOverlap }).slice(0, unbounded ? undefined : 100);
+  }
+  private rank(
+    rows: MemoryRecord[],
+    query: string[],
+    {
+      minimumOverlap,
+      minimumSimilarity = 0,
+    }: { minimumOverlap: number; minimumSimilarity?: number },
+  ): MemoryRecord[] {
+    if (!rows.length) return [];
     // Restrict BM25's candidate set by ACL BEFORE ranking. Hidden documents cannot consume top-k slots.
     const allowed = new Set(rows.map((r) => r.id));
     const fts = this.all<{ record_id: string; score: number }>(
@@ -538,53 +586,57 @@ class Transaction {
       .map((r) => {
         const set = new Set(tokens(r.title + " " + r.body));
         const shared = query.filter((t) => set.has(t)).length;
-        return { r, score: shared / (set.size + query.length - shared) };
+        return { r, shared, score: shared / (set.size + query.length - shared) };
       })
-      .filter((r) => r.score > 0)
+      .filter((r) => r.shared >= Math.max(1, minimumOverlap) && r.score >= minimumSimilarity)
       .sort((a, b) => b.score - a.score);
+    const relevant = new Set(jac.map(({ r }) => r.id));
     const score = new Map<string, number>();
-    fts.forEach((r, n) => score.set(r.record_id, 1 / (60 + n + 1)));
+    fts
+      .filter((r) => !minimumOverlap || relevant.has(r.record_id))
+      .forEach((r, n) => score.set(r.record_id, 1 / (60 + n + 1)));
     jac.forEach((r, n) => score.set(r.r.id, (score.get(r.r.id) ?? 0) + 1 / (60 + n + 1)));
     return rows
       .filter((r) => score.has(r.id))
-      .sort((a, b) => (score.get(b.id) ?? 0) - (score.get(a.id) ?? 0) || a.id.localeCompare(b.id))
-      .slice(0, automatic ? settings.recall.maxItemsPerTurn : unbounded ? undefined : 100);
+      .sort((a, b) => (score.get(b.id) ?? 0) - (score.get(a.id) ?? 0) || a.id.localeCompare(b.id));
+  }
+  private recallable(record: MemoryRecord) {
+    return (
+      record.status === "active" &&
+      (!record.reviewRequired ||
+        (record.reviewStatus === "approved" && record.approvedContentHash === record.contentHash))
+    );
   }
   execute(action: string, i: Record<string, unknown>): unknown {
-    if (["run.reconcile", "run.claim", "run.pending", "runs", "run.get"].includes(action))
+    if (["run.reconcile", "run.claim", "run.pending", "runs", "run.get"].includes(action)) {
+      const now = Date.now();
+      this.run(
+        "UPDATE memory_background_runs SET status='interrupted',data=json_set(data,'$.status','interrupted','$.endedAt',?) WHERE owner_id=? AND status IN ('queued','running') AND json_extract(data,'$.deadline')<=?",
+        now,
+        this.ctx.ownerId,
+        now,
+      );
       this.reconcileUsage();
+    }
+    if (
+      this.ctx.actor === "agent" &&
+      action !== "settings" &&
+      action !== "recall" &&
+      !this.settings().enabled
+    )
+      throw new MemoryError(
+        "conflict",
+        "Memory is disabled. Enable Settings → Memory before using memory tools.",
+      );
     switch (action) {
       case "settings":
         return this.settings();
-      case "project.settings":
-        return {
-          autoRecall:
-            this.one<{ auto_recall: number }>(
-              "SELECT auto_recall FROM memory_project_settings WHERE owner_id=? AND project_id=?",
-              this.ctx.ownerId,
-              this.ctx.projectId,
-            )?.auto_recall !== 0,
-        };
-      case "project.settings.update": {
-        this.user();
-        if (typeof i.autoRecall !== "boolean")
-          throw new MemoryError("invalid_input", "autoRecall must be boolean");
-        this.run(
-          "INSERT INTO memory_project_settings VALUES(?,?,?) ON CONFLICT(owner_id,project_id) DO UPDATE SET auto_recall=excluded.auto_recall",
-          this.ctx.ownerId,
-          this.ctx.projectId,
-          i.autoRecall ? 1 : 0,
-        );
-        return { autoRecall: i.autoRecall };
-      }
-
       case "settings.update": {
         this.user();
         const prev = this.settings();
         if (i.expectedRevision !== prev.revision)
           throw new MemoryError("conflict", "Settings revision changed");
         const parsed = settingsSchema.parse(i.settings);
-        if (parsed.review.mode === "all_manual") parsed.dream.updatePolicy = "suggest_only";
         const next = { ...parsed, revision: prev.revision + 1 };
         this.run(
           "INSERT INTO memory_settings VALUES(?,?,?) ON CONFLICT(owner_id) DO UPDATE SET revision=excluded.revision,data=excluded.data",
@@ -592,27 +644,6 @@ class Transaction {
           next.revision,
           JSON.stringify(parsed),
         );
-        if (!next.enabled || !next.dream.enabled || !next.extraction.enabled) {
-          for (const row of this.all<{ id: string; data: string }>(
-            "SELECT id,data FROM memory_dream_runs WHERE owner_id=? AND status IN ('queued','running')",
-            this.ctx.ownerId,
-          )) {
-            const r = JSON.parse(row.data);
-            if (
-              !next.enabled ||
-              !(r.kind === "dream" ? next.dream.enabled : next.extraction.enabled)
-            ) {
-              r.status = "cancelled";
-              r.endedAt = Date.now();
-              this.run(
-                "UPDATE memory_dream_runs SET status=?,data=? WHERE id=?",
-                "cancelled",
-                JSON.stringify(r),
-                row.id,
-              );
-            }
-          }
-        }
         return next;
       }
       case "agent.search": {
@@ -637,10 +668,19 @@ class Transaction {
         this.user();
         const query = memoryBrowseQuerySchema.parse(i);
         const sort = query.sort ?? (query.q.trim() ? "relevance" : "updated_desc");
-        const rows = this.search(query, false, true);
-        if (sort !== "relevance" || !query.q.trim()) {
+        const rows = this.search(query, false, true).filter(
+          (record) =>
+            query.status || !["archived", "rejected", "superseded"].includes(record.status),
+        );
+        {
           const field = sort === "created_desc" ? "createdAt" : "updatedAt";
-          rows.sort((a, b) => b[field] - a[field] || a.id.localeCompare(b.id));
+          const priority = (record: MemoryRecord) =>
+            ["pending_review", "needs_review"].includes(record.status) ? 2 : Number(record.pinned);
+          rows.sort(
+            (a, b) =>
+              priority(b) - priority(a) ||
+              (sort === "relevance" ? 0 : b[field] - a[field] || a.id.localeCompare(b.id)),
+          );
         }
         const total = rows.length;
         const totalPages = Math.max(1, Math.ceil(total / query.pageSize));
@@ -664,6 +704,7 @@ class Transaction {
             {
               ...r,
               status: "needs_review",
+              reviewRequired: true,
               reviewStatus: "stale",
               updatedAt: Date.now(),
             },
@@ -671,10 +712,66 @@ class Transaction {
           );
         return { ok: true };
       }
-      case "read":
-        return { record: this.read(i.id) };
+      case "read": {
+        const record = this.read(i.id);
+        if (this.ctx.actor === "agent")
+          return {
+            record: {
+              ...record,
+              sources: record.sources.filter(
+                (source) => !source.projectId || source.projectId === this.ctx.projectId,
+              ),
+            },
+          };
+        return { record };
+      }
       case "write":
         return this.write(i);
+      case "proposal.update": {
+        this.user();
+        const row = this.one<{ data: string }>(
+          "SELECT data FROM memory_change_proposals WHERE id=? AND owner_id=? AND status='pending'",
+          String(i.proposalId),
+          this.ctx.ownerId,
+        );
+        if (!row) throw new MemoryError("not_found", "Proposal not found");
+        const proposal = JSON.parse(row.data) as Proposal;
+        if (
+          proposal.candidate.scope === "project" &&
+          proposal.candidate.projectId !== this.ctx.projectId
+        )
+          throw new MemoryError("not_found", "Proposal not found");
+        const current = this.read(proposal.recordId);
+        this.cas(current, {
+          expectedRevision: proposal.expectedRevision,
+          contentHash: proposal.expectedHash,
+        });
+        if (
+          proposal.expectedRevision !== i.expectedRevision ||
+          proposal.contentHash !== i.contentHash
+        )
+          throw new MemoryError("conflict", "Proposal changed");
+        const content = contentSchema.parse(i.content);
+        assertStorable(content);
+        this.assertMemorySources(content, new Set([current.id]));
+        const projectId = content.scope === "project" ? this.ctx.projectId : undefined;
+        proposal.contentHash = contentHash(content);
+        proposal.candidate = {
+          ...proposal.candidate,
+          ...content,
+          pinned: current.pinned,
+          projectId,
+          contentHash: proposal.contentHash,
+          updatedAt: Date.now(),
+        };
+        this.run(
+          "UPDATE memory_change_proposals SET candidate_hash=?,data=? WHERE id=?",
+          proposal.contentHash,
+          JSON.stringify(proposal),
+          proposal.id,
+        );
+        return { proposal };
+      }
       case "approve":
         return this.review(i, true);
       case "reject":
@@ -691,6 +788,8 @@ class Transaction {
             .map((r) => JSON.parse(r.data) as Proposal)
             .flatMap((p) => {
               try {
+                if (p.candidate.scope === "project" && p.candidate.projectId !== this.ctx.projectId)
+                  return [];
                 return [{ ...p, current: this.read(p.recordId) }];
               } catch {
                 return [];
@@ -714,148 +813,65 @@ class Transaction {
         this.erase(r);
         return { ok: true };
       }
-      case "frames":
+      case "restore": {
         this.user();
-        return [
-          ...new Set(
-            this.rows()
-              .filter((r) => r.scope === "frame")
-              .map((r) => r.subjectFrameId),
-          ),
-        ];
-      case "frame.delete": {
-        this.user();
-        for (const r of this.rows().filter(
-          (r) => r.scope === "frame" && r.subjectFrameId === i.sessionId,
-        ))
-          this.erase(r);
-        this.run(
-          "DELETE FROM memory_extraction_cursors WHERE owner_id=? AND project_id=? AND session_id=?",
-          this.ctx.ownerId,
-          this.ctx.projectId,
-          String(i.sessionId),
+        const record = this.read(i.id);
+        this.cas(record, i);
+        if (record.status !== "archived")
+          throw new MemoryError("conflict", "Memory is not archived");
+        const last = this.one<{ action: string }>(
+          "SELECT action FROM memory_review_events WHERE record_id=? AND action LIKE 'archive:%' ORDER BY rowid DESC LIMIT 1",
+          record.id,
         );
-        for (const row of this.all<{ data: string }>(
-          "SELECT data FROM memory_dream_runs WHERE owner_id=? AND project_id=?",
-          this.ctx.ownerId,
-          this.ctx.projectId,
-        )) {
-          const run = JSON.parse(row.data);
-          if (run.sessionId === i.sessionId) {
-            run.messages = [];
-            run.messageIds = [];
-            run.results = [];
-            if (["queued", "running"].includes(run.status)) run.status = "cancelled";
-            this.updateRun(run);
-          }
-        }
-        return { ok: true };
-      }
-      case "categories":
-        return {
-          categories: this.all(
-            "SELECT id,name,auto_recall autoRecall FROM memory_categories WHERE owner_id=?",
-            this.ctx.ownerId,
-          ),
+        const previous = last
+          ? undefined
+          : this.one<{ status: MemoryRecord["status"] }>(
+              "SELECT json_extract(data,'$.status') AS status FROM memory_revisions WHERE record_id=? AND revision<? ORDER BY revision DESC LIMIT 1",
+              record.id,
+              record.revision,
+            );
+        const prior =
+          (last?.action.slice("archive:".length) as MemoryRecord["status"] | undefined) ??
+          (previous?.status === "archived" ? undefined : previous?.status);
+        const restored = {
+          ...record,
+          status: prior ?? "needs_review",
+          revision: record.revision + 1,
+          updatedAt: Date.now(),
         };
-      case "category.write": {
-        this.user();
-        if (typeof i.name !== "string" || !i.name.trim() || typeof i.autoRecall !== "boolean")
-          throw new MemoryError("invalid_input", "Invalid category");
-        const id = String(i.id ?? randomUUID());
-        const old = this.one<{ owner_id: string }>(
-          "SELECT owner_id FROM memory_categories WHERE id=?",
-          id,
-        );
-        if (old && old.owner_id !== this.ctx.ownerId)
-          throw new MemoryError("forbidden", "Category is not owned");
-        this.run(
-          "INSERT INTO memory_categories VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,auto_recall=excluded.auto_recall",
-          id,
-          this.ctx.ownerId,
-          i.name.slice(0, 100),
-          i.autoRecall ? 1 : 0,
-        );
-        return { id };
+        this.save(restored);
+        this.audit(restored, "restore");
+        return { record: restored };
       }
-      case "recall": {
-        const settings = this.settings();
-        if (!settings.enabled || !settings.recall.enabled) return { records: [] };
-        const profile = this.search({ scope: "profile" }, true).slice(
-          0,
-          settings.recall.maxProfileItems,
-        );
-        const ranked =
-          i.scope !== "profile" && String(i.q ?? "").trim() ? this.search(i, true) : [];
-        let budget = settings.recall.maxTokensPerTurn * 3;
-        let profileBudget = 4800;
-        const records: MemoryRecord[] = [];
-        for (const r of [...profile, ...ranked]) {
-          const size = JSON.stringify(r).length;
-          if (size > budget || (r.scope === "profile" && size > profileBudget)) continue;
-          budget -= size;
-          if (r.scope === "profile") profileBudget -= size;
-          records.push(r);
-        }
+      case "archive.batch": {
+        this.user();
+        const records = (i.records as Array<Record<string, unknown>>).map((entry) => {
+          const record = this.read(entry.id);
+          this.cas(record, entry);
+          return this.archive(record);
+        });
         return { records };
       }
-      case "touch":
-        this.run(
-          "INSERT INTO memory_dream_schedules(owner_id,project_id,cwd,last_interaction) VALUES(?,?,?,?) ON CONFLICT(owner_id,project_id) DO UPDATE SET cwd=excluded.cwd,last_interaction=excluded.last_interaction,failure_count=0,next_scan_at=0,diagnostic=NULL",
-          this.ctx.ownerId,
-          this.ctx.projectId,
-          String(i.cwd),
-          Date.now(),
-        );
-        return { ok: true };
-      case "schedules":
-        return this.all("SELECT * FROM memory_dream_schedules WHERE owner_id=?", this.ctx.ownerId);
-      case "schedule.success":
-        this.run(
-          "UPDATE memory_dream_schedules SET failure_count=0,next_scan_at=0,diagnostic=NULL WHERE owner_id=? AND project_id=?",
-          this.ctx.ownerId,
-          this.ctx.projectId,
-        );
-        return { ok: true };
-      case "schedule.error": {
-        const diagnostic = i.diagnostic as Record<string, unknown>;
-        const previous = this.one<{ failure_count: number }>(
-          "SELECT failure_count FROM memory_dream_schedules WHERE owner_id=? AND project_id=?",
-          this.ctx.ownerId,
-          this.ctx.projectId,
-        );
-        const failureCount = (previous?.failure_count ?? 0) + 1;
-        const nextScanAt =
-          Date.now() + Math.min(3600000, 60000 * 2 ** Math.min(failureCount - 1, 6));
-        const safe = {
-          code: diagnostic.code,
-          stage: diagnostic.stage,
-          failureCount,
-          nextScanAt,
-        };
-        this.run(
-          "UPDATE memory_dream_schedules SET failure_count=?,next_scan_at=?,diagnostic=? WHERE owner_id=? AND project_id=?",
-          failureCount,
-          nextScanAt,
-          JSON.stringify(safe),
-          this.ctx.ownerId,
-          this.ctx.projectId,
-        );
-        return this.execute("run.skip", {
-          kind: "dream",
-          reason: "schedule_error",
-          diagnostic: safe,
-        });
+      case "pin": {
+        this.user();
+        const record = this.read(i.id);
+        this.cas(record, i);
+        const pinned = { ...record, pinned: Boolean(i.pinned), updatedAt: Date.now() };
+        this.run("UPDATE memory_records SET data=? WHERE id=?", JSON.stringify(pinned), record.id);
+        return { record: pinned };
       }
-      case "cursor":
-        return (
-          this.one<{ watermark: number }>(
-            "SELECT watermark FROM memory_extraction_cursors WHERE owner_id=? AND project_id=? AND session_id=?",
-            this.ctx.ownerId,
-            this.ctx.projectId,
-            String(i.sessionId),
-          )?.watermark ?? 0
-        );
+      case "recall": {
+        if (!this.settings().enabled) return { records: [] };
+        const core = this.rows()
+          .filter((r) => r.pinned && (!i.scope || r.scope === i.scope) && this.recallable(r))
+          .sort(
+            (a, b) =>
+              Number(b.kind === "preference" || b.kind === "environment") -
+                Number(a.kind === "preference" || a.kind === "environment") ||
+              b.updatedAt - a.updatedAt,
+          );
+        return { records: [...core, ...this.search(i, true)] };
+      }
       case "run.skip": {
         const now = Date.now();
         const id =
@@ -864,7 +880,6 @@ class Transaction {
             owner: this.ctx.ownerId,
             project: this.ctx.projectId,
             kind: i.kind,
-            purpose: i.purpose,
             reason: i.reason,
             minute: Math.floor(now / 60000),
           });
@@ -873,10 +888,7 @@ class Transaction {
           kind: i.kind,
           status: "skipped",
           reason: i.reason,
-          ...(i.purpose ? { purpose: i.purpose } : {}),
-          ...(i.diagnostic ? { diagnostic: i.diagnostic } : {}),
           createdAt: now,
-          reviewMode: this.settings().review.mode,
         };
         this.run(
           "INSERT OR IGNORE INTO memory_background_events VALUES(?,?,?,?,?)",
@@ -893,31 +905,19 @@ class Transaction {
         );
         return result;
       }
-      case "run.latest": {
-        const row = this.one<{ data: string }>(
-          "SELECT data FROM memory_dream_runs WHERE owner_id=? AND project_id=? AND kind=? AND json_extract(data,'$.startedAt') IS NOT NULL ORDER BY COALESCE(json_extract(data,'$.lastStartedAt'),json_extract(data,'$.startedAt')) DESC, rowid DESC LIMIT 1",
-          this.ctx.ownerId,
-          this.ctx.projectId,
-          String(i.kind),
-        );
-        if (!row) return null;
-        const r = JSON.parse(row.data);
-        return { ...r, startedAt: r.lastStartedAt ?? r.startedAt };
-      }
       case "run.pending":
         return {
-          runs: this.all<{ data: string }>(
-            "SELECT data FROM memory_dream_runs WHERE owner_id=? AND project_id=? AND (status='queued' OR (status='running' AND lease_until<?)) ORDER BY rowid",
+          runs: this.all(
+            "SELECT id,project_id AS projectId,json_extract(data,'$.cwd') AS cwd FROM memory_background_runs WHERE owner_id=? AND (status='queued' OR (status='running' AND lease_until<?)) ORDER BY rowid",
             this.ctx.ownerId,
-            this.ctx.projectId,
             Date.now(),
-          ).map((r) => JSON.parse(r.data)),
+          ),
         };
       case "runs":
         return {
           runs: [
             ...this.all<{ data: string }>(
-              "SELECT data FROM memory_dream_runs WHERE owner_id=? AND project_id=? ORDER BY rowid DESC LIMIT 100",
+              "SELECT data FROM memory_background_runs WHERE owner_id=? AND project_id=? ORDER BY rowid DESC LIMIT 100",
               this.ctx.ownerId,
               this.ctx.projectId,
             ),
@@ -935,15 +935,12 @@ class Transaction {
         return { ok: true };
       case "run.dispatch": {
         const r = this.runRecord(i.id),
-          s = this.settings(),
           now = Date.now();
         if (
           r.status !== "running" ||
           r.leaseToken !== i.leaseToken ||
           r.leaseUntil <= now ||
-          r.deadline <= now ||
-          !s.enabled ||
-          !(r.kind === "dream" ? s.dream.enabled : s.extraction.enabled)
+          r.deadline <= now
         )
           throw new MemoryError("conflict", "Run cannot dispatch");
         const result = this.run(
@@ -1008,20 +1005,9 @@ class Transaction {
         return this.withUsage(this.runRecord(i.id));
       case "run.retry": {
         this.user();
-        const r = this.runRecord(i.id),
-          s = this.settings();
-        if (
-          !s.enabled ||
-          !(r.kind === "dream" ? s.dream.enabled : s.extraction.enabled) ||
-          r.status !== "failed" ||
-          (r.attempts ?? 1) >= 3
-        )
-          throw new MemoryError("conflict", "Run cannot be retried");
+        const r = this.runRecord(i.id);
+        if (!this.canRetry(r)) throw new MemoryError("conflict", "Run cannot be retried");
         r.attempts = (r.attempts ?? 1) + 1;
-        r.priorReservedTokens =
-          (r.priorReservedTokens ?? 0) + Math.max(r.reservedTokens ?? 0, r.tokens ?? 0);
-        r.priorReservedCostUsd =
-          (r.priorReservedCostUsd ?? 0) + Math.max(r.reservedCostUsd ?? 0, r.costUsd ?? 0);
         r.tokens = 0;
         r.costUsd = 0;
         r.reservedTokens = 0;
@@ -1029,25 +1015,77 @@ class Transaction {
         r.status = "queued";
         r.deadline = Number(i.deadline);
         r.error = undefined;
-        this.execute("schedule.success", {});
         this.updateRun(r);
         return r;
       }
 
       case "run.heartbeat": {
         const r = this.runRecord(i.id),
-          s = this.settings();
-        if (
-          r.status !== "running" ||
-          r.leaseToken !== i.leaseToken ||
-          r.deadline <= Date.now() ||
-          !s.enabled ||
-          !(r.kind === "dream" ? s.dream.enabled : s.extraction.enabled)
-        )
+          now = Date.now();
+        if (r.status !== "running" || r.leaseToken !== i.leaseToken || r.deadline <= now)
           throw new MemoryError("conflict", "Run cancelled");
         r.leaseUntil = Math.min(r.deadline, Date.now() + 120000);
         this.updateRun(r);
         return { ok: true };
+      }
+      case "run.apply": {
+        this.user();
+        const run = this.runRecord(i.id);
+        if (run.kind !== "dream" || run.status !== "completed")
+          throw new MemoryError("conflict", "Only completed organization runs can be applied");
+        const proposals = (run.results ?? []).flatMap((result: { proposal?: Proposal }) =>
+          result.proposal ? [result.proposal] : [],
+        ) as Proposal[];
+        let applied = 0;
+        for (const proposal of proposals) {
+          const latest = this.one<{ data: string }>(
+            "SELECT data FROM memory_change_proposals WHERE id=? AND status='pending'",
+            proposal.id,
+          );
+          if (!latest || (JSON.parse(latest.data) as Proposal).contentHash !== proposal.contentHash)
+            continue;
+          const old = this.read(proposal.recordId);
+          if (
+            scientific(old) ||
+            old.reviewRequired ||
+            scientific(proposal.candidate) ||
+            proposal.candidate.scope !== old.scope
+          )
+            continue;
+          if (
+            proposal.candidate.status === "archived" &&
+            (old.pinned ||
+              !this.rows().some(
+                (record) =>
+                  record.id !== old.id &&
+                  record.scope === old.scope &&
+                  record.status === "active" &&
+                  equivalentText(record.title) === equivalentText(old.title) &&
+                  equivalentText(record.body) === equivalentText(old.body),
+              ))
+          )
+            continue;
+          if (
+            proposal.candidate.status !== "archived" &&
+            (equivalentText(proposal.candidate.title) !== equivalentText(old.title) ||
+              equivalentText(proposal.candidate.body) !== equivalentText(old.body) ||
+              proposal.candidate.kind !== old.kind ||
+              proposal.candidate.pinned !== old.pinned ||
+              proposal.candidate.evidenceLevel !== old.evidenceLevel ||
+              hash(proposal.candidate.sources) !== hash(old.sources))
+          )
+            continue;
+          this.review(
+            {
+              proposalId: proposal.id,
+              expectedRevision: proposal.expectedRevision,
+              contentHash: proposal.contentHash,
+            },
+            true,
+          );
+          applied++;
+        }
+        return { applied };
       }
       case "run.finish":
         return this.finish(i);
@@ -1075,7 +1113,6 @@ class Transaction {
           version: 1,
           records: this.rows(),
           history: this.rows().map((r) => this.execute("history", { id: r.id })),
-          categories: this.execute("categories", {}),
         };
       default:
         throw new MemoryError("invalid_input", "Unknown memory command");
@@ -1092,7 +1129,7 @@ class Transaction {
       r.id,
     );
     for (const row of this.all<{ data: string }>(
-      "SELECT data FROM memory_dream_runs WHERE owner_id=?",
+      "SELECT data FROM memory_background_runs WHERE owner_id=?",
       this.ctx.ownerId,
     )) {
       const run = JSON.parse(row.data);
@@ -1110,7 +1147,7 @@ class Transaction {
   }
   private runRecord(id: unknown): Record<string, any> {
     const row = this.one<{ data: string }>(
-      "SELECT data FROM memory_dream_runs WHERE id=? AND owner_id=? AND project_id=?",
+      "SELECT data FROM memory_background_runs WHERE id=? AND owner_id=? AND project_id=?",
       String(id),
       this.ctx.ownerId,
       this.ctx.projectId,
@@ -1120,7 +1157,7 @@ class Transaction {
   }
   private updateRun(r: Record<string, any>) {
     this.run(
-      "UPDATE memory_dream_runs SET status=?,lease_until=?,data=? WHERE id=?",
+      "UPDATE memory_background_runs SET status=?,lease_until=?,data=? WHERE id=?",
       r.status,
       r.leaseUntil ?? 0,
       JSON.stringify(r),
@@ -1129,14 +1166,10 @@ class Transaction {
     if (!["queued", "running"].includes(r.status)) this.reconcileUsage();
   }
   private enqueue(i: Record<string, unknown>): unknown {
-    const s = this.settings();
-    const kind = i.kind === "extraction" ? "extraction" : "dream";
-    if (!s.enabled || !(kind === "dream" ? s.dream.enabled : s.extraction.enabled))
-      throw new MemoryError("conflict", "Background feature disabled");
+    const kind = String(i.kind);
     const key = String(i.logicalKey);
-    if (i.automatic !== true) this.execute("schedule.success", {});
     const prior = this.one<{ data: string }>(
-      "SELECT data FROM memory_dream_runs WHERE owner_id=? AND logical_key=?",
+      "SELECT data FROM memory_background_runs WHERE owner_id=? AND logical_key=?",
       this.ctx.ownerId,
       key,
     );
@@ -1150,10 +1183,9 @@ class Transaction {
       logicalKey: key,
       status: "queued",
       createdAt: Date.now(),
-      reviewMode: s.review.mode,
     };
     this.run(
-      "INSERT INTO memory_dream_runs VALUES(?,?,?,?,?,?,?,?)",
+      "INSERT INTO memory_background_runs VALUES(?,?,?,?,?,?,?,?)",
       r.id,
       r.ownerId,
       r.projectId,
@@ -1167,13 +1199,8 @@ class Transaction {
   }
   private claim(i: Record<string, unknown>): unknown {
     const r = this.runRecord(i.id),
-      now = Date.now(),
-      s = this.settings();
-    if (
-      !s.enabled ||
-      !(r.kind === "dream" ? s.dream.enabled : s.extraction.enabled) ||
-      r.deadline <= now
-    ) {
+      now = Date.now();
+    if (r.deadline <= now) {
       if (r.status === "queued" || r.status === "running") {
         r.status = "interrupted";
         r.endedAt = now;
@@ -1185,7 +1212,7 @@ class Transaction {
     if (!["queued", "running"].includes(r.status)) return null;
     if (
       this.one(
-        "SELECT id FROM memory_dream_runs WHERE owner_id=? AND id!=? AND status='running' AND lease_until>?",
+        "SELECT id FROM memory_background_runs WHERE owner_id=? AND id!=? AND status='running' AND lease_until>?",
         this.ctx.ownerId,
         r.id,
         now,
@@ -1193,22 +1220,12 @@ class Transaction {
     )
       return null;
     const today = now - (now % 86400000);
-    const usage = this.one<{ tokens: number; cost: number }>(
-      "SELECT COALESCE(SUM(MAX(tokens,reserved_tokens)),0) tokens, COALESCE(SUM(MAX(cost_usd,reserved_cost_usd)),0) cost FROM memory_run_usage WHERE owner_id=? AND day=?",
-      this.ctx.ownerId,
-      today,
-    )!;
-    if (
-      usage.tokens + s.budget.perRunTokens > s.budget.dailyTokens ||
-      usage.cost + (r.maxCostUsd ?? 0) > s.budget.dailyCostUsd
-    )
-      return null;
     r.status = "running";
     r.startedAt ??= now;
     r.lastStartedAt = now;
     r.leaseUntil = Math.min(r.deadline, now + 120000);
     r.leaseToken = randomUUID();
-    r.reservedTokens = s.budget.perRunTokens;
+    r.reservedTokens = BACKGROUND_MAX_TOKENS;
     r.reservedCostUsd = r.maxCostUsd ?? 0;
     this.run(
       "INSERT INTO memory_run_usage(lease_token,owner_id,run_id,day,reserved_tokens,reserved_cost_usd) VALUES(?,?,?,?,?,?)",
@@ -1219,7 +1236,6 @@ class Transaction {
       r.reservedTokens,
       r.reservedCostUsd,
     );
-    r.reviewMode = s.review.mode;
     this.updateRun(r);
     return r;
   }
@@ -1233,13 +1249,20 @@ class Transaction {
       i.costUsd >= 0
     );
   }
+  private canRetry(run: Record<string, any>) {
+    if (run.status !== "failed" || (run.attempts ?? 1) >= 3) return false;
+    return run.kind === "dream"
+      ? Array.isArray(run.records) && run.records.length > 0
+      : Array.isArray(run.messages) && run.messages.length > 0 && typeof run.evidence === "string";
+  }
+
   private withUsage(r: Record<string, any>) {
     if (r.status === "skipped") return r;
     const usage = this.one(
       "SELECT COALESCE(SUM(CASE WHEN state='settled' THEN tokens ELSE 0 END),0) measuredTokens,COALESCE(SUM(CASE WHEN state='estimated' THEN tokens ELSE 0 END),0) estimatedTokens,COALESCE(SUM(reserved_tokens),0) reservedTokens,COALESCE(SUM(CASE WHEN state='settled' THEN cost_usd ELSE 0 END),0) measuredCostUsd,COALESCE(SUM(CASE WHEN state='estimated' THEN cost_usd ELSE 0 END),0) estimatedCostUsd,COALESCE(SUM(reserved_cost_usd),0) reservedCostUsd FROM memory_run_usage WHERE run_id=?",
       r.id,
     );
-    return { ...r, usage };
+    return { ...r, retryable: this.canRetry(r), usage };
   }
   private reconcileUsage() {
     const now = Date.now();
@@ -1250,7 +1273,7 @@ class Transaction {
       run_status: string;
       lease_until: number;
     }>(
-      "SELECT u.lease_token,u.run_id,u.state,r.status run_status,r.lease_until FROM memory_run_usage u JOIN memory_dream_runs r ON r.id=u.run_id WHERE u.owner_id=? AND u.state IN ('reserved','dispatched') AND (r.status!='running' OR r.lease_until<=? OR json_extract(r.data,'$.deadline')<=? OR json_extract(r.data,'$.leaseToken') IS NOT u.lease_token)",
+      "SELECT u.lease_token,u.run_id,u.state,r.status run_status,r.lease_until FROM memory_run_usage u JOIN memory_background_runs r ON r.id=u.run_id WHERE u.owner_id=? AND u.state IN ('reserved','dispatched') AND (r.status!='running' OR r.lease_until<=? OR json_extract(r.data,'$.deadline')<=? OR json_extract(r.data,'$.leaseToken') IS NOT u.lease_token)",
       this.ctx.ownerId,
       now,
       now,
@@ -1267,7 +1290,7 @@ class Transaction {
         u.lease_token,
       );
       this.run(
-        "UPDATE memory_dream_runs SET data=json_set(data,'$.reservedTokens',0,'$.reservedCostUsd',0) WHERE id=? AND json_extract(data,'$.leaseToken')=?",
+        "UPDATE memory_background_runs SET data=json_set(data,'$.reservedTokens',0,'$.reservedCostUsd',0) WHERE id=? AND json_extract(data,'$.leaseToken')=?",
         u.run_id,
         u.lease_token,
       );
@@ -1295,25 +1318,22 @@ class Transaction {
   }
   private finish(i: Record<string, unknown>): unknown {
     const r = this.runRecord(i.id),
-      s = this.settings(),
       now = Date.now();
     if (
       r.status !== "running" ||
       r.leaseToken !== i.leaseToken ||
       r.leaseUntil < now ||
-      r.deadline <= now ||
-      !s.enabled ||
-      !(r.kind === "dream" ? s.dream.enabled : s.extraction.enabled)
+      r.deadline <= now
     )
       throw new MemoryError("conflict", "Cancelled, expired or disabled background run");
-    if (!this.validUsage(i) || Number(i.tokens) > r.reservedTokens)
+    if (!this.validUsage(i))
       throw new MemoryError("conflict", "Invalid usage or token budget exceeded");
     const outputs = Array.isArray(i.outputs) ? i.outputs.slice(0, 5) : [];
     const results: unknown[] = [];
     const ctx = this.ctx;
     this.ctx = {
       ...ctx,
-      actor: r.kind === "dream" ? "dream" : "extractor",
+      actor: r.kind === "dream" ? "dream" : "science_review",
       sessionId: r.sessionId,
     };
     try {
@@ -1321,7 +1341,7 @@ class Transaction {
         const output = raw as Record<string, unknown>;
         const c = contentSchema.parse(output.content);
         if (
-          r.purpose === "science_review" &&
+          r.kind === "science_review" &&
           (c.scope !== "project" ||
             c.kind !== "finding" ||
             c.evidenceLevel !== "inferred" ||
@@ -1334,7 +1354,7 @@ class Transaction {
             "Science review must create sourced findings for human review",
           );
         if (
-          r.kind === "extraction" &&
+          r.kind === "science_review" &&
           c.sources.some(
             (source) =>
               source.kind !== "message" ||
@@ -1345,10 +1365,11 @@ class Transaction {
               ),
           )
         )
-          throw new MemoryError("invalid_input", "Extractor fabricated a source");
+          throw new MemoryError("invalid_input", "Science reviewer fabricated a source");
         if (r.kind === "dream") {
-          if (!output.id) continue;
+          if (!output.id || !["replace", "archive"].includes(String(output.operation))) continue;
           const old = this.read(output.id);
+          if (old.status !== "active") continue;
           const collectedSources = ((r.records ?? []) as MemoryRecord[]).flatMap(
             (record) => record.sources,
           );
@@ -1371,40 +1392,20 @@ class Transaction {
             throw new MemoryError("forbidden", "Dream source outside collected range");
           if (old.revision !== output.expectedRevision || old.contentHash !== output.contentHash)
             throw new MemoryError("conflict", "stale_proposal");
-          // Automatic changes are limited to exact, unprotected presentation duplicates.
-          const duplicate = this.rows().some(
-            (other) =>
-              other.id !== old.id &&
-              other.scope === old.scope &&
-              other.title === old.title &&
-              other.body === old.body &&
-              other.status === "active",
-          );
-          const canAuto =
-            s.review.mode === "smart" &&
-            s.dream.updatePolicy === "auto_low_risk" &&
-            output.operation === "remove" &&
-            duplicate &&
-            !scientific(old) &&
-            old.origin !== "user_manual" &&
-            old.reviewStatus !== "approved";
-          const result = this.write(
-            {
-              ...output,
-              content: c,
-              operation: output.operation === "remove" ? "remove" : "replace",
-            },
-            canAuto,
-          ) as { proposal?: Proposal };
-          results.push(result);
-          if (result.proposal)
+          const result = this.write({
+            ...output,
+            content: c,
+            operation: output.operation === "archive" ? "archive" : "replace",
+          }) as { proposal?: Proposal };
+          if (result.proposal) {
+            result.proposal.runId = r.id;
             this.run(
-              "INSERT INTO memory_dream_proposals VALUES(?,?,?,?)",
-              result.proposal.id,
-              r.id,
-              old.id,
+              "UPDATE memory_change_proposals SET data=? WHERE id=?",
               JSON.stringify(result.proposal),
+              result.proposal.id,
             );
+          }
+          results.push(result);
         } else
           results.push(
             this.write({
@@ -1417,14 +1418,6 @@ class Transaction {
     } finally {
       this.ctx = ctx;
     }
-    if (r.kind === "extraction" && r.purpose !== "science_review")
-      this.run(
-        "INSERT INTO memory_extraction_cursors VALUES(?,?,?,?) ON CONFLICT(owner_id,project_id,session_id) DO UPDATE SET watermark=MAX(watermark,excluded.watermark)",
-        ctx.ownerId,
-        ctx.projectId,
-        r.sessionId,
-        r.watermark,
-      );
     r.actualModel = i.model;
     r.status = "completed";
     r.endedAt = now;
@@ -1433,22 +1426,47 @@ class Transaction {
     r.reservedTokens = 0;
     r.reservedCostUsd = 0;
     r.results = results;
-    r.effectiveReviewMode = s.review.mode;
     this.settleUsage(r);
     this.updateRun(r);
     return r;
   }
 }
+// Pinning is metadata. It leaves accepted evidence and version hashes intact.
+function contentHash(content: MemoryContent) {
+  const { pinned: _pinned, ...versioned } = content;
+  return hash(versioned);
+}
+
+function assertStorable(content: MemoryContent) {
+  if (
+    /(?:sk-[A-Za-z0-9_-]{16,}|-----BEGIN .*PRIVATE KEY|(?:api[_ -]?key|password|密码|密钥)\s*[:=]\s*\S+)/i.test(
+      content.title + "\n" + content.body,
+    )
+  )
+    throw new MemoryError("invalid_input", "Sensitive credentials cannot be stored in memory");
+}
+
+function hasResearchEvidence(content: MemoryContent) {
+  return content.sources.some((source) => ["run", "file", "artifact"].includes(source.kind));
+}
+
+function equivalentText(text: string): string {
+  return text
+    .normalize("NFC")
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .join("\n")
+    .trim();
+}
+
 export function pickContent(r: MemoryRecord): MemoryContent {
   return {
     scope: r.scope,
     kind: r.kind,
     title: r.title,
     body: r.body,
-    artifactId: r.artifactId,
-    artifactVersionId: r.artifactVersionId,
-    subjectFrameId: r.subjectFrameId,
-    categoryId: r.categoryId,
+    pinned: r.pinned,
     evidenceLevel: r.evidenceLevel,
     sources: r.sources,
   };

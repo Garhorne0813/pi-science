@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from "react";
 import type { ComponentType, ReactNode, Ref } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -11,7 +11,6 @@ import { replayPendingPrompts } from "../../lib/agent-runtime/recovery/prompt-re
 import { useUiStore } from "../../lib/ui";
 import { cn } from "../../lib/ui";
 import { useRequiredWorkspaceCwd } from "../../lib/workspace";
-import { memoryRequest, useMemorySettings } from "../../lib/memory";
 import { agentActionTextByTurns } from "../../lib/conversation";
 import { ConversationComposer } from "../../components/conversation/ConversationComposer";
 import { ConversationWelcome } from "../../components/conversation/ConversationWelcome";
@@ -87,8 +86,6 @@ export function LiveSessionPage() {
   const respondToInteraction = useRuntimeStore((s) => s.respondToInteraction);
   const interactionPending = Boolean(pendingInteraction || pendingQuestionnaire);
   const previousInteraction = useRef({ pending: interactionPending, session: activeSessionId, cwd: workspaceCwd });
-  const [reviewingProject, setReviewingProject] = useState(false);
-  const [reviewNotice, setReviewNotice] = useState<string | null>(null);
   const removeWorkspaceReference = useUiStore((state) => state.removeWorkspaceReference);
 
   const messageIndexQuery = useQuery({
@@ -195,8 +192,6 @@ export function LiveSessionPage() {
     conversationKey: sessionId ?? null,
     selectedModel: model.selectedModel,
     configuringModel: model.configuringModel,
-    reviewingProject,
-    setReviewNotice,
     research: { mode: research.mode, setMode: research.setMode },
     onSend: () => {
       // Follow-ups belong to the completed turn. Once the user continues the
@@ -212,26 +207,7 @@ export function LiveSessionPage() {
     const canRestoreFocus = !focused || focused === document.body || !focused.isConnected || Boolean(focused.closest("[hidden], [inert], [aria-hidden='true']"));
     if (previous.pending && !interactionPending && previous.session === activeSessionId && previous.cwd === workspaceCwd && canRestoreFocus) composer.inputRef.current?.focus({ preventScroll: true });
   }, [interactionPending, activeSessionId, workspaceCwd, composer.inputRef]);
-  const modelControlsDisabled = working || interactionPending || reviewingProject || model.configuringModel;
-  // The reviewer already runs on every settled turn when the workspace opted in, so the manual
-  // button would only duplicate it. Until the policy is known, show the manual button: it is the
-  // shipped default and the only control that does something when auto review is off.
-  const autoReviewOn = useMemorySettings().data?.extraction.enabled === true;
-
-  const handleProjectReview = async () => {
-    if (reviewingProject || working || interactionPending) return;
-    setReviewingProject(true);
-    setReviewNotice(null);
-    try {
-      const result = await memoryRequest<{status:string;reason?:string}>(workspaceCwd,"/extraction/run","POST",{sessionId:activeSessionId});
-      setReviewNotice(result.status + (result.reason ? ": " + result.reason : ""));
-    } catch (cause) {
-      setReviewNotice(cause instanceof Error ? cause.message : t("conversation.reviewError"));
-    } finally {
-      setReviewingProject(false);
-    }
-  };
-
+  const modelControlsDisabled = working || interactionPending || model.configuringModel;
   // Empty new conversation: welcome copy sits directly above a vertically centered composer.
   const showWelcome = thread.blocks.length === 0 && !working && status !== "connecting" && !interactionPending;
   const activeSession = sessions.find((session) => session.id === activeSessionId);
@@ -332,7 +308,7 @@ export function LiveSessionPage() {
                             <button
                               key={suggestion}
                               type="button"
-                              disabled={!model.selectedModel || reviewingProject}
+                              disabled={!model.selectedModel}
                               onClick={() => {
                                 // Fill the composer instead of sending immediately so
                                 // the user can edit the suggested follow-up first.
@@ -385,9 +361,6 @@ export function LiveSessionPage() {
               working={working}
               promptDeliveryNotice={promptDeliveryNotice}
               interactionPending={interactionPending}
-              reviewingProject={reviewingProject}
-              reviewNotice={reviewNotice}
-              autoReviewOn={autoReviewOn}
               modelControlsDisabled={modelControlsDisabled}
               showWelcome={showWelcome}
               showScrollDown={showScrollDown}
@@ -395,7 +368,6 @@ export function LiveSessionPage() {
               model={model}
               research={research}
               onScrollToBottom={scrollToBottom}
-              onReview={() => void handleProjectReview()}
               onAbort={abort}
               onRemoveWorkspaceReference={removeWorkspaceReference}
             />
