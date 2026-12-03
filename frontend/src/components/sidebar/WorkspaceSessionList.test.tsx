@@ -247,7 +247,7 @@ describe("conversation menu actions", () => {
     await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
 
     // The menu is gone, the request is not: the row still says so.
-    expect(screen.getByText("Generating title")).toHaveAttribute("role", "status");
+    expect(screen.getByText("Generating title").closest("[role=status]")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Manage conversation: Alpha" })).toBeInTheDocument();
 
     release(jsonResponse({ ok: true, title: "AlphaFold", revision: 1 }));
