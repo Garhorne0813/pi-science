@@ -86,9 +86,9 @@ function writeFixture() {
     body: "算法工程师",
     evidenceLevel: "user_stated",
   };
-  const write = (input: unknown) =>
+  const write = (input: unknown, callId = "call") =>
     tool.execute(
-      "call",
+      callId,
       input,
       () => {},
       { env: {} as NodeExecutionEnv },
@@ -97,6 +97,38 @@ function writeFixture() {
     );
   return { state, entries, getValue, getEntry, call, write, content };
 }
+
+it.each(["append", "replace"] as const)(
+  "reports a blocked append and forwards a later %s as a new operation",
+  async (operation) => {
+    const { call, write, content } = writeFixture();
+    const candidate = { id: "existing", revision: 2, contentHash: "a".repeat(64) };
+    const conflict = {
+      outcome: "possible_conflict" as const,
+      candidates: [
+        { ...candidate, title: "Role", kind: "preference" as const, preview: "Original role" },
+      ],
+    };
+    call.mockResolvedValueOnce(conflict);
+    const feedback = await write({ operation: "append", content });
+    expect(feedback.content).toEqual([{ type: "text", text: JSON.stringify(conflict) }]);
+    const input =
+      operation === "append"
+        ? { acknowledgedCandidates: [candidate] }
+        : {
+            id: candidate.id,
+            expectedRevision: candidate.revision,
+            contentHash: candidate.contentHash,
+          };
+    await write({ operation, content, ...input }, "retry");
+    expect(call.mock.calls[0]?.[1]).toMatchObject({ operationKey: "agent:s:op:call" });
+    expect(call.mock.calls[1]?.[1]).toMatchObject({
+      operation,
+      operationKey: "agent:s:op:retry",
+      ...input,
+    });
+  },
+);
 
 it("uses this tool batch's ancestry and preserves additional file evidence", async () => {
   const { call, write, content, getEntry } = writeFixture();

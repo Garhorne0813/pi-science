@@ -12,6 +12,12 @@ import {
 const empty = z.object({}).passthrough();
 const id = z.object({ id: z.string() }).passthrough();
 const cas = id.extend({ expectedRevision: z.number(), contentHash: z.string() });
+export const MEMORY_APPEND_CANDIDATE_LIMIT = 3;
+const candidateVersion = z.object({
+  id: z.string().min(1).max(200),
+  revision: z.number().int().positive(),
+  contentHash: z.string().min(1).max(128),
+});
 const lease = id.extend({ leaseToken: z.string() });
 const usage = lease.extend({
   tokens: z.number(),
@@ -47,6 +53,11 @@ export const memoryCommandSchemas = {
       contentHash: z.string().optional(),
       reason: z.string().optional(),
       operationKey: z.string().optional(),
+      acknowledgedCandidates: z
+        .array(candidateVersion)
+        .min(1)
+        .max(MEMORY_APPEND_CANDIDATE_LIMIT)
+        .optional(),
     })
     .passthrough(),
   approve: review,
@@ -128,6 +139,15 @@ export interface MemorySkip {
 export type MemoryWriteResult =
   | { record: MemoryRecord; proposal?: never }
   | { proposal: MemoryProposal; record?: never };
+export type MemoryCandidateVersion = z.infer<typeof candidateVersion>;
+export type MemoryAppendConflict = {
+  outcome: "possible_conflict";
+  candidates: Array<
+    MemoryCandidateVersion & Pick<MemoryRecord, "title" | "kind"> & { preview: string }
+  >;
+  record?: never;
+  proposal?: never;
+};
 interface MemoryOutputs {
   settings: MemorySettings;
   "settings.update": MemorySettings;
@@ -141,7 +161,7 @@ interface MemoryOutputs {
     truncated: boolean;
   };
   read: { record: MemoryRecord };
-  write: MemoryWriteResult;
+  write: MemoryWriteResult | MemoryAppendConflict;
   approve: MemoryWriteResult;
   "proposal.update": { proposal: MemoryProposal };
   reject: MemoryWriteResult;

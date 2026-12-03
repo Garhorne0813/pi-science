@@ -166,6 +166,34 @@ describe("unified worker transactions", () => {
     ).rejects.toMatchObject({ kind: "conflict" });
     expect((await call("history", { id: r.id })).revisions).toHaveLength(2);
   });
+
+  it("keeps unchanged approved content and reviews the same claim with changed evidence", async () => {
+    const claim = content("Observed model performance depends on the dataset", "finding");
+    const { record } = await call("write", { content: claim }, agent);
+    const version = {
+      id: record.id,
+      expectedRevision: record.revision,
+      contentHash: record.contentHash,
+    };
+    const { record: approved } = await call("approve", version);
+    const replace = { ...version, operation: "replace" };
+
+    await expect(call("write", { ...replace, content: claim }, agent)).resolves.toEqual({
+      record: approved,
+    });
+    const newEvidence = { ...claim, sources: [{ kind: "file", locator: "retest.csv" }] };
+    await expect(call("write", { ...replace, content: newEvidence }, agent)).resolves.toMatchObject(
+      {
+        record: approved,
+        proposal: {
+          status: "pending",
+          candidate: { revision: record.revision + 1, sources: newEvidence.sources },
+        },
+      },
+    );
+    expect((await call("history", { id: record.id })).revisions).toHaveLength(1);
+  });
+
   it("rejecting proposed edits preserves current record; concurrent proposals cannot overwrite the winner", async () => {
     const r = await write("Observed dataset outcome", "finding");
     await call("approve", { id: r.id, expectedRevision: r.revision, contentHash: r.contentHash });
@@ -397,7 +425,7 @@ it("replaces a corrected preference without affecting independent preferences", 
   const rust = preference("I also like writing command-line tools in Rust");
   const otherProject = { ...agent, projectId: "project-b" };
   const { record: original } = await call("write", { content: { ...python, pinned: true } }, agent);
-  const { record: independent } = await call("write", { content: rust }, agent);
+  const { record: independent } = await call("write", { content: rust }, user);
   const { record: other } = await call("write", { content: python }, otherProject);
 
   const search = await call("agent.search", { q: "coding language", scope: "project" }, agent);
@@ -405,6 +433,22 @@ it("replaces a corrected preference without affecting independent preferences", 
     [original.id, independent.id].sort(),
   );
   const { record } = await call("read", { id: original.id }, agent);
+  const blocked = await call("write", { operation: "append", content: go }, agent);
+  expect(blocked).toMatchObject({
+    outcome: "possible_conflict",
+    candidates: expect.arrayContaining([
+      expect.objectContaining({
+        id: original.id,
+        revision: original.revision,
+        contentHash: original.contentHash,
+      }),
+    ]),
+  });
+  expect(blocked.candidates.map(({ id }: { id: string }) => id)).not.toContain(other.id);
+  const before = await call("recall", { q: "coding language" }, agent);
+  expect(before.records.map(({ body }: MemoryRecord) => body).sort()).toEqual(
+    [python.body, rust.body].sort(),
+  );
   const correction = {
     operation: "replace",
     id: record.id,
@@ -421,9 +465,113 @@ it("replaces a corrected preference without affecting independent preferences", 
   expect(recalled.records.map(({ body }: MemoryRecord) => body).sort()).toEqual(
     [go.body, rust.body].sort(),
   );
+  const history = await call("history", { id: original.id });
+  expect(history.revisions).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: original.id, revision: original.revision, body: python.body }),
+      expect.objectContaining({ id: original.id, revision: original.revision + 1, body: go.body }),
+    ]),
+  );
   await expect(call("read", { id: other.id }, otherProject)).resolves.toMatchObject({
     record: { body: python.body, revision: other.revision },
   });
+});
+
+it("rechecks candidate versions and new matches before saving an acknowledged append", async () => {
+  const preference = (title: string, body: string) => ({ ...content(body), title });
+  const python = preference(
+    "Coding language preference",
+    "I prefer Python when writing application code",
+  );
+  const paraphrase = preference(
+    "Preferred coding language",
+    "I like writing application code in Python",
+  );
+  const go = preference("Coding language preference", "I also like writing application code in Go");
+  const { record: original } = await call("write", { content: python }, agent);
+  await expect(
+    call("write", { content: { ...python, body: ` ${python.body} ` } }, agent),
+  ).resolves.toMatchObject({ record: { id: original.id } });
+  await expect(call("write", { content: paraphrase }, agent)).resolves.toMatchObject({
+    outcome: "possible_conflict",
+    candidates: [{ id: original.id }],
+  });
+
+  const initial = await call("write", { content: go, operationKey: "initial" }, agent);
+  expect(initial.candidates).toHaveLength(1);
+  const { record: revised } = await call(
+    "write",
+    {
+      operation: "replace",
+      id: original.id,
+      expectedRevision: original.revision,
+      contentHash: original.contentHash,
+      content: { ...python, body: "I prefer Python when writing application code and unit tests" },
+    },
+    agent,
+  );
+  const retry = (acknowledgedCandidates: unknown, operationKey: string) =>
+    call("write", { content: go, acknowledgedCandidates, operationKey }, agent);
+  const afterRevision = await retry(initial.candidates, "stale");
+  expect(afterRevision).toMatchObject({
+    outcome: "possible_conflict",
+    candidates: [{ id: revised.id, revision: revised.revision, contentHash: revised.contentHash }],
+  });
+
+  const { record: rust } = await call(
+    "write",
+    {
+      content: preference(
+        "Coding language preference",
+        "I also like writing application code in Rust",
+      ),
+    },
+    user,
+  );
+  const afterAddition = await retry(afterRevision.candidates, "new-match");
+  expect(afterAddition.outcome).toBe("possible_conflict");
+  expect(afterAddition.candidates.map(({ id }: { id: string }) => id).sort()).toEqual(
+    [original.id, rust.id].sort(),
+  );
+  expect((await call("recall", { q: "coding language" }, agent)).records).toHaveLength(2);
+  const acknowledged = [...afterAddition.candidates].reverse();
+  const saved = await retry(acknowledged, "confirmed");
+  expect(saved.record).toMatchObject({ body: go.body, revision: 1, status: "active" });
+  expect(saved.record.id).not.toBe(original.id);
+  await expect(retry(acknowledged, "confirmed")).resolves.toEqual(saved);
+  expect((await call("recall", { q: "coding language" }, agent)).records).toHaveLength(3);
+});
+
+it("keeps related scientific content on the evidence and review path", async () => {
+  const title = "Project model evaluation decision";
+  const { record: current } = await call(
+    "write",
+    {
+      content: { ...content("Evaluate the project model against the baseline", "decision"), title },
+    },
+    agent,
+  );
+  const claim = {
+    ...content(
+      "Results show that the project model significantly outperforms the baseline",
+      "decision",
+    ),
+    title,
+  };
+  await expect(call("write", { content: claim }, agent)).rejects.toMatchObject({
+    kind: "invalid_input",
+  });
+  await expect(
+    call(
+      "write",
+      {
+        content: { ...claim, sources: [{ kind: "file", locator: "evaluation.csv" }] },
+      },
+      agent,
+    ),
+  ).resolves.toMatchObject({ record: { status: "pending_review", reviewRequired: true } });
+  const { records } = await call("recall", { q: "project model evaluation" }, agent);
+  expect(records.map(({ id }: MemoryRecord) => id)).toEqual([current.id]);
 });
 
 it("recalls applicable core memory and only related unpinned records", async () => {

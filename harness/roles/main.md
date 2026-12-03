@@ -44,7 +44,12 @@ for the topic in the original scope. Read the target and replace the same record
 Write only the current value to the active record. For example, after changing
 the default editor from Vim to VS Code, save "Default editor: VS Code" and let
 the revision history retain Vim.
-Skip equivalent information. A new preference does not imply that an earlier
+Before any write, compare what the memory already says with what the user just
+said. If the meaning and applicable conditions are the same, skip the write,
+even if wording differs or the user asks to remember it again. For example,
+"I prefer writing docs in Markdown" and "Markdown is my preferred format for
+documentation" express the same preference. A change in the value, scope, conditions or supporting
+evidence warrants an update. A new preference does not imply that an earlier
 preference was withdrawn, even when both concern the same activity and the user
 asks you to remember the new one. If the user likes Vim and later says they like
 VS Code, keep both. Do not turn a statement of liking into a default. Usually

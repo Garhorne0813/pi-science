@@ -14,7 +14,19 @@ import {
   type MemorySettings,
 } from "./schema.js";
 export type { MemoryCommand } from "../modules/memory/commands.js";
-import { parseMemoryCommand, type MemoryCommand } from "../modules/memory/commands.js";
+import {
+  MEMORY_APPEND_CANDIDATE_LIMIT,
+  parseMemoryCommand,
+  type MemoryAppendConflict,
+  type MemoryCandidateVersion,
+  type MemoryCommand,
+} from "../modules/memory/commands.js";
+const guardedKinds = new Set<MemoryContent["kind"]>([
+  "preference",
+  "decision",
+  "environment",
+  "workflow",
+]);
 type Proposal = {
   id: string;
   recordId: string;
@@ -259,6 +271,17 @@ class Transaction {
         return JSON.parse(prior.result);
       }
     }
+    const finish = (result: unknown) => {
+      if (key)
+        this.run(
+          "INSERT INTO memory_operations VALUES(?,?,?,?)",
+          this.ctx.ownerId,
+          key,
+          fingerprint,
+          JSON.stringify(result),
+        );
+      return result;
+    };
     const old = op === "append" ? undefined : this.read(i.id);
     if (old) this.cas(old, i);
     const c = contentSchema.parse(op === "archive" ? pickContent(old!) : i.content);
@@ -270,25 +293,23 @@ class Transaction {
       throw new MemoryError("invalid_input", "Project scope requires a project");
     if (op !== "archive") assertStorable(c);
     if (op === "append") {
-      const duplicate = this.rows().find(
+      const subjectRecords = this.rows().filter(
+        (record) => record.scope === c.scope && record.agentKey === this.ctx.agentKey,
+      );
+      const duplicate = subjectRecords.find(
         (record) =>
           !["archived", "rejected", "superseded"].includes(record.status) &&
-          record.scope === c.scope &&
-          record.agentKey === this.ctx.agentKey &&
           equivalentText(record.title) === equivalentText(c.title) &&
           equivalentText(record.body) === equivalentText(c.body),
       );
-      if (duplicate) {
-        const result = { record: duplicate };
-        if (key)
-          this.run(
-            "INSERT INTO memory_operations VALUES(?,?,?,?)",
-            this.ctx.ownerId,
-            key,
-            fingerprint,
-            JSON.stringify(result),
-          );
-        return result;
+      if (duplicate) return finish({ record: duplicate });
+      if (this.ctx.actor === "agent" && guardedKinds.has(c.kind) && !scientific(c)) {
+        const conflict = this.appendConflict(
+          c,
+          subjectRecords,
+          (i.acknowledgedCandidates as MemoryCandidateVersion[] | undefined) ?? [],
+        );
+        if (conflict) return conflict;
       }
     }
     if (op !== "archive") this.assertMemorySources(c, new Set(old ? [old.id] : []));
@@ -303,22 +324,24 @@ class Transaction {
         "invalid_input",
         "Scientific memories require an existing run, file or artifact source",
       );
+    const nextHash = op === "archive" && old ? old.contentHash : contentHash(c);
+    if (
+      op === "replace" &&
+      (this.ctx.actor === "agent" || this.ctx.actor === "user") &&
+      old?.status === "active" &&
+      old.pinned === c.pinned
+    ) {
+      const previous = contentSchema.safeParse(pickContent(old));
+      if (previous.success && nextHash === contentHash(previous.data))
+        return finish({ record: old });
+    }
     if (
       op === "archive" &&
       old &&
       (this.ctx.actor === "user" ||
         (this.ctx.actor === "agent" && (!needsReview || old.status !== "active")))
     ) {
-      const record = this.archive(old);
-      if (key)
-        this.run(
-          "INSERT INTO memory_operations VALUES(?,?,?,?)",
-          this.ctx.ownerId,
-          key,
-          fingerprint,
-          JSON.stringify({ record }),
-        );
-      return { record };
+      return finish({ record: this.archive(old) });
     }
     const now = Date.now();
     const r: MemoryRecord = {
@@ -339,7 +362,7 @@ class Transaction {
         )[this.ctx.actor],
       status: op === "archive" ? "archived" : needsReview ? "pending_review" : "active",
       revision: (old?.revision ?? 0) + 1,
-      contentHash: op === "archive" && old ? old.contentHash : contentHash(c),
+      contentHash: nextHash,
       reviewRequired: needsReview,
       reviewStatus: needsReview ? "pending" : "not_required",
       createdAt: old?.createdAt ?? now,
@@ -374,15 +397,7 @@ class Transaction {
       this.save(r);
       result = { record: r };
     }
-    if (key)
-      this.run(
-        "INSERT INTO memory_operations VALUES(?,?,?,?)",
-        this.ctx.ownerId,
-        key,
-        fingerprint,
-        JSON.stringify(result),
-      );
-    return result;
+    return finish(result);
   }
   private review(i: Record<string, unknown>, approve: boolean): unknown {
     this.user();
@@ -480,6 +495,39 @@ class Transaction {
     this.save(archived);
     return archived;
   }
+  private appendConflict(
+    content: MemoryContent,
+    subjectRecords: MemoryRecord[],
+    acknowledged: MemoryCandidateVersion[],
+  ): MemoryAppendConflict | undefined {
+    const query = tokens(content.title + " " + content.body).slice(0, 64);
+    if (query.length < 2) return;
+    const eligible = subjectRecords.filter(
+      (record) => this.recallable(record) && guardedKinds.has(record.kind) && !scientific(record),
+    );
+    const candidates = this.rank(eligible, query, { minimumOverlap: 2, minimumSimilarity: 0.2 })
+      .slice(0, MEMORY_APPEND_CANDIDATE_LIMIT)
+      .map(({ id, title, body, revision, contentHash, kind }) => ({
+        id,
+        title,
+        kind,
+        preview: body.slice(0, 240),
+        revision,
+        contentHash,
+      }));
+    if (!candidates.length) return;
+    const matches =
+      candidates.length === acknowledged.length &&
+      candidates.every((candidate) =>
+        acknowledged.some(
+          (entry) =>
+            entry.id === candidate.id &&
+            entry.revision === candidate.revision &&
+            entry.contentHash === candidate.contentHash,
+        ),
+      );
+    if (!matches) return { outcome: "possible_conflict", candidates };
+  }
   private search(i: Record<string, unknown>, automatic = false, unbounded = false): MemoryRecord[] {
     const rows = this.rows().filter(
       (r) =>
@@ -505,31 +553,43 @@ class Transaction {
         .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
         .slice(0, unbounded ? undefined : 200);
     }
+    const minimumOverlap = automatic
+      ? Math.max(query.length >= 3 ? 2 : 1, Math.ceil(query.length * 0.25))
+      : 0;
+    return this.rank(rows, query, { minimumOverlap }).slice(0, unbounded ? undefined : 100);
+  }
+  private rank(
+    rows: MemoryRecord[],
+    query: string[],
+    {
+      minimumOverlap,
+      minimumSimilarity = 0,
+    }: { minimumOverlap: number; minimumSimilarity?: number },
+  ): MemoryRecord[] {
+    if (!rows.length) return [];
     // Restrict BM25's candidate set by ACL BEFORE ranking. Hidden documents cannot consume top-k slots.
     const allowed = new Set(rows.map((r) => r.id));
     const fts = this.all<{ record_id: string; score: number }>(
       "SELECT record_id,bm25(memory_fts) score FROM memory_fts WHERE memory_fts MATCH ? ORDER BY score",
       query.map((t) => '"' + t.replaceAll('"', '""') + '"').join(" OR "),
     ).filter((r) => allowed.has(r.record_id));
-    const minimumOverlap = Math.max(query.length >= 3 ? 2 : 1, Math.ceil(query.length * 0.25));
     const jac = rows
       .map((r) => {
         const set = new Set(tokens(r.title + " " + r.body));
         const shared = query.filter((t) => set.has(t)).length;
         return { r, shared, score: shared / (set.size + query.length - shared) };
       })
-      .filter((r) => r.shared > 0 && (!automatic || r.shared >= minimumOverlap))
+      .filter((r) => r.shared >= Math.max(1, minimumOverlap) && r.score >= minimumSimilarity)
       .sort((a, b) => b.score - a.score);
     const relevant = new Set(jac.map(({ r }) => r.id));
     const score = new Map<string, number>();
     fts
-      .filter((r) => !automatic || relevant.has(r.record_id))
+      .filter((r) => !minimumOverlap || relevant.has(r.record_id))
       .forEach((r, n) => score.set(r.record_id, 1 / (60 + n + 1)));
     jac.forEach((r, n) => score.set(r.r.id, (score.get(r.r.id) ?? 0) + 1 / (60 + n + 1)));
     return rows
       .filter((r) => score.has(r.id))
-      .sort((a, b) => (score.get(b.id) ?? 0) - (score.get(a.id) ?? 0) || a.id.localeCompare(b.id))
-      .slice(0, unbounded ? undefined : 100);
+      .sort((a, b) => (score.get(b.id) ?? 0) - (score.get(a.id) ?? 0) || a.id.localeCompare(b.id));
   }
   private recallable(record: MemoryRecord) {
     return (

@@ -179,13 +179,31 @@ it("pins accepted memory sources and invalidates transitive dependents on change
     sources: [{ kind: "memory", locator: dependent.id }],
   });
   const chain = (await call("write", { content: chainContent })).record;
-  await call("write", {
+  const replace = {
     id: original.id,
     operation: "replace",
     expectedRevision: original.revision,
     contentHash: original.contentHash,
+  };
+  const unchanged = {
+    ...replace,
+    operationKey: "unchanged-original-content",
+    content: content("Use English replies", "Reply language"),
+  };
+  await expect(call("write", unchanged)).resolves.toEqual({ record: original });
+  await expect(call("write", unchanged)).resolves.toEqual({ record: original });
+  expect((await call("history", { id: original.id })).revisions).toHaveLength(1);
+  await expect(
+    memory.validateContent(root, ctx, pinned, { requirePinnedMemory: true }),
+  ).resolves.toEqual(pinned);
+
+  await call("write", {
+    ...replace,
     content: content("Use Chinese replies", "Reply language"),
   });
+  await expect(
+    call("write", { ...unchanged, operationKey: "stale-original-content" }),
+  ).rejects.toMatchObject({ kind: "conflict" });
   for (const id of [dependent.id, chain.id])
     expect((await call("read", { id })).record).toMatchObject({
       status: "needs_review",

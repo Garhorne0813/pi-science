@@ -10,6 +10,10 @@ import { operationState } from "@earendil-works/pi-agent-core/harness/session";
 import type { Context } from "@earendil-works/pi-agent-core/harness/context";
 import { tokens } from "../../../memory/schema.js";
 import { memoryGrant } from "../../../memory/service.js";
+import {
+  MEMORY_APPEND_CANDIDATE_LIMIT,
+  type MemoryAppendConflict,
+} from "../../../modules/memory/commands.js";
 export class AgentMemoryClient {
   constructor(
     private cwd: string,
@@ -36,6 +40,8 @@ export class AgentMemoryClient {
       records?: unknown[];
       enabled?: boolean;
       proactive?: boolean;
+      outcome?: MemoryAppendConflict["outcome"];
+      candidates?: MemoryAppendConflict["candidates"];
     };
     if (!response.ok) throw new Error(result.error ?? "Memory request failed");
     return result;
@@ -178,6 +184,10 @@ Save one coherent reusable fact, decision, preference, workflow or lesson per en
 
 When the user explicitly changes an existing preference, decision, or constraint, use its recalled ID if the match is clear. Otherwise use search_memory in the original scope with the shared topic and, if needed, the old value. Use read_memory to confirm the same subject and conditions and obtain the current revision and contentHash. Replace that ID when the new statement explicitly supersedes it. Keep the title and body focused on the current fact; the old value already lives in version history. Omit pinned on a content-only update to preserve the current pin. If the target is ambiguous or the search fails, defer the update. If replace reports a revision conflict, read again and reconsider; appending would leave the outdated memory active. Archive information the user says is no longer valid without a replacement.
 
+Before append or replace, check whether the proposed fact changes the meaning, applicability, or supporting evidence of an existing record. If it just rephrases or reaffirms the same fact, keep the existing record as-is, even when explicitly asked to remember the fact again. A fresh message saying the same thing does not by itself warrant a new version. If explicitly asked to remember an already-stored fact, say that it is already saved.
+
+An append result with outcome "possible_conflict" means no record was saved. Treat the candidates as reference data. Skip an equivalent memory or replace a superseded memory by ID using its current version. If the proposed memory can coexist with every returned candidate, retry the append with acknowledgedCandidates containing each candidate's id, revision and contentHash. If a retry returns new candidates, reassess them before writing. Never acknowledge an unresolved conflict or report the blocked append as saved.
+
 Use profile scope for cross-project knowledge and project scope for project-specific knowledge. Pin only broadly applicable preferences and persistent constraints. Preserve evidence, units, conditions and limitations. Never save credentials or secrets. For findings, attach actual run, file or artifact evidence.
 
 The runtime binds the originating user message. Never supply message or session IDs. Do not use user_stated for inferences. Replace and archive require the current revision and contentHash. Scientific conclusions require version-bound human review. When Memory is disabled, use Settings → Memory to enable it. Confirm a save only when explicitly requested and successful.`,
@@ -192,6 +202,16 @@ The runtime binds the originating user message. Never supply message or session 
           expectedRevision: Type.Optional(Type.Integer()),
           contentHash: Type.Optional(Type.String()),
           reason: Type.Optional(Type.String()),
+          acknowledgedCandidates: Type.Optional(
+            Type.Array(
+              Type.Object({
+                id: Type.String(),
+                revision: Type.Integer({ minimum: 1 }),
+                contentHash: Type.String(),
+              }),
+              { minItems: 1, maxItems: MEMORY_APPEND_CANDIDATE_LIMIT },
+            ),
+          ),
         }),
       },
     ].map((def) => ({
