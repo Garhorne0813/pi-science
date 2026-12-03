@@ -1,3 +1,4 @@
+import { EMPTY_COMPOSER_DRAFT } from "../lib/conversation/composer-document";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useComposer } from "./useComposer";
@@ -47,7 +48,7 @@ beforeEach(() => {
     cwd: "/w",
     working: false,
     activeSessionId: "s1",
-    sessionDrafts: {},
+    composerDrafts: {},
     model: "m",
     sendPrompt: vi.fn(async (): Promise<string | null> => "s1"),
   });
@@ -105,12 +106,12 @@ describe("useComposer with a pending quote", () => {
 
   it("restores the quote and the draft when the send fails", async () => {
     const quote = fileQuote();
-    useRuntimeStore.setState({ sessionDrafts: { [sessionDraftKey]: "why twice?" }, sendPrompt: vi.fn(async () => { throw new Error("offline"); }) });
+    useRuntimeStore.setState({ composerDrafts: { [sessionDraftKey]: { ...EMPTY_COMPOSER_DRAFT, value: "why twice?" } }, sendPrompt: vi.fn(async () => { throw new Error("offline"); }) });
     render(<Harness />);
 
     fireEvent.click(screen.getByRole("button", { name: "send" }));
 
-    await waitFor(() => expect(useRuntimeStore.getState().sessionDrafts[sessionDraftKey]).toBe("why twice?"));
+    await waitFor(() => expect(useRuntimeStore.getState().composerDrafts[sessionDraftKey]?.value).toBe("why twice?"));
     expect(useMessageQuoteStore.getState().quotes).toEqual({ "/w\u0000s1": quote });
   });
 

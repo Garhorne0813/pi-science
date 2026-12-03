@@ -143,10 +143,23 @@ CREATE INDEX memory_usage_unsettled ON memory_run_usage(owner_id)
   WHERE state IN ('reserved','dispatched');
 CREATE INDEX memory_usage_run ON memory_run_usage(run_id);
 
-UPDATE memory_settings SET data=json_object(
-  'enabled',json(CASE WHEN json_extract(data,'$.enabled')=0 THEN 'false' ELSE 'true' END),
-  'proactive',json('true')
-);
+-- Scoped recall opt-outs cannot be represented by the new single Memory switch.
+-- An owner can have a scoped opt-out without a row of global settings.
+INSERT OR IGNORE INTO memory_settings(owner_id, revision, data)
+  SELECT owner_id, 0, '{}' FROM memory_project_settings WHERE auto_recall=0
+  UNION SELECT owner_id, 0, '{}' FROM memory_categories WHERE auto_recall=0;
+
+WITH reauthorization(owner_id) AS (
+  SELECT owner_id FROM memory_settings WHERE json_extract(data,'$.recall.enabled')=0
+  UNION SELECT owner_id FROM memory_project_settings WHERE auto_recall=0
+  UNION SELECT owner_id FROM memory_categories WHERE auto_recall=0
+)
+UPDATE memory_settings SET data=CASE
+  WHEN json_extract(data,'$.enabled')=0 THEN '{"enabled":false,"proactive":true}'
+  WHEN owner_id IN (SELECT owner_id FROM reauthorization)
+    THEN '{"enabled":false,"proactive":true,"reauthorizationRequired":true}'
+  ELSE '{"enabled":true,"proactive":true}'
+END;
 DELETE FROM memory_fts WHERE record_id IN (SELECT id FROM memory_records WHERE status <> 'active');
 DELETE FROM memory_background_events WHERE json_extract(data,'$.kind')='extraction'
   AND json_extract(data,'$.purpose') IS NOT 'science_review';

@@ -2149,6 +2149,7 @@
   "memory.appliedCount_other": "已应用 {{count}} 项低风险整理",
   "memory.noSuggestions": "该次运行没有待审核建议",
   "memory.settingsSwitch.enabled": "启用记忆",
+  "memory.reauthorizationRequired": "本次更新已暂停 Memory，以遵守你之前的召回设置。你仍可管理已有记忆。重新开启 Memory 后，Agent 才能再次读取、召回和保存记忆。",
   "memory.settingsHint.enabled": "允许 Agent 读取、召回和保存记忆。",
   "memory.settingsSwitch.proactive": "主动记忆",
   "memory.settingsHint.proactive": "自动保存值得长期保留的信息。关闭后仍可明确要求记忆。",

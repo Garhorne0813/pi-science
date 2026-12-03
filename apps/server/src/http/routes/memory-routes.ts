@@ -77,11 +77,13 @@ export function registerMemoryRoutes(
       pageSize: 1,
     });
     const reviews = await memory.command(ctx.context, "reviews");
+    const { enabled, reauthorizationRequired } = await memory.command(ctx.context, "settings");
     return {
       count: total,
       projectId: ctx.context.projectId,
       pendingCount: reviews.records.length + reviews.proposals.length,
-      enabled: (await memory.command(ctx.context, "settings")).enabled,
+      enabled,
+      ...(reauthorizationRequired ? { reauthorizationRequired } : {}),
     };
   });
   route("GET", "/records", async (req, ctx) =>
@@ -162,10 +164,10 @@ export function registerMemoryRoutes(
         const proposals = (await memory.command(ctx.context, "reviews")).proposals;
         const proposal = proposals.find((p: { id: string }) => p.id === id(req));
         if (!proposal) throw new MemoryError("not_found", "Proposal not found");
-        if (proposal.candidate.status !== "archived")
-          await memory.validateContent(ctx.cwd, ctx.context, pickContent(proposal.candidate), {
-            requirePinnedMemory: true,
-          });
+        const { expectedRevision, contentHash } = body(req);
+        if (proposal.expectedRevision !== expectedRevision || proposal.contentHash !== contentHash)
+          throw new MemoryError("conflict", "Stale proposal; re-evaluation required");
+        await memory.validateAdoption(ctx.cwd, ctx.context, proposal.candidate);
       }
       return memory.command(ctx.context, action === "accept" ? "approve" : "reject", {
         ...body(req),
@@ -179,7 +181,7 @@ export function registerMemoryRoutes(
   route("GET", "/background-runs", async (_, ctx) => memory.command(ctx.context, "runs"));
   route("POST", "/dream/run", async (_, ctx) => background.enqueue(ctx.context, ctx.cwd));
   route("POST", "/dream/runs/:id/apply", async (req, ctx) =>
-    memory.command(ctx.context, "run.apply", { id: id(req) }),
+    memory.applyRun(ctx.cwd, ctx.context, id(req)),
   );
   route("POST", "/dream/runs/:id/cancel", async (req, ctx) =>
     memory.command(ctx.context, "run.cancel", { id: id(req) }),

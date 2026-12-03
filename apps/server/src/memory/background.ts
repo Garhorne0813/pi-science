@@ -164,10 +164,20 @@ export class MemoryBackground {
   private async execute(ctx: MemoryContext, cwd: string, run: ClaimedMemoryRun) {
     const controller = new AbortController();
     this.active = controller;
+    // Give foreground work priority at observable boundaries. Foreground admission
+    // is independent, so this is cooperative yielding rather than mutual exclusion.
+    const yieldToForeground = async () => {
+      controller.signal.throwIfAborted();
+      if (await this.busy(cwd).catch(() => true))
+        controller.abort(new Error("Background Memory run yielded to active foreground work"));
+      controller.signal.throwIfAborted();
+    };
     let heartbeat: Promise<unknown> | undefined;
     const monitor = setInterval(() => {
-      heartbeat ??= this.memory
-        .command(ctx, "run.heartbeat", { id: run.id, leaseToken: run.leaseToken })
+      heartbeat ??= yieldToForeground()
+        .then(() =>
+          this.memory.command(ctx, "run.heartbeat", { id: run.id, leaseToken: run.leaseToken }),
+        )
         .catch(() => controller.abort())
         .finally(() => {
           heartbeat = undefined;
@@ -186,22 +196,21 @@ export class MemoryBackground {
               "Return only JSON, an array of at most five objects {id,expectedRevision,contentHash,operation,reason,content}. Use replace or archive. Copy content fields (scope, kind, title, body, pinned, evidenceLevel, sources) from the target and only change what is necessary. Use [] if nothing qualifies.",
               JSON.stringify(run.records),
             ].join("\n");
-      controller.signal.throwIfAborted();
+      await yieldToForeground();
       await this.memory.command(ctx, "run.dispatch", { id: run.id, leaseToken: run.leaseToken });
-      if (controller.signal.aborted) {
-        measuredUsage = { tokens: 0, costUsd: 0, model: "not_dispatched" };
-        controller.signal.throwIfAborted();
-      }
+      measuredUsage = { tokens: 0, costUsd: 0, model: "not_dispatched" };
+      await yieldToForeground();
+      measuredUsage = undefined;
       const result = await this.model(prompt, run.resolvedModel, controller.signal);
       measuredUsage = { tokens: result.tokens, costUsd: result.costUsd, model: result.model };
-      controller.signal.throwIfAborted();
+      await yieldToForeground();
       const outputs = outputSchema.parse(result.outputs);
       const validationCtx = { ...ctx, actor: run.kind, sessionId: run.sessionId };
       for (const output of outputs) {
         if (output.operation !== "archive")
           output.content = await this.memory.validateContent(cwd, validationCtx, output.content);
       }
-      controller.signal.throwIfAborted();
+      await yieldToForeground();
       await this.memory.command(ctx, "run.finish", {
         id: run.id,
         leaseToken: run.leaseToken,

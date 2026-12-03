@@ -12,6 +12,13 @@ export interface ComposerDocument {
   entities: ComposerEntity[];
 }
 
+export interface ComposerDraft extends ComposerDocument {
+  files: File[];
+  uploads?: symbol[];
+}
+
+export const EMPTY_COMPOSER_DRAFT: ComposerDraft = { value: "", entities: [], files: [] };
+
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 /** Token text for a well-shaped binding. Malformed runtime shapes yield null so the caller drops the binding instead

@@ -38,7 +38,10 @@ const review = z
 /** IPC schemas belong to the Memory domain; the SQLite transport only carries them. */
 export const memoryCommandSchemas = {
   settings: empty,
-  "settings.update": z.object({ expectedRevision: z.number(), settings: settingsSchema }),
+  "settings.update": z.object({
+    expectedRevision: z.number(),
+    settings: settingsSchema.extend({ enabled: z.boolean() }),
+  }),
   browse: search,
   list: search,
   "agent.search": search,
@@ -80,7 +83,7 @@ export const memoryCommandSchemas = {
   "run.enqueue": z.object({ kind, logicalKey: z.string(), deadline: z.number() }).passthrough(),
   "run.claim": id,
   "run.cancel": id,
-  "run.apply": id,
+  "run.apply": id.extend({ verifiedProposals: z.array(cas).max(5) }),
   "run.get": id,
   "run.retry": id.extend({ deadline: z.number() }),
   "run.dispatch": lease,
@@ -124,6 +127,7 @@ export interface MemoryRun {
   resolvedModel?: string;
   retryable?: boolean;
   records?: MemoryRecord[];
+  results?: MemoryWriteResult[];
   messages?: Array<{ id: string; role: string; text: string }>;
   error?: string;
   reason?: string;

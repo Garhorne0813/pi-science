@@ -15,3 +15,13 @@ it("exposes only the two automatically saved controls", () => {
   fireEvent.click(screen.getByRole("switch", { name: /Memory enabled/ }));
   expect(save).toHaveBeenLastCalledWith({ enabled: false });
 });
+
+it("explains recall reauthorization while keeping Memory off until explicitly enabled", () => {
+  const save = vi.fn();
+  render(<MemorySettingsForm value={{ enabled: false, proactive: true, revision: 3, reauthorizationRequired: true }} busy={false} save={save} />);
+  expect(screen.getByRole("status")).toHaveTextContent(/paused Memory to respect your previous recall settings/);
+  const memory = screen.getByRole("switch", { name: "Memory enabled" });
+  expect(memory).not.toBeChecked();
+  fireEvent.click(memory);
+  expect(save).toHaveBeenCalledWith({ enabled: true });
+});

@@ -31,7 +31,7 @@ export function useMemorySummary(cwd: string) {
   return useQuery({
     queryKey: ["memory", cwd, "summary"],
     queryFn: () =>
-      memoryRequest<{ pendingCount: number; enabled: boolean; projectId: string }>(cwd, "/summary"),
+      memoryRequest<{ pendingCount: number; enabled: boolean; projectId: string; reauthorizationRequired?: true }>(cwd, "/summary"),
     enabled: !!cwd,
     refetchInterval: 15000,
   });

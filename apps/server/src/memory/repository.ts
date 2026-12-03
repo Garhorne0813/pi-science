@@ -20,6 +20,7 @@ import {
   type MemoryAppendConflict,
   type MemoryCandidateVersion,
   type MemoryCommand,
+  type MemoryInput,
 } from "../modules/memory/commands.js";
 const guardedKinds = new Set<MemoryContent["kind"]>([
   "preference",
@@ -75,9 +76,11 @@ class Transaction {
       "SELECT data,revision FROM memory_settings WHERE owner_id=?",
       this.ctx.ownerId,
     );
+    const { reauthorizationRequired, ...settings } = row ? JSON.parse(row.data) : {};
     return {
-      ...settingsSchema.parse(row ? JSON.parse(row.data) : {}),
+      ...settingsSchema.parse(settings),
       revision: row?.revision ?? 0,
+      ...(reauthorizationRequired === true ? { reauthorizationRequired: true } : {}),
     };
   }
   private visible(r: MemoryRecord): boolean {
@@ -637,12 +640,16 @@ class Transaction {
         if (i.expectedRevision !== prev.revision)
           throw new MemoryError("conflict", "Settings revision changed");
         const parsed = settingsSchema.parse(i.settings);
-        const next = { ...parsed, revision: prev.revision + 1 };
+        const data =
+          !parsed.enabled && prev.reauthorizationRequired
+            ? { ...parsed, reauthorizationRequired: true as const }
+            : parsed;
+        const next = { ...data, revision: prev.revision + 1 };
         this.run(
           "INSERT INTO memory_settings VALUES(?,?,?) ON CONFLICT(owner_id) DO UPDATE SET revision=excluded.revision,data=excluded.data",
           this.ctx.ownerId,
           next.revision,
-          JSON.stringify(parsed),
+          JSON.stringify(data),
         );
         return next;
       }
@@ -1036,15 +1043,41 @@ class Transaction {
         const proposals = (run.results ?? []).flatMap((result: { proposal?: Proposal }) =>
           result.proposal ? [result.proposal] : [],
         ) as Proposal[];
+        const verified = new Map(
+          (i.verifiedProposals as MemoryInput<"run.apply">["verifiedProposals"]).map((version) => [
+            version.id,
+            version,
+          ]),
+        );
         let applied = 0;
         for (const proposal of proposals) {
-          const latest = this.one<{ data: string }>(
-            "SELECT data FROM memory_change_proposals WHERE id=? AND status='pending'",
+          const version = verified.get(proposal.id);
+          if (
+            version?.contentHash !== proposal.contentHash ||
+            version.expectedRevision !== proposal.expectedRevision
+          )
+            continue;
+          const row = this.one<{ data: string }>(
+            "SELECT data FROM memory_change_proposals WHERE id=? AND owner_id=? AND status='pending'",
             proposal.id,
+            this.ctx.ownerId,
           );
-          if (!latest || (JSON.parse(latest.data) as Proposal).contentHash !== proposal.contentHash)
+          if (!row) continue;
+          const latest = JSON.parse(row.data) as Proposal;
+          if (
+            latest.contentHash !== version.contentHash ||
+            latest.expectedRevision !== version.expectedRevision ||
+            latest.recordId !== proposal.recordId ||
+            latest.expectedHash !== proposal.expectedHash
+          )
             continue;
           const old = this.read(proposal.recordId);
+          if (
+            old.status !== "active" ||
+            old.revision !== latest.expectedRevision ||
+            old.contentHash !== latest.expectedHash
+          )
+            continue;
           if (
             scientific(old) ||
             old.reviewRequired ||

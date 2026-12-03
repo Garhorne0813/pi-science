@@ -9,7 +9,13 @@ import { relative } from "node:path";
 import { isArtifactSurfaceablePath } from "../runtime/artifacts/artifact-surface-policy.js";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
-import { contentSchema, memoryReference, MemoryError, type MemoryContext } from "./schema.js";
+import {
+  contentSchema,
+  memoryReference,
+  MemoryError,
+  type MemoryContext,
+  type MemoryRecord,
+} from "./schema.js";
 import type { SqliteStateStore } from "../storage/sqlite/state-store.js";
 import type { WorkspaceRepository } from "../storage/sqlite/repositories/workspace-repository.js";
 import { resolveWorkspaceFile, validateWorkspaceCwd } from "../security/workspace-security.js";
@@ -171,6 +177,31 @@ export class MemoryService {
     }
     return { records };
   }
+  async validateAdoption(cwd: string, ctx: MemoryContext, record: MemoryRecord) {
+    if (record.status === "archived") return;
+    const { pickContent } = await import("./repository.js");
+    await this.validateContent(cwd, ctx, pickContent(record), { requirePinnedMemory: true });
+  }
+
+  async applyRun(cwd: string, ctx: MemoryContext, id: string) {
+    const run = await this.command(ctx, "run.get", { id });
+    if (run.kind !== "dream" || run.status !== "completed")
+      throw new MemoryError("conflict", "Only completed organization runs can be applied");
+    const verifiedProposals: MemoryInput<"run.apply">["verifiedProposals"] = [];
+    for (const { proposal } of run.results ?? []) {
+      if (!proposal) continue;
+      try {
+        await this.validateAdoption(cwd, ctx, proposal.candidate);
+      } catch (error) {
+        if (!(error instanceof MemoryError)) throw error;
+        continue;
+      }
+      const { id, expectedRevision, contentHash } = proposal;
+      verifiedProposals.push({ id, expectedRevision, contentHash });
+    }
+    return this.command(ctx, "run.apply", { id, verifiedProposals });
+  }
+
   async validateContent(
     cwd: string,
     ctx: MemoryContext,

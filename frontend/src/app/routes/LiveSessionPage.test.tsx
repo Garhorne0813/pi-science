@@ -303,8 +303,7 @@ beforeEach(() => {
     pendingInteraction: null,
     pendingQuestionnaire: null,
     fileRevision: 0,
-    draft: "",
-    sessionDrafts: {},
+    composerDrafts: {},
     connect: vi.fn(async () => undefined),
     disconnect: vi.fn(),
     sendPrompt: vi.fn(async (): Promise<string | null> => null),
@@ -365,7 +364,7 @@ it("reuses the composer across blank routes without delivering old dictation", a
     emitFromFirstDraft("same-workspace stale transcript");
     emitFromSecondDraft("cross-workspace stale transcript");
   });
-  expect(useRuntimeStore.getState().draft).toBe("Other workspace draft");
+  expect(composer).toHaveValue("Other workspace draft");
 
   fireEvent.click(await button());
   act(() => emitResult("current transcript"));
@@ -1593,7 +1592,7 @@ describe("route-level completion lifecycle", () => {
     });
 
     expect(useRuntimeStore.getState().cwd).toBe("proj-b");
-    expect(useRuntimeStore.getState().draft).toBe("");
+    expect(textarea()).toHaveValue("");
     expect(create).not.toHaveBeenCalled();
   });
 

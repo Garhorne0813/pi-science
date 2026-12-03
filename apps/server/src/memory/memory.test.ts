@@ -878,3 +878,157 @@ it("adopts a content proposal without reverting a subsequent pin", async () => {
     status: "active",
   });
 });
+
+it.each([
+  {
+    restriction: "global",
+    legacy: { enabled: true, recall: { enabled: false } },
+    enabled: false,
+    notice: true,
+  },
+  { restriction: "project", legacy: undefined, enabled: false, notice: true },
+  { restriction: "category", legacy: { enabled: true }, enabled: false, notice: true },
+  {
+    restriction: "none",
+    legacy: { enabled: true, recall: { enabled: true } },
+    enabled: true,
+    notice: false,
+  },
+  {
+    restriction: "disabled",
+    legacy: { enabled: false, recall: { enabled: false } },
+    enabled: false,
+    notice: false,
+  },
+])(
+  "preserves recall authorization and management after a $restriction legacy setting",
+  async ({ restriction, legacy: settings, enabled, notice }) => {
+    const { loadMigrations } = await import("../storage/sqlite/migrations.js");
+    const path = join(root, "legacy-recall.sqlite");
+    const legacy = new SqliteStateStore({
+      path,
+      migrations: (await loadMigrations()).filter((migration) => migration.version <= 10),
+    });
+    stores.push(legacy);
+    await legacy.start();
+    if (settings) {
+      await legacy.run("INSERT INTO memory_settings VALUES(?,?,?)", [
+        user.ownerId,
+        5,
+        JSON.stringify(settings),
+      ]);
+    }
+    if (restriction === "project") {
+      await legacy.run("INSERT INTO memory_project_settings VALUES(?,?,0)", [
+        user.ownerId,
+        "another-project",
+      ]);
+    }
+    if (restriction === "category") {
+      await legacy.run("INSERT INTO memory_categories VALUES(?,?,?,0)", [
+        "category-a",
+        user.ownerId,
+        "Private",
+      ]);
+    }
+
+    const record = {
+      ...content("Use local color palettes"),
+      ...(restriction === "category" ? { categoryId: "category-a" } : {}),
+      id: "legacy-record",
+      ownerId: user.ownerId,
+      projectId: user.projectId,
+      pinned: true,
+      status: "active",
+      revision: 1,
+      contentHash: "legacy-hash",
+      reviewStatus: "approved",
+      origin: "user",
+      createdAt: 1000,
+      updatedAt: 1000,
+    };
+    const data = JSON.stringify(record);
+    await legacy.run("INSERT INTO memory_records VALUES(?,?,?,?,?,?,?,?,?,?)", [
+      record.id,
+      user.ownerId,
+      user.projectId,
+      record.scope,
+      null,
+      null,
+      record.status,
+      1,
+      record.contentHash,
+      data,
+    ]);
+    await legacy.run("INSERT INTO memory_revisions VALUES(?,?,?,?)", [
+      record.id,
+      1,
+      record.contentHash,
+      data,
+    ]);
+    await legacy.run("INSERT INTO memory_sources VALUES(?,?,?)", [
+      record.id,
+      1,
+      JSON.stringify(record.sources[0]),
+    ]);
+    await legacy.close();
+
+    store = new SqliteStateStore({ path });
+    stores.push(store);
+    await store.start();
+    const revision = settings ? 5 : 0;
+    expect(await call("settings")).toEqual({
+      enabled,
+      proactive: true,
+      revision,
+      ...(notice ? { reauthorizationRequired: true } : {}),
+    });
+    const recall = () => call("recall", { q: "color palettes" }, agent);
+    expect((await recall()).records.map((item: MemoryRecord) => item.id)).toEqual(
+      enabled ? [record.id] : [],
+    );
+    if (!enabled) {
+      await expect(call("read", { id: record.id }, agent)).rejects.toMatchObject({
+        kind: "conflict",
+      });
+      await expect(call("write", { content: content() }, agent)).rejects.toMatchObject({
+        kind: "conflict",
+      });
+    }
+    expect((await call("browse")).records).toEqual([
+      expect.objectContaining({ id: record.id, sources: record.sources }),
+    ]);
+    expect((await call("history", { id: record.id })).revisions).toHaveLength(1);
+    if (notice) {
+      await expect(
+        call("settings.update", {
+          expectedRevision: revision,
+          settings: { proactive: false },
+        }),
+      ).rejects.toMatchObject({ kind: "invalid_input" });
+      expect(
+        (
+          await call("pin", {
+            id: record.id,
+            expectedRevision: record.revision,
+            contentHash: record.contentHash,
+            pinned: true,
+          })
+        ).record,
+      ).toMatchObject({ id: record.id, pinned: true, sources: record.sources });
+      expect(
+        await call("settings.update", {
+          expectedRevision: revision,
+          settings: { enabled: false, proactive: false },
+        }),
+      ).toMatchObject({ reauthorizationRequired: true });
+      expect(
+        await call("settings.update", {
+          expectedRevision: revision + 1,
+          settings: { enabled: true, proactive: false },
+        }),
+      ).toEqual({ enabled: true, proactive: false, revision: revision + 2 });
+      expect((await recall()).records).toEqual([expect.objectContaining({ id: record.id })]);
+    }
+  },
+);

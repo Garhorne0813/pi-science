@@ -5,7 +5,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { MemoryBrowseResult, MemoryRecord } from "@pi-science/contracts";
-import { ErrorState } from "../../components/ui/controls";
+import { Button, ErrorState } from "../../components/ui/controls";
 import { useFeedback } from "../../components/feedback/feedback-context";
 import { WorkspacePage, WorkspacePageHeader } from "../../components/layout/WorkspacePage";
 import {
@@ -377,6 +377,14 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
       }
     >
       <div className="space-y-4">
+        {summary.data?.reauthorizationRequired && (
+          <div className="flex flex-wrap items-center gap-3 rounded-card border border-faint p-4">
+            <p role="status" className="min-w-0 flex-1 text-ui-label text-muted">
+              {t("memory.reauthorizationRequired")}
+            </p>
+            <Button onClick={() => openSettings(cwd, "memory")}>{t("memory.openSettings")}</Button>
+          </div>
+        )}
         {runFilter && (
           <button type="button" className={memoryButton} onClick={() => setRunFilter(undefined)}>
             {t("memory.backToList")}

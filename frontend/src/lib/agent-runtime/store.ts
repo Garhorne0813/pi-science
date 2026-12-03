@@ -45,8 +45,7 @@ export const useRuntimeStore = create<RuntimeState>((set, get) => ({
   queueSessionId: null,
   queuePaused: false,
 
-  draft: "",
-  sessionDrafts: {},
+  composerDrafts: {},
 
   ...createRuntimeActions(set, get),
 }));

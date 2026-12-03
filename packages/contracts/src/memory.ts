@@ -68,6 +68,7 @@ export type MemoryReference = ReturnType<typeof memoryReference>;
 
 export type MemorySettings = z.infer<typeof settingsSchema> & {
   revision: number;
+  reauthorizationRequired?: true;
 };
 
 /** Human record browsing; automatic recall keeps its separate bounded policy. */

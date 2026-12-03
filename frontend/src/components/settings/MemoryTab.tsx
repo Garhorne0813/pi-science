@@ -11,15 +11,15 @@ export function MemoryTab() {
   const settings = useMemorySettings();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  async function save(change: Partial<Omit<MemorySettings, "revision">>) {
+  async function save(change: Partial<Pick<MemorySettings, "enabled" | "proactive">>) {
     if (!settings.data || saving) return;
     setSaving(true);
     setError("");
-    const { revision, ...values } = settings.data;
+    const { revision, enabled, proactive } = settings.data;
     try {
       const next = await memoryRequest<MemorySettings>(null, "/settings", "PATCH", {
         expectedRevision: revision,
-        settings: { ...values, ...change },
+        settings: { enabled, proactive, ...change },
       });
       client.setQueryData(["memory", "settings"], next);
       await client.invalidateQueries({ queryKey: ["memory"] });

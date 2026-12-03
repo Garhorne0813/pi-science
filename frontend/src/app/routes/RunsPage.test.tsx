@@ -146,7 +146,7 @@ function EmbeddedRuns() {
 beforeAll(async () => { await i18n.changeLanguage("en"); });
 beforeEach(() => {
   records = [toolExecution, jobInB, kernelExecution];
-  useRuntimeStore.setState({ cwd: "/workspace", activeSessionId: "A", sessions, sessionsHasMore: false, sessionsLoading: false, loadSessions, loadMoreSessions, connect, sendPrompt, sessionDrafts: {} });
+  useRuntimeStore.setState({ cwd: "/workspace", activeSessionId: "A", sessions, sessionsHasMore: false, sessionsLoading: false, loadSessions, loadMoreSessions, connect, sendPrompt, composerDrafts: {} });
   useUiStore.setState({ openInspector });
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
@@ -308,10 +308,10 @@ it("appends Ask Agent evidence only to the record's own unsent draft", async () 
   await screen.findByText("recorded stderr");
   fireEvent.click(screen.getByRole("button", { name: "Ask Agent" }));
   expect(await screen.findByRole("heading", { name: "Returned to B" })).toBeVisible();
-  const { sessionDrafts } = useRuntimeStore.getState();
-  expect(sessionDrafts[a]).toBe("A's draft");
-  expect(sessionDrafts[b]).toMatch(/^B's draft\n\nPlease analyze/);
-  for (const evidence of ["exec_job", "failed", "train.js", "recorded stderr"]) expect(sessionDrafts[b]).toContain(evidence);
+  const { composerDrafts } = useRuntimeStore.getState();
+  expect(composerDrafts[a]?.value).toBe("A's draft");
+  expect(composerDrafts[b]?.value).toMatch(/^B's draft\n\nPlease analyze/);
+  for (const evidence of ["exec_job", "failed", "train.js", "recorded stderr"]) expect(composerDrafts[b]?.value).toContain(evidence);
   expect(sendPrompt).not.toHaveBeenCalled();
 });
 

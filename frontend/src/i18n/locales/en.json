@@ -2149,6 +2149,7 @@
   "memory.appliedCount_other": "Applied {{count}} low-risk changes",
   "memory.noSuggestions": "No pending suggestions for this run",
   "memory.settingsSwitch.enabled": "Memory enabled",
+  "memory.reauthorizationRequired": "The update paused Memory to respect your previous recall settings. You can still manage your memories here. Turn Memory on to allow the agent to read, recall and save memories again.",
   "memory.settingsHint.enabled": "Allow the agent to read, recall and save memories.",
   "memory.settingsSwitch.proactive": "Proactive memory",
   "memory.settingsHint.proactive": "Save useful memories automatically. Explicit requests still work when this is off.",

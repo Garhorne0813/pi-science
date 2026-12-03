@@ -1,6 +1,7 @@
 /** Overlay geometry (UI-03/04/05/02): gaps, flipping, scroll reachability, sheets.
  *  Runs once at the two viewports the design specifies; the suite doubles as the
  *  regression net for the shared anchored-overlay adapter. */
+import type { MemoryRecord } from "@pi-science/contracts";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test, workspaceRoute } from "./fixtures/app.fixture";
 import { FIXTURES, VISUAL_CWD, VISUAL_SESSION } from "./fixtures/data.mjs";
@@ -248,23 +249,25 @@ test("@accessibility questionnaire preview opens 4px above its trigger and scrol
   await expect(trigger).toBeFocused();
 });
 
-test("@accessibility memory editor docks at the bottom on a phone and keeps the draft after resize", async ({ page }) => {
+test("@accessibility inline memory editor fits a phone and keeps the draft after resize", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
-  const record = {
+  const record: MemoryRecord = {
     id: "visual-memory-1",
     scope: "project",
     kind: "finding",
     title: "Visual memory record",
     body: "Keeps the overlay geometry honest.",
-    status: "approved",
+    status: "active",
     reviewStatus: "approved",
     revision: 1,
     contentHash: "hash",
+    approvedContentHash: "hash",
+    pinned: false,
     ownerId: "local-owner",
     projectId: "project-id",
     origin: "agent_tool",
     evidenceLevel: "observed",
-    reviewRequired: false,
+    reviewRequired: true,
     createdAt: 1755000000000,
     updatedAt: 1755000000000,
     sources: [],
@@ -272,40 +275,32 @@ test("@accessibility memory editor docks at the bottom on a phone and keeps the 
   await page.route("**/api/memory/**", (route) => route.fulfill({ json: { records: [], proposals: [], total: 0, page: 1, totalPages: 1 } }));
   await page.route(/\/api\/memory\/records(\?|$)/, (route) => route.fulfill({ json: { records: [record], proposals: [], total: 1, page: 1, totalPages: 1 } }));
   await page.goto(workspaceRoute(VISUAL_CWD, "/memory"));
-  await expect(page.getByRole("heading", { name: "Visual memory record" })).toBeVisible();
-  await page.getByRole("button", { name: /More actions: Visual memory record/ }).click();
-  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  const card = page.locator('[data-memory-id="visual-memory-1"]');
+  await expect(card.getByRole("heading", { name: record.title })).toBeVisible();
+  await card.getByRole("button", { name: "Edit", exact: true }).click();
 
-  const dialog = page.getByRole("dialog", { name: /Edit memory: Visual memory record/ });
-  await expect(dialog).toBeVisible();
-  await expect.poll(() => dialog.evaluate((el) => getComputedStyle(el).transform)).toMatch(/^(none|matrix\(1, 0, 0, 1, 0, 0\))$/);
-  const docked = await box(dialog);
-  // G6: bottom sheet spans the phone width and the bottom edge.
-  expect(Math.abs(docked.width - 375)).toBeLessThanOrEqual(1);
-  expect(Math.abs(docked.y + docked.height - 812)).toBeLessThanOrEqual(1);
-  // G6: the sheet is full-width and docked, but keeps the dialog's top corners.
-  await expect(dialog).toHaveCSS("border-top-left-radius", "16px");
-  await expect(dialog).toHaveCSS("border-top-right-radius", "16px");
-  await expect(dialog).toHaveCSS("border-bottom-left-radius", "0px");
-  const title = dialog.getByRole("textbox", { name: "Title", exact: true });
-  await title.fill("Visual memory record draft");
+  const body = page.getByRole("textbox", { name: "Body", exact: true });
+  const form = page.locator("form").filter({ has: body });
+  const save = form.getByRole("button", { name: "Save", exact: true });
+  const cancel = form.getByRole("button", { name: "Cancel", exact: true });
+  await expect(body).toBeFocused();
+  await expect(body).toHaveValue(record.body);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  for (const control of [form, body, save, cancel]) {
+    const bounds = await box(control);
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(375);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 
+  const draft = "Visual memory record draft";
+  await body.fill(draft);
   await page.setViewportSize({ width: 1024, height: 768 });
-  await expect(dialog).toBeVisible();
-  await expect(title).toHaveValue("Visual memory record draft");
-  await expect
-    .poll(async () => {
-      const resized = await dialog.boundingBox();
-      return resized ? resized.width : 0;
-    })
-    .toBeLessThanOrEqual(760);
-  // Back on the desktop dialog none of the sheet overrides remain: every corner
-  // falls back to the dialog's own radius (top and bottom pairs match).
-  const corners = await dialog.evaluate((element) => {
-    const style = getComputedStyle(element);
-    return [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomLeftRadius, style.borderBottomRightRadius];
-  });
-  for (const radius of corners) expect(Number.parseFloat(radius)).toBeGreaterThan(0);
-  expect(corners[0]).toBe(corners[1]);
-  expect(corners[2]).toBe(corners[3]);
+  await expect(body).toBeFocused();
+  await expect(body).toHaveValue(draft);
+  await expect(save).toBeEnabled();
+  await expect.poll(async () => (await box(form)).width).toBeGreaterThan(375);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(body).toHaveValue(draft);
+  await expect(cancel).toBeVisible();
 });

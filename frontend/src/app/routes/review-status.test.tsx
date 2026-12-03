@@ -75,6 +75,7 @@ beforeEach(() => {
   queryClient.clear();
   useUiStore.setState({ inspectorOpen: false, inspectorData: null, workspaceReferences: [] });
   useRuntimeStore.setState({
+    composerDrafts: {},
     status: "ready",
     client: null,
     sessions: [{ id: SESSION_ID, cwd: CWD, name: "Session" }],
@@ -91,7 +92,6 @@ beforeEach(() => {
     compactionThresholdPercent: null,
     pendingInteraction: null,
     fileRevision: 0,
-    draft: "",
     connect: vi.fn(async () => undefined),
     disconnect: vi.fn(),
     sendPrompt: vi.fn(async (): Promise<string | null> => null),

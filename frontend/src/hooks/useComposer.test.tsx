@@ -1,3 +1,4 @@
+import { EMPTY_COMPOSER_DRAFT } from "../lib/conversation/composer-document";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
@@ -8,10 +9,13 @@ import { apiRequest } from "../lib/client/api";
 import { useUiStore } from "../lib/ui";
 import type { ResearchStarter } from "../components/conversation/ResearchModePicker";
 
-const { navigateMock } = vi.hoisted(() => ({ navigateMock: vi.fn() }));
+const { navigateMock, locationMock } = vi.hoisted(() => ({
+  navigateMock: vi.fn(),
+  locationMock: { key: "blank", pathname: "/workspace/w" },
+}));
 
 vi.mock("react-router-dom", () => ({
-  useLocation: () => ({ pathname: "/workspace/w" }),
+  useLocation: () => locationMock,
   useNavigate: () => navigateMock,
 }));
 vi.mock("react-i18next", async (importOriginal) => {
@@ -26,6 +30,7 @@ vi.mock("../lib/files", async (importOriginal) => ({
 }));
 
 const sessionDraftKey = "/w\0s1";
+const blankDraftKey = "/w\0\0blank";
 
 function Harness({
   onSend,
@@ -55,12 +60,12 @@ function Harness({
 beforeEach(() => {
   vi.mocked(apiRequest).mockClear();
   navigateMock.mockClear();
+  locationMock.key = "blank";
   useUiStore.setState({ workspaceReferences: [] });
   useRuntimeStore.setState({
     working: false,
     activeSessionId: null,
-    draft: "",
-    sessionDrafts: {},
+    composerDrafts: {},
     model: "m",
     sendPrompt: vi.fn(async (): Promise<string | null> => null),
   });
@@ -179,7 +184,7 @@ describe("useComposer failed-send ownership", () => {
 describe("useComposer onSend", () => {
   it("shows and consumes only references owned by the current conversation", async () => {
     const sendPrompt = vi.fn(async (): Promise<string | null> => "s1");
-    useRuntimeStore.setState({ sendPrompt, sessionDrafts: { [sessionDraftKey]: "compare" } });
+    useRuntimeStore.setState({ sendPrompt, composerDrafts: { [sessionDraftKey]: { ...EMPTY_COMPOSER_DRAFT, value: "compare" } } });
     useUiStore.setState({ workspaceReferences: [
       { cwd: "/w", conversationKey: "s1", path: "data/a.csv", name: "a.csv", isDir: false },
       { cwd: "/w", conversationKey: "s2", path: "data/b.csv", name: "b.csv", isDir: false },
@@ -212,16 +217,16 @@ describe("useComposer onSend", () => {
 
   it("retains the prompt while a session model change is still being committed", async () => {
     const sendPrompt = vi.fn(async (): Promise<string | null> => null);
-    useRuntimeStore.setState({ draft: "hello", sendPrompt });
+    useRuntimeStore.setState({ composerDrafts: { [blankDraftKey]: { ...EMPTY_COMPOSER_DRAFT, value: "hello" } }, sendPrompt });
     render(<Harness configuringModel />);
     fireEvent.click(screen.getByRole("button", { name: "send" }));
     expect(sendPrompt).not.toHaveBeenCalled();
-    expect(useRuntimeStore.getState().draft).toBe("hello");
+    expect(useRuntimeStore.getState().composerDrafts[blankDraftKey]?.value ?? "").toBe("hello");
   });
   it("fires onSend once right before a real message is dispatched", async () => {
     const onSend = vi.fn();
     const sendPrompt = vi.fn(async (_message: string): Promise<string | null> => null);
-    useRuntimeStore.setState({ draft: "hello", sendPrompt });
+    useRuntimeStore.setState({ composerDrafts: { [blankDraftKey]: { ...EMPTY_COMPOSER_DRAFT, value: "hello" } }, sendPrompt });
     render(<Harness onSend={onSend} />);
 
     fireEvent.click(screen.getByRole("button", { name: "send" }));
@@ -233,7 +238,7 @@ describe("useComposer onSend", () => {
   it("does not fire onSend for slash commands that never dispatch a message", async () => {
     const onSend = vi.fn();
     const sendPrompt = vi.fn(async (_message: string): Promise<string | null> => null);
-    useRuntimeStore.setState({ draft: "/compact", activeSessionId: "s1", sendPrompt });
+    useRuntimeStore.setState({ composerDrafts: { [blankDraftKey]: { ...EMPTY_COMPOSER_DRAFT, value: "/compact" } }, activeSessionId: "s1", sendPrompt });
     render(<Harness onSend={onSend} />);
 
     fireEvent.click(screen.getByRole("button", { name: "send" }));
@@ -248,7 +253,7 @@ describe("useComposer onSend", () => {
     const sendPrompt = vi.fn(async (_message: string): Promise<string | null> => null);
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
     try {
-      useRuntimeStore.setState({ draft: "/export jsonl", activeSessionId: "s1", sendPrompt });
+      useRuntimeStore.setState({ composerDrafts: { [blankDraftKey]: { ...EMPTY_COMPOSER_DRAFT, value: "/export jsonl" } }, activeSessionId: "s1", sendPrompt });
       render(<Harness onSend={onSend} />);
 
       fireEvent.click(screen.getByRole("button", { name: "send" }));
@@ -267,7 +272,7 @@ describe("useComposer onSend", () => {
     const order: string[] = [];
     const onSend = vi.fn(() => { order.push("onSend"); });
     const sendPrompt = vi.fn(async (_message: string): Promise<string | null> => { order.push("sendPrompt"); return null; });
-    useRuntimeStore.setState({ draft: "hello", sendPrompt });
+    useRuntimeStore.setState({ composerDrafts: { [blankDraftKey]: { ...EMPTY_COMPOSER_DRAFT, value: "hello" } }, sendPrompt });
     render(<Harness onSend={onSend} />);
 
     fireEvent.click(screen.getByRole("button", { name: "send" }));
@@ -278,7 +283,7 @@ describe("useComposer onSend", () => {
 
   it("dispatches research through the skill in the normal conversation", async () => {
     const onSend = vi.fn(); const sendPrompt = vi.fn(async () => null);
-    useRuntimeStore.setState({ draft: "Explore evidence", sendPrompt });
+    useRuntimeStore.setState({ composerDrafts: { [blankDraftKey]: { ...EMPTY_COMPOSER_DRAFT, value: "Explore evidence" } }, sendPrompt });
     render(<Harness onSend={onSend} researchMode="research_loop" />);
     fireEvent.click(screen.getByRole("button", { name: "send" }));
     await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledWith("/skill:auto-research [Workflow: research_loop]\nExplore evidence"));
@@ -288,7 +293,7 @@ describe("useComposer onSend", () => {
 
   it("uses the research starter only for the first message in an existing session", async () => {
     const sendPrompt = vi.fn(async () => "s1");
-    useRuntimeStore.setState({ activeSessionId: "s1", sessionDrafts: { [sessionDraftKey]: "Explore evidence" }, sendPrompt });
+    useRuntimeStore.setState({ activeSessionId: "s1", composerDrafts: { [sessionDraftKey]: { ...EMPTY_COMPOSER_DRAFT, value: "Explore evidence" } }, sendPrompt });
     render(<Harness conversationKey="s1" researchMode="research_loop" />);
     fireEvent.click(screen.getByRole("button", { name: "send" }));
     await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledWith("/skill:auto-research [Workflow: research_loop]\nExplore evidence"));
@@ -300,10 +305,10 @@ describe("useComposer onSend", () => {
 
   it("restores the research starter when a failed dispatch restores its draft", async () => {
     const sendPrompt = vi.fn().mockRejectedValueOnce(new Error("rejected")).mockResolvedValue("s1");
-    useRuntimeStore.setState({ activeSessionId: "s1", sessionDrafts: { [sessionDraftKey]: "Explore evidence" }, sendPrompt });
+    useRuntimeStore.setState({ activeSessionId: "s1", composerDrafts: { [sessionDraftKey]: { ...EMPTY_COMPOSER_DRAFT, value: "Explore evidence" } }, sendPrompt });
     render(<Harness conversationKey="s1" researchMode="research_loop" />);
     fireEvent.click(screen.getByRole("button", { name: "send" }));
-    await vi.waitFor(() => expect(useRuntimeStore.getState().sessionDrafts[sessionDraftKey]).toBe("Explore evidence"));
+    await vi.waitFor(() => expect(useRuntimeStore.getState().composerDrafts[sessionDraftKey]?.value).toBe("Explore evidence"));
     fireEvent.click(screen.getByRole("button", { name: "send" }));
     await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(2));
     expect(sendPrompt).toHaveBeenLastCalledWith("/skill:auto-research [Workflow: research_loop]\nExplore evidence");
@@ -312,7 +317,7 @@ describe("useComposer onSend", () => {
   it("does not refill the composer after the user moves to another conversation", async () => {
     let fail!: (error: Error) => void;
     const sendPrompt = vi.fn(() => new Promise<string | null>((_resolve, reject) => { fail = reject; }));
-    useRuntimeStore.setState({ cwd: "/w", draft: "hello", sendPrompt });
+    useRuntimeStore.setState({ cwd: "/w", composerDrafts: { [blankDraftKey]: { ...EMPTY_COMPOSER_DRAFT, value: "hello" } }, sendPrompt });
     const { rerender } = render(<Harness conversationKey={null} />);
 
     fireEvent.click(screen.getByRole("button", { name: "send" }));
@@ -321,15 +326,15 @@ describe("useComposer onSend", () => {
     // The user opens another conversation while the send is in flight. Its clearing effect
     // empties the composer, and the late failure must not put the old draft back.
     rerender(<Harness conversationKey="s2" />);
-    await vi.waitFor(() => expect(useRuntimeStore.getState().draft).toBe(""));
+    await vi.waitFor(() => expect(useRuntimeStore.getState().composerDrafts[blankDraftKey]?.value ?? "").toBe(""));
     await act(async () => { fail(new Error("prompt rejected")); });
-    await vi.waitFor(() => expect(useRuntimeStore.getState().draft).toBe(""));
+    await vi.waitFor(() => expect(useRuntimeStore.getState().composerDrafts[blankDraftKey]?.value ?? "").toBe(""));
   });
 
   it("does not pull the user back to a session created for a send they left", async () => {
     let finish!: (value: string) => void;
     const sendPrompt = vi.fn(() => new Promise<string>((resolve) => { finish = resolve; }));
-    useRuntimeStore.setState({ cwd: "/w", draft: "hello", sendPrompt });
+    useRuntimeStore.setState({ cwd: "/w", composerDrafts: { [blankDraftKey]: { ...EMPTY_COMPOSER_DRAFT, value: "hello" } }, sendPrompt });
     const { rerender } = render(<Harness conversationKey={null} />);
 
     fireEvent.click(screen.getByRole("button", { name: "send" }));
@@ -345,7 +350,7 @@ describe("useComposer running send", () => {
   function renderRunningComposer() {
     const sendSteer = vi.fn(async () => undefined);
     const enqueueMessage = vi.fn(async () => undefined);
-    useRuntimeStore.setState({ activeSessionId: "s1", working: true, sessionDrafts: { [sessionDraftKey]: "keep going" }, sendSteer, enqueueMessage });
+    useRuntimeStore.setState({ activeSessionId: "s1", working: true, composerDrafts: { [sessionDraftKey]: { ...EMPTY_COMPOSER_DRAFT, value: "keep going" } }, sendSteer, enqueueMessage });
     const hook = renderHook(() =>
       useComposer({
         cwd: "/w",
@@ -406,6 +411,112 @@ describe("useComposer running send", () => {
     act(() => result.current.handleKeyDown(key({ ctrlKey: true })));
     await vi.waitFor(() => expect(sendSteer).toHaveBeenCalledWith("too late", expect.any(String)));
     expect(enqueueMessage).not.toHaveBeenCalled();
-    expect(useRuntimeStore.getState().sessionDrafts[sessionDraftKey]).toBe("too late");
+    expect(useRuntimeStore.getState().composerDrafts[sessionDraftKey]?.value).toBe("too late");
+  });
+});
+
+describe("useComposer draft identity", () => {
+  function renderDraft(cwd = "/w", conversationKey: string | null = "s1") {
+    return renderHook((params: { cwd: string; conversationKey: string | null }) => useComposer({
+      ...params,
+      selectedModel: "m",
+      research: { mode: null, setMode: () => undefined },
+    }), { initialProps: { cwd, conversationKey } });
+  }
+
+  function pickFile(composer: ReturnType<typeof useComposer>, file: File) {
+    const target = { files: [file], value: file.name };
+    composer.handleFilePick({ target } as unknown as React.ChangeEvent<HTMLInputElement>);
+  }
+
+  it("restores both structured bindings and attachments after A → B → A", () => {
+    const { result, rerender } = renderDraft();
+    const attachment = new File(["sheet"], "sheet.txt");
+    const entities: ReturnType<typeof useComposer>["entities"] = [
+      { id: "worker", kind: "mention", name: "worker", start: 0, end: 7 },
+      {
+        id: "sheet", kind: "reference", start: 8, end: 18,
+        reference: { cwd: "/w", path: "sheet.txt", name: "sheet.txt", isDir: false },
+      },
+    ];
+    act(() => {
+      result.current.setInput("@worker @sheet.txt");
+      result.current.setEntities(entities);
+      result.current.setFiles([attachment]);
+    });
+
+    rerender({ cwd: "/w", conversationKey: "s2" });
+    expect(result.current.input).toBe("");
+    expect(result.current.entities).toEqual([]);
+    expect(result.current.files).toEqual([]);
+    act(() => result.current.setInput("B's own draft"));
+
+    rerender({ cwd: "/w", conversationKey: "s1" });
+    expect(result.current.input).toBe("@worker @sheet.txt");
+    expect(result.current.entities).toEqual(entities);
+    expect(result.current.mentions).toEqual([{ id: "worker", name: "worker", start: 0, end: 7 }]);
+    expect(result.current.files).toEqual([attachment]);
+  });
+
+  it.each(["session", "blank workspace"] as const)("keeps a late upload on its originating %s draft", async (scope) => {
+    const conversationKey = scope === "session" ? "s1" : null;
+    const { result, rerender } = renderDraft("/w", conversationKey);
+    const file = new File(["origin"], "origin.txt");
+    let finish!: () => void;
+    vi.mocked(apiRequest).mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve(undefined);
+    }));
+    act(() => pickFile(result.current, file));
+
+    rerender(scope === "session" ? { cwd: "/w", conversationKey: "s2" } : { cwd: "/other", conversationKey: null });
+    act(() => result.current.setInput("destination draft"));
+    await act(async () => { finish(); });
+    expect(result.current.input).toBe("destination draft");
+    expect(result.current.files).toEqual([]);
+
+    rerender({ cwd: "/w", conversationKey });
+    expect(result.current.files).toEqual([file]);
+  });
+
+  it("keeps a late upload separate after opening a new blank conversation in the same workspace", async () => {
+    const { result, rerender } = renderDraft("/w", null);
+    const file = new File(["origin"], "origin.txt");
+    let finish!: () => void;
+    vi.mocked(apiRequest).mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve(undefined);
+    }));
+    act(() => pickFile(result.current, file));
+
+    locationMock.key = "new-blank";
+    rerender({ cwd: "/w", conversationKey: null });
+    await act(async () => { finish(); });
+    expect(result.current.files).toEqual([]);
+
+    locationMock.key = "blank";
+    rerender({ cwd: "/w", conversationKey: null });
+    expect(result.current.files).toEqual([file]);
+  });
+
+  it.each(["sent", "cleared"] as const)("does not restore an upload to a %s draft", async (action) => {
+    const { result } = renderDraft();
+    const file = new File(["stale"], "stale.txt");
+    let finish!: () => void;
+    vi.mocked(apiRequest).mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve(undefined);
+    }));
+    act(() => {
+      result.current.setInput("old draft");
+      pickFile(result.current, file);
+    });
+    if (action === "sent") {
+      await act(async () => { await result.current.handleSend(); });
+      expect(useRuntimeStore.getState().sendPrompt).toHaveBeenCalledWith("old draft");
+    } else {
+      act(() => result.current.setInput(""));
+    }
+    act(() => result.current.setInput("new draft"));
+    await act(async () => { finish(); });
+    expect(result.current.input).toBe("new draft");
+    expect(result.current.files).toEqual([]);
   });
 });

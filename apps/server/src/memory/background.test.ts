@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { SqliteStateStore } from "../storage/sqlite/state-store.js";
@@ -7,7 +7,7 @@ import { WorkspaceRepository } from "../storage/sqlite/repositories/workspace-re
 import { MemoryService } from "./service.js";
 import { MemoryBackground, type BackgroundModel } from "./background.js";
 import { pickContent } from "./repository.js";
-import type { MemoryContext } from "./schema.js";
+import type { MemoryContext, MemoryRecord } from "./schema.js";
 
 let cwd: string;
 let store: SqliteStateStore;
@@ -15,6 +15,7 @@ let service: MemoryService;
 let background: MemoryBackground;
 let model: ReturnType<typeof vi.fn<BackgroundModel>>;
 let context: MemoryContext;
+const hasActiveOperations = vi.fn(async () => false);
 const content = {
   scope: "project",
   kind: "workflow",
@@ -38,9 +39,10 @@ beforeEach(async () => {
   );
   context = (await service.context(cwd)).context;
   model = vi.fn(async () => ({ outputs: [], tokens: 10, costUsd: 0, model: "test/default" }));
+  hasActiveOperations.mockReset().mockResolvedValue(false);
   background = new MemoryBackground(
     service,
-    { hasActiveOperations: async () => false },
+    { hasActiveOperations },
     { list: async () => [] },
     model,
   );
@@ -51,20 +53,17 @@ afterEach(async () => {
   await rm(cwd, { recursive: true, force: true });
 });
 
-it("only organizes existing records on request and applies a low risk proposal explicitly", async () => {
-  const { record } = await service.command(context, "write", { content });
-  expect(record).toBeDefined();
-  await background.tick();
-  expect(model).not.toHaveBeenCalled();
+function version(record: MemoryRecord) {
+  return { id: record.id, expectedRevision: record.revision, contentHash: record.contentHash };
+}
 
+async function proposeRewrite(record: MemoryRecord) {
   model.mockResolvedValueOnce({
     outputs: [
       {
-        id: record!.id,
-        expectedRevision: record!.revision,
-        contentHash: record!.contentHash,
+        ...version(record),
         operation: "replace",
-        content: { ...pickContent(record!), body: record!.body + " " },
+        content: { ...pickContent(record), body: record.body + " " },
       },
     ],
     tokens: 20,
@@ -77,11 +76,106 @@ it("only organizes existing records on request and applies a low risk proposal e
   });
   const [proposal] = (await service.command(context, "reviews")).proposals;
   expect(proposal?.runId).toBe(run.id);
+  return { run, proposal: proposal! };
+}
+
+it("only organizes existing records on request and applies a low risk proposal explicitly", async () => {
+  const { record } = await service.command(context, "write", { content });
+  await background.tick();
+  expect(model).not.toHaveBeenCalled();
+
+  const { run } = await proposeRewrite(record!);
   expect((await service.command(context, "read", { id: record!.id })).record.revision).toBe(
     record!.revision,
   );
-  expect(await service.command(context, "run.apply", { id: run.id })).toEqual({ applied: 1 });
-  expect(await service.command(context, "run.apply", { id: run.id })).toEqual({ applied: 0 });
+  expect(await service.applyRun(cwd, context, run.id)).toEqual({ applied: 1 });
+  expect(await service.applyRun(cwd, context, run.id)).toEqual({ applied: 0 });
+});
+
+it.each(["file", "artifact"] as const)(
+  "skips batch adoption when %s evidence changes after proposal generation",
+  async (kind) => {
+    const path = join(cwd, kind === "file" ? "design.txt" : ".pi-science/artifacts.jsonl");
+    const artifact = { artifact_id: "chart", version: 1, sha256: "a".repeat(64) };
+    await writeFile(path, kind === "file" ? "first version" : JSON.stringify(artifact));
+    const validated = await service.validateContent(cwd, context, {
+      ...content,
+      sources:
+        kind === "file"
+          ? [{ kind, locator: "design.txt" }]
+          : [{ kind, locator: "chart", version: "1" }],
+    });
+    const { record } = await service.command(context, "write", { content: validated });
+    const { run, proposal } = await proposeRewrite(record!);
+    await writeFile(path, kind === "file" ? "changed version" : ""); // the Artifact version was removed
+    await expect(service.validateAdoption(cwd, context, proposal.candidate)).rejects.toMatchObject({
+      kind: kind === "file" ? "conflict" : "invalid_input",
+    });
+    expect(await service.applyRun(cwd, context, run.id)).toEqual({ applied: 0 });
+    expect((await service.command(context, "read", { id: record!.id })).record.revision).toBe(
+      record!.revision,
+    );
+    expect((await service.command(context, "reviews")).proposals[0]?.status).toBe("pending");
+  },
+);
+
+it("skips a batch proposal edited while its external evidence is being checked", async () => {
+  const { record } = await service.command(context, "write", {
+    content: { ...content, body: "Store generated SVG plots under café/." },
+  });
+  const { run, proposal } = await proposeRewrite(record!);
+  const realValidate = service.validateAdoption.bind(service);
+  let verified!: () => void;
+  let resume!: () => void;
+  const started = new Promise<void>((resolve) => {
+    verified = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  vi.spyOn(service, "validateAdoption").mockImplementationOnce(async (...args) => {
+    await realValidate(...args);
+    verified();
+    await gate;
+  });
+  const applying = service.applyRun(cwd, context, run.id);
+  await started;
+  try {
+    const updated = await service.command(context, "proposal.update", {
+      proposalId: proposal.id,
+      expectedRevision: proposal.expectedRevision,
+      contentHash: proposal.contentHash,
+      content: { ...pickContent(proposal.candidate), body: record!.body.normalize("NFD") },
+    });
+    expect(updated.proposal.contentHash).not.toBe(proposal.contentHash);
+  } finally {
+    resume();
+  }
+  expect(await applying).toEqual({ applied: 0 });
+  expect((await service.command(context, "read", { id: record!.id })).record.revision).toBe(
+    record!.revision,
+  );
+});
+
+it.each(["after claim", "during model"] as const)("yields to foreground work %s", async (stage) => {
+  await service.command(context, "write", { content });
+  if (stage === "after claim") {
+    hasActiveOperations.mockResolvedValueOnce(false).mockResolvedValue(true);
+  } else {
+    model.mockImplementationOnce(async () => {
+      hasActiveOperations.mockResolvedValue(true);
+      return { outputs: [], tokens: 12, costUsd: 0, model: "test/default" };
+    });
+  }
+  const run = await background.enqueue(context, cwd);
+  await vi.waitFor(async () => {
+    expect(await service.command(context, "run.get", { id: run.id })).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("yielded to active foreground work"),
+      ...(stage === "during model" ? { tokens: 12 } : {}),
+    });
+  });
+  expect(model).toHaveBeenCalledTimes(stage === "after claim" ? 0 : 1);
 });
 
 it("keeps report review available with Memory disabled and validates report provenance", async () => {
