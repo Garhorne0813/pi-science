@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { isPromptDeliveryIndeterminate } from "../../runtime/node/prompt-request-repository.js";
 import { SessionQueueDispatcher } from "../../runtime/node/session-queue-dispatcher.js";
-import { SessionQueueRepository } from "../../modules/session/session-queue-repository.js";
+import type { SessionQueueRepository } from "../../modules/session/session-queue-repository.js";
 import { SteerRequestLedger } from "../../runtime/node/steer-request-ledger.js";
 import type { NodeSessionService } from "../../runtime/node/node-session-service.js";
 import type { AgentSessionRepository } from "../../runtime/agent/agent-session-repository.js";
@@ -33,13 +33,13 @@ export function registerSessionMessageRoutes(
   nodeSessionService: NodeSessionService,
   sessionRepository: AgentSessionRepository,
   deps: {
-    queue?: SessionQueueRepository;
+    queue: SessionQueueRepository;
     steers?: SteerRequestLedger;
     dispatcher?: SessionQueueDispatcher;
     knownWorkspaces?: () => Promise<string[]>;
-  } = {},
+  },
 ): void {
-  const queue = deps.queue ?? new SessionQueueRepository();
+  const { queue } = deps;
   const steers = deps.steers ?? new SteerRequestLedger();
   const dispatcher =
     deps.dispatcher ??

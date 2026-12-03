@@ -1,5 +1,6 @@
+import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
 import Fastify from "fastify";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +19,7 @@ const sessionId = "session-a";
 const first = "8fd824aa-51d3-4f63-839c-09e021b7970b";
 const second = "91d824aa-51d3-4f63-839c-09e021b7970b";
 let cwd: string;
+let store: InMemorySqliteStateStore;
 
 beforeEach(async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-session-message-routes-"));
@@ -26,6 +28,8 @@ beforeEach(async () => {
   const workspace = join(root, "workspace");
   await mkdir(join(workspace, ".pi-science"), { recursive: true });
   cwd = await realpath(workspace);
+  store = new InMemorySqliteStateStore();
+  await store.start();
 });
 
 afterEach(async () => {
@@ -33,6 +37,7 @@ afterEach(async () => {
   // A queued drain may still be writing when the test ends; let it settle
   // before the temporary workspace is removed.
   await Promise.all(dispatchers.splice(0).map((dispatcher) => dispatcher.stopAndDrain()));
+  await store.close();
   if (original === undefined) delete process.env.PI_SCIENCE_HOME;
   else process.env.PI_SCIENCE_HOME = original;
   await Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true })));
@@ -49,7 +54,7 @@ function harness(
     recoverOnStartup?: boolean;
   } = {},
 ) {
-  const queue = new SessionQueueRepository();
+  const queue = new SessionQueueRepository(store);
   const steers = new SteerRequestLedger();
   const facts = {
     is_streaming: options.streaming ?? true,
@@ -366,8 +371,9 @@ describe("follow-up queue routes", () => {
   it("continues a manually paused queue only after an explicit resume", async () => {
     const { app, queue, command } = harness({ streaming: false });
     await queue.enqueue(cwd, sessionId, { id: first, text: "after the stop" });
-    const snapshot = await queue.read(cwd, sessionId);
-    await writeFile(queue.file(cwd, sessionId), JSON.stringify({ ...snapshot, paused: true }));
+    await store.run("UPDATE session_queue_state SET paused = 1, pending = 0 WHERE session_id = ?", [
+      sessionId,
+    ]);
     const params = `?cwd=${encodeURIComponent(cwd)}`;
     await app.inject({ method: "GET", url: `/api/sessions/${sessionId}/queue${params}` });
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -555,18 +561,10 @@ describe("follow-up queue routes", () => {
   it("returns a stale dispatching entry to the queue on the next read", async () => {
     const { queue, command, dispatcher } = harness({ streaming: false });
     await queue.enqueue(cwd, sessionId, { id: first, text: "recover me" });
-    const snapshot = await queue.read(cwd, sessionId);
     const stale = new Date(Date.now() - 6 * 60 * 1000).toISOString();
-    await writeFile(
-      queue.file(cwd, sessionId),
-      JSON.stringify({
-        ...snapshot,
-        entries: snapshot.entries.map((entry) => ({
-          ...entry,
-          status: "dispatching",
-          updated_at: stale,
-        })),
-      }),
+    await store.run(
+      "UPDATE session_queue_entries SET payload_json = json_set(payload_json, '$.status', 'dispatching', '$.updated_at', ?) WHERE session_id = ?",
+      [stale, sessionId],
     );
     const recovered = await queue.read(cwd, sessionId);
     expect(recovered.entries[0]).toMatchObject({
@@ -658,7 +656,9 @@ describe("follow-up queue routes", () => {
     } as unknown as NodeSessionService;
     const repository = { findPath: async () => null } as unknown as AgentSessionRepository;
     const isolated = Fastify({ logger: false });
-    registerSessionMessageRoutes(isolated, sessions, repository);
+    registerSessionMessageRoutes(isolated, sessions, repository, {
+      queue: new SessionQueueRepository(store),
+    });
     const response = await isolated.inject({
       method: "POST",
       url: `/api/sessions/missing/queue?cwd=${encodeURIComponent(cwd)}`,

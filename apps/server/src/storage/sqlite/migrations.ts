@@ -54,6 +54,11 @@ const migrationFiles = [
     name: "0010_environment_package_state.sql",
     url: new URL("./migrations/0010_environment_package_state.sql", import.meta.url),
   },
+  {
+    version: 11,
+    name: "0011_session_queue.sql",
+    url: new URL("./migrations/0011_session_queue.sql", import.meta.url),
+  },
 ] as const;
 
 export async function loadMigrations(): Promise<Migration[]> {

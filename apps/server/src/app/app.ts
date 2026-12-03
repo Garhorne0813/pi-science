@@ -1,3 +1,4 @@
+import { SessionQueueRepository } from "../modules/session/session-queue-repository.js";
 import { defaultErrorHandler } from "../http/error-handler.js";
 import { registerMemoryRoutes } from "../http/routes/memory-routes.js";
 import { ModelConfigService } from "../model-config/model-config-service.js";
@@ -281,6 +282,7 @@ export function buildApp(
   });
   if (config.nodePiManager) {
     registerSessionMessageRoutes(app, nodeSessionService, sessionRepository, {
+      queue: new SessionQueueRepository(stateStore),
       knownWorkspaces: async () =>
         sqliteEnabled && stateReady
           ? (await workspaces.listKnown()).map((workspace) => workspace.path)

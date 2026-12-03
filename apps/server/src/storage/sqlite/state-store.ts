@@ -1,3 +1,4 @@
+import type { QueueCommand } from "../../modules/session/session-queue-command.js";
 import { parseMemoryCommand } from "../../modules/memory/commands.js";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -167,6 +168,10 @@ export class SqliteStateStore {
 
   async batch(statements: SqlStatement[]): Promise<SqlRunResult[]> {
     return this.request<SqlRunResult[]>({ type: "batch", statements });
+  }
+
+  async queue<T>(command: QueueCommand): Promise<T> {
+    return this.request<T>({ type: "queue", command });
   }
 
   async memory<T = unknown>(command: unknown): Promise<T> {
@@ -393,6 +398,7 @@ export class SqliteStateStore {
             pending.type === "run" ||
             pending.type === "batch" ||
             pending.type === "memory" ||
+            pending.type === "queue" ||
             pending.type === "backup";
           pending.reject(
             new SqliteStateError(

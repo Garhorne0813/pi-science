@@ -82,7 +82,7 @@ export class SessionQueueDispatcher {
 
   constructor(
     private readonly sessions: QueueDispatchSessions,
-    private readonly queue: SessionQueueRepository = new SessionQueueRepository(),
+    private readonly queue: SessionQueueRepository,
     private readonly intervalMs = 400,
     private readonly log: (fields: Record<string, unknown>, message: string) => void = () => {},
     private readonly steers = new SteerRequestLedger(),
