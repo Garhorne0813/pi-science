@@ -96,7 +96,7 @@ function SkillTable({
                               <span className="truncate">{skill.name}</span>
                               {skill.source && <span className={`text-ui-caption font-normal ${sourceTone[skill.source]}`}>{skill.source}</span>}
                             </div>
-                            {!!skill.requirements?.length && <p className="mt-1 text-[10px] text-muted">{t("skills.requirements")}: {skill.requirements.map((item) => `${item.name}${item.version ? ` ${item.version}` : ""}`).join(", ")}</p>}
+                            {!!skill.requirements?.length && <p className="mt-1 text-[13px] text-settings-secondary">{t("skills.requirements")}: {skill.requirements.map((item) => `${item.name}${item.version ? ` ${item.version}` : ""}`).join(", ")}</p>}
                           </div>
                         </div>
                       </td>
@@ -254,7 +254,7 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 max-w-2xl">
           <p className="text-ui-body text-muted">{t("skills.settingsDescription")}</p>
-          <p className="mt-1 text-ui-caption text-muted">{t("skills.selectionHint")}</p>
+          <p className="mt-1 text-[13px] text-settings-secondary">{t("skills.selectionHint")}</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {configured && (

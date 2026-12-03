@@ -191,9 +191,7 @@ describe("ConversationComposer primary action", () => {
     render(<Harness working onSend={onSend} />);
     const textarea = screen.getByRole("textbox");
     fireEvent.change(textarea, { target: { value: "follow up" } });
-    const secondaryStop = screen.getByRole("button", { name: "Stop generation" });
-    expect(secondaryStop.className).toContain("h-6");
-    expect(secondaryStop.className).not.toContain("bg-accent-fill");
+    expect(screen.queryByRole("button", { name: "Stop generation" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add to the follow-up queue" }).className).toContain("bg-accent-fill");
     fireEvent.click(screen.getByRole("button", { name: "Add to the follow-up queue" }));
     expect(onSend).toHaveBeenCalledTimes(1);

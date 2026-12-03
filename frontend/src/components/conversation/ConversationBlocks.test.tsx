@@ -101,6 +101,15 @@ describe("turn-level conversation rendering", () => {
     expect(screen.queryByText("Complete", { ignore: ".sr-only" })).not.toBeInTheDocument();
   });
 
+  it("preserves the answer DOM as the same streamed item completes", () => {
+    const active = buildTurnPresentations([user("u1"), agent("a1", "Streaming answer", true)], { lastTurnLifecycle: "active" })[0];
+    const settled = buildTurnPresentations([user("u1"), agent("a1", "Streaming answer")], { lastTurnLifecycle: "settled" })[0];
+    const { rerender } = render(<>{renderTurn(active, codeRunner)}</>);
+    const text = screen.getByText("Streaming answer");
+    rerender(<>{renderTurn(settled, codeRunner)}</>);
+    expect(screen.getByText("Streaming answer")).toBe(text);
+  });
+
   it("shows a completed summary when a settled turn ends on a tool", () => {
     render(<>{renderBlocks([user("u1"), agent("a1", "I will inspect it."), tool("read", "read")], codeRunner)}</>);
     expect(screen.getByText(/Complete|Encountered a problem|Stopped|Working/)).toBeInTheDocument();

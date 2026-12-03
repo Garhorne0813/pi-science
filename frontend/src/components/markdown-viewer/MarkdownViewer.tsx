@@ -246,29 +246,40 @@ function useStableFenceIdentities(markdown: string): Map<number, string> {
   return pending.byStart;
 }
 
-function useFrameCoalescedValue(value: string, enabled: boolean): string {
+function useFrameCoalescedValue(value: string, enabled: boolean, large: boolean): string {
   const [coalesced, setCoalesced] = useState(value);
   const latest = useRef(value);
   const frame = useRef<number | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   latest.current = value;
+
+  // Keep large answers in Markdown too, but batch updates over a longer
+  // interval to avoid parsing a growing document on every animation frame.
+  useEffect(() => () => {
+    if (frame.current !== null) cancelAnimationFrame(frame.current);
+    if (timer.current !== null) clearTimeout(timer.current);
+    frame.current = null;
+    timer.current = null;
+  }, [enabled, large]);
 
   useEffect(() => {
     if (!enabled) {
-      if (frame.current !== null) cancelAnimationFrame(frame.current);
-      frame.current = null;
       setCoalesced(value);
       return;
     }
-    if (frame.current !== null || coalesced === value) return;
-    frame.current = requestAnimationFrame(() => {
-      frame.current = null;
-      setCoalesced(latest.current);
-    });
-  }, [coalesced, enabled, value]);
-
-  useEffect(() => () => {
-    if (frame.current !== null) cancelAnimationFrame(frame.current);
-  }, []);
+    if (frame.current !== null || timer.current !== null || coalesced === value) return;
+    if (large) {
+      timer.current = setTimeout(() => {
+        timer.current = null;
+        setCoalesced(latest.current);
+      }, 1000);
+    } else {
+      frame.current = requestAnimationFrame(() => {
+        frame.current = null;
+        setCoalesced(latest.current);
+      });
+    }
+  }, [coalesced, enabled, large, value]);
 
   return enabled ? coalesced : value;
 }
@@ -442,22 +453,16 @@ export function MarkdownViewer({
   const onOpenRun = codeRunner?.onOpenRun;
   const openInspector = useUiStore((s) => s.openInspector);
   const { t } = useTranslation();
-  const visibleValue = useFrameCoalescedValue(children, mode === "streaming");
-  // A long message keeps streaming line by line: re-parsing the whole buffer on
-  // every frame is what makes it stall, so past the budget the same characters
-  // render as plain text and the settled message renders Markdown once.
-  const plainStreaming = mode === "streaming" && exceedsStreamingMarkdownBudget(visibleValue);
+  const visibleValue = useFrameCoalescedValue(children, mode === "streaming", exceedsStreamingMarkdownBudget(children));
   const prepared = useMemo(
-    () => (plainStreaming || mode !== "streaming" ? { text: visibleValue, codeRanges: undefined } : prepareStreamingMarkdown(visibleValue)),
-    [mode, plainStreaming, visibleValue],
+    () => (mode !== "streaming" ? { text: visibleValue, codeRanges: undefined } : prepareStreamingMarkdown(visibleValue)),
+    [mode, visibleValue],
   );
   const renderedValue = useMemo(
-    () => (plainStreaming ? prepared.text : normalizeMathInput(prepared.text, prepared.codeRanges)),
-    [plainStreaming, prepared],
+    () => normalizeMathInput(prepared.text, prepared.codeRanges),
+    [prepared],
   );
-  // Plain text exposes no fences, so keeping the old identities around would
-  // only cost a full scan of the buffer on every frame.
-  const fenceIdentities = useStableFenceIdentities(plainStreaming ? "" : renderedValue);
+  const fenceIdentities = useStableFenceIdentities(renderedValue);
   const [codeExecutions, setCodeExecutions] = useState<Record<string, CodeExecution>>({});
   const inFlightExecutions = useRef(new Set<string>());
   const executionSerial = useRef(0);
@@ -525,6 +530,10 @@ export function MarkdownViewer({
       return { ...current, [executionId]: { ...existing, result: null } };
     });
   }, []);
+  // The owning turn may rebuild its map on every event. Read the latest map
+  // without recreating every Markdown component and remounting its DOM.
+  const pinnedReferencesRef = useRef(pinnedReferences);
+  pinnedReferencesRef.current = pinnedReferences;
   const handleFileLink = useCallback((href: string) => {
     if (!context) return;
     const resolved = resolveMarkdownResource(href, context);
@@ -532,9 +541,9 @@ export function MarkdownViewer({
     const filename = resolved.path.split(/[\\/]/).at(-1) || resolved.path;
     // Chat file links pin to the version this message referenced so later edits
     // cannot silently change what the sentence pointed at.
-    const reference = pinnedReferences?.get(normalizeArtifactPath(resolved.path));
+    const reference = pinnedReferencesRef.current?.get(normalizeArtifactPath(resolved.path));
     void pinnedFileInspector(resolved.path, filename, context.root, cwd, reference).then((inspector) => openInspector(inspector));
-  }, [context, cwd, openInspector, pinnedReferences]);
+  }, [context, cwd, openInspector]);
   const components = useMemo<Components>(() => ({
     p: ({ children }) => <p className={s.p}>{children}</p>,
     img: ({ src, alt }) => {
@@ -648,15 +657,6 @@ export function MarkdownViewer({
     th: ({ children, style }) => <th className={s.th} style={style}>{children}</th>,
     td: ({ children, style }) => <td className={s.td} style={style}>{children}</td>,
   }), [closeCodeResult, codeChrome, codeExecutions, context, cwd, fenceIdentities, handleFileLink, onOpenRun, runCode, s, sessionId, t, textScale, variant]);
-  if (plainStreaming) {
-    // Same characters, no Markdown pipeline. The wrapper keeps the settled
-    // layout's font metrics so the switch does not resize the reading column.
-    return (
-      <div className={cn(s.root, className)} style={variant === "inspector" ? { fontSize: 15 * textScale } : undefined}>
-        <pre data-streaming="plain" className="whitespace-pre-wrap break-words font-mono text-[13px] leading-5">{visibleValue}</pre>
-      </div>
-    );
-  }
   return (
     <div className={cn(s.root, className)} style={variant === "inspector" ? { fontSize: 15 * textScale } : undefined}>
       <MemoizedMarkdownRenderer value={renderedValue} components={components} renderMode={mode} />

@@ -292,10 +292,8 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
             <input ref={composer.fileInputRef} type="file" multiple className="hidden" onChange={composer.handleFilePick} />
             {/* The trailing controls give up horizontal space before they leave the
                 card: the send/stop buttons hold their size, the model menu truncates
-                to a readable floor, and below the sm breakpoint the approval chip and
-                the thinking level give up their labels. The row breaks between the
-                two clusters, never inside the trailing one, so Stop shares a line
-                with the send control instead of dangling on a line of its own. */}
+                to a readable floor. The row breaks between the two clusters,
+                never inside the trailing one. */}
             <div className="ml-auto flex min-w-0 items-center justify-end gap-1.5">
               {model.models.length > 0 && (
                 <ModelControlMenu
@@ -326,30 +324,23 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
                   />
                 </Suspense>
               )}
-              {/* One accent slot per state: while a turn is running, a draft
-                  turns the slot into queue-send and an empty input keeps it as
-                  Stop. The draft keeps a muted 24px stop to its left so the
-                  interrupt stays reachable without a second accent. */}
+              {/* While a turn is running, a draft turns the action into
+                  queue-send; clearing the draft restores Stop. */}
               {working ? (
                 canSend ? (
-                  <div className="flex shrink-0 items-center gap-2">
-                    <button type="button" aria-label={t("conversation.stopGeneration")} title={t("conversation.stopGeneration")} onClick={() => void onAbort().catch(() => undefined)} className="flex h-6 w-6 items-center justify-center rounded-full text-muted transition-colors hover:bg-error/10 hover:text-error-text">
-                      <Square size={14} fill="currentColor" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={t("conversation.sendToQueue")}
-                      title={t("conversation.queueSendHint")}
-                      onClick={() => { void composer.handleSend().catch(() => undefined); }}
-                      disabled={model.configuringModel || interactionPending || reviewingProject || !model.selectedModel}
-                      className={cn(
-                        "flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform,opacity] duration-fast ease-standard",
-                        (model.selectedModel && !model.configuringModel && !interactionPending && !reviewingProject) ? "bg-accent-fill text-accent-fg shadow-sm hover:opacity-90 active:scale-95" : "cursor-default bg-surface-2 text-muted",
-                      )}
-                    >
-                      <ArrowUp size={16} />
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    aria-label={t("conversation.sendToQueue")}
+                    title={t("conversation.queueSendHint")}
+                    onClick={() => { void composer.handleSend().catch(() => undefined); }}
+                    disabled={model.configuringModel || interactionPending || reviewingProject || !model.selectedModel}
+                    className={cn(
+                      "flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform,opacity] duration-fast ease-standard",
+                      (model.selectedModel && !model.configuringModel && !interactionPending && !reviewingProject) ? "bg-accent-fill text-accent-fg shadow-sm hover:opacity-90 active:scale-95" : "cursor-default bg-surface-2 text-muted",
+                    )}
+                  >
+                    <ArrowUp size={16} />
+                  </button>
                 ) : (
                   <button type="button" aria-label={t("conversation.stopGeneration")} title={t("conversation.stopGeneration")} onClick={() => void onAbort().catch(() => undefined)} className="flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full bg-accent-fill text-accent-fg shadow-sm transition-[background-color,transform] duration-fast ease-standard hover:bg-error-fill active:scale-95">
                     <Square size={14} fill="currentColor" />

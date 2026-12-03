@@ -4,7 +4,7 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
 } from "@astryxdesign/core/DropdownMenu";
-import { ChevronDown, Search } from "lucide-react";
+import { Check, ChevronDown, Search } from "lucide-react";
 import { cn } from "../../lib/ui";
 
 export interface SettingsSelectOption {
@@ -137,11 +137,9 @@ export function SettingsSelectMenu({
   }, [disabled]);
 
   const alignment = align ?? (variant === "row" ? "end" : "start");
-  const menuWidth = variant === "field" ? undefined : searchable ? 288 : 176;
-
   const searchHeader = searchable ? (
-    <div className="border-b border-faint px-1.5 pb-1.5 pt-1">
-      <div className="flex h-9 items-center gap-2 rounded-input bg-surface-2 px-2.5">
+    <div className="min-w-0 border-b border-faint px-1.5 pb-1.5 pt-1">
+      <div className="flex h-9 min-w-0 items-center gap-2 rounded-input bg-surface-2 px-2.5">
         <Search size={13} className="shrink-0 text-muted" />
         <input
           ref={searchRef}
@@ -178,13 +176,12 @@ export function SettingsSelectMenu({
       onOpenChange={handleOpenChange}
       placement="below"
       alignment={alignment}
-      menuWidth={menuWidth}
       menuMaxHeight={MENU_MAX_BLOCK}
       aria-label={isOpen ? ariaLabel : undefined}
       header={searchHeader}
       footer={moreFooter}
       className={cn(
-        variant !== "field" && "max-w-[min(24rem,calc(100vw-16px))]",
+        "settings-select-menu",
         contentClassName,
       )}
       renderTrigger={(triggerProps) => (
@@ -226,16 +223,14 @@ export function SettingsSelectMenu({
                   value={option.value}
                   label={option.label}
                   endContent={
-                    option.hint ? (
-                      <span
-                        aria-hidden="true"
-                        className="max-w-[9rem] shrink-0 truncate font-mono text-ui-caption text-muted"
-                      >
-                        {option.hint}
+                    option.hint || checked ? (
+                      <span className="settings-select-end flex min-w-0 shrink items-center gap-2" aria-hidden="true">
+                        {option.hint && <span className="max-w-[9rem] min-w-0 truncate font-mono text-ui-caption text-muted">{option.hint}</span>}
+                        {checked && <Check size={14} strokeWidth={2.25} className="shrink-0 text-accent" />}
                       </span>
                     ) : undefined
                   }
-                  className={cn(checked && selectionClassName)}
+                  className={cn("[&_.astryx-dropdown-menu-radio]:hidden", checked && selectionClassName)}
                 />
               );
             })}

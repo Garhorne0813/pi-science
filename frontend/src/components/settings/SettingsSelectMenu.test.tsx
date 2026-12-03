@@ -22,7 +22,7 @@ describe("SettingsSelectMenu", () => {
     expect(menu).toHaveClass("astryx-dropdown-menu");
   });
 
-  it("shows the selected value, marks it checked with Astryx radio indicator, and calls onSelect with the picked value", async () => {
+  it("shows a check on the selected radio item and calls onSelect with the picked value", async () => {
     const onSelect = vi.fn();
     render(
       <SettingsSelectMenu
@@ -38,8 +38,12 @@ describe("SettingsSelectMenu", () => {
     fireEvent.click(trigger);
     const current = await screen.findByRole("menuitemradio", { name: "Light" });
     expect(current).toHaveAttribute("aria-checked", "true");
-    expect(current.querySelector(".astryx-radio-indicator")).not.toBeNull();
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Dark" }));
+    expect(current.querySelector(".lucide-check")).not.toBeNull();
+    expect(current).toHaveClass("[&_.astryx-dropdown-menu-radio]:hidden");
+    const other = screen.getByRole("menuitemradio", { name: "Dark" });
+    expect(other).toHaveAttribute("aria-checked", "false");
+    expect(other.querySelector(".lucide-check")).toBeNull();
+    fireEvent.click(other);
     expect(onSelect).toHaveBeenCalledWith("dark");
   });
 
