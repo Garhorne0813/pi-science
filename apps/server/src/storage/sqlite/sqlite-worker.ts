@@ -1,3 +1,4 @@
+import { executeQueue } from "./session-queue-transaction.js";
 import { ApplicationError } from "../../modules/application-error.js";
 import { executeMemory } from "../../memory/repository.js";
 import {
@@ -58,6 +59,9 @@ port.on("message", (request: SqliteRequest) => {
   const reply = (value: unknown) => respond(request.id, value, startedAt);
   try {
     switch (request.type) {
+      case "queue":
+        reply(executeQueue(database, request.command));
+        break;
       case "memory":
         reply(executeMemory(database, request.command));
         break;

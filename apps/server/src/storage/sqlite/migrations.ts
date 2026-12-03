@@ -54,6 +54,12 @@ const migrationFiles = [
     name: "0010_environment_package_state.sql",
     url: new URL("./migrations/0010_environment_package_state.sql", import.meta.url),
   },
+  {
+    // 0011 is reserved for the proactive Memory migration in PR #305.
+    version: 12,
+    name: "0012_session_queue.sql",
+    url: new URL("./migrations/0012_session_queue.sql", import.meta.url),
+  },
 ] as const;
 
 export async function loadMigrations(): Promise<Migration[]> {

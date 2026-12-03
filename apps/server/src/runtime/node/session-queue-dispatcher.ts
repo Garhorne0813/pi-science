@@ -82,7 +82,7 @@ export class SessionQueueDispatcher {
 
   constructor(
     private readonly sessions: QueueDispatchSessions,
-    private readonly queue: SessionQueueRepository = new SessionQueueRepository(),
+    private readonly queue: SessionQueueRepository,
     private readonly intervalMs = 400,
     private readonly log: (fields: Record<string, unknown>, message: string) => void = () => {},
     private readonly steers = new SteerRequestLedger(),
@@ -166,7 +166,35 @@ export class SessionQueueDispatcher {
       const queue = await this.queue.read(cwd, sessionId, this.shutdown.signal);
       if (this.stopped) return "paused";
       await this.reconcileQueue(cwd, sessionId, key, queue.entries, active);
-      if (this.stopped || queue.paused) return "paused";
+      if (this.stopped) return "paused";
+      const steer = queue.entries.find(
+        (entry) => entry.status === "dispatching" && entry.delivery_mode === "steer",
+      );
+      if (steer?.claim_id) {
+        active.entryId = steer.id;
+        const receipt = await this.steers.lookup(
+          cwd,
+          sessionId,
+          steer.delivery_id ?? steer.id,
+          steer.text,
+        );
+        if (receipt && !("conflict" in receipt) && receipt.status === "accepted") {
+          // The durable receipt is authoritative. Repair the queue without contacting the Worker.
+          const settled = await this.queue.settle(
+            cwd,
+            sessionId,
+            steer.id,
+            steer.claim_id,
+            {
+              status: "dispatched",
+            },
+            this.shutdown.signal,
+          );
+          this.kick(cwd, sessionId);
+          return settled ? "dispatched" : "busy";
+        }
+      }
+      if (queue.paused) return "paused";
       const head = queue.entries.find(
         (entry) => entry.status === "queued" || entry.status === "dispatching",
       );

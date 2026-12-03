@@ -10,6 +10,8 @@ For confined workloads that use a private CA for a company proxy, internal regis
 
 ## Delivery recovery
 
+The session queue lives in `state.sqlite`. Before switching from a version that stored queues in workspace `session-queue/*.json` files, drain outstanding messages and back up the old home and workspaces. A fresh home starts with an empty queue. Startup leaves the old queue files in place and does not import them.
+
 An expired Steer reservation means no Worker handoff began. The browser may retry with the same delivery ID. After the handoff begins, an interrupted Server can no longer prove whether IPC was sent. Steer uses at-most-once handoff in this case. The Worker can confirm acceptance from its durable inbox or transcript. Missing evidence leaves the request indeterminate. Use **Check delivery** to query the saved request. If the result permits a retry, re-enter the original message and choose **Retry Steer** for that request. A regular send creates a new request, even when its text matches.
 
 An IPC abort stops the Server's local wait. A command already sent to a Worker can still be accepted. Queue recovery retries a pinned prompt with the same ID and delivery mode. Automatic Steer checks have a bounded retry budget and run only against active Workers. Use **Check delivery** on an unconfirmed queue entry to query its receipt manually. A dismissed steer receipt keeps its delivery state for future checks.
