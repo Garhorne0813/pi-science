@@ -63,7 +63,9 @@ export function MemoryEditor({
   };
   return (
     <form
-      className="space-y-3 rounded-card border border-border bg-surface-raised p-4"
+      className={
+        record ? "space-y-3 p-4" : "space-y-3 rounded-card border border-border bg-surface-raised p-4"
+      }
       onSubmit={(event) => {
         event.preventDefault();
         submit();

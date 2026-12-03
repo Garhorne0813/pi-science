@@ -29,7 +29,7 @@ export function MemoryReviewRecord({
 }) {
   const { t } = useTranslation();
   return (
-    <article className="space-y-3 rounded-card border border-border bg-surface-raised p-4">
+    <article className="space-y-3 p-4">
       <div>
         <h2 className="break-words text-ui-body font-semibold">{record.title}</h2>
         <p className="text-ui-caption text-muted">

@@ -422,46 +422,50 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
             {t(runFilter ? "memory.noSuggestions" : "memory.noRecords")}
           </p>
         )}
-        {proposals.map((proposal) =>
-          editing?.type === "proposal" && editing.proposal.id === proposal.id ? (
-            <MemoryEditor
-              key={proposal.id}
-              record={editing.proposal.candidate}
-              cwd={cwd}
-              projectId={projectId}
-              busy={busy}
-              save={(content) => void save(content, undefined, editing.proposal)}
-              cancel={() => setEditing(undefined)}
-            />
-          ) : (
-            <MemoryReviewRecord
-              key={proposal.id}
-              record={proposal.candidate}
-              current={proposal.current}
-              reason={proposal.reason}
-              cwd={cwd}
-              projectId={projectId}
-              busy={busy}
-              stale={proposal.status === "stale_proposal"}
-              onEdit={() => setEditing({ type: "proposal", proposal })}
-              onAccept={() =>
-                void mutate(
-                  `/dream/proposals/${proposal.id}/accept`,
-                  "POST",
-                  proposalVersion(proposal),
-                )
-              }
-              onIgnore={() =>
-                void mutate(
-                  `/dream/proposals/${proposal.id}/reject`,
-                  "POST",
-                  proposalVersion(proposal),
-                )
-              }
-            />
-          ),
+        {(proposals.length > 0 || visible.length > 0) && (
+          <div className="divide-y divide-faint overflow-hidden rounded-card border border-border bg-surface-raised">
+            {proposals.map((proposal) =>
+              editing?.type === "proposal" && editing.proposal.id === proposal.id ? (
+                <MemoryEditor
+                  key={proposal.id}
+                  record={editing.proposal.candidate}
+                  cwd={cwd}
+                  projectId={projectId}
+                  busy={busy}
+                  save={(content) => void save(content, undefined, editing.proposal)}
+                  cancel={() => setEditing(undefined)}
+                />
+              ) : (
+                <MemoryReviewRecord
+                  key={proposal.id}
+                  record={proposal.candidate}
+                  current={proposal.current}
+                  reason={proposal.reason}
+                  cwd={cwd}
+                  projectId={projectId}
+                  busy={busy}
+                  stale={proposal.status === "stale_proposal"}
+                  onEdit={() => setEditing({ type: "proposal", proposal })}
+                  onAccept={() =>
+                    void mutate(
+                      `/dream/proposals/${proposal.id}/accept`,
+                      "POST",
+                      proposalVersion(proposal),
+                    )
+                  }
+                  onIgnore={() =>
+                    void mutate(
+                      `/dream/proposals/${proposal.id}/reject`,
+                      "POST",
+                      proposalVersion(proposal),
+                    )
+                  }
+                />
+              ),
+            )}
+            {visible.map(renderRecord)}
+          </div>
         )}
-        {visible.map(renderRecord)}
         {!runFilter && pages > 1 && (
           <nav
             aria-label={t("memory.pagination")}

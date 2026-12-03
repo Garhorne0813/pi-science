@@ -3,6 +3,7 @@ import { Archive, Ellipsis, Pencil, Pin, PinOff } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MemoryRecord } from "@pi-science/contracts";
+import { cn } from "../../lib/ui";
 import { MemorySources } from "./MemorySources";
 import { memoryButton, memoryPrimary } from "./memory-ui";
 
@@ -46,11 +47,13 @@ export function MemoryRecordCard({
   const status = archived ? "archived" : pending ? "pending_review" : "active";
   const pinLabel = t(record.pinned ? "memory.unpin" : "memory.pin");
   return (
-    <article
-      data-memory-id={record.id}
-      className="space-y-3 rounded-card border border-border bg-surface-raised p-4"
-    >
-      <div className="flex flex-wrap items-start gap-2">
+    <article data-memory-id={record.id}>
+      <div
+        className={cn(
+          "flex flex-wrap items-start gap-2 px-4 pt-4",
+          expanded && "bg-surface-selected pb-4 dark:bg-surface",
+        )}
+      >
         {!archived && (
           <input
             className="mt-2"
@@ -136,52 +139,63 @@ export function MemoryRecordCard({
           </Menu.Root>
         </div>
       </div>
-      {archived ? (
-        <p className="whitespace-pre-wrap break-words text-ui-label">
-          {truncated ? record.body.slice(0, 360) + "…" : record.body}
-        </p>
-      ) : (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onEdit}
-          className="block w-full whitespace-pre-wrap break-words text-left text-ui-label"
-        >
-          {truncated ? record.body.slice(0, 360) + "…" : record.body}
-        </button>
-      )}
-      {!pending && long && (
-        <button
-          type="button"
-          className="text-ui-caption text-link"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-        >
-          {t(expanded ? "memory.showLess" : "memory.showMore")}
-        </button>
-      )}
-      {record.sources.length > 0 &&
-        (pending ? (
-          <MemorySources sources={record.sources} cwd={cwd} projectId={projectId} />
+      <div
+        className={cn(
+          "space-y-3 px-4 pb-4",
+          expanded ? "border-t border-faint bg-surface-2 pt-4" : "pt-3",
+        )}
+      >
+        {archived ? (
+          <p className="whitespace-pre-wrap break-words text-ui-label">
+            {truncated ? record.body.slice(0, 360) + "…" : record.body}
+          </p>
         ) : (
-          <details className="text-ui-caption text-muted">
-            <summary className="cursor-pointer">{t("memory.sourceReferences")}</summary>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onEdit}
+            className="block w-full whitespace-pre-wrap break-words text-left text-ui-label"
+          >
+            {truncated ? record.body.slice(0, 360) + "…" : record.body}
+          </button>
+        )}
+        {!pending && long && (
+          <button
+            type="button"
+            className="text-ui-caption text-link"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            {t(expanded ? "memory.showLess" : "memory.showMore")}
+          </button>
+        )}
+        {record.sources.length > 0 &&
+          (pending ? (
             <MemorySources sources={record.sources} cwd={cwd} projectId={projectId} />
-          </details>
-        ))}
-      {pending && (
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className={memoryPrimary} disabled={busy} onClick={onApprove}>
-            {t("memory.accept")}
-          </button>
-          <button type="button" className={memoryButton} disabled={busy} onClick={onEdit}>
-            {t("memory.edit")}
-          </button>
-          <button type="button" className={memoryButton} disabled={busy} onClick={onReject}>
-            {t("memory.ignore")}
-          </button>
-        </div>
-      )}
+          ) : (
+            <details className="group text-ui-caption text-muted open:rounded-input open:bg-surface-2">
+              <summary className="cursor-pointer group-open:rounded-t-input group-open:bg-surface-selected group-open:px-3 group-open:py-2 dark:group-open:bg-surface">
+                {t("memory.sourceReferences")}
+              </summary>
+              <div className="p-3">
+                <MemorySources sources={record.sources} cwd={cwd} projectId={projectId} />
+              </div>
+            </details>
+          ))}
+        {pending && (
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={memoryPrimary} disabled={busy} onClick={onApprove}>
+              {t("memory.accept")}
+            </button>
+            <button type="button" className={memoryButton} disabled={busy} onClick={onEdit}>
+              {t("memory.edit")}
+            </button>
+            <button type="button" className={memoryButton} disabled={busy} onClick={onReject}>
+              {t("memory.ignore")}
+            </button>
+          </div>
+        )}
+      </div>
     </article>
   );
 }
