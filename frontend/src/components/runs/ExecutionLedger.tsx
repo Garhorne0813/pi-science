@@ -49,7 +49,7 @@ export function ExecutionLedger({
               type="button"
               aria-expanded={expanded}
               onClick={() => onToggle(run.execution_id)}
-              className="group flex w-full min-w-0 items-start gap-2 rounded-card p-4 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+              className="group flex w-full min-w-0 items-start gap-2 rounded-card p-4 text-left transition-colors aria-[expanded=false]:hover:bg-surface-hover aria-expanded:rounded-b-none aria-expanded:bg-surface-selected dark:aria-expanded:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
             >
               <span className="mt-0.5 shrink-0">
                 <ExecutionStatusIcon status={run.status} />

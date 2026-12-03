@@ -21,7 +21,7 @@ interface ExecutionDetailsProps {
 }
 
 const blockClass =
-  "max-h-64 overflow-auto rounded-input border border-faint bg-surface px-3 py-2 font-mono text-[13px] leading-relaxed text-text";
+  "max-h-64 overflow-auto rounded-input border border-faint bg-surface-inset px-3 py-2 font-mono text-[13px] leading-relaxed text-text";
 
 export function ExecutionDetails({
   run,
@@ -62,8 +62,8 @@ export function ExecutionDetails({
       aria-label={t("runs.details")}
       className={
         inCard
-          ? "mx-4 min-w-0 space-y-4 border-t border-faint py-4"
-          : "min-w-0 space-y-4 rounded-card border border-border bg-surface-raised p-4"
+          ? "min-w-0 space-y-4 rounded-b-card border-t border-faint bg-surface-2 p-4"
+          : "min-w-0 space-y-4 rounded-card border border-border bg-surface-2 p-4"
       }
     >
       {!inCard && (

@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
-import { test, expect, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { test, expect } from "./fixtures/app.fixture";
 import type { ExecutionRecord } from "@pi-science/contracts";
 import { VISUAL_CWD, VISUAL_SESSION } from "./fixtures/data.mjs";
 
@@ -51,7 +52,7 @@ async function installRuns(page: Page, records = historical) {
 }
 
 test("conversation-scoped history, append pagination, and inline evidence @accessibility", async ({ page }, testInfo) => {
-  test.skip(!["desktop-light", "mobile"].includes(testInfo.project.name), "Desktop and narrow-screen coverage");
+  test.skip(!["desktop-light", "desktop-dark", "mobile"].includes(testInfo.project.name), "Light, dark, and narrow-screen coverage");
   const requests = await installRuns(page);
   const otherSessionRequests: string[] = [];
   page.on("request", (request) => {
