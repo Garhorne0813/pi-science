@@ -158,10 +158,14 @@ describe("ModelControlMenu", () => {
       expect(screen.getAllByText("prov1").length).toBeGreaterThan(0);
       expect(screen.getAllByText("prov2").length).toBeGreaterThan(0);
     });
-    // The current model carries Astryx's radio checked state & indicator.
+    // The selection remains a radio item while using the shared checkmark style.
     const current = screen.getByRole("menuitemradio", { name: "beta" });
     expect(current).toHaveAttribute("aria-checked", "true");
-    expect(current.querySelector(".astryx-radio-indicator")).not.toBeNull();
+    expect(current).toHaveClass("bg-accent-soft", "[&_.astryx-dropdown-menu-radio]:hidden");
+    expect(current.querySelector(".lucide-check")).not.toBeNull();
+    const other = screen.getByRole("menuitemradio", { name: "alpha" });
+    expect(other).toHaveAttribute("aria-checked", "false");
+    expect(other.querySelector(".lucide-check")).toBeNull();
 
     // Search narrows the list across providers.
     fireEvent.change(search, { target: { value: "gamma" } });
@@ -190,7 +194,10 @@ describe("ModelControlMenu", () => {
     const high = await screen.findByRole("menuitemradio", { name: "High" });
     const low = screen.getByRole("menuitemradio", { name: "Low" });
     expect(low).toHaveAttribute("aria-checked", "true");
-    expect(low.querySelector(".astryx-radio-indicator")).not.toBeNull(); // current level checked
+    expect(low).toHaveClass("bg-accent-soft", "[&_.astryx-dropdown-menu-radio]:hidden");
+    expect(low.querySelector(".lucide-check")).not.toBeNull();
+    expect(high).toHaveAttribute("aria-checked", "false");
+    expect(high.querySelector(".lucide-check")).toBeNull();
     fireEvent.click(high);
     expect(onThinkingChange).toHaveBeenCalledWith("high");
   });

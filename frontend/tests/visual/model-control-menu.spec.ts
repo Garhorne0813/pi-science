@@ -25,8 +25,27 @@ test("model control keeps both values visible and switches between exclusive fly
   await trigger.click();
   await page.getByRole("menuitem", { name: /^Model/ }).click();
   await expect(page.getByRole("textbox", { name: "Search models" })).toBeVisible();
+  const selectedModel = page.getByRole("menuitemradio", { name: "deepseek-reasoner", exact: true });
+  const otherModel = page.getByRole("menuitemradio", { name: "deepseek-chat", exact: true });
+  await expect(selectedModel).toHaveAttribute("aria-checked", "true");
+  await expect(selectedModel.locator(".astryx-dropdown-menu-radio")).toHaveCSS("display", "none");
+  await expect(selectedModel.locator(".lucide-check")).toBeVisible();
+  await expect(otherModel).toHaveAttribute("aria-checked", "false");
+  await expect(otherModel.locator(".lucide-check")).toHaveCount(0);
+  expect((await selectedModel.locator(".lucide-check").boundingBox())!.x).toBeGreaterThan(
+    (await selectedModel.boundingBox())!.x + (await selectedModel.boundingBox())!.width / 2,
+  );
   await page.getByRole("menuitem", { name: /^Effort/ }).click();
-  await expect(page.getByRole("menuitemradio", { name: "High", exact: true })).toBeVisible();
+  const selectedEffort = page.getByRole("menuitemradio", { name: "High", exact: true });
+  await expect(selectedEffort).toHaveAttribute("aria-checked", "true");
+  await expect(selectedEffort.locator(".astryx-dropdown-menu-radio")).toHaveCSS("display", "none");
+  await expect(selectedEffort.locator(".lucide-check")).toBeVisible();
+  expect((await selectedEffort.locator(".lucide-check").boundingBox())!.x).toBeGreaterThan(
+    (await selectedEffort.boundingBox())!.x + (await selectedEffort.boundingBox())!.width / 2,
+  );
+  const otherEffort = page.getByRole("menuitemradio", { name: "Low", exact: true });
+  await expect(otherEffort).toHaveAttribute("aria-checked", "false");
+  await expect(otherEffort.locator(".lucide-check")).toHaveCount(0);
   await expect(page.getByRole("textbox", { name: "Search models" })).toBeHidden();
   await expect(page.getByRole("menu")).toHaveCount(2); // root plus the active Effort submenu
 });

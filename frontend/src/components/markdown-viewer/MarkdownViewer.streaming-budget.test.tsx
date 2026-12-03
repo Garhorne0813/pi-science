@@ -24,6 +24,7 @@ import {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   renderPipeline.mockClear();
 });
 
@@ -55,6 +56,45 @@ describe("streaming render budget", () => {
     expect(container.innerHTML).toBe(html);
   });
 
+  it("continues batching appended content over consecutive intervals", () => {
+    vi.useFakeTimers();
+    const initial = `# Heading\n\n${"word ".repeat(4000)}`;
+    const { container, rerender } = render(<MarkdownViewer mode="streaming">{initial}</MarkdownViewer>);
+    rerender(<MarkdownViewer mode="streaming">{`${initial} first`}</MarkdownViewer>);
+    act(() => vi.advanceTimersByTime(250));
+    rerender(<MarkdownViewer mode="streaming">{`${initial} first second`}</MarkdownViewer>);
+    act(() => vi.advanceTimersByTime(250));
+    expect(renderPipeline).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("first second");
+
+    rerender(<MarkdownViewer mode="streaming">{`${initial} first second third`}</MarkdownViewer>);
+    act(() => vi.advanceTimersByTime(250));
+    rerender(<MarkdownViewer mode="streaming">{`${initial} first second third fourth`}</MarkdownViewer>);
+    act(() => vi.advanceTimersByTime(250));
+    expect(renderPipeline).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toContain("first second third fourth");
+  });
+
+  it("cancels a pending frame and switches to timed batching when crossing the budget", () => {
+    vi.useFakeTimers();
+    const requestFrame = vi.fn(() => 42);
+    const cancelFrame = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", requestFrame);
+    vi.stubGlobal("cancelAnimationFrame", cancelFrame);
+    const initial = "Short answer";
+    const long = `${"word ".repeat(4000)} latest`;
+    const { container, rerender } = render(<MarkdownViewer mode="streaming">{initial}</MarkdownViewer>);
+    rerender(<MarkdownViewer mode="streaming">{`${initial} pending`}</MarkdownViewer>);
+    expect(requestFrame).toHaveBeenCalledTimes(1);
+    rerender(<MarkdownViewer mode="streaming">{long}</MarkdownViewer>);
+    expect(cancelFrame).toHaveBeenCalledWith(42);
+    expect(container.textContent).toContain(initial);
+    expect(renderPipeline).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(500));
+    expect(container.textContent).toContain("latest");
+    expect(renderPipeline).toHaveBeenCalledTimes(2);
+  });
+
   it("batches long streaming updates and flushes the latest content immediately on final", () => {
     vi.useFakeTimers();
     const initial = `# Heading\n\n${"word ".repeat(4000)}`;
@@ -63,7 +103,9 @@ describe("streaming render budget", () => {
     rerender(<MarkdownViewer mode="streaming">{`${initial} first`}</MarkdownViewer>);
     rerender(<MarkdownViewer mode="streaming">{`${initial} second`}</MarkdownViewer>);
     expect(renderPipeline).toHaveBeenCalledTimes(1);
-    act(() => vi.advanceTimersByTime(1000));
+    act(() => vi.advanceTimersByTime(499));
+    expect(renderPipeline).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(1));
     expect(renderPipeline).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain("second");
     rerender(<MarkdownViewer mode="streaming">{`${initial} final`}</MarkdownViewer>);

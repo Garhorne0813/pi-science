@@ -7,10 +7,11 @@ import {
   DropdownMenuSubMenu,
 } from "@astryxdesign/core/DropdownMenu";
 import { InternationalizationProvider } from "@astryxdesign/core/i18n";
-import { ChevronDown, Search } from "lucide-react";
+import { Check, ChevronDown, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { AvailableModel } from "../../lib/client/pi-science-client";
+import { cn } from "../../lib/ui";
 
 const EN_THINKING_LABELS: Record<string, string> = {
   off: "Off",
@@ -333,6 +334,8 @@ export function ModelControlMenu({
                         key={item.id}
                         value={item.id}
                         label={item.model}
+                        endContent={item.id === selectedModel ? <Check size={14} strokeWidth={2.25} className="shrink-0 text-accent" aria-hidden="true" /> : undefined}
+                        className={cn("[&_.astryx-dropdown-menu-radio]:hidden", item.id === selectedModel && "bg-accent-soft")}
                       />
                     ))}
                   </DropdownMenuGroup>
@@ -363,6 +366,8 @@ export function ModelControlMenu({
                   key={level}
                   value={level}
                   label={formatThinkingLabel(level, isChinese)}
+                  endContent={level === thinking ? <Check size={14} strokeWidth={2.25} className="shrink-0 text-accent" aria-hidden="true" /> : undefined}
+                  className={cn("[&_.astryx-dropdown-menu-radio]:hidden", level === thinking && "bg-accent-soft")}
                 />
               ))}
             </DropdownMenuRadioGroup>

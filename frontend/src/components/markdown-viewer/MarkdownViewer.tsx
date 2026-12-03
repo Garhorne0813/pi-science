@@ -272,7 +272,7 @@ function useFrameCoalescedValue(value: string, enabled: boolean, large: boolean)
       timer.current = setTimeout(() => {
         timer.current = null;
         setCoalesced(latest.current);
-      }, 1000);
+      }, 500);
     } else {
       frame.current = requestAnimationFrame(() => {
         frame.current = null;
