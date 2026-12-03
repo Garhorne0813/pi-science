@@ -1,8 +1,9 @@
+import { SqliteAdmissionError } from "../../storage/sqlite/errors.js";
 import { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionTitleRepository } from "./session-titles.js";
 
 const cleanup: string[] = [];
@@ -227,6 +228,48 @@ describe("SessionTitleRepository", () => {
       reason: "stale",
     });
     expect(await repo.getTitleEntry(cwd, "s1")).toEqual({ title: "manual", revision: 1 });
+  });
+
+  it("keeps late writes fenced while a successful Core deletion awaits a rejected tombstone", async () => {
+    const repo = new SessionTitleRepository(store);
+    const cwd = await workspace();
+    const id = "session";
+    await repo.setTitle(cwd, id, "original");
+    const claim = repo.beginGeneration(cwd, id, "manual");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const removeCore = vi.fn(async () => {
+      await gate;
+      return { success: true };
+    });
+    vi.spyOn(store, "run").mockRejectedValueOnce(new SqliteAdmissionError("SQLITE_OVERLOADED"));
+    const removed = expect(repo.deleteSession(cwd, id, removeCore)).rejects.toMatchObject({
+      code: "SQLITE_OVERLOADED",
+    });
+    const latePut = expect(repo.setTitle(cwd, id, "late manual")).rejects.toMatchObject({
+      code: "session_not_found",
+    });
+    const lateGeneration = repo.commitGeneratedTitle(cwd, id, "late generated", claim, 1);
+    release();
+    await removed;
+    await latePut;
+    expect(await lateGeneration).toMatchObject({ applied: false, reason: "gone" });
+    expect(await repo.getTitleEntry(cwd, id)).toBeNull();
+    expect((await repo.getTitles(cwd)).has(id)).toBe(false);
+    expect(
+      await store.get("SELECT title, deleted FROM session_titles WHERE session_id = ?", [id]),
+    ).toEqual({ title: "original", deleted: 0 });
+
+    // A later DELETE heals the missing tombstone even if Core already reports the session gone.
+    await repo.deleteSession(cwd, id, async () => ({ success: false }));
+    expect(
+      await store.get("SELECT title, deleted FROM session_titles WHERE session_id = ?", [id]),
+    ).toEqual({ title: "", deleted: 1 });
+    await expect(repo.setTitle(cwd, id, "late again")).rejects.toMatchObject({
+      code: "session_not_found",
+    });
   });
 
   it("fences a deletion that commits between the generation guard and its write", async () => {

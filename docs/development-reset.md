@@ -4,6 +4,8 @@ Pi-Science uses the current development data format. To start with fresh applica
 
 Session titles are stored in `state.sqlite`. Legacy `session-titles.jsonl` files stay in the workspace as backups. A fresh home starts without imported titles.
 
+Migration `0011` is reserved for proactive Memory, `0012` is Session Queue, and `0013` is Session Titles. If a disposable development home applied the earlier draft Queue `0011` or Titles `0012`, keep that home as a backup and use a fresh one with the final sequence. Keep migration history intact.
+
 Before removing or reusing old directories, make a backup of the old `PI_SCIENCE_HOME` and the relevant workspaces. Include hidden workspace metadata. Removing those directories or their metadata can delete sessions, queues, artifact snapshots, environments, settings and credential references. Keep original research files and any separate credential store in the backup.
 
 To reset the browser cache, use the browser's site-data settings for the Pi-Science origin. Clearing that data removes prompt drafts, delivery recovery IDs and other preferences saved on that origin. Review conversation history before submitting messages whose delivery was uncertain.

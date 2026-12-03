@@ -510,11 +510,9 @@ export function registerNodeSessionRoutes(
         const sessionId = request.params.session_id;
         const workspace = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
         if (!workspace) return reply;
-        const result = await nodeSessionService.delete(
-          request.params.session_id,
-          queryString(request.query, "cwd", "."),
+        const result = await titles.deleteSession(workspace, sessionId, () =>
+          nodeSessionService.delete(sessionId, queryString(request.query, "cwd", ".")),
         );
-        if (result.success) await titles.deleteTitle(workspace, sessionId);
         return result.success
           ? { ok: true }
           : sendFailure(reply, result as Record<string, unknown>);

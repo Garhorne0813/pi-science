@@ -1,3 +1,5 @@
+import { SqliteAdmissionError } from "../../storage/sqlite/errors.js";
+import { defaultErrorHandler } from "../error-handler.js";
 import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { createHash } from "node:crypto";
 import { PromptRequestRepository } from "../../runtime/node/prompt-request-repository.js";
@@ -1432,6 +1434,52 @@ describe("native Node conversation routes", () => {
     });
     expect(badWorkspace.statusCode).toBe(403);
     await server.close();
+  });
+
+  it("rejects a late title PUT after Core deletion even if SQLite rejected the tombstone", async () => {
+    const sessionId = "session-title-overload";
+    const cwd = await workspaceWithSessions(sessionId);
+    await titleRepository.setTitle(cwd, sessionId, "original");
+    const server = app();
+    server.setErrorHandler(defaultErrorHandler);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const remove = vi.spyOn(nodeSessionService, "delete").mockImplementationOnce(async () => {
+      await gate;
+      return { success: true };
+    });
+    const put = vi.spyOn(titleRepository, "setTitle");
+    vi.spyOn(titleStore, "run").mockRejectedValueOnce(
+      new SqliteAdmissionError("SQLITE_OVERLOADED"),
+    );
+    const query = new URLSearchParams({ cwd });
+    const deletion = Promise.resolve(
+      server.inject({
+        method: "DELETE",
+        url: `/api/sessions/${sessionId}?${query}`,
+      }),
+    );
+    try {
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
+      const rename = Promise.resolve(
+        server.inject({
+          method: "PUT",
+          url: `/api/sessions/${sessionId}/title?${query}`,
+          payload: { title: "late PUT" },
+        }),
+      );
+      await vi.waitFor(() => expect(put).toHaveBeenCalledOnce());
+      release();
+      expect((await deletion).statusCode).toBe(503);
+      expect((await rename).statusCode).toBe(404);
+      expect(await titleRepository.getTitleEntry(cwd, sessionId)).toBeNull();
+    } finally {
+      release();
+      await deletion;
+      await server.close();
+    }
   });
 
   it("clears the persisted title when the session is deleted", async () => {
