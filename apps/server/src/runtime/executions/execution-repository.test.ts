@@ -1,4 +1,4 @@
-import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -28,6 +28,38 @@ async function workspace(): Promise<string> {
 }
 
 describe("ExecutionRepository", () => {
+  it("acknowledges a new ordinary start and emits its event with a saturated reader", async () => {
+    const cwd = await workspace();
+    const state = new SqliteStateStore({
+      path: join(cwd, "state.sqlite"),
+      separateReader: true,
+      admission: { maxPendingRequests: 1 },
+      workerPath: new URL("../../storage/sqlite/test-fixtures/gated-worker.ts", import.meta.url),
+    });
+    stores.push(state);
+    await state.start();
+    const repository = new ExecutionRepository(state);
+    const release = join(cwd, "release-reader");
+    const pending = state.get("SELECT 1 /* gate */", [release]);
+    const events: string[] = [];
+    const unsubscribe = subscribeExecutionEvents(cwd, (event) => events.push(event.event_type));
+    try {
+      await expect(state.get("SELECT 2")).rejects.toMatchObject({ code: "SQLITE_OVERLOADED" });
+      const started = await repository.start(cwd, {
+        kind: "tool",
+        surface: "pi",
+        producer: "test",
+      });
+      expect(started.status).toBe("running");
+      expect(events).toEqual(["execution.started"]);
+    } finally {
+      unsubscribe();
+      await writeFile(release, "");
+      await pending;
+    }
+    expect(await repository.list(cwd)).toHaveLength(1);
+  }, 20_000);
+
   it("stores non-Job executions in SQLite when the application state store is enabled", async () => {
     const cwd = await workspace();
     const state = new InMemorySqliteStateStore();
