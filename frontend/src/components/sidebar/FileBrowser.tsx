@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTreeFocus } from "@astryxdesign/core/hooks";
 import { AtSign, Folder, FolderOpen, ChevronRight, ChevronDown, RefreshCw, FolderPlus, FilePlus, Loader2, Search, X, ListFilter, Link2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
@@ -595,47 +596,88 @@ export function FileBrowser({
     if (!focusedPath || !displayedEntries.some((entry) => entry.path === focusedPath)) setFocusedPath(displayedEntries[0]!.path);
   }, [displayedEntries, focusedPath]);
 
-  const focusTreeEntry = (index: number) => {
-    const bounded = Math.max(0, Math.min(displayedEntries.length - 1, index));
-    const entry = displayedEntries[bounded];
+  const focusTreeEntry = useCallback((index: number) => {
+    const entriesList = displayedEntriesRef.current;
+    const bounded = Math.max(0, Math.min(entriesList.length - 1, index));
+    const entry = entriesList[bounded];
     if (!entry) return;
     setFocusedPath(entry.path);
     virtuosoRef.current?.scrollToIndex({ index: bounded, align: "center" });
     window.requestAnimationFrame(() => rowRefs.current.get(entry.path)?.focus());
-  };
+  }, []);
 
-  const handleTreeKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, entry: TreeEntry) => {
-    const index = displayedEntries.findIndex((item) => item.path === entry.path);
-    if (index < 0) return;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
-      event.preventDefault();
-      const next = event.key === "ArrowDown" ? index + 1
-        : event.key === "ArrowUp" ? index - 1
-          : event.key === "Home" ? 0 : displayedEntries.length - 1;
-      focusTreeEntry(next);
+  const handleClickRef = useRef(handleClick);
+  handleClickRef.current = handleClick;
+  const toggleFolderRef = useRef(toggleFolder);
+  toggleFolderRef.current = toggleFolder;
+
+  const {
+    treeRef,
+    handleKeyDown: handleAstryxTreeKeyDown,
+    handleFocus: handleAstryxTreeFocus,
+  } = useTreeFocus<HTMLDivElement>({
+    isExpanded: (item) => item.dataset.treeOpen === "true",
+    isCollapsed: (item) => item.dataset.treeOpen === "false",
+    onToggleExpand: (id) => {
+      const entry = displayedEntriesRef.current.find((item) => item.path === id);
+      if (entry?.isDir) void toggleFolderRef.current(entry.compactRootPath ?? entry.path);
+    },
+    onActivate: (_item, id) => {
+      const entry = displayedEntriesRef.current.find((item) => item.path === id);
+      if (!entry) return false;
+      handleClickRef.current(entry);
+      return true;
+    },
+    onActiveChange: (id) => {
+      if (!id) return;
+      setFocusedPath(id);
+      rowRefs.current.get(id)?.focus();
+    },
+    typeahead: true,
+    hasRovingTabIndex: false,
+  });
+
+  const handleTreeContainerKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.target instanceof HTMLElement && event.target.closest("input, textarea, [contenteditable='true']")) {
       return;
     }
-    if (event.key === "ArrowRight" && entry.isDir) {
-      event.preventDefault();
-      const folderPath = entry.compactRootPath ?? entry.path;
-      if (!openFolders.has(folderPath)) void toggleFolder(folderPath);
-      else if (displayedEntries[index + 1]?.depth > entry.depth) focusTreeEntry(index + 1);
+    if ((event.key === "Enter" || event.key === " ") && event.target instanceof HTMLElement && !event.target.closest('[data-tree-item="true"]')) {
       return;
     }
-    if (event.key === "ArrowLeft") {
-      event.preventDefault();
-      const folderPath = entry.compactRootPath ?? entry.path;
-      if (entry.isDir && openFolders.has(folderPath)) {
-        void toggleFolder(folderPath);
-        return;
-      }
-      for (let parentIndex = index - 1; parentIndex >= 0; parentIndex -= 1) {
-        if (displayedEntries[parentIndex]!.depth < entry.depth) {
-          focusTreeEntry(parentIndex);
-          break;
+    if (fullTreeMode) {
+      const entriesList = displayedEntriesRef.current;
+      const mounted = treeRef.current ? Array.from(treeRef.current.querySelectorAll<HTMLElement>('[role="treeitem"]')) : [];
+      if (entriesList.length > mounted.length) {
+        if (event.key === "Home") {
+          event.preventDefault();
+          focusTreeEntry(0);
+          return;
+        }
+        if (event.key === "End") {
+          event.preventDefault();
+          focusTreeEntry(entriesList.length - 1);
+          return;
+        }
+        const activeItem = event.currentTarget.ownerDocument.activeElement instanceof HTMLElement
+          ? event.currentTarget.ownerDocument.activeElement.closest<HTMLElement>('[role="treeitem"]')
+          : null;
+        const activeId = activeItem?.dataset.treeId;
+        const logicalIndex = activeId ? entriesList.findIndex((item) => item.path === activeId) : -1;
+        if (logicalIndex >= 0 && mounted.length > 0) {
+          if (event.key === "ArrowDown" && activeItem === mounted[mounted.length - 1] && logicalIndex < entriesList.length - 1) {
+            event.preventDefault();
+            focusTreeEntry(logicalIndex + 1);
+            return;
+          }
+          if (event.key === "ArrowUp" && activeItem === mounted[0] && logicalIndex > 0) {
+            event.preventDefault();
+            focusTreeEntry(logicalIndex - 1);
+            return;
+          }
         }
       }
     }
+    handleAstryxTreeKeyDown(event);
   };
 
   const refreshFiles = () => {
@@ -883,6 +925,8 @@ export function FileBrowser({
         key={e.path}
         role="treeitem"
         aria-level={e.depth + 1}
+        data-tree-id={e.path}
+        data-tree-open={e.isDir ? String(isOpen) : undefined}
         onMouseEnter={() => setHoveredPath(e.path)}
         onMouseLeave={() => setHoveredPath((current) => (current === e.path ? null : current))}
         className={cn("group/row relative", e.depth > 0 && "tree-row-enter")}
@@ -900,10 +944,10 @@ export function FileBrowser({
             ref={(node) => { if (node) rowRefs.current.set(e.path, node); else rowRefs.current.delete(e.path); }}
             onClick={() => handleClick(e)}
             onFocus={() => setFocusedPath(e.path)}
-            onKeyDown={(event) => handleTreeKeyDown(event, e)}
             onContextMenu={(event) => handleContextMenu(event, e)}
             draggable
             onDragStart={(event) => writeWorkspaceReferenceDrag(event.dataTransfer, { cwd, ...(conversationKey !== undefined ? { conversationKey } : {}), path: e.path, name: e.name, isDir: e.isDir })}
+            data-tree-item="true"
             data-referenced={isReferenced || undefined}
             data-file-drop-path={e.path}
             data-file-drop-directory={e.isDir}
@@ -1094,9 +1138,12 @@ export function FileBrowser({
         </div>
         {visible && (
           <div
+            ref={treeRef}
             role="tree"
             aria-label={t("files.dropRoot")}
             aria-busy={uploading}
+            onKeyDown={handleTreeContainerKeyDown}
+            onFocus={handleAstryxTreeFocus}
             onDragEnter={handleFileDrag}
             onDragOver={handleFileDrag}
             onDrop={(event) => handleFileDrag(event, true)}

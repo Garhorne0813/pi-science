@@ -103,7 +103,7 @@ it("shows settings conflicts instead of a saved notice", async () => {
     name: "Review mode: Smart review (recommended)",
   });
   conflict = true;
-  fireEvent.click(screen.getByRole("checkbox", { name: "Allow automatic recall" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Allow automatic recall" }));
   await screen.findByRole("alert");
   expect(screen.getByRole("alert")).toHaveTextContent(
     "Settings revision changed",
@@ -133,11 +133,11 @@ it("loads configured models during first-time setup and autosaves the extraction
   memoryEnabled = false;
   mount();
   fireEvent.click(
-    await screen.findByRole("checkbox", { name: "Enable Memory" }),
+    await screen.findByRole("switch", { name: "Enable Memory" }),
   );
   await screen.findByText("Saved");
   fireEvent.click(
-    screen.getByRole("checkbox", {
+    screen.getByRole("switch", {
       name: "Check increments after completed turns",
     }),
   );

@@ -21,7 +21,7 @@ beforeEach(async () => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 it("saves switches without resending or exposing a configured key", async () => {
   render(<WebSearchTab />);
-  const checkbox = await screen.findByRole("checkbox", { name: "Enable web search" });
+  const checkbox = await screen.findByRole("switch", { name: "Enable web search" });
   expect(screen.getByLabelText("API key")).toHaveAttribute("type", "password");
   expect(screen.getByLabelText("API key")).toHaveValue("");
   fireEvent.click(checkbox);
@@ -70,18 +70,18 @@ it("offers DeepSeek with Search/Fetch guidance and saves its own API key", async
 
 it("collapses shared provider settings only when both tools are off and keeps values", async () => {
   render(<WebSearchTab />);
-  fireEvent.click(await screen.findByRole("checkbox", { name: "Enable web search" }));
+  fireEvent.click(await screen.findByRole("switch", { name: "Enable web search" }));
   expect(screen.getByLabelText("API key")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("checkbox", { name: "Enable webpage and PDF reading" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Enable webpage and PDF reading" }));
   expect(screen.queryByLabelText("API key")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
-  expect(screen.getByRole("checkbox", { name: "Enable web search" })).toBeChecked();
+  expect(screen.getByRole("switch", { name: "Enable web search" })).toBeChecked();
   expect(screen.getByLabelText("API key")).toBeInTheDocument();
 });
 it("removes only a credential without committing unrelated switch drafts", async () => {
   render(<WebSearchTab />);
-  fireEvent.click(await screen.findByRole("checkbox", { name: "Enable web search" }));
+  fireEvent.click(await screen.findByRole("switch", { name: "Enable web search" }));
   fireEvent.click(screen.getByRole("button", { name: "Remove saved key" }));
   await waitFor(() => expect(writes).toEqual([{ api_keys: { brave: "" } }, { search_enabled: false, fetch_enabled: true, provider: "brave" }]));
-  expect(screen.getByRole("checkbox", { name: "Enable web search" })).not.toBeChecked();
+  expect(screen.getByRole("switch", { name: "Enable web search" })).not.toBeChecked();
 });

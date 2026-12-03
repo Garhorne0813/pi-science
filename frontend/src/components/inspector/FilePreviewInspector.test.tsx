@@ -199,12 +199,12 @@ describe("FilePreviewInspector edit capability", () => {
     renderInspector("wide.csv", "wide.csv", "text", "a,b,c\n1,2,3\n4,5,6");
 
     const table = await screen.findByRole("table");
-    const tableSurface = table.parentElement as HTMLElement;
     const scroller = screen.getByTestId("table-preview-scroller");
 
     expect(scroller).toHaveClass("min-h-0", "flex-1", "overflow-auto");
-    expect(tableSurface.parentElement).toBe(scroller);
-    expect(tableSurface).not.toHaveClass("p-3", "overflow-x-auto");
+    expect(scroller).toContainElement(table);
+    expect(scroller.firstElementChild).not.toHaveClass("p-3", "overflow-x-auto");
+    expect(table.parentElement).not.toHaveClass("p-3");
     expect(table).toHaveClass("w-max", "min-w-full");
   });
 

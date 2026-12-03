@@ -287,7 +287,7 @@ export function MemoryPage() {
             </button>
           ))}
         </nav>
-        {error && <p role="alert" className="text-error-text">{error}</p>}
+        {error && !reviewRecordId && !proposalId && <p role="alert" className="text-error-text">{error}</p>}
         {sectionQuery.isError && <ErrorState retry={() => void sectionQuery.refetch()} retryLabel={t("common.retry")} busy={sectionQuery.isFetching}>{t("common.loadFailed", { section: t(`memory.${tab}`) })}{sectionQuery.data && <p>{t("common.refreshFailed")}</p>}</ErrorState>}
         {settings.isError && <ErrorState retry={() => void settings.refetch()} retryLabel={t("common.retry")}>{t("common.loadFailed", { section: t("memory.settings") })}</ErrorState>}
         {sectionQuery.isPending && <p role="status" className="text-ui-body text-muted">{t("common.loading")}</p>}

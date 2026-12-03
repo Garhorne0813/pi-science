@@ -179,7 +179,7 @@ describe("SettingsContent", () => {
     renderContent("/lab/project");
     await screen.findByRole("tablist", { name: "Settings" });
     fireEvent.click(screen.getByRole("tab", { name: "Web access" }));
-    expect(await screen.findByRole("checkbox", { name: "Enable web search" })).toBeChecked();
+    expect(await screen.findByRole("switch", { name: "Enable web search" })).toBeChecked();
     expect(screen.getByText("All projects")).toBeInTheDocument();
   });
 

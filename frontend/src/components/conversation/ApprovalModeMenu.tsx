@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import * as Dialog from "@radix-ui/react-dialog";
+import { Button } from "@astryxdesign/core/Button";
+import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { Check, Hand, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { sessionApprovalSchema, approvalPreferencesSchema, type ApprovalMode } from "@pi-science/contracts";
 import { request, responseError } from "../../lib/client/http";
 import { useRuntimeStore } from "../../lib/agent-runtime";
+import { Dialog, DialogHeader, Layout, LayoutContent, LayoutFooter } from "../ui/Dialog";
 
 export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; sessionId: string | null; disabled: boolean }) {
   const { i18n } = useTranslation();
@@ -56,18 +57,19 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
         return;
       }
       void request(endpoint(sessionId)).then(async (res) => {
-      const data = await res.json();
-      if (!res.ok) throw new Error(responseError(data, "Could not load approval mode"));
-      const parsed = sessionApprovalSchema.parse(data);
-      if (!cancelled) {
-        setApproval((current) => current.revision > parsed.revision ? current : parsed);
-        if (data.transitionPending === true) {
-          retryMode.current = parsed.mode;
-          setError(zh ? "审批变更尚未完成，请重试。" : "Approval transition is incomplete. Retry to finish revoking old permissions.");
+        const data = await res.json();
+        if (!res.ok) throw new Error(responseError(data, "Could not load approval mode"));
+        const parsed = sessionApprovalSchema.parse(data);
+        if (!cancelled) {
+          setApproval((current) => current.revision > parsed.revision ? current : parsed);
+          if (data.transitionPending === true) {
+            retryMode.current = parsed.mode;
+            setError(zh ? "审批变更尚未完成，请重试。" : "Approval transition is incomplete. Retry to finish revoking old permissions.");
+          }
         }
-      }
-    }).catch((err) => { if (!cancelled) setError(String(err.message ?? err)); })
-      .finally(() => { if (!cancelled) setLoading(false); }); };
+      }).catch((err) => { if (!cancelled) setError(String(err.message ?? err)); })
+        .finally(() => { if (!cancelled) setLoading(false); });
+    };
     refresh();
     const broadcast = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("pi-science-approval");
     channel.current = broadcast;
@@ -98,8 +100,11 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
         return;
       }
       const id = sessionId;
-      const res = await request(endpoint(id), { method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode, revision: sessionId ? approval.revision : 0, acknowledgeFullAccess: mode === "full" }) });
+      const res = await request(endpoint(id), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode, revision: sessionId ? approval.revision : 0, acknowledgeFullAccess: mode === "full" }),
+      });
       const data = await res.json();
       if (!res.ok) {
         const current = sessionApprovalSchema.safeParse(data.data);
@@ -115,31 +120,84 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
     } catch (err) { if (latest.current === initiatingIdentity) setError(err instanceof Error ? err.message : String(err)); }
     finally { if (latest.current === initiatingIdentity) { setSaving(false); setConfirmFull(false); } }
   };
-  return <>
-    <DropdownMenu.Root modal={false}>
-      <DropdownMenu.Trigger asChild><button type="button" aria-label={zh ? "审批模式" : "Approval mode"} title={triggerLabel} disabled={disabled || loading || saving}
-        className={`flex min-h-7 min-w-7 shrink-0 items-center gap-1 rounded-input px-2 py-1 text-xs enabled:hover:bg-surface-2 disabled:cursor-not-allowed ${approval.mode === "full" ? "text-orange-500" : "text-muted"}`}>
-        <Icon size={14} className="shrink-0" /><span className="truncate max-lg:hidden">{statusLabel}</span>
-      </button></DropdownMenu.Trigger>
-      <DropdownMenu.Portal><DropdownMenu.Content onCloseAutoFocus={(event) => { if (confirmFull) event.preventDefault(); }} side="top" align="start" sideOffset={8} className="ui-popover z-[90] w-80 max-w-[calc(100vw-24px)] rounded-card p-1.5 text-text">
-        <DropdownMenu.Label className="px-2 py-1 text-xs text-muted">{zh ? "当前会话的审批方式" : "Approval policy for this conversation"}</DropdownMenu.Label>
-        {(["ask", "auto", "full"] as const).map((mode) => { const ItemIcon = icons[mode]; return <DropdownMenu.Item key={mode}
-          onSelect={() => { if (mode !== approval.mode || defaultUnavailable) { if (mode === "full") setConfirmFull(true); else void change(mode); } }}
-          className={`flex cursor-default items-start gap-2 rounded-input p-2 outline-none data-[highlighted]:bg-surface-2 ${mode === "full" ? "text-orange-500" : ""}`}>
-          <ItemIcon size={16} className="mt-0.5 shrink-0" /><div className="flex-1"><div className="text-sm">{labels[mode]}</div><div className="mt-0.5 text-xs opacity-75">{descriptions[mode]}</div></div>{approval.mode === mode && <Check size={15} className="mt-1 shrink-0" />}
-        </DropdownMenu.Item>; })}
-        <div className="px-2 py-1.5 text-[11px] text-muted">{zh ? "新模式用于之后的工具调用；需要撤销权限或重绑内核时会重置运行环境。任务进行中不可切换。" : "New calls use the selected policy. Revoking permissions or rebinding kernels may reset the runtime. Stop active tasks first."}</div>
-      </DropdownMenu.Content></DropdownMenu.Portal>
-    </DropdownMenu.Root>
-    {resetKind && <span role="status" className="max-w-60 text-xs text-muted">{resetKind === "runtime" ? (zh ? "已重置运行环境以重新绑定权限，内核变量已清除。" : "Runtime reset to rebind permissions; kernel variables were cleared.") : (zh ? "已回收旧权限内核，内核变量已清除；会话运行环境保持连接。" : "Old kernel permissions were revoked; kernel variables were cleared. The conversation runtime remains connected.")}</span>}
-    {error && <span role="alert" className="max-w-60 text-xs text-error-text">{error}{retryMode.current && <button type="button" disabled={saving || disabled} className="ml-2 min-h-7 text-link" onClick={() => void change(retryMode.current!)}>{zh ? "重试" : "Retry"}</button>}</span>}
-    <Dialog.Root open={confirmFull} onOpenChange={setConfirmFull}><Dialog.Portal>
-      <Dialog.Overlay className="fixed inset-0 z-[100] bg-black/50" />
-      <Dialog.Content className="ui-popover fixed left-1/2 top-1/2 z-[101] w-[min(420px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-card p-5 text-text">
-        <Dialog.Title className="text-base font-medium">{zh ? "启用此会话的完全访问？" : "Enable full access for this conversation?"}</Dialog.Title>
-        <Dialog.Description className="mt-3 text-sm text-muted">{zh ? "智能体将能够读取和修改用户目录内的文件、访问公网 HTTPS，并自动批准当前会话的工具调用。已有禁止规则、应用私有数据和受限子任务边界仍保留。需要重新绑定内核权限时会重置运行环境。仅在信任本次任务时启用。" : "The agent can read and modify home-directory files, use public HTTPS, and automatically approve this conversation’s tools. Existing denials, private application data and confined-task boundaries remain protected. Rebinding kernel permissions may reset the runtime. Enable only for tasks you trust."}</Dialog.Description>
-        <div className="mt-5 flex justify-end gap-3"><Dialog.Close asChild><button type="button" className="rounded-input px-3 py-1.5 text-sm">{zh ? "取消" : "Cancel"}</button></Dialog.Close><button type="button" disabled={saving || disabled} onClick={() => void change("full")} className="rounded-input bg-orange-600 px-3 py-1.5 text-sm text-white">{zh ? "启用完全访问" : "Enable full access"}</button></div>
-      </Dialog.Content>
-    </Dialog.Portal></Dialog.Root>
-  </>;
+  return (
+    <>
+      <DropdownMenu
+        placement="above"
+        alignment="start"
+        menuWidth={320}
+        className="w-80 max-w-[calc(100vw-32px)]"
+        renderTrigger={(triggerProps) => (
+          <button
+            {...triggerProps}
+            type="button"
+            aria-label={zh ? "审批模式" : "Approval mode"}
+            title={triggerLabel}
+            disabled={disabled || loading || saving}
+            className={`flex min-h-7 min-w-7 shrink-0 items-center gap-1 rounded-input px-2 py-1 text-xs enabled:hover:bg-surface-2 disabled:cursor-not-allowed ${approval.mode === "full" ? "text-orange-500" : "text-muted"}`}
+          >
+            <Icon size={14} className="shrink-0" />
+            <span className="truncate max-lg:hidden">{statusLabel}</span>
+          </button>
+        )}
+        header={<div className="w-80 max-w-[calc(100vw-32px)] px-2 py-1 text-xs text-muted">{zh ? "当前会话的审批方式" : "Approval policy for this conversation"}</div>}
+        footer={<div className="w-80 max-w-[calc(100vw-32px)] px-2 py-1.5 text-[11px] text-muted">{zh ? "新模式用于之后的工具调用；需要撤销权限或重绑内核时会重置运行环境。任务进行中不可切换。" : "New calls use the selected policy. Revoking permissions or rebinding kernels may reset the runtime. Stop active tasks first."}</div>}
+      >
+        {(["ask", "auto", "full"] as const).map((mode) => {
+          const ItemIcon = icons[mode];
+          return (
+            <DropdownMenuItem
+              key={mode}
+              icon={<ItemIcon size={16} />}
+              label={labels[mode]}
+              description={descriptions[mode]}
+              variant={mode === "full" ? "destructive" : "default"}
+              endContent={approval.mode === mode ? <Check size={15} /> : undefined}
+              onClick={() => {
+                if (mode !== approval.mode || defaultUnavailable) {
+                  if (mode === "full") setConfirmFull(true);
+                  else void change(mode);
+                }
+              }}
+            />
+          );
+        })}
+      </DropdownMenu>
+      {resetKind && <span role="status" className="max-w-60 text-xs text-muted">{resetKind === "runtime" ? (zh ? "已重置运行环境以重新绑定权限，内核变量已清除。" : "Runtime reset to rebind permissions; kernel variables were cleared.") : (zh ? "已回收旧权限内核，内核变量已清除；会话运行环境保持连接。" : "Old kernel permissions were revoked; kernel variables were cleared. The conversation runtime remains connected.")}</span>}
+      {error && <span role="alert" className="max-w-60 text-xs text-error-text">{error}{retryMode.current && <button type="button" disabled={saving || disabled} className="ml-2 min-h-7 text-link" onClick={() => void change(retryMode.current!)}>{zh ? "重试" : "Retry"}</button>}</span>}
+      {confirmFull && (
+        <Dialog
+          isOpen
+          onOpenChange={(open) => { if (!open && !saving) setConfirmFull(false); }}
+          width="min(420px, calc(100vw - 32px))"
+          padding={0}
+          purpose="form"
+          className="ui-dialog overflow-hidden"
+        >
+          <Layout
+            header={
+              <DialogHeader
+                title={zh ? "启用此会话的完全访问？" : "Enable full access for this conversation?"}
+                hasDivider
+                onOpenChange={(open) => { if (!open && !saving) setConfirmFull(false); }}
+              />
+            }
+            content={
+              <LayoutContent className="p-5">
+                <p className="text-sm text-muted">
+                  {zh ? "智能体将能够读取和修改用户目录内的文件、访问公网 HTTPS，并自动批准当前会话的工具调用。已有禁止规则、应用私有数据和受限子任务边界仍保留。需要重新绑定内核权限时会重置运行环境。仅在信任本次任务时启用。" : "The agent can read and modify home-directory files, use public HTTPS, and automatically approve this conversation’s tools. Existing denials, private application data and confined-task boundaries remain protected. Rebinding kernel permissions may reset the runtime. Enable only for tasks you trust."}
+                </p>
+              </LayoutContent>
+            }
+            footer={
+              <LayoutFooter hasDivider className="flex justify-end gap-3 px-5 py-3.5">
+                <Button label={zh ? "取消" : "Cancel"} variant="ghost" isDisabled={saving} onClick={() => setConfirmFull(false)} />
+                <Button label={zh ? "启用完全访问" : "Enable full access"} variant="destructive" isLoading={saving} isDisabled={disabled} onClick={() => void change("full")} />
+              </LayoutFooter>
+            }
+          />
+        </Dialog>
+      )}
+    </>
+  );
 }

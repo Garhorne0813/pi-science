@@ -1,12 +1,124 @@
+@layer reset, theme, base, astryx-base, astryx-theme, components, product, utilities;
+
 @import "@fontsource/inter/latin-400.css";
 @import "@fontsource/inter/latin-500.css";
 @import "@fontsource/inter/latin-600.css";
 @import "@fontsource/jetbrains-mono/latin-400.css";
 @import "@fontsource/jetbrains-mono/latin-500.css";
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/preflight.css" layer(base);
+
+@import "@astryxdesign/core/reset.css";
+@import "@astryxdesign/core/astryx.css";
+@import "@astryxdesign/theme-neutral/theme.css";
+@import "@astryxdesign/core/tailwind-theme.css";
+
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-raised: var(--surface-raised);
+  --color-surface-inset: var(--surface-inset);
+  --color-surface-hover: var(--surface-hover);
+  --color-surface-selected: var(--surface-selected);
+  --color-sidebar: var(--sidebar);
+  --color-border: var(--border);
+  --color-faint: var(--border-faint);
+  --color-strong: var(--border-strong);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-fill: var(--accent-fill);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-border: var(--accent-border);
+  --color-link: var(--link);
+  --color-warn: var(--warn);
+  --color-ok: var(--ok);
+  --color-error: var(--error);
+  --color-ok-text: var(--ok-text);
+  --color-warn-text: var(--warn-text);
+  --color-error-text: var(--error-text);
+  --color-ok-fill: var(--ok-fill);
+  --color-warn-fill: var(--warn-fill);
+  --color-error-fill: var(--error-fill);
+  --text-color-error: var(--error);
+  --border-color-error: var(--error);
+  --outline-color-error: var(--error);
+  --ring-color-error: var(--error);
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+  --color-series-3: var(--series-3);
+  --color-series-4: var(--series-4);
+  --color-series-5: var(--series-5);
+  --color-series-6: var(--series-6);
+  --color-series-7: var(--series-7);
+  --color-series-8: var(--series-8);
+  --color-chart-grid: var(--chart-grid);
+  --color-chart-axis: var(--chart-axis);
+
+  --font-serif: Inter, system-ui, sans-serif;
+  --font-sans: Inter, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 1rem;
+  --text-base--line-height: 1.5rem;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.75rem;
+  --text-xl: 1.25rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl: 1.5rem;
+  --text-2xl--line-height: 2rem;
+
+  --text-ui-micro: 0.625rem;
+  --text-ui-micro--line-height: 0.875rem;
+  --text-ui-meta: 0.6875rem;
+  --text-ui-meta--line-height: 1rem;
+  --text-ui-caption: 0.75rem;
+  --text-ui-caption--line-height: 1rem;
+  --text-ui-label: 0.8125rem;
+  --text-ui-label--line-height: 1.125rem;
+  --text-ui-body: 0.875rem;
+  --text-ui-body--line-height: 1.25rem;
+  --text-ui-title: 1.25rem;
+  --text-ui-title--line-height: 1.75rem;
+
+  --spacing-compact: var(--space-compact);
+  --spacing-panel: var(--space-panel);
+  --spacing-card: var(--space-card);
+  --spacing-section: var(--space-section);
+  --spacing-page: var(--space-page);
+
+  --radius-sm: 0.125rem;
+  --radius-md: 0.375rem;
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.75rem;
+  --radius-small: var(--radius-small);
+  --radius-control: var(--radius-control);
+  --radius-input: var(--radius-control);
+  --radius-card: var(--radius-card);
+  --radius-large: var(--radius-large);
+  --radius-bubble: var(--radius-bubble);
+  --radius-composer: var(--radius-composer);
+
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+  --shadow-card: var(--shadow-card);
+  --shadow-pop: var(--shadow-pop);
+  --shadow-composer: var(--shadow-card-hover);
+
+  --ease-standard: var(--ease-standard);
+}
 
 /* Composer controls respond to the conversation pane itself. The preview can
    resize or move without changing the viewport, so a viewport media query
@@ -75,61 +187,36 @@
   .sidebar-tab-icon { display: none; }
 }
 
-/* Semantic density utilities live in the imported stylesheet, rather than
-   relying only on Tailwind's startup-time config. This keeps them available
-   during Vite HMR when the density scale changes without a server restart. */
-@layer utilities {
-  .h-icon { height: var(--density-icon); }
-  .h-tool { height: var(--density-tool); }
-  .h-nav { height: var(--density-nav); }
-  .h-control { height: var(--density-control); }
-  .h-primary { height: var(--density-primary); }
-  .h-header { height: var(--density-header); }
-  .w-icon { width: var(--density-icon); }
-  .w-tool { width: var(--density-tool); }
-  .w-nav { width: var(--density-nav); }
-  .w-control { width: var(--density-control); }
-  .w-primary { width: var(--density-primary); }
-  .w-header { width: var(--density-header); }
-  .min-h-icon { min-height: var(--density-icon); }
-  .min-h-tool { min-height: var(--density-tool); }
-  .min-h-nav { min-height: var(--density-nav); }
-  .min-h-control { min-height: var(--density-control); }
-  .min-h-primary { min-height: var(--density-primary); }
-  .min-h-header { min-height: var(--density-header); }
-
-  .text-ui-micro { font-size: 0.625rem; line-height: 0.875rem; }
-  .text-ui-meta { font-size: 0.6875rem; line-height: 1rem; }
-  .text-ui-caption { font-size: 0.75rem; line-height: 1rem; }
-  .text-ui-label { font-size: 0.8125rem; line-height: 1.125rem; }
-  .text-ui-body { font-size: 0.875rem; line-height: 1.25rem; }
-  .text-ui-title { font-size: 1.25rem; line-height: 1.75rem; }
-
-  .p-compact { padding: var(--space-compact); }
-  .p-panel { padding: var(--space-panel); }
-  .p-card { padding: var(--space-card); }
-  .px-panel { padding-left: var(--space-panel); padding-right: var(--space-panel); }
-  .px-card { padding-left: var(--space-card); padding-right: var(--space-card); }
-  .px-section { padding-left: var(--space-section); padding-right: var(--space-section); }
-  .px-page { padding-left: var(--space-page); padding-right: var(--space-page); }
-  .py-compact { padding-top: var(--space-compact); padding-bottom: var(--space-compact); }
-  .py-panel { padding-top: var(--space-panel); padding-bottom: var(--space-panel); }
-  .py-card { padding-top: var(--space-card); padding-bottom: var(--space-card); }
-  .py-section { padding-top: var(--space-section); padding-bottom: var(--space-section); }
-  .py-page { padding-top: var(--space-page); padding-bottom: var(--space-page); }
-  .gap-compact { gap: var(--space-compact); }
-  .gap-panel { gap: var(--space-panel); }
-  .gap-card { gap: var(--space-card); }
-  .mb-panel { margin-bottom: var(--space-panel); }
-  .mb-card { margin-bottom: var(--space-card); }
-  .mb-page { margin-bottom: var(--space-page); }
-  .my-panel { margin-top: var(--space-panel); margin-bottom: var(--space-panel); }
-  .right-card { right: var(--space-card); }
-  .space-y-card > :not([hidden]) ~ :not([hidden]) { margin-top: var(--space-card); }
-  .space-y-page > :not([hidden]) ~ :not([hidden]) { margin-top: var(--space-page); }
-  .shadow-card { box-shadow: var(--shadow-card); }
-  .shadow-pop { box-shadow: var(--shadow-pop); }
-}
+/* Semantic density and geometry utilities registered with @utility so Tailwind v4
+   variants (e.g. sm:min-h-control) and @apply work cleanly. */
+@utility h-icon { height: var(--density-icon); }
+@utility h-tool { height: var(--density-tool); }
+@utility h-nav { height: var(--density-nav); }
+@utility h-control { height: var(--density-control); }
+@utility h-primary { height: var(--density-primary); }
+@utility h-header { height: var(--density-header); }
+@utility h-send { height: var(--send-button-size); }
+@utility h-new-session { height: var(--new-session-height); }
+@utility w-icon { width: var(--density-icon); }
+@utility w-tool { width: var(--density-tool); }
+@utility w-nav { width: var(--density-nav); }
+@utility w-control { width: var(--density-control); }
+@utility w-primary { width: var(--density-primary); }
+@utility w-header { width: var(--density-header); }
+@utility w-send { width: var(--send-button-size); }
+@utility w-content { width: var(--conversation-content-width); }
+@utility w-composer { width: var(--conversation-composer-width); }
+@utility max-w-content { max-width: var(--conversation-content-width); }
+@utility max-w-composer { max-width: var(--conversation-composer-width); }
+@utility min-h-icon { min-height: var(--density-icon); }
+@utility min-h-tool { min-height: var(--density-tool); }
+@utility min-h-nav { min-height: var(--density-nav); }
+@utility min-h-control { min-height: var(--density-control); }
+@utility min-h-primary { min-height: var(--density-primary); }
+@utility min-h-header { min-height: var(--density-header); }
+@utility duration-fast { transition-duration: var(--motion-fast); }
+@utility duration-normal { transition-duration: var(--motion-normal); }
+@utility duration-slow { transition-duration: var(--motion-slow); }
 
 :root,
 [data-theme="light"] {
@@ -666,133 +753,135 @@
 
 }
 
-html, body, #root { height: 100%; }
+@layer base {
+  html, body, #root { height: 100%; }
 
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font-family: Inter, system-ui, sans-serif;
-  font-size: 15px;
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
-}
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: Inter, system-ui, sans-serif;
+    font-size: 15px;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
 
-button,
-input,
-select,
-textarea {
-  font-family: inherit;
-}
+  button,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+  }
 
-/* Shared interaction typography and states. Individual components still own
-   their semantic shape (icon, pill, tab, primary, or secondary). */
-button {
-  font-family: Inter, system-ui, sans-serif;
-  font-weight: 500;
-  transition-duration: var(--motion-fast);
-  transition-property: color, background-color, border-color, opacity, box-shadow, transform;
-  transition-timing-function: var(--ease-standard);
-}
+  /* Shared interaction typography and states. Individual components still own
+     their semantic shape (icon, pill, tab, primary, or secondary). */
+  button {
+    font-family: Inter, system-ui, sans-serif;
+    font-weight: 500;
+    transition-duration: var(--motion-fast);
+    transition-property: color, background-color, border-color, opacity, box-shadow, transform;
+    transition-timing-function: var(--ease-standard);
+  }
 
-:is(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
+  :is(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
 
-button:disabled {
-  cursor: not-allowed;
-}
+  button:disabled {
+    cursor: not-allowed;
+  }
 
-/* Unified precision checkbox control across Settings, Memory, Runs, and dialogs.
-   Hidden peer checkboxes (e.g. SettingsToggle) carry .opacity-0/.sr-only and are excluded. */
-input[type="checkbox"]:not(.opacity-0):not(.sr-only) {
-  appearance: none;
-  -webkit-appearance: none;
-  position: relative;
-  display: inline-grid;
-  place-content: center;
-  width: 1rem;
-  height: 1rem;
-  margin: 0;
-  flex-shrink: 0;
-  border-radius: 5px;
-  border: 1.5px solid var(--border-strong);
-  background: var(--surface-raised);
-  vertical-align: middle;
-  cursor: pointer;
-  transition:
-    background-color var(--motion-fast) var(--ease-standard),
-    border-color var(--motion-fast) var(--ease-standard),
-    box-shadow var(--motion-fast) var(--ease-standard),
-    transform var(--motion-fast) var(--ease-standard);
-}
+  /* Unified precision checkbox control across Settings, Memory, Runs, and dialogs.
+     Hidden peer checkboxes (e.g. SettingsToggle) carry .opacity-0/.sr-only and are excluded. */
+  input[type="checkbox"]:not(.opacity-0):not(.sr-only) {
+    appearance: none;
+    -webkit-appearance: none;
+    position: relative;
+    display: inline-grid;
+    place-content: center;
+    width: 1rem;
+    height: 1rem;
+    margin: 0;
+    flex-shrink: 0;
+    border-radius: 5px;
+    border: 1.5px solid var(--border-strong);
+    background: var(--surface-raised);
+    vertical-align: middle;
+    cursor: pointer;
+    transition:
+      background-color var(--motion-fast) var(--ease-standard),
+      border-color var(--motion-fast) var(--ease-standard),
+      box-shadow var(--motion-fast) var(--ease-standard),
+      transform var(--motion-fast) var(--ease-standard);
+  }
 
-[data-theme="dark"] input[type="checkbox"]:not(.opacity-0):not(.sr-only) {
-  background: var(--surface-inset);
-}
+  [data-theme="dark"] input[type="checkbox"]:not(.opacity-0):not(.sr-only) {
+    background: var(--surface-inset);
+  }
 
-input[type="checkbox"]:not(.opacity-0):not(.sr-only):hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
-}
+  input[type="checkbox"]:not(.opacity-0):not(.sr-only):hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  }
 
-input[type="checkbox"]:not(.opacity-0):not(.sr-only):active:not(:disabled) {
-  transform: scale(0.93);
-}
+  input[type="checkbox"]:not(.opacity-0):not(.sr-only):active:not(:disabled) {
+    transform: scale(0.93);
+  }
 
-input[type="checkbox"]:not(.opacity-0):not(.sr-only)::after {
-  content: "";
-  width: 0.625rem;
-  height: 0.625rem;
-  transform: scale(0);
-  opacity: 0;
-  background: var(--accent-fg);
-  clip-path: polygon(14% 52%, 40% 78%, 86% 24%, 76% 15%, 40% 58%, 24% 42%);
-  transition:
-    transform var(--motion-fast) var(--ease-standard),
-    opacity var(--motion-fast) var(--ease-standard);
-}
+  input[type="checkbox"]:not(.opacity-0):not(.sr-only)::after {
+    content: "";
+    width: 0.625rem;
+    height: 0.625rem;
+    transform: scale(0);
+    opacity: 0;
+    background: var(--accent-fg);
+    clip-path: polygon(14% 52%, 40% 78%, 86% 24%, 76% 15%, 40% 58%, 24% 42%);
+    transition:
+      transform var(--motion-fast) var(--ease-standard),
+      opacity var(--motion-fast) var(--ease-standard);
+  }
 
-input[type="checkbox"]:not(.opacity-0):not(.sr-only):checked,
-input[type="checkbox"]:not(.opacity-0):not(.sr-only):indeterminate {
-  border-color: var(--accent-fill);
-  background: var(--accent-fill);
-}
+  input[type="checkbox"]:not(.opacity-0):not(.sr-only):checked,
+  input[type="checkbox"]:not(.opacity-0):not(.sr-only):indeterminate {
+    border-color: var(--accent-fill);
+    background: var(--accent-fill);
+  }
 
-input[type="checkbox"]:not(.opacity-0):not(.sr-only):checked::after {
-  transform: scale(1);
-  opacity: 1;
-}
+  input[type="checkbox"]:not(.opacity-0):not(.sr-only):checked::after {
+    transform: scale(1);
+    opacity: 1;
+  }
 
-input[type="checkbox"]:not(.opacity-0):not(.sr-only):indeterminate::after {
-  width: 0.5625rem;
-  height: 2px;
-  border-radius: 999px;
-  clip-path: none;
-  transform: scale(1);
-  opacity: 1;
-}
+  input[type="checkbox"]:not(.opacity-0):not(.sr-only):indeterminate::after {
+    width: 0.5625rem;
+    height: 2px;
+    border-radius: 999px;
+    clip-path: none;
+    transform: scale(1);
+    opacity: 1;
+  }
 
-input[type="checkbox"]:not(.opacity-0):not(.sr-only):disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
+  input[type="checkbox"]:not(.opacity-0):not(.sr-only):disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
 
-/* Clean custom chevron & tonal normalization for any remaining native <select> controls. */
-select {
-  appearance: none;
-  -webkit-appearance: none;
-  padding-right: 2rem;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 0.625rem center;
-  background-size: 14px 14px;
-  cursor: pointer;
-}
+  /* Clean custom chevron & tonal normalization for any remaining native <select> controls. */
+  select {
+    appearance: none;
+    -webkit-appearance: none;
+    padding-right: 2rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.625rem center;
+    background-size: 14px 14px;
+    cursor: pointer;
+  }
 
-select:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
+  select:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
 }
 
 /* Model / thinking row menus (LLM tab) open/close motion, driven by Radix

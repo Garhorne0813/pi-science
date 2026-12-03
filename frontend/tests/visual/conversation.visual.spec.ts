@@ -66,7 +66,7 @@ test("running composer keeps the queue send and stop controls inside the card", 
       const byLabel = (label: string) => [...document.querySelectorAll("button")].find((button) => button.getAttribute("aria-label") === label);
       const stopButton = byLabel("Stop generation");
       const cluster = stopButton?.parentElement;
-      const card = document.querySelector('[role="combobox"][aria-label="Message"]')?.closest(".ui-card");
+      const card = document.querySelector('[role="combobox"][aria-label="Message"]')?.closest(".ui-card, .ui-composer");
       if (!cluster || !card) throw new Error("composer control row missing while running");
       return {
         card: rect(card),

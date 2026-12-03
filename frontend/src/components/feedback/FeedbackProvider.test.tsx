@@ -7,11 +7,16 @@ import i18n from "../../i18n";
 function renderProbe() {
   const confirmSpy = vi.fn();
   function Probe() {
-    const { confirm } = useFeedback();
+    const { confirm, toast } = useFeedback();
     return (
-      <button type="button" onClick={() => void confirm({ title: "Delete?", message: "Really?", confirmLabel: "Delete" }).then(confirmSpy)}>
-        open
-      </button>
+      <>
+        <button type="button" onClick={() => void confirm({ title: "Delete?", message: "Really?", confirmLabel: "Delete" }).then(confirmSpy)}>
+          open
+        </button>
+        <button type="button" onClick={() => toast("Saved!", "success")}>
+          notify
+        </button>
+      </>
     );
   }
   render(
@@ -38,24 +43,33 @@ describe("FeedbackProvider confirm", () => {
   it("cancels on Escape and resolves false", async () => {
     const { confirmSpy } = renderProbe();
     fireEvent.click(screen.getByRole("button", { name: "open" }));
-    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
-    fireEvent.keyDown(window, { key: "Escape" });
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement ?? document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     await waitFor(() => expect(confirmSpy).toHaveBeenCalledWith(false));
   });
 
-  it("restores focus to the trigger element after Escape", () => {
+  it("restores focus to the trigger element after Escape", async () => {
     renderProbe();
     const trigger = screen.getByRole("button", { name: "open" });
     trigger.focus();
     fireEvent.click(trigger);
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(document.activeElement).toBe(trigger);
+    await screen.findByRole("alertdialog");
+    fireEvent.keyDown(document.activeElement ?? document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
   it("does nothing on Escape while no confirmation is open", () => {
     renderProbe();
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(document.activeElement ?? document, { key: "Escape" });
     expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("displays toast notifications", async () => {
+    renderProbe();
+    fireEvent.click(screen.getByRole("button", { name: "notify" }));
+    expect(await screen.findByText("Saved!")).toBeInTheDocument();
   });
 });

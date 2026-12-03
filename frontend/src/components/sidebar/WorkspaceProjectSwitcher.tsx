@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { DropdownMenu, DropdownMenuDivider, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { Check, ChevronDown, FolderOpen, LayoutGrid } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -26,25 +26,38 @@ export function WorkspaceProjectSwitcher({ cwd }: { cwd: string }) {
     closeSidebarOnNarrow();
   };
 
-  return <DropdownMenu.Root>
-    <DropdownMenu.Trigger asChild>
-      <button type="button" className="flex min-w-0 flex-1 items-center gap-2 rounded-input px-2 py-1.5 text-left text-text transition-colors hover:bg-surface-hover" aria-label={t("projects.switchProject")}>
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-input bg-accent-soft text-accent"><FolderOpen size={15} /></span>
-        <span className="min-w-0 flex-1 truncate text-ui-body font-semibold tracking-[-0.015em]">{workspacePathLeaf(cwd)}</span>
-        <ChevronDown size={15} className="shrink-0 text-muted" />
-      </button>
-    </DropdownMenu.Trigger>
-    <DropdownMenu.Portal>
-      <DropdownMenu.Content align="start" sideOffset={6} collisionPadding={8} className="ui-popover z-[120] min-w-[240px] max-w-[320px] rounded-card p-1 text-ui-label text-text shadow-lg">
-        {recent.map(workspace => <DropdownMenu.Item key={workspace.path} onSelect={() => open(`/workspace/${encodeURIComponent(workspace.path)}`)} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 outline-none data-[highlighted]:bg-surface-hover">
-          <Check size={14} className={workspace.path === cwd ? "text-accent" : "invisible"} />
-          <span className="min-w-0 flex-1 truncate">{workspace.name || workspacePathLeaf(workspace.path)}</span>
-        </DropdownMenu.Item>)}
-        {recent.length > 0 && <DropdownMenu.Separator className="my-1 h-px bg-faint" />}
-        <DropdownMenu.Item onSelect={() => open("/")} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 font-medium outline-none data-[highlighted]:bg-surface-hover">
-          <LayoutGrid size={14} />{t("projects.manageAll")}
-        </DropdownMenu.Item>
-      </DropdownMenu.Content>
-    </DropdownMenu.Portal>
-  </DropdownMenu.Root>;
+  return (
+    <DropdownMenu
+      placement="below"
+      alignment="start"
+      menuWidth={240}
+      renderTrigger={(triggerProps) => (
+        <button
+          {...triggerProps}
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-input px-2 py-1.5 text-left text-text transition-colors hover:bg-surface-hover"
+          aria-label={t("projects.switchProject")}
+        >
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-input bg-accent-soft text-accent"><FolderOpen size={15} /></span>
+          <span className="min-w-0 flex-1 truncate text-ui-body font-semibold tracking-[-0.015em]">{workspacePathLeaf(cwd)}</span>
+          <ChevronDown size={15} className="shrink-0 text-muted" />
+        </button>
+      )}
+    >
+      {recent.map((workspace) => (
+        <DropdownMenuItem
+          key={workspace.path}
+          icon={<Check size={14} className={workspace.path === cwd ? "text-accent" : "invisible"} />}
+          label={workspace.name || workspacePathLeaf(workspace.path)}
+          onClick={() => open(`/workspace/${encodeURIComponent(workspace.path)}`)}
+        />
+      ))}
+      {recent.length > 0 && <DropdownMenuDivider />}
+      <DropdownMenuItem
+        icon={<LayoutGrid size={14} />}
+        label={t("projects.manageAll")}
+        onClick={() => open("/")}
+      />
+    </DropdownMenu>
+  );
 }

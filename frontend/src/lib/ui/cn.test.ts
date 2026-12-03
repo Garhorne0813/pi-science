@@ -5,15 +5,15 @@ import { describe, expect, it } from "vitest";
 
 import { cn } from "./cn";
 
-/** The `ui-*` steps are font sizes (tailwind.config.js `fontSize.ui-*`), so
+/** The `ui-*` steps are font sizes (`src/index.css` `@theme inline` `--text-ui-*`), so
  *  they must merge with colour classes instead of replacing them. */
 const uiSizes = ["text-ui-micro", "text-ui-meta", "text-ui-caption", "text-ui-label", "text-ui-body", "text-ui-title"];
 
-/** Read from the config rather than restating the list: a seventh step added there and
+/** Read from the stylesheet rather than restating the list: a seventh step added there and
  *  forgotten in `cn.ts` is exactly the regression this file exists to prevent. */
 const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const fontSizeBlock = /fontSize:\s*\{([\s\S]*?)\n\s*\},/.exec(readFileSync(path.join(frontendRoot, "tailwind.config.js"), "utf8"))?.[1] ?? "";
-const declaredSizes = [...fontSizeBlock.matchAll(/"ui-[a-z0-9-]+":/g)].map((match) => match[0].slice(1, -2));
+const indexCss = readFileSync(path.join(frontendRoot, "src/index.css"), "utf8");
+const declaredSizes = [...new Set([...indexCss.matchAll(/--text-(ui-[a-z0-9-]+):/g)].map((match) => match[1]).filter((name) => !name.endsWith("--line-height")))];
 
 describe("cn", () => {
   it("keeps a ui font size and a text colour together, whichever order they arrive in", () => {

@@ -364,7 +364,8 @@ it("opens editing in a focused modal and resets the draft when switching records
     });
     fireEvent.pointerDown(trigger);
     fireEvent.click(trigger);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
+    const item = await screen.findByRole("menuitem", { name: "Edit" });
+    fireEvent.click(item);
   };
   await edit(record.title);
   const first = await screen.findByRole("dialog", {
@@ -736,8 +737,8 @@ it.each([
     expect(
       within(dialog).getByRole("button", { name: "Saving…" }),
     ).toBeDisabled();
-    expect(screen.getAllByRole("status", { hidden: true })).toHaveLength(1);
-    expect(screen.getByRole("status", { hidden: true })).toHaveTextContent(
+    expect(within(dialog).getAllByRole("status", { hidden: true })).toHaveLength(1);
+    expect(within(dialog).getByRole("status", { hidden: true })).toHaveTextContent(
       "Unsaved changes",
     );
     expect(

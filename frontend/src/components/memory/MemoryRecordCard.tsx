@@ -1,11 +1,11 @@
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { ChevronRight, MoreHorizontal } from "lucide-react";
 import { cn } from "../../lib/ui";
 import { useTranslation } from "react-i18next";
 import { MemorySources } from "./MemorySources";
 import type { MemoryCategory } from "./memory-ui";
 import type { MemoryRecord } from "@pi-science/contracts";
-import { useRef } from "react";
+import { useCallback, useRef } from "react";
 
 export function MemoryRecordCard({
   record: r,
@@ -35,6 +35,11 @@ export function MemoryRecordCard({
   const { t } = useTranslation();
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const openingEditor = useRef(false);
+  const astryxTriggerRef = useRef<((el: HTMLElement | null) => void) | null>(null);
+  const combinedTriggerRef = useCallback((node: HTMLButtonElement | null) => {
+    menuTrigger.current = node;
+    astryxTriggerRef.current?.(node);
+  }, []);
   const status =
     r.status === "active" && r.reviewStatus === "approved"
       ? "approved"
@@ -135,55 +140,49 @@ export function MemoryRecordCard({
       </details>
       {!review && (
         <div className="absolute right-2 top-2">
-          <DropdownMenu.Root
-            modal={false}
+          <DropdownMenu
+            placement="below"
+            alignment="end"
+            menuWidth={160}
             onOpenChange={(open) => {
               if (open) openingEditor.current = false;
             }}
+            renderTrigger={(triggerProps) => {
+              astryxTriggerRef.current = triggerProps.ref;
+              return (
+                <button
+                  {...triggerProps}
+                  ref={combinedTriggerRef}
+                  type="button"
+                  disabled={busy}
+                  aria-label={t("memory.recordActions", { title: r.title })}
+                  className="flex h-9 w-9 items-center justify-center rounded-input text-muted hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/25 disabled:opacity-50"
+                >
+                  <MoreHorizontal size={16} />
+                </button>
+              );
+            }}
           >
-            <DropdownMenu.Trigger asChild>
-              <button
-                ref={menuTrigger}
-                disabled={busy}
-                aria-label={t("memory.recordActions", { title: r.title })}
-                className="flex h-9 w-9 items-center justify-center rounded-input text-muted hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/25 disabled:opacity-50"
-              >
-                <MoreHorizontal size={16} />
-              </button>
-            </DropdownMenu.Trigger>
-            <DropdownMenu.Portal>
-              <DropdownMenu.Content
-                onCloseAutoFocus={(event) => {
-                  if (openingEditor.current) event.preventDefault();
+            {(
+              [
+                ["edit", onEdit],
+                ["archive", onArchive],
+                ["delete", onDelete],
+              ] as const
+            ).map(([action, handler]) => (
+              <DropdownMenuItem
+                key={action}
+                label={t(`memory.${action}`)}
+                isDisabled={busy}
+                variant={action === "delete" ? "destructive" : "default"}
+                onClick={() => {
+                  openingEditor.current = action === "edit";
+                  if (openingEditor.current) menuTrigger.current?.focus();
+                  handler();
                 }}
-                align="end"
-                sideOffset={4}
-                collisionPadding={8}
-                className="ui-popover z-[110] min-w-40 rounded-card p-1 text-ui-caption text-text shadow-lg"
-              >
-                {(
-                  [
-                    ["edit", onEdit],
-                    ["archive", onArchive],
-                    ["delete", onDelete],
-                  ] as const
-                ).map(([action, handler]) => (
-                  <DropdownMenu.Item
-                    key={action}
-                    disabled={busy}
-                    onSelect={() => {
-                      openingEditor.current = action === "edit";
-                      if (openingEditor.current) menuTrigger.current?.focus();
-                      handler();
-                    }}
-                    className={`flex min-h-9 cursor-default select-none items-center rounded-input px-3 outline-none data-[highlighted]:bg-surface-hover data-[disabled]:opacity-50 ${action === "delete" ? "text-error-text" : ""}`}
-                  >
-                    {t(`memory.${action}`)}
-                  </DropdownMenu.Item>
-                ))}
-              </DropdownMenu.Content>
-            </DropdownMenu.Portal>
-          </DropdownMenu.Root>
+              />
+            ))}
+          </DropdownMenu>
         </div>
       )}
     </article>

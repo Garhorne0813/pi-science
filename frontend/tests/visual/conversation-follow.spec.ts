@@ -70,13 +70,13 @@ test("follows two consecutive replies and preserves explicit history browsing", 
   await expect(page.locator(".ui-user-message").last()).toContainText("继续验证第二轮");
   await emit(page, "operation.started");
   await emit(page, "tool.started", { callId: "read-2", tool: "read", status: "running", input: { path: "scroll.ts" } });
-  await expect(page.getByText("正在读取 scroll.ts", { exact: true })).toBeVisible();
+  await expect(page.getByText("读取 scroll.ts", { exact: true })).toBeVisible();
   await expect.poll(() => bottomGap(page)).toBeLessThan(8);
   await emit(page, "tool.completed", { callId: "read-2", tool: "read", status: "done" });
   await emit(page, "tool.started", { callId: "read-3", tool: "read", status: "running", input: { path: "list.ts" } });
-  await expect(page.getByText("正在读取 list.ts", { exact: true })).toBeVisible();
+  await expect(page.getByText("读取 list.ts", { exact: true })).toBeVisible();
   // Core tool completion preserves the chronological execution trace.
-  await expect(page.getByText("正在读取 scroll.ts", { exact: true })).toHaveCount(1);
+  await expect(page.getByText("读取 scroll.ts", { exact: true })).toHaveCount(1);
   const live = page.locator('[data-state="running"]:not([data-thread-block-ids])');
   await expect(live.locator("[data-orb-variant]")).toHaveCount(1);
   const orb = live.locator("[data-orb-variant]");

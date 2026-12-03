@@ -24,7 +24,7 @@ import { WorkspaceImagePreview } from "./WorkspaceImagePreview";
 import { PreviewZoomControls, clampPreviewScale } from "./PreviewZoomControls";
 import { ProvenancePanel } from "./ProvenancePanel";
 import { ArtifactDiffPanel } from "./ArtifactDiffPanel";
-import { TablePreview } from "./TablePreview";
+const TablePreview = lazy(() => import("./TablePreview").then((module) => ({ default: module.TablePreview })));
 import { TableChart } from "./TableChart";
 import { canChart } from "@/lib/shared";
 const DocxView = lazy(() => import("./OfficePreview").then((module) => ({ default: module.DocxView })));
@@ -773,7 +773,9 @@ function TableView({ table }: { table: import("@/lib/shared").ParsedTable }) {
         {view === "chart" && chartable ? (
           <TableChart table={table} />
         ) : (
-          <TablePreview table={table} />
+          <Suspense fallback={null}>
+            <TablePreview table={table} />
+          </Suspense>
         )}
       </div>
     </div>

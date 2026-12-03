@@ -1,0 +1,412 @@
+import { useCallback, useMemo, useRef } from "react";
+import { CommandPalette, CommandPaletteFooter, CommandPaletteInput } from "@astryxdesign/core/CommandPalette";
+import { Kbd } from "@astryxdesign/core/Kbd";
+import type { SearchSource, SearchableItem } from "@astryxdesign/core/Typeahead";
+import { Compass, FileText, FolderOpen, Globe, MessageSquare, Moon, Plus, Settings, Sun } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { useNavigate } from "react-router-dom";
+import { useRuntimeStore } from "../../lib/agent-runtime";
+import { pinnedFileInspector } from "../../lib/artifacts";
+import { queryClient } from "../../lib/client/query-client";
+import { useUiStore } from "../../lib/ui";
+import { workspaceFiles, workspaceFilesKey } from "../../lib/workspace";
+import { preloadSettingsContent } from "../settings/settings-loading";
+import type { FileListEntry } from "../sidebar/FileContextMenu";
+import { closeSidebarOnNarrow, useNewWorkspaceConversation, useWorkspaceSidebar } from "../sidebar/workspace-navigation";
+
+type CommandIconKind = "new" | "session" | "file" | "folder" | "settings" | "nav" | "sun" | "moon" | "locale";
+
+interface PaletteItemAux {
+  group: string;
+  keywords: string[];
+  subtitle?: string;
+  shortcut?: string;
+  icon: CommandIconKind;
+  run: () => void;
+}
+
+type PaletteCommandItem = SearchableItem<PaletteItemAux>;
+
+function renderCommandIcon(kind: CommandIconKind) {
+  switch (kind) {
+    case "new": return <Plus size={15} className="shrink-0 text-accent" aria-hidden="true" />;
+    case "session": return <MessageSquare size={15} className="shrink-0 text-muted" aria-hidden="true" />;
+    case "file": return <FileText size={15} className="shrink-0 text-muted" aria-hidden="true" />;
+    case "folder": return <FolderOpen size={15} className="shrink-0 text-muted" aria-hidden="true" />;
+    case "settings": return <Settings size={15} className="shrink-0 text-muted" aria-hidden="true" />;
+    case "sun": return <Sun size={15} className="shrink-0 text-muted" aria-hidden="true" />;
+    case "moon": return <Moon size={15} className="shrink-0 text-muted" aria-hidden="true" />;
+    case "locale": return <Globe size={15} className="shrink-0 text-muted" aria-hidden="true" />;
+    case "nav": return <Compass size={15} className="shrink-0 text-muted" aria-hidden="true" />;
+  }
+}
+
+function matchesQuery(item: PaletteCommandItem, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  if (item.label.toLowerCase().includes(q)) return true;
+  const aux = item.auxiliaryData;
+  if (!aux) return false;
+  if (aux.subtitle?.toLowerCase().includes(q)) return true;
+  return aux.keywords.some((kw) => kw.toLowerCase().includes(q));
+}
+
+/** Lazy-loaded global Cmd+K / Ctrl+K command palette backed by Astryx CommandPalette. */
+export function WorkspaceCommandPalette({
+  isOpen,
+  onOpenChange,
+  cwd,
+}: {
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+  cwd: string | null;
+}) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const sessions = useRuntimeStore((state) => state.sessions);
+  const runtimeCwd = useRuntimeStore((state) => state.cwd);
+  const newConversation = useNewWorkspaceConversation(cwd);
+  const itemsByIdRef = useRef(new Map<string, PaletteCommandItem>());
+
+  const openFileEntry = useCallback((entry: FileListEntry) => {
+    if (!cwd) return;
+    const ui = useUiStore.getState();
+    if (entry.isDir) {
+      ui.setFileTreeOpen(true);
+      ui.setInspectorVisible(true);
+      ui.revealInFileTree(cwd, entry.path);
+      return;
+    }
+    ui.setInspectorVisible(true);
+    void pinnedFileInspector(entry.path, entry.name, undefined, cwd).then((inspector) => {
+      useUiStore.getState().openInspector(inspector);
+    });
+  }, [cwd]);
+
+  const staticCommands = useMemo<PaletteCommandItem[]>(() => {
+    const items: PaletteCommandItem[] = [];
+    const groups = {
+      sessions: t("commandPalette.group.sessions"),
+      files: t("commandPalette.group.files"),
+      settings: t("commandPalette.group.settings"),
+      navigation: t("commandPalette.group.navigation"),
+    };
+    const root = cwd ? `/workspace/${encodeURIComponent(cwd)}` : "";
+
+    // 1. Sessions group
+    if (cwd) {
+      items.push({
+        id: "session:new",
+        label: t("conversation.newSession"),
+        auxiliaryData: {
+          group: groups.sessions,
+          keywords: ["new", "chat", "conversation", "session", "新建", "对话", "会话"],
+          icon: "new",
+          run: () => newConversation(),
+        },
+      });
+      const scopedSessions = (runtimeCwd === cwd ? sessions : []).slice(0, 8);
+      for (const session of scopedSessions) {
+        const title = session.name === "New Session"
+          ? t("conversation.newSession")
+          : session.name || session.id.slice(0, 8);
+        items.push({
+          id: `session:${session.id}`,
+          label: title,
+          auxiliaryData: {
+            group: groups.sessions,
+            keywords: [session.id, title, "session", "chat"],
+            subtitle: t("sidebar.conversations"),
+            icon: "session",
+            run: () => {
+              useWorkspaceSidebar.getState().setTab(cwd, "sessions");
+              navigate(`${root}/session/${encodeURIComponent(session.id)}`);
+              closeSidebarOnNarrow();
+            },
+          },
+        });
+      }
+    }
+
+    // 2. Files group (browse + cached workspace entries; live search adds deep paths)
+    if (cwd) {
+      items.push({
+        id: "files:browse",
+        label: t("commandPalette.browseFiles"),
+        auxiliaryData: {
+          group: groups.files,
+          keywords: ["files", "tree", "explorer", "browse", "文件", "目录"],
+          icon: "folder",
+          run: () => {
+            useUiStore.getState().setFileTreeOpen(true);
+            useUiStore.getState().setInspectorVisible(true);
+            closeSidebarOnNarrow();
+          },
+        },
+      });
+      const cached = queryClient.getQueryData<{ entries: FileListEntry[] }>([
+        ...workspaceFilesKey(cwd, "directory", ""),
+        "entries",
+      ]);
+      for (const entry of (cached?.entries ?? []).filter((e) => !e.name.startsWith(".")).slice(0, 8)) {
+        items.push({
+          id: `file:${entry.path}`,
+          label: entry.name,
+          auxiliaryData: {
+            group: groups.files,
+            keywords: [entry.path, entry.name],
+            subtitle: entry.path !== entry.name ? entry.path : undefined,
+            icon: entry.isDir ? "folder" : "file",
+            run: () => openFileEntry(entry),
+          },
+        });
+      }
+    }
+
+    // 3. Settings group
+    const settingsTargets = [
+      { id: "general", label: t("settings.general"), keywords: ["theme", "language", "appearance", "general"] },
+      { id: "models", label: t("settings.models.title"), keywords: ["model", "provider", "api key", "models"] },
+      { id: "agent", label: t("settings.agent.title"), keywords: ["agent", "compaction", "behavior"] },
+      { id: "memory", label: t("nav.knowledge"), keywords: ["memory", "knowledge", "recall"] },
+      { id: "skills", label: t("nav.skills"), keywords: ["skills", "tools"] },
+      { id: "web-search", label: t("settings.webSearch.title"), keywords: ["web", "search", "fetch"] },
+      { id: "mcp", label: t("settings.mcp"), keywords: ["mcp", "connector", "tools"] },
+    ] as const;
+
+    for (const target of settingsTargets) {
+      items.push({
+        id: `settings:${target.id}`,
+        label: `${t("nav.settings")}: ${target.label}`,
+        auxiliaryData: {
+          group: groups.settings,
+          keywords: [...target.keywords, "settings", "设置"],
+          icon: "settings",
+          run: () => {
+            preloadSettingsContent();
+            useUiStore.getState().openSettings(cwd, target.id);
+            closeSidebarOnNarrow();
+          },
+        },
+      });
+    }
+
+    items.push(
+      {
+        id: "settings:theme:light",
+        label: `${t("settings.appearance.label")}: ${t("settings.appearance.light")}`,
+        auxiliaryData: {
+          group: groups.settings,
+          keywords: ["theme", "light", "appearance", "浅色", "主题"],
+          icon: "sun",
+          run: () => useUiStore.getState().setTheme("light"),
+        },
+      },
+      {
+        id: "settings:theme:dark",
+        label: `${t("settings.appearance.label")}: ${t("settings.appearance.dark")}`,
+        auxiliaryData: {
+          group: groups.settings,
+          keywords: ["theme", "dark", "appearance", "深色", "主题"],
+          icon: "moon",
+          run: () => useUiStore.getState().setTheme("dark"),
+        },
+      },
+      {
+        id: "settings:locale:en",
+        label: `${t("settings.language.label")}: English`,
+        auxiliaryData: {
+          group: groups.settings,
+          keywords: ["language", "locale", "english", "语言"],
+          icon: "locale",
+          run: () => useUiStore.getState().setLocale("en"),
+        },
+      },
+      {
+        id: "settings:locale:zh-Hans",
+        label: `${t("settings.language.label")}: 简体中文`,
+        auxiliaryData: {
+          group: groups.settings,
+          keywords: ["language", "locale", "chinese", "zh", "简体中文", "语言"],
+          icon: "locale",
+          run: () => useUiStore.getState().setLocale("zh-Hans"),
+        },
+      },
+    );
+
+    // 4. Navigation group
+    if (cwd) {
+      items.push(
+        {
+          id: "nav:workspace",
+          label: t("sidebar.conversations"),
+          auxiliaryData: {
+            group: groups.navigation,
+            keywords: ["workspace", "conversations", "home", "对话"],
+            icon: "session",
+            run: () => {
+              useWorkspaceSidebar.getState().showConversations(cwd);
+              navigate(root);
+              closeSidebarOnNarrow();
+            },
+          },
+        },
+        {
+          id: "nav:memory",
+          label: t("nav.knowledge"),
+          auxiliaryData: {
+            group: groups.navigation,
+            keywords: ["memory", "knowledge", "记忆"],
+            icon: "nav",
+            run: () => {
+              navigate(`${root}/memory`);
+              closeSidebarOnNarrow();
+            },
+          },
+        },
+        {
+          id: "nav:runs",
+          label: t("sidebar.runs"),
+          auxiliaryData: {
+            group: groups.navigation,
+            keywords: ["runs", "executions", "history", "运行"],
+            icon: "nav",
+            run: () => {
+              navigate(`${root}/runs`);
+              closeSidebarOnNarrow();
+            },
+          },
+        },
+        {
+          id: "nav:files",
+          label: t("nav.files"),
+          auxiliaryData: {
+            group: groups.navigation,
+            keywords: ["files", "all files", "文件"],
+            icon: "folder",
+            run: () => {
+              navigate(`${root}/files`);
+              closeSidebarOnNarrow();
+            },
+          },
+        },
+      );
+    }
+
+    items.push({
+      id: "nav:projects",
+      label: t("nav.projects"),
+      auxiliaryData: {
+        group: groups.navigation,
+        keywords: ["projects", "home", "all projects", "项目"],
+        icon: "nav",
+        run: () => {
+          navigate("/");
+          closeSidebarOnNarrow();
+        },
+      },
+    });
+
+    return items;
+  }, [cwd, navigate, newConversation, openFileEntry, runtimeCwd, sessions, t]);
+
+  const registerItems = useCallback((items: PaletteCommandItem[]) => {
+    const map = new Map<string, PaletteCommandItem>();
+    for (const item of items) map.set(item.id, item);
+    itemsByIdRef.current = map;
+    return items;
+  }, []);
+
+  const searchSource = useMemo<SearchSource<PaletteCommandItem>>(() => {
+    let abortController: AbortController | null = null;
+    const filesHeading = t("commandPalette.group.files");
+    return {
+      cancel() {
+        abortController?.abort();
+        abortController = null;
+      },
+      bootstrap() {
+        return registerItems(staticCommands);
+      },
+      async search(query, context) {
+        abortController?.abort();
+        const trimmed = query.trim();
+        const staticMatches = staticCommands.filter((item) => matchesQuery(item, trimmed));
+        if (!cwd || !trimmed) {
+          return registerItems(staticMatches);
+        }
+        context?.update(registerItems(staticMatches));
+        const controller = new AbortController();
+        abortController = controller;
+        try {
+          const remote = await workspaceFiles.search(cwd, trimmed, controller.signal);
+          if (controller.signal.aborted) return staticMatches;
+          const existingIds = new Set(staticMatches.map((item) => item.id));
+          const fileItems: PaletteCommandItem[] = [];
+          for (const entry of remote.slice(0, 12)) {
+            const id = `file:${entry.path}`;
+            if (existingIds.has(id)) continue;
+            existingIds.add(id);
+            fileItems.push({
+              id,
+              label: entry.name,
+              auxiliaryData: {
+                group: filesHeading,
+                keywords: [entry.path, entry.name],
+                subtitle: entry.path,
+                icon: entry.isDir ? "folder" : "file",
+                run: () => openFileEntry(entry),
+              },
+            });
+          }
+          return registerItems([...staticMatches, ...fileItems]);
+        } catch {
+          return registerItems(staticMatches);
+        }
+      },
+    };
+  }, [cwd, openFileEntry, registerItems, staticCommands, t]);
+
+  return (
+    <CommandPalette
+      isOpen={isOpen}
+      onOpenChange={onOpenChange}
+      searchSource={searchSource}
+      label={t("commandPalette.title")}
+      emptySearchText={t("commandPalette.empty")}
+      emptyBootstrapText={t("commandPalette.emptyBootstrap")}
+      input={
+        <CommandPaletteInput
+          label={t("commandPalette.searchLabel")}
+          placeholder={t("commandPalette.placeholder")}
+          endContent={<Kbd keys="esc" />}
+        />
+      }
+      footer={
+        <CommandPaletteFooter>
+          <span className="inline-flex items-center gap-3 text-ui-caption text-muted">
+            <span className="inline-flex items-center gap-1"><Kbd keys="up" /><Kbd keys="down" /> {t("commandPalette.hintMove")}</span>
+            <span className="inline-flex items-center gap-1"><Kbd keys="enter" /> {t("commandPalette.hintSelect")}</span>
+            <span className="inline-flex items-center gap-1"><Kbd keys="esc" /> {t("commandPalette.hintClose")}</span>
+          </span>
+        </CommandPaletteFooter>
+      }
+      renderItem={(item) => (
+        <span className="flex min-w-0 flex-1 items-center gap-2.5">
+          {item.auxiliaryData ? renderCommandIcon(item.auxiliaryData.icon) : null}
+          <span className="min-w-0 flex-1 truncate">{item.label}</span>
+          {item.auxiliaryData?.subtitle && (
+            <span className="max-w-[14rem] shrink-0 truncate text-ui-caption text-muted">
+              {item.auxiliaryData.subtitle}
+            </span>
+          )}
+        </span>
+      )}
+      onValueChange={(value) => {
+        const selected = itemsByIdRef.current.get(value);
+        selected?.auxiliaryData?.run();
+      }}
+      className="ui-dialog"
+    />
+  );
+}

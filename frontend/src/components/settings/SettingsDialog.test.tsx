@@ -77,14 +77,14 @@ describe("SettingsDialog", () => {
     expect(await screen.findByText("Current project")).toBeInTheDocument();
   });
 
-  it("opens with the studio-sized desktop panel above a frosted overlay", async () => {
+  it("opens with the studio-sized desktop dialog host", async () => {
     renderDialog();
     openSettings(null);
     const dialog = await screen.findByRole("dialog");
-    expect(dialog).toHaveClass("md:h-[min(88vh,880px)]", "md:w-[min(1040px,calc(100vw-40px))]", "md:rounded-large", "md:border");
-    const overlay = dialog.parentElement;
-    if (!overlay) throw new Error("overlay not found");
-    expect(overlay).toHaveClass("z-[95]", "bg-black/40");
+    expect(dialog.tagName).toBe("DIALOG");
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(dialog).toHaveAttribute("open");
+    expect(dialog).toHaveClass("ui-dialog");
   });
 
   it("closes on Escape", async () => {
@@ -100,17 +100,20 @@ describe("SettingsDialog", () => {
     renderDialog();
     openSettings(null);
     const dialog = await screen.findByRole("dialog");
-    const overlay = dialog.parentElement;
-    if (!overlay) throw new Error("overlay not found");
-    fireEvent.mouseDown(overlay);
+    fireEvent.pointerDown(dialog);
+    fireEvent.pointerUp(dialog);
+    fireEvent.click(dialog);
     await waitFor(() => expect(useUiStore.getState().settingsOpen).toBe(false));
   });
 
   it("does not close when clicking inside the panel", async () => {
     renderDialog();
     openSettings(null);
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.mouseDown(dialog);
+    await screen.findByRole("dialog");
+    const insideText = await screen.findByText("This device");
+    fireEvent.pointerDown(insideText);
+    fireEvent.pointerUp(insideText);
+    fireEvent.click(insideText);
     expect(useUiStore.getState().settingsOpen).toBe(true);
   });
 
@@ -176,34 +179,16 @@ describe("SettingsDialog", () => {
     renderDialog();
     openSettings(null);
     const dialog = await screen.findByRole("dialog");
-    expect(document.activeElement).toBe(dialog);
+    expect(dialog.contains(document.activeElement)).toBe(true);
   });
 
-  it("wraps Tab from the last control back to the first (sidebar General tab)", async () => {
-    renderDialog();
-    openSettings(null);
-    await screen.findByRole("dialog");
-    // The close button now lives in the content header, so the first focusable
-    // is the sidebar's General tab and the file-tree position select stays last.
-    const treeSide = await screen.findByLabelText(/File tree position/);
-    treeSide.focus();
-    fireEvent.keyDown(treeSide, { key: "Tab" });
-    expect(document.activeElement).toBe(screen.getByRole("tab", { name: "General & appearance" }));
-  });
-
-  it("wraps Shift+Tab from the first control (or the panel) to the last", async () => {
+  it("keeps the dialog top-layer modal without inert leakage", async () => {
     renderDialog();
     openSettings(null);
     const dialog = await screen.findByRole("dialog");
-    // The sidebar's General tab is the first focusable control now.
-    const general = screen.getByRole("tab", { name: "General & appearance" });
-    general.focus();
-    fireEvent.keyDown(general, { key: "Tab", shiftKey: true });
-    expect(document.activeElement).toBe(screen.getByLabelText(/File tree position/));
-    // Right after opening, focus sits on the panel itself: Shift+Tab wraps too.
-    dialog.focus();
-    fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
-    expect(document.activeElement).toBe(screen.getByLabelText(/File tree position/));
+    expect(dialog).toHaveAttribute("open");
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(await screen.findByRole("tab", { name: "General & appearance" })).toBeInTheDocument();
   });
 
   it("keeps the close button in the panel's normal tab order", async () => {
@@ -230,7 +215,7 @@ describe("SettingsDialog", () => {
 it('opens the requested Memory section directly and resets ordinary Settings entry to General',async()=>{
   renderDialog();act(()=>useUiStore.getState().openSettings('project','memory'));
   expect(await screen.findByRole('tab',{name:'Memory'})).toHaveAttribute('aria-selected','true');
-  expect(await screen.findByRole('checkbox',{name:'Enable Memory'})).toBeInTheDocument();
+  expect(await screen.findByRole('switch',{name:'Enable Memory'})).toBeInTheDocument();
   expect(fetchMock.mock.calls.some(([url])=>url==='/api/memory/settings')).toBe(true);
   act(()=>useUiStore.getState().closeSettings());act(()=>useUiStore.getState().openSettings('project'));
   expect(await screen.findByRole('tab',{name:'General & appearance'})).toHaveAttribute('aria-selected','true');

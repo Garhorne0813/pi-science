@@ -39,12 +39,13 @@ Current green baseline, known build warnings, and the characterization-test inve
 in `docs/refactoring-baseline.md`. The batch plan is `docs/refactoring-plan.md`.
 
 ## UI design standard
-- All frontend UI changes must follow `docs/ui/deepseek-harness-reference.md`, which freezes design
-  parameters (colors, radii, spacing, motion, geometry) extracted from
-  `deepseek-ai/deepseek-harness` at commit `47f943859b`. Use the Tailwind semantic tokens mapped
-  there instead of ad-hoc values.
-- A visual value that has no entry in the reference doc must be added there first with an upstream
-  file + selector citation (or recorded as a Pi-Science proposal) before it is used.
+- Frontend UI primitives, overlays, menus, controls, tables, and Tailwind v4 bridge tokens follow
+  `docs/ui/astryx-integration-plan.md` and `@astryxdesign/core` (`@astryxdesign/theme-neutral`).
+  Prefer thin wrappers in `frontend/src/components/ui/` and subpath imports from
+  `@astryxdesign/core/<Component>` (never barrel imports from `@astryxdesign/core`).
+- `docs/ui/deepseek-harness-reference.md` is retained as a **Historical / Deprecated** reference for
+  domain-specific conversation and progress geometry only; do not enforce DeepSeek parameters on
+  general UI controls.
 
 ## 子任务测试分工
 - 并行 worker 只运行自己改动范围的验证（相关 vitest 文件、typecheck、focused Playwright

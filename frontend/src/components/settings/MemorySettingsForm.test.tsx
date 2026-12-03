@@ -21,7 +21,7 @@ function mount(enabled = true) {
   return save;
 }
 const toggle = (name: string) =>
-  fireEvent.click(screen.getByRole("checkbox", { name }));
+  fireEvent.click(screen.getByRole("switch", { name }));
 async function mode(name: string) {
   const button = screen.getByRole("button", { name: /^Trigger mode:/ });
   fireEvent.pointerDown(button);
@@ -31,7 +31,7 @@ async function mode(name: string) {
 it("collapses Memory and extraction options without losing edited values on save", async () => {
   const save = mount(false);
   expect(
-    screen.queryByRole("checkbox", {
+    screen.queryByRole("switch", {
       name: "Check increments after completed turns",
     }),
   ).not.toBeInTheDocument();
@@ -89,7 +89,7 @@ it("shows Dream scheduling controls according to trigger mode and idle requireme
     screen.queryByRole("spinbutton", { name: "Trigger interval (hours)" }),
   ).not.toBeInTheDocument();
   expect(
-    screen.queryByRole("checkbox", {
+    screen.queryByRole("switch", {
       name: "At most one automatic run per window",
     }),
   ).not.toBeInTheDocument();
@@ -103,7 +103,7 @@ it("shows Dream scheduling controls according to trigger mode and idle requireme
     { target: { value: "48" } },
   );
   expect(
-    screen.getByRole("checkbox", {
+    screen.getByRole("switch", {
       name: "At most one automatic run per window",
     }),
   ).toBeInTheDocument();
