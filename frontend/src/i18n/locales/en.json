@@ -777,9 +777,6 @@
   "settings.mcpPage.stateHint": "Connector enablement and global defaults apply to every workspace. In an active workspace, tool permissions can override the global default; tools set to Ask require an interactive approval dialog.",
   "settings.mcpPage.projectOverrideHint": "This workspace can override the global default. Choose Use global default to remove its project override.",
   "settings.mcpPage.permissionInherit": "Use global default",
-  "settings.mcpPage.migrationConflicts": "{{count}} MCP settings from older project-scoped configuration need review. Affected connectors were disabled or reset to Ask until you choose a global policy.",
-  "settings.mcpPage.migrationConflicts_one": "{{count}} MCP setting from older project-scoped configuration needs review. Affected connectors were disabled or reset to Ask until you choose a global policy.",
-  "settings.mcpPage.migrationConflicts_other": "{{count}} MCP settings from older project-scoped configuration need review. Affected connectors were disabled or reset to Ask until you choose a global policy.",
   "settings.mcpPage.addConnector": "Add connector",
   "settings.mcpPage.editConnector": "Edit connector",
   "settings.mcpPage.edit": "Edit",
@@ -1707,7 +1704,6 @@
   "conversation.queue.status.dispatched": "Sent",
   "conversation.queue.status.failed": "Failed",
   "conversation.queue.status.cancelled": "Cancelled",
-
   "conversation.attachedImages": "Attached images",
   "conversation.openImageRegion": "Open image region",
   "conversation.referencedContext": "Referenced context",
@@ -2233,7 +2229,6 @@
   "memory.extraction": "Memory extraction",
   "memory.scienceReview": "Science review",
   "memory.scienceReviewHelp": "Science review requires Memory and Extraction. Automatic science review also requires PI_SCIENCE_SCIENCE_REVIEW=1 on the server. Findings require approval.",
-
   "memory.enableExtraction": "Check increments after completed turns",
   "memory.model": "Model (inherit or provider/model)",
   "memory.minMessages": "Minimum new messages",
@@ -2511,5 +2506,6 @@
   "commandPalette.group.navigation": "Navigation",
   "commandPalette.hintMove": "Navigate",
   "commandPalette.hintSelect": "Run",
-  "commandPalette.hintClose": "Close"
+  "commandPalette.hintClose": "Close",
+  "commandPalette.openFileFailed": "Could not open that file."
 }

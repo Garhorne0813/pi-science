@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { CommandPalette, CommandPaletteFooter, CommandPaletteInput } from "@astryxdesign/core/CommandPalette";
 import { Kbd } from "@astryxdesign/core/Kbd";
 import type { SearchSource, SearchableItem } from "@astryxdesign/core/Typeahead";
@@ -7,9 +8,9 @@ import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { useRuntimeStore } from "../../lib/agent-runtime";
 import { pinnedFileInspector } from "../../lib/artifacts";
-import { queryClient } from "../../lib/client/query-client";
 import { useUiStore } from "../../lib/ui";
-import { workspaceFiles, workspaceFilesKey } from "../../lib/workspace";
+import { workspaceFiles, workspaceFilesQuery } from "../../lib/workspace";
+import { useFeedback } from "../feedback/feedback-context";
 import { preloadSettingsContent } from "../settings/settings-loading";
 import type { FileListEntry } from "../sidebar/FileContextMenu";
 import { closeSidebarOnNarrow, useNewWorkspaceConversation, useWorkspaceSidebar } from "../sidebar/workspace-navigation";
@@ -26,6 +27,9 @@ interface PaletteItemAux {
 }
 
 type PaletteCommandItem = SearchableItem<PaletteItemAux>;
+
+const SESSION_RECOMMENDATION_LIMIT = 8;
+const SESSION_RESULT_LIMIT = 8;
 
 function renderCommandIcon(kind: CommandIconKind) {
   switch (kind) {
@@ -62,14 +66,57 @@ export function WorkspaceCommandPalette({
   cwd: string | null;
 }) {
   const { t } = useTranslation();
+  const { toast } = useFeedback();
   const navigate = useNavigate();
   const sessions = useRuntimeStore((state) => state.sessions);
   const runtimeCwd = useRuntimeStore((state) => state.cwd);
   const newConversation = useNewWorkspaceConversation(cwd);
   const itemsByIdRef = useRef(new Map<string, PaletteCommandItem>());
+  const openRequestRef = useRef(0);
+  const searchGenerationRef = useRef(0);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const cwdRef = useRef(cwd);
+  cwdRef.current = cwd;
+  // Every workspace transition is a new visit: returning to a previous cwd
+  // (A → B → A) must still invalidate work started in the earlier visit.
+  const workspaceVisitRef = useRef(0);
+
+  // Root directory entries are cached by the file browser; observe that cache
+  // instead of reading it once inside useMemo, so add/remove/rename refreshes
+  // the static file commands.
+  const cachedDirectory = useQuery({ ...workspaceFilesQuery(cwd ?? "", ""), enabled: false });
+  const cachedEntries = cwd ? cachedDirectory.data?.entries : undefined;
+
+  const cancelSearch = useCallback(() => {
+    searchGenerationRef.current += 1;
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      workspaceVisitRef.current += 1;
+      openRequestRef.current += 1;
+      cancelSearch();
+    };
+  }, [cancelSearch]);
+  useEffect(() => {
+    workspaceVisitRef.current += 1;
+    cancelSearch();
+  }, [cwd, cancelSearch]);
+  useEffect(() => {
+    if (!isOpen) cancelSearch();
+  }, [cancelSearch, isOpen]);
 
   const openFileEntry = useCallback((entry: FileListEntry) => {
     if (!cwd) return;
+    // Bump before branching: revealing a directory is the newer intent, so it
+    // must invalidate a file open that is still resolving.
+    const requestId = openRequestRef.current + 1;
+    openRequestRef.current = requestId;
+    const requestCwd = cwd;
+    const requestVisit = workspaceVisitRef.current;
+    const isCurrentRequest = () => cwdRef.current === requestCwd && workspaceVisitRef.current === requestVisit;
     const ui = useUiStore.getState();
     if (entry.isDir) {
       ui.setFileTreeOpen(true);
@@ -78,13 +125,19 @@ export function WorkspaceCommandPalette({
       return;
     }
     ui.setInspectorVisible(true);
-    void pinnedFileInspector(entry.path, entry.name, undefined, cwd).then((inspector) => {
-      useUiStore.getState().openInspector(inspector);
-    });
-  }, [cwd]);
+    void pinnedFileInspector(entry.path, entry.name, undefined, requestCwd)
+      .then((inspector) => {
+        if (!isCurrentRequest()) return;
+        if (openRequestRef.current !== requestId) return;
+        useUiStore.getState().openInspector(inspector);
+      })
+      .catch(() => {
+        if (!isCurrentRequest() || openRequestRef.current !== requestId) return;
+        toast(t("commandPalette.openFileFailed"), "error");
+      });
+  }, [cwd, t, toast]);
 
-  const staticCommands = useMemo<PaletteCommandItem[]>(() => {
-    const items: PaletteCommandItem[] = [];
+  const commandItems = useMemo(() => {
     const groups = {
       sessions: t("commandPalette.group.sessions"),
       files: t("commandPalette.group.files"),
@@ -92,10 +145,14 @@ export function WorkspaceCommandPalette({
       navigation: t("commandPalette.group.navigation"),
     };
     const root = cwd ? `/workspace/${encodeURIComponent(cwd)}` : "";
+    let newSessionItem: PaletteCommandItem | null = null;
+    const sessionItems: PaletteCommandItem[] = [];
+    const otherItems: PaletteCommandItem[] = [];
 
-    // 1. Sessions group
+    // 1. Sessions group (every loaded session of this workspace is searchable;
+    // the empty-query list only recommends the most recent few).
     if (cwd) {
-      items.push({
+      newSessionItem = {
         id: "session:new",
         label: t("conversation.newSession"),
         auxiliaryData: {
@@ -104,13 +161,13 @@ export function WorkspaceCommandPalette({
           icon: "new",
           run: () => newConversation(),
         },
-      });
-      const scopedSessions = (runtimeCwd === cwd ? sessions : []).slice(0, 8);
+      };
+      const scopedSessions = runtimeCwd === cwd ? sessions : [];
       for (const session of scopedSessions) {
         const title = session.name === "New Session"
           ? t("conversation.newSession")
           : session.name || session.id.slice(0, 8);
-        items.push({
+        sessionItems.push({
           id: `session:${session.id}`,
           label: title,
           auxiliaryData: {
@@ -130,7 +187,7 @@ export function WorkspaceCommandPalette({
 
     // 2. Files group (browse + cached workspace entries; live search adds deep paths)
     if (cwd) {
-      items.push({
+      otherItems.push({
         id: "files:browse",
         label: t("commandPalette.browseFiles"),
         auxiliaryData: {
@@ -144,12 +201,8 @@ export function WorkspaceCommandPalette({
           },
         },
       });
-      const cached = queryClient.getQueryData<{ entries: FileListEntry[] }>([
-        ...workspaceFilesKey(cwd, "directory", ""),
-        "entries",
-      ]);
-      for (const entry of (cached?.entries ?? []).filter((e) => !e.name.startsWith(".")).slice(0, 8)) {
-        items.push({
+      for (const entry of (cachedEntries ?? []).filter((e) => !e.name.startsWith(".")).slice(0, 8)) {
+        otherItems.push({
           id: `file:${entry.path}`,
           label: entry.name,
           auxiliaryData: {
@@ -175,7 +228,7 @@ export function WorkspaceCommandPalette({
     ] as const;
 
     for (const target of settingsTargets) {
-      items.push({
+      otherItems.push({
         id: `settings:${target.id}`,
         label: `${t("nav.settings")}: ${target.label}`,
         auxiliaryData: {
@@ -191,7 +244,7 @@ export function WorkspaceCommandPalette({
       });
     }
 
-    items.push(
+    otherItems.push(
       {
         id: "settings:theme:light",
         label: `${t("settings.appearance.label")}: ${t("settings.appearance.light")}`,
@@ -236,7 +289,7 @@ export function WorkspaceCommandPalette({
 
     // 4. Navigation group
     if (cwd) {
-      items.push(
+      otherItems.push(
         {
           id: "nav:workspace",
           label: t("sidebar.conversations"),
@@ -293,7 +346,7 @@ export function WorkspaceCommandPalette({
       );
     }
 
-    items.push({
+    otherItems.push({
       id: "nav:projects",
       label: t("nav.projects"),
       auxiliaryData: {
@@ -307,8 +360,27 @@ export function WorkspaceCommandPalette({
       },
     });
 
+    return { newSessionItem, sessionItems, otherItems };
+  }, [cachedEntries, cwd, navigate, newConversation, openFileEntry, runtimeCwd, sessions, t]);
+
+  const staticCommands = useMemo<PaletteCommandItem[]>(() => {
+    const items: PaletteCommandItem[] = [];
+    if (commandItems.newSessionItem) items.push(commandItems.newSessionItem);
+    items.push(...commandItems.sessionItems.slice(0, SESSION_RECOMMENDATION_LIMIT));
+    items.push(...commandItems.otherItems);
     return items;
-  }, [cwd, navigate, newConversation, openFileEntry, runtimeCwd, sessions, t]);
+  }, [commandItems]);
+
+  const buildStaticMatches = useCallback((query: string) => {
+    const trimmed = query.trim();
+    if (!trimmed) return staticCommands;
+    const matches: PaletteCommandItem[] = [];
+    const { newSessionItem, sessionItems, otherItems } = commandItems;
+    if (newSessionItem && matchesQuery(newSessionItem, trimmed)) matches.push(newSessionItem);
+    matches.push(...sessionItems.filter((item) => matchesQuery(item, trimmed)).slice(0, SESSION_RESULT_LIMIT));
+    matches.push(...otherItems.filter((item) => matchesQuery(item, trimmed)));
+    return matches;
+  }, [commandItems, staticCommands]);
 
   const registerItems = useCallback((items: PaletteCommandItem[]) => {
     const map = new Map<string, PaletteCommandItem>();
@@ -318,29 +390,29 @@ export function WorkspaceCommandPalette({
   }, []);
 
   const searchSource = useMemo<SearchSource<PaletteCommandItem>>(() => {
-    let abortController: AbortController | null = null;
-    const filesHeading = t("commandPalette.group.files");
     return {
       cancel() {
-        abortController?.abort();
-        abortController = null;
+        cancelSearch();
       },
       bootstrap() {
+        cancelSearch();
         return registerItems(staticCommands);
       },
       async search(query, context) {
-        abortController?.abort();
+        cancelSearch();
+        const generation = searchGenerationRef.current;
         const trimmed = query.trim();
-        const staticMatches = staticCommands.filter((item) => matchesQuery(item, trimmed));
+        const staticMatches = buildStaticMatches(trimmed);
         if (!cwd || !trimmed) {
           return registerItems(staticMatches);
         }
         context?.update(registerItems(staticMatches));
         const controller = new AbortController();
-        abortController = controller;
+        searchAbortRef.current = controller;
+        const isCurrent = () => !controller.signal.aborted && generation === searchGenerationRef.current;
         try {
           const remote = await workspaceFiles.search(cwd, trimmed, controller.signal);
-          if (controller.signal.aborted) return staticMatches;
+          if (!isCurrent()) return staticMatches;
           const existingIds = new Set(staticMatches.map((item) => item.id));
           const fileItems: PaletteCommandItem[] = [];
           for (const entry of remote.slice(0, 12)) {
@@ -351,7 +423,7 @@ export function WorkspaceCommandPalette({
               id,
               label: entry.name,
               auxiliaryData: {
-                group: filesHeading,
+                group: t("commandPalette.group.files"),
                 keywords: [entry.path, entry.name],
                 subtitle: entry.path,
                 icon: entry.isDir ? "folder" : "file",
@@ -361,11 +433,12 @@ export function WorkspaceCommandPalette({
           }
           return registerItems([...staticMatches, ...fileItems]);
         } catch {
+          if (!isCurrent()) return staticMatches;
           return registerItems(staticMatches);
         }
       },
     };
-  }, [cwd, openFileEntry, registerItems, staticCommands, t]);
+  }, [buildStaticMatches, cancelSearch, cwd, openFileEntry, registerItems, staticCommands, t]);
 
   return (
     <CommandPalette

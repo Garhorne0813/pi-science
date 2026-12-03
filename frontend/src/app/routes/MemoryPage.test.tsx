@@ -737,10 +737,15 @@ it.each([
     expect(
       within(dialog).getByRole("button", { name: "Saving…" }),
     ).toBeDisabled();
-    expect(within(dialog).getAllByRole("status", { hidden: true })).toHaveLength(1);
-    expect(within(dialog).getByRole("status", { hidden: true })).toHaveTextContent(
-      "Unsaved changes",
-    );
+    // Count actual announcements. Astryx buttons can include empty live regions.
+    const announcements = within(dialog)
+      .getAllByRole("status", { hidden: true })
+      .map((node) => node.textContent?.trim())
+      .filter(Boolean);
+    expect(announcements).toEqual(["Unsaved changes"]);
+    expect(within(dialog).queryByRole("button", { name: "Close" })).not.toBeInTheDocument();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(dialog).toBeVisible();
     expect(
       screen.queryByRole("alert", { hidden: true }),
     ).not.toBeInTheDocument();

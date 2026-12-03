@@ -10,6 +10,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { settingsSchema } from "@pi-science/contracts";
 import { MemoryTab } from "./MemoryTab";
 import { SettingsContent } from "./SettingsContent";
+import { SettingsDraftProvider } from "./settings-draft";
+import { useUiStore } from "../../lib/ui";
 import i18n from "../../i18n";
 let calls: Array<{ url: string; method: string; body: any }>;
 let conflict: boolean;
@@ -111,8 +113,11 @@ it("shows settings conflicts instead of a saved notice", async () => {
   expect(screen.queryByText("Saved")).not.toBeInTheDocument();
 });
 it("is available in application Settings with global scope even when opened inside a project", async () => {
+  useUiStore.getState().setSettingsSection("memory");
   mount(
-    <SettingsContent scope="project" initialTab="memory" />,
+    <SettingsDraftProvider>
+      <SettingsContent scope="project" />
+    </SettingsDraftProvider>,
   );
   await screen.findByRole("button", {
     name: "Review mode: Smart review (recommended)",

@@ -55,4 +55,162 @@ describe("TablePreview", () => {
     expect(screen.queryByRole("cell", { name: "B" })).toBeNull();
     expect(screen.getByText("1 of 3 rows")).toBeInTheDocument();
   });
+
+  it("treats NA/NaN cells as missing values without degrading the numeric column", () => {
+    render(
+      <AstryxTestWrapper>
+        <TablePreview
+          table={{
+            columns: ["sample", "value"],
+            rows: [
+              ["A", "NA"],
+              ["B", "2"],
+              ["C", "1e-325"],
+              ["D", "10"],
+            ],
+            truncated: false,
+          }}
+        />
+      </AstryxTestWrapper>,
+    );
+
+    expect(screen.getByRole("columnheader", { name: "value" })).toHaveClass("text-right");
+    fireEvent.click(screen.getByRole("button", { name: "value" }));
+    expect(screen.getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
+      "C", "1e-325",
+      "B", "2",
+      "D", "10",
+      "A", "NA",
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "value" }));
+    expect(screen.getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
+      "D", "10",
+      "B", "2",
+      "C", "1e-325",
+      "A", "NA",
+    ]);
+  });
+
+  it("keeps exact order for large integers and exponents beyond Number range", () => {
+    render(
+      <AstryxTestWrapper>
+        <TablePreview
+          table={{
+            columns: ["sample", "value"],
+            rows: [
+              ["A", "9007199254740993"],
+              ["B", "9007199254740992"],
+              ["C", "1e309"],
+              ["D", "1e308"],
+            ],
+            truncated: false,
+          }}
+        />
+      </AstryxTestWrapper>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "value" }));
+    expect(screen.getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
+      "B", "9007199254740992",
+      "A", "9007199254740993",
+      "D", "1e308",
+      "C", "1e309",
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "value" }));
+    expect(screen.getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
+      "C", "1e309",
+      "D", "1e308",
+      "A", "9007199254740993",
+      "B", "9007199254740992",
+    ]);
+  });
+
+  it("renders empty text cells last in both sort directions", () => {
+    render(
+      <AstryxTestWrapper>
+        <TablePreview
+          table={{
+            columns: ["sample", "note"],
+            rows: [
+              ["A", ""],
+              ["B", "zebra"],
+              ["C", "alpha"],
+            ],
+            truncated: false,
+          }}
+        />
+      </AstryxTestWrapper>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "note" }));
+    expect(screen.getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
+      "C", "alpha",
+      "B", "zebra",
+      "A", "",
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "note" }));
+    expect(screen.getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
+      "B", "zebra",
+      "C", "alpha",
+      "A", "",
+    ]);
+  });
+
+  it("keeps every documented missing token at the end in both sort directions", () => {
+    const rows = [
+      ["N1", "-"],
+      ["B", "2"],
+      ["N2", "NA"],
+      ["A", "-2"],
+      ["N3", "N/A"],
+      ["C", "1e-325"],
+      ["N4", "NaN"],
+      ["D", "1e309"],
+    ];
+    render(
+      <AstryxTestWrapper>
+        <TablePreview table={{ columns: ["sample", "value"], rows, truncated: false }} />
+      </AstryxTestWrapper>,
+    );
+
+    expect(screen.getByRole("columnheader", { name: "value" })).toHaveClass("text-right");
+    // A lone "-" is a missing value, not a text cell: the column stays numeric.
+    expect(screen.getByRole("cell", { name: "-" })).toHaveClass("text-right", "font-mono");
+    const samplesInOrder = () =>
+      screen.getAllByRole("cell").filter((_, index) => index % 2 === 0).map((cell) => cell.textContent);
+
+    fireEvent.click(screen.getByRole("button", { name: "value" }));
+    expect(samplesInOrder()).toEqual(["A", "C", "B", "D", "N1", "N2", "N3", "N4"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "value" }));
+    expect(samplesInOrder()).toEqual(["D", "B", "C", "A", "N1", "N2", "N3", "N4"]);
+  });
+
+  it("sorts signed infinities as numeric extremes instead of missing cells", () => {
+    const rows = [
+      ["NEG", "-Infinity"],
+      ["B", "2"],
+      ["NAN", "NaN"],
+      ["A", "-2"],
+      ["POS", "Inf"],
+    ];
+    render(
+      <AstryxTestWrapper>
+        <TablePreview table={{ columns: ["sample", "value"], rows, truncated: false }} />
+      </AstryxTestWrapper>,
+    );
+
+    expect(screen.getByRole("columnheader", { name: "value" })).toHaveClass("text-right");
+    const samplesInOrder = () =>
+      screen.getAllByRole("cell").filter((_, index) => index % 2 === 0).map((cell) => cell.textContent);
+
+    fireEvent.click(screen.getByRole("button", { name: "value" }));
+    expect(samplesInOrder()).toEqual(["NEG", "A", "B", "POS", "NAN"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "value" }));
+    expect(samplesInOrder()).toEqual(["POS", "B", "A", "NEG", "NAN"]);
+  });
 });

@@ -19,9 +19,9 @@ export function NetworkTab() {
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    apiRequest<NetworkSettings>("/api/settings/network").then((value) => { if (active) setData(value); }).catch((reason) => { if (active) setError(String(reason.message ?? reason)); }).finally(() => { if (active) setLoading(false); });
+    apiRequest<NetworkSettings>("/api/settings/network").then((value) => { if (active) setData((current) => (current && current.revision > value.revision ? current : value)); }).catch((reason) => { if (active) setError(String(reason.message ?? reason)); }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, []);
+  }, [setData]);
   async function mutate(method: "POST" | "DELETE", body: unknown) {
     setBusy(true); setError(null);
     try {

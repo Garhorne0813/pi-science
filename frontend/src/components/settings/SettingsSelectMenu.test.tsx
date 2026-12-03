@@ -42,6 +42,30 @@ describe("SettingsSelectMenu", () => {
     expect(onSelect).toHaveBeenCalledWith("dark");
   });
 
+  it("closes an already-open menu when disabled and keeps it closed when re-enabled", async () => {
+    const onSelect = vi.fn();
+    const props = {
+      value: "light",
+      options: [{ value: "light", label: "Light" }, { value: "dark", label: "Dark" }],
+      onSelect,
+      ariaLabel: "Appearance",
+    };
+    const view = render(<SettingsSelectMenu {...props} />);
+    const trigger = screen.getByRole("button", { name: "Appearance: Light" });
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+    const option = await screen.findByRole("menuitemradio", { name: "Dark" });
+
+    view.rerender(<SettingsSelectMenu {...props} disabled />);
+    expect(trigger).toBeDisabled();
+    expect(option).not.toBeInTheDocument();
+    fireEvent.click(option);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    view.rerender(<SettingsSelectMenu {...props} />);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
   it("field variant renders the full-width bordered trigger", () => {
     render(
       <SettingsSelectMenu
@@ -84,8 +108,12 @@ describe("SettingsSelectMenu", () => {
     fireEvent.pointerDown(trigger);
     fireEvent.click(trigger);
     const menu = await screen.findByRole("menu");
-    expect(menu).toHaveClass("max-h-[min(22rem,70dvh)]");
-    expect(menu).toHaveClass("overflow-y-auto", "overscroll-contain");
+    // The adapter caps the surface through inline geometry instead of a dvh class.
+    expect(menu).toHaveClass("flex", "min-h-0", "flex-1", "flex-col", "overflow-y-auto", "overscroll-contain");
+    const surface = menu.closest("[popover]") as HTMLElement | null;
+    const maxHeight = Number.parseFloat(surface?.style.maxHeight ?? "");
+    expect(maxHeight).toBeGreaterThan(0);
+    expect(maxHeight).toBeLessThanOrEqual(22 * 16);
   });
 
   it("searchable menu focuses the filter, filters options, and selects a filtered item", async () => {

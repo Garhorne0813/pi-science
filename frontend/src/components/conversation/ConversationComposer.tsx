@@ -3,7 +3,7 @@ import { previewUrl } from "../../lib/files";
 import { McpDiagnosticsNotice } from "./McpDiagnosticsNotice";
 import { ApprovalModeMenu } from "./ApprovalModeMenu";
 import { lazy, Suspense, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, File, FolderOpen, Loader2, Plus, Sparkles, Square, X } from "lucide-react";
 import type { QueuedMessage, SessionStats } from "../../lib/client/pi-science-client";
@@ -69,6 +69,11 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
   const { i18n, t } = useTranslation();
   const supportsSpeechRecognition = typeof window !== "undefined" && ("SpeechRecognition" in window || "webkitSpeechRecognition" in window);
   const navigate = useNavigate();
+  const { key: locationKey } = useLocation();
+  const { sessionId: routeSessionId } = useParams();
+  const dictationDraftKey = JSON.stringify(
+    routeSessionId === undefined ? ["blank", locationKey] : ["session", routeSessionId],
+  );
   const { toast } = useFeedback();
   const openSettings = useUiStore((s) => s.openSettings);
   const { input, setInput, files, setFiles, workspaceReferences } = composer;
@@ -382,7 +387,10 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
                   <LazyComposerDictationControl
                     disabled={model.configuringModel || reviewingProject}
                     lang={i18n.language}
-                    onTranscript={(text) => setInput(input ? `${input} ${text}` : text)}
+                    workspaceCwd={workspaceCwd}
+                    sessionId={activeSessionId}
+                    draftKey={dictationDraftKey}
+                    onTranscript={(text) => setInput((previous) => (previous ? `${previous} ${text}` : text))}
                   />
                 </Suspense>
               )}

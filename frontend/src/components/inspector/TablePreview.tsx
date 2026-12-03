@@ -15,6 +15,11 @@ import {
 } from "@astryxdesign/core/Table";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/ui";
+import {
+  compareNumericTableCellValues,
+  isNumericTableColumn,
+  parseNumericTableCellValue,
+} from "./table-values";
 
 // Shared tabular preview: first row of data is the header (csv and xlsx alike).
 export interface TableData {
@@ -25,19 +30,6 @@ export interface TableData {
 
 type TableRowRecord = Record<string, string> & { __rowId: string };
 
-const NUMERIC_VALUE_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
-
-function compareNumericStrings(aRaw: string | undefined, bRaw: string | undefined): number {
-  const aTrimmed = aRaw?.trim() ?? "";
-  const bTrimmed = bRaw?.trim() ?? "";
-  const aValid = aTrimmed.length > 0 && Number.isFinite(Number(aTrimmed));
-  const bValid = bTrimmed.length > 0 && Number.isFinite(Number(bTrimmed));
-  if (!aValid && !bValid) return 0;
-  if (!aValid) return 1;
-  if (!bValid) return -1;
-  return Number(aTrimmed) - Number(bTrimmed);
-}
-
 export function TablePreview({ table }: { table: TableData }) {
   const { t } = useTranslation();
   const [filterQuery, setFilterQuery] = useState("");
@@ -45,10 +37,7 @@ export function TablePreview({ table }: { table: TableData }) {
 
   const numeric = useMemo(
     () =>
-      table.columns.map((_, index) => {
-        const values = table.rows.map((row) => row[index]?.trim()).filter(Boolean);
-        return values.length > 0 && values.every((value) => NUMERIC_VALUE_RE.test(value!));
-      }),
+      table.columns.map((_, index) => isNumericTableColumn(table.rows.map((row) => row[index]))),
     [table.columns, table.rows],
   );
 
@@ -79,16 +68,34 @@ export function TablePreview({ table }: { table: TableData }) {
     for (let index = 0; index < columnKeys.length; index += 1) {
       if (!numeric[index]) continue;
       const key = columnKeys[index]!;
-      map[key] = (a, b) => compareNumericStrings(a[key], b[key]);
+      map[key] = (a, b) => compareNumericTableCellValues(a[key], b[key]);
     }
     return map;
   }, [columnKeys, numeric]);
 
-  const { sortedData, sortConfig } = useTableSortableState<TableRowRecord>({
+  const { sortedData, sort, sortConfig } = useTableSortableState<TableRowRecord>({
     data: filteredRecords,
     comparators,
   });
   const sortPlugin = useTableSortable<TableRowRecord>(sortConfig);
+
+  // Missing values (empty cells, NA, NaN, Inf) stay at the bottom in both
+  // directions instead of flipping to the top when the sort is descending.
+  const activeSortKey = sort[0]?.sortKey;
+  const displayRows = useMemo(() => {
+    if (!activeSortKey) return sortedData;
+    const columnIndex = columnKeys.indexOf(activeSortKey);
+    if (columnIndex < 0) return sortedData;
+    const isNumeric = numeric[columnIndex] ?? false;
+    const present: TableRowRecord[] = [];
+    const missing: TableRowRecord[] = [];
+    for (const record of sortedData) {
+      const raw = record[activeSortKey];
+      const isMissing = isNumeric ? !parseNumericTableCellValue(raw) : (raw ?? "").trim() === "";
+      (isMissing ? missing : present).push(record);
+    }
+    return missing.length > 0 ? [...present, ...missing] : sortedData;
+  }, [activeSortKey, columnKeys, numeric, sortedData]);
 
   const columns = useMemo<TableColumn<TableRowRecord>[]>(
     () =>
@@ -145,7 +152,7 @@ export function TablePreview({ table }: { table: TableData }) {
 
   const rowsVirtualization = useTableRowsVirtualization({ rowHeight: 34, initialViewportHeight: 480 });
   const columnsVirtualization = useTableColumnsVirtualization({ initialViewportWidth: 800 });
-  const shouldVirtualize = sortedData.length > 60 || columns.length > 16;
+  const shouldVirtualize = displayRows.length > 60 || columns.length > 16;
 
   return (
     <div className="flex min-h-full min-w-full flex-col bg-surface">
@@ -174,17 +181,17 @@ export function TablePreview({ table }: { table: TableData }) {
           </label>
           {normalizedFilter && (
             <span className="text-ui-meta tabular-nums text-muted" aria-live="polite">
-              {t("table.filteredRows", { matched: sortedData.length, total: rowRecords.length })}
+              {t("table.filteredRows", { matched: displayRows.length, total: rowRecords.length })}
             </span>
           )}
         </div>
       )}
-      {sortedData.length === 0 && normalizedFilter ? (
+      {displayRows.length === 0 && normalizedFilter ? (
         <div className="px-4 py-8 text-center text-ui-caption text-muted">{t("table.noMatchingRows")}</div>
       ) : (
         <div className={cn("min-w-full flex-1", shouldVirtualize && "h-[480px] overflow-auto")}>
           <Table<TableRowRecord>
-            data={sortedData}
+            data={displayRows}
             columns={columns}
             idKey="__rowId"
             className="w-max min-w-full"

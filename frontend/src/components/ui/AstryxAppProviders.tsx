@@ -2,25 +2,15 @@ import { useEffect, useState, type ReactNode } from "react";
 import { InternationalizationProvider, type MessagesByLocale } from "@astryxdesign/core/i18n";
 import { LayerProvider } from "@astryxdesign/core/Layer";
 import { Theme } from "@astryxdesign/core/theme";
+import zhCatalogMessages from "@astryxdesign/core/locales/zh-CN.generated.js";
 import { neutralTheme } from "@astryxdesign/theme-neutral/built";
 import { resolveEffectiveLocale } from "../../i18n/config";
 import { resolveSystemTheme, useUiStore } from "../../lib/ui";
 
-type RuntimeMessages = Record<string, string>;
-
-let cachedZhCatalog: RuntimeMessages | null = null;
-let pendingZhCatalog: Promise<RuntimeMessages> | null = null;
-
-function loadZhCatalog(): Promise<RuntimeMessages> {
-  if (cachedZhCatalog) return Promise.resolve(cachedZhCatalog);
-  if (!pendingZhCatalog) {
-    pendingZhCatalog = import("@astryxdesign/core/locales/zh-CN.generated.js").then((mod) => {
-      cachedZhCatalog = mod.default;
-      return mod.default;
-    });
-  }
-  return pendingZhCatalog;
-}
+/** The zh-CN catalog ships in the bundle (about 5.3 kB gzip). Static import
+ *  keeps the provider synchronous: no load state, no retry machine, and the
+ *  first Chinese render already has its strings. */
+const zhCatalog = zhCatalogMessages as unknown as Record<string, string>;
 
 function useResolvedMode(): "light" | "dark" {
   const theme = useUiStore((state) => state.theme);
@@ -59,31 +49,18 @@ function useResolvedLocale(): string {
 
 /**
  * Bridges Pi-Science's i18next locale choice to Astryx's
- * InternationalizationProvider, dynamically importing non-English catalogs on demand.
+ * InternationalizationProvider. Both catalogs are bundled, so switching the
+ * locale only swaps the messages object.
  */
 export function AstryxLocaleBridge({ children }: { children: ReactNode }) {
   const effectiveLocale = useResolvedLocale();
   const isZh = effectiveLocale === "zh-Hans";
-  const [zhCatalog, setZhCatalog] = useState<RuntimeMessages | null>(() => cachedZhCatalog);
-
-  useEffect(() => {
-    if (!isZh || zhCatalog) return;
-    let cancelled = false;
-    void loadZhCatalog().then((catalog) => {
-      if (!cancelled) setZhCatalog(catalog);
-    }).catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [isZh, zhCatalog]);
-
-  const astryxLocale = isZh ? "zh-CN" : "en";
-  const messages: MessagesByLocale | undefined = isZh && zhCatalog
+  const messages: MessagesByLocale | undefined = isZh
     ? { "zh-CN": zhCatalog as unknown as MessagesByLocale[string] }
     : undefined;
 
   return (
-    <InternationalizationProvider locale={astryxLocale} messages={messages}>
+    <InternationalizationProvider locale={isZh ? "zh-CN" : "en"} messages={messages}>
       {children}
     </InternationalizationProvider>
   );
@@ -91,7 +68,7 @@ export function AstryxLocaleBridge({ children }: { children: ReactNode }) {
 
 /**
  * Root Astryx providers wrapping Theme (with concrete light/dark mode sync),
- * dynamic-import InternationalizationProvider, and LayerProvider.
+ * InternationalizationProvider, and LayerProvider.
  */
 export function AstryxAppProviders({ children }: { children: ReactNode }) {
   const mode = useResolvedMode();

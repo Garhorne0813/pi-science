@@ -40,7 +40,6 @@ import type {
   McpRepository,
   McpToolDecision,
   StoredMcpConnector,
-  StoredMcpMigrationConflict,
   StoredMcpSettings,
 } from "../storage/sqlite/repositories/mcp-repository.js";
 import type { WorkspaceRepository } from "../storage/sqlite/repositories/workspace-repository.js";
@@ -112,17 +111,9 @@ export class McpConnectorService {
     await this.materializeKnownWorkspaces();
   }
 
-  async list(): Promise<{
-    connectors: McpConnector[];
-    migration_conflicts: StoredMcpMigrationConflict[];
-  }> {
+  async list(): Promise<{ connectors: McpConnector[] }> {
     const connectors = await this.repository.list();
-    const result = await Promise.all(connectors.map((item) => this.publicConnector(item)));
-    const migrationConflicts = await this.repository.migrationConflicts();
-    return {
-      connectors: result,
-      migration_conflicts: migrationConflicts,
-    };
+    return { connectors: await Promise.all(connectors.map((item) => this.publicConnector(item))) };
   }
 
   async get(connectorId: string): Promise<McpConnector> {

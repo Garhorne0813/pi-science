@@ -9,7 +9,6 @@ import type {
   McpConnectorUpdate,
   McpCredentialStatus,
   McpCredentialUpdate,
-  McpMigrationConflict,
   McpToolSummary,
   ProgressAppearance,
 } from "@pi-science/contracts";
@@ -76,7 +75,7 @@ export const subagentsDiscoveryQuery = (cwd: string) => ({
 export const mcpConnectorsKey = ["mcp", "connectors"] as const;
 export const mcpConnectorsQuery = (errorFallback: string) => ({
   queryKey: mcpConnectorsKey,
-  queryFn: () => apiRequest<{ connectors: McpConnector[]; migration_conflicts?: McpMigrationConflict[] }>("/api/mcp/connectors", { errorFallback }),
+  queryFn: () => apiRequest<{ connectors: McpConnector[] }>("/api/mcp/connectors", { errorFallback }),
   staleTime: 0,
 });
 

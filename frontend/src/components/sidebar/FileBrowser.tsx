@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTreeFocus } from "@astryxdesign/core/hooks";
 import { AtSign, Folder, FolderOpen, ChevronRight, ChevronDown, RefreshCw, FolderPlus, FilePlus, Loader2, Search, X, ListFilter, Link2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -176,6 +176,47 @@ export function FileBrowser({
   const [gitRepository, setGitRepository] = useState(false);
   const [changedOnly, setChangedOnly] = useState(false);
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
+  // A row can be outside the Virtuoso window when Home/End or reveal asks for
+  // it. Remember the request; the row's ref callback focuses it the moment it
+  // mounts. No frame polling: mounting is the event.
+  const pendingRowFocusRef = useRef<{ path: string; waitingForReveal: boolean } | null>(null);
+  const cancelTreeRowFocus = useCallback(() => { pendingRowFocusRef.current = null; }, []);
+  const requestTreeRowFocus = useCallback((path: string) => {
+    const mountedRow = rowRefs.current.get(path);
+    if (mountedRow?.isConnected) {
+      pendingRowFocusRef.current = null;
+      mountedRow.focus();
+      return;
+    }
+    pendingRowFocusRef.current = { path, waitingForReveal: false };
+  }, []);
+  const attachTreeRow = useCallback((path: string, node: HTMLButtonElement | null) => {
+    if (!node) {
+      rowRefs.current.delete(path);
+      return;
+    }
+    rowRefs.current.set(path, node);
+    if (pendingRowFocusRef.current?.path === path && !pendingRowFocusRef.current.waitingForReveal) {
+      pendingRowFocusRef.current = null;
+      node.focus();
+    }
+  }, []);
+  // Any new focus destination supersedes the pending request. Virtualized
+  // rows can park focus on <body> while they unmount.
+  useEffect(() => {
+    const handleFocusIn = (event: FocusEvent) => {
+      if (event.target !== document.body) cancelTreeRowFocus();
+    };
+    document.addEventListener("focusin", handleFocusIn);
+    return () => document.removeEventListener("focusin", handleFocusIn);
+  }, [cancelTreeRowFocus]);
+  const revealRequestRef = useRef<AbortController | null>(null);
+  const [revealPath, setRevealPath] = useState<string | null>(null);
+  useLayoutEffect(() => () => {
+    revealRequestRef.current?.abort();
+    pendingRowFocusRef.current = null;
+  }, [cwd]);
+
   const [locatedPath, setLocatedPath] = useState<string | null>(null);
   const gitStatusIndex = useMemo(() => buildGitStatusIndex(gitStatuses), [gitStatuses]);
   const gitStatsIndex = useMemo(() => buildGitStatsIndex(gitStats), [gitStats]);
@@ -193,6 +234,8 @@ export function FileBrowser({
     setChangedOnly(false);
     setFocusedPath(null);
     setLocatedPath(null);
+    setRevealPath(null);
+    pendingRowFocusRef.current = null;
     recentRootPathsRef.current = [];
     return () => {
       uploadRef.current?.abort();
@@ -445,6 +488,11 @@ export function FileBrowser({
   };
 
   const revealTreePath = useCallback(async (targetPath: string, targetIsDirectory = false) => {
+    revealRequestRef.current?.abort();
+    const request = new AbortController();
+    revealRequestRef.current = request;
+    setRevealPath(null);
+    pendingRowFocusRef.current = { path: targetPath, waitingForReveal: true };
     const parts = targetPath.split("/").filter(Boolean);
     const directoryParts = targetIsDirectory ? parts : parts.slice(0, -1);
     const ancestors = directoryParts.map((_, index) => directoryParts.slice(0, index + 1).join("/"));
@@ -452,15 +500,11 @@ export function FileBrowser({
     setChangedOnly(false);
     openFoldersRef.current = new Set([...openFoldersRef.current, ...ancestors]);
     setOpenFolders(new Set(openFoldersRef.current));
-    setFolderStates((previous) => {
-      const next = new Map(previous);
-      for (const path of ancestors) next.set(path, { entries: previous.get(path)?.entries ?? [], loading: true, error: null });
-      return next;
-    });
     const results = await Promise.all(ancestors.map(async (path) => {
-      try { return { path, result: await workspaceFiles.directory(cwd, path) }; }
+      try { return { path, result: await workspaceFiles.directory(cwd, path, request.signal) }; }
       catch (error) { return { path, error: error instanceof Error ? error.message : String(error) }; }
     }));
+    if (request.signal.aborted) return;
     setFolderStates((previous) => {
       const next = new Map(previous);
       for (const item of results) {
@@ -469,12 +513,7 @@ export function FileBrowser({
       }
       return next;
     });
-    setFocusedPath(targetPath);
-    setLocatedPath(targetPath);
-    const index = displayedEntriesRef.current.findIndex((entry) => entry.path === targetPath);
-    if (index >= 0) virtuosoRef.current?.scrollToIndex({ index, align: "center" });
-    window.requestAnimationFrame(() => rowRefs.current.get(targetPath)?.focus());
-    window.setTimeout(() => setLocatedPath((current) => current === targetPath ? null : current), 2_000);
+    setRevealPath(targetPath);
   }, [cwd, t]);
 
   const revealFolder = (dirPath: string) => revealTreePath(dirPath, true);
@@ -587,6 +626,10 @@ export function FileBrowser({
     : folderEntries, [changedOnly, fileType, folderEntries, gitStatusIndex, normalizedSearch, searchResults]);
   displayedEntriesRef.current = displayedEntries;
   const rows = useMemo(() => projectEditRows(displayedEntries, draft), [displayedEntries, draft]);
+  // Virtuoso indexes its data (the projected rows, including an inline editor),
+  // while focus intent is keyed by path: map a logical entry to its rendered row.
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
 
   useEffect(() => {
     if (!displayedEntries.length) {
@@ -596,15 +639,31 @@ export function FileBrowser({
     if (!focusedPath || !displayedEntries.some((entry) => entry.path === focusedPath)) setFocusedPath(displayedEntries[0]!.path);
   }, [displayedEntries, focusedPath]);
 
+  useLayoutEffect(() => {
+    if (!revealPath || readyCwd !== cwd || normalizedSearch) return;
+    const index = rows.findIndex((row) => row.kind === "entry" && row.row.path === revealPath);
+    if (index < 0) return;
+    setRevealPath(null);
+    setLocatedPath(revealPath);
+    const intent = pendingRowFocusRef.current;
+    if (intent?.path === revealPath && intent.waitingForReveal) {
+      setFocusedPath(revealPath);
+      requestTreeRowFocus(revealPath);
+      virtuosoRef.current?.scrollToIndex({ index, align: "center" });
+    }
+    window.setTimeout(() => setLocatedPath((current) => current === revealPath ? null : current), 2_000);
+  }, [cwd, normalizedSearch, readyCwd, requestTreeRowFocus, revealPath, rows]);
+
   const focusTreeEntry = useCallback((index: number) => {
     const entriesList = displayedEntriesRef.current;
     const bounded = Math.max(0, Math.min(entriesList.length - 1, index));
     const entry = entriesList[bounded];
     if (!entry) return;
     setFocusedPath(entry.path);
-    virtuosoRef.current?.scrollToIndex({ index: bounded, align: "center" });
-    window.requestAnimationFrame(() => rowRefs.current.get(entry.path)?.focus());
-  }, []);
+    const renderedIndex = rowsRef.current.findIndex((row) => row.kind === "entry" && row.row.path === entry.path);
+    requestTreeRowFocus(entry.path);
+    virtuosoRef.current?.scrollToIndex({ index: renderedIndex >= 0 ? renderedIndex : bounded, align: "center" });
+  }, [requestTreeRowFocus]);
 
   const handleClickRef = useRef(handleClick);
   handleClickRef.current = handleClick;
@@ -630,6 +689,7 @@ export function FileBrowser({
     },
     onActiveChange: (id) => {
       if (!id) return;
+      cancelTreeRowFocus();
       setFocusedPath(id);
       rowRefs.current.get(id)?.focus();
     },
@@ -941,7 +1001,7 @@ export function FileBrowser({
         ))}
         <div className="relative flex items-center">
           <button
-            ref={(node) => { if (node) rowRefs.current.set(e.path, node); else rowRefs.current.delete(e.path); }}
+            ref={(node) => attachTreeRow(e.path, node)}
             onClick={() => handleClick(e)}
             onFocus={() => setFocusedPath(e.path)}
             onContextMenu={(event) => handleContextMenu(event, e)}
@@ -1028,6 +1088,7 @@ export function FileBrowser({
   return (
     <div
       ref={rootRef}
+      onPointerDownCapture={cancelTreeRowFocus}
       onDragEnter={rejectFileDrop}
       onDragOver={rejectFileDrop}
       onDrop={rejectFileDrop}

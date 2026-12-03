@@ -1,6 +1,6 @@
 import { pendingSteerRequests, promptContentDigest } from "../lib/client/prompt-request-cache";
 import { v4 as uuidv4 } from "uuid";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useRuntimeStore } from "../lib/agent-runtime";
@@ -47,7 +47,10 @@ export function useComposer(params: {
   const setDraft = useRuntimeStore((s) => s.setDraft);
   const quote = useActiveMessageQuote();
   const composerRevisionRef = useRef(0);
-  const setInput = useCallback((value: string) => { composerRevisionRef.current += 1; setDraft(value); }, [setDraft]);
+  const setInput = useCallback((value: SetStateAction<string>) => {
+    composerRevisionRef.current += 1;
+    setDraft(typeof value === "function" ? value(useRuntimeStore.getState().draft) : value);
+  }, [setDraft]);
   const [files, updateFiles] = useState<File[]>([]);
   const [entities, updateEntities] = useState<ComposerEntity[]>([]);
   const setFiles = useCallback<React.Dispatch<React.SetStateAction<File[]>>>((value) => { composerRevisionRef.current += 1; updateFiles(value); }, []);

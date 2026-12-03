@@ -1,13 +1,12 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { cn } from "../../lib/ui";
-import { Dialog, DialogHeader, Layout, LayoutContent, LayoutFooter } from "./Dialog";
+import { Dialog, DialogHeaderInset, Layout, LayoutContent, LayoutFooter } from "./Dialog";
 
 export function Modal({
   title,
   onClose,
   children,
   contentClassName,
-  overlayClassName: _overlayClassName,
   bodyClassName,
   footer,
   restoreFocusTo,
@@ -16,7 +15,6 @@ export function Modal({
   onClose: () => void;
   children: ReactNode;
   contentClassName?: string;
-  overlayClassName?: string;
   bodyClassName?: string;
   footer?: ReactNode;
   restoreFocusTo?: HTMLElement | null;
@@ -53,7 +51,7 @@ export function Modal({
     >
       <Layout
         header={
-          <DialogHeader
+          <DialogHeaderInset
             title={title}
             hasDivider
             onOpenChange={(open) => {

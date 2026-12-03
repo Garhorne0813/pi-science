@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { MemoryRouter } from "react-router-dom";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { SettingsContent } from "./SettingsContent";
+import { SettingsDraftProvider } from "./settings-draft";
 import { queryClient } from "../../lib/client/query-client";
 import { useUiStore } from "../../lib/ui";
 import i18n from "../../i18n";
@@ -56,7 +57,9 @@ function renderContent(scope: string | null) {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <SettingsContent scope={scope} />
+        <SettingsDraftProvider>
+          <SettingsContent scope={scope} />
+        </SettingsDraftProvider>
       </QueryClientProvider>
     </MemoryRouter>,
   );
@@ -73,7 +76,7 @@ beforeEach(() => {
   putCalls.length = 0;
   vi.stubGlobal("fetch", fetchMock);
   queryClient.clear();
-  useUiStore.setState({ settingsOpen: false, settingsScope: null });
+  useUiStore.setState({ settingsOpen: false, settingsScope: null, settingsSection: "general", settingsMobileMenuOpen: true });
   useUiStore.getState().setPreviewPaneSide("right");
   useUiStore.getState().setPreviewFileTreeSide("left");
 });
@@ -364,7 +367,9 @@ describe("SettingsContent", () => {
     const dialog = screen.getByRole("dialog", { name: "Lab · Manage credentials" });
     if (operation === "save") fireEvent.change(within(dialog).getByLabelText("API key"), { target: { value: "retained-test-key" } });
     else {
-      fireEvent.pointerDown(within(dialog).getByRole("button", { name: /Credential source/ }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+      const credentialSource = within(dialog).getByRole("button", { name: /Credential source/ });
+      fireEvent.pointerDown(credentialSource, { button: 0, ctrlKey: false, pointerType: "mouse" });
+      fireEvent.click(credentialSource);
       fireEvent.click(await screen.findByRole("menuitemradio", { name: "Remove credential binding" }));
     }
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));

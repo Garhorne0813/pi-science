@@ -283,10 +283,9 @@ export function ProjectsLayout() {
                 onClick={openCommandPalette}
                 onPointerEnter={preloadCommandPalette}
                 onFocus={preloadCommandPalette}
-                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-input border border-faint bg-surface-2 px-2 text-ui-micro font-medium text-muted transition-colors hover:bg-surface-hover hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-input border border-faint bg-surface-2 p-0 text-muted transition-colors hover:bg-surface-hover hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <Search size={13} aria-hidden="true" />
-                <kbd className="font-sans text-[11px] leading-none">{formatCommandPaletteShortcutHint()}</kbd>
               </button>
               <IconButton icon={ChevronsLeft} label={t("shell.collapseContextPanel")} title={t("shell.collapseContextPanel")} aria-controls="workspace-context-panel" aria-expanded={!contextPanelCollapsed} onClick={closeContextPanel} className="hover:bg-surface-hover" />
             </header>
