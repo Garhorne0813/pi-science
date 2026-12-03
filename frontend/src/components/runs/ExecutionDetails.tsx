@@ -62,7 +62,7 @@ export function ExecutionDetails({
       aria-label={t("runs.details")}
       className={
         inCard
-          ? "min-w-0 space-y-4 rounded-b-card border-t border-faint bg-surface-2 p-4"
+          ? "min-w-0 space-y-4 border-t border-faint bg-surface-2 p-4"
           : "min-w-0 space-y-4 rounded-card border border-border bg-surface-2 p-4"
       }
     >

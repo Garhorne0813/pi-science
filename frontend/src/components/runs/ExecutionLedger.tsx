@@ -32,7 +32,7 @@ export function ExecutionLedger({
 }) {
   const { t } = useTranslation();
   return (
-    <ul aria-label={t("runs.title")} className="min-w-0 space-y-4">
+    <ul aria-label={t("runs.title")} className="min-w-0 divide-y divide-faint overflow-hidden rounded-card border border-border bg-surface-raised">
       {runs.map((run) => {
         const expanded = expandedId === run.execution_id;
         const label = executionShortLabel(run);
@@ -43,13 +43,13 @@ export function ExecutionLedger({
           <li
             key={run.execution_id}
             ref={run.execution_id === targetId ? scrollToTarget : undefined}
-            className="min-w-0 rounded-card border border-border bg-surface-raised"
+            className="min-w-0"
           >
             <button
               type="button"
               aria-expanded={expanded}
               onClick={() => onToggle(run.execution_id)}
-              className="group flex w-full min-w-0 items-start gap-2 rounded-card p-4 text-left transition-colors aria-[expanded=false]:hover:bg-surface-hover aria-expanded:rounded-b-none aria-expanded:bg-surface-selected dark:aria-expanded:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+              className="group flex w-full min-w-0 items-start gap-2 p-4 text-left transition-colors aria-[expanded=false]:hover:bg-surface-hover aria-expanded:bg-surface-selected dark:aria-expanded:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
             >
               <span className="mt-0.5 shrink-0">
                 <ExecutionStatusIcon status={run.status} />
