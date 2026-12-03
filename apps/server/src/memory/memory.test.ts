@@ -477,6 +477,43 @@ it("replaces a corrected preference without affecting independent preferences", 
   });
 });
 
+it.each([
+  ["Editor", "Vim", "Emacs"],
+  ["Tool", "R", "C"],
+])(
+  "checks the exact short title %s before appending a different value",
+  async (title, first, second) => {
+    const original = (
+      await call("write", { content: { ...content(first), title, pinned: true } }, agent)
+    ).record;
+    const next = { ...content(second), title };
+    const blocked = await call("write", { content: next }, agent);
+    expect(blocked).toEqual({
+      outcome: "possible_conflict",
+      candidates: [
+        {
+          id: original.id,
+          revision: original.revision,
+          contentHash: original.contentHash,
+          title,
+          kind: original.kind,
+          preview: first,
+        },
+      ],
+    });
+    expect((await call("list", { status: "active" }, agent)).records).toEqual([original]);
+
+    const confirmed = await call(
+      "write",
+      { content: next, acknowledgedCandidates: blocked.candidates },
+      agent,
+    );
+    expect(confirmed.record).toMatchObject({ title, body: second, revision: 1, status: "active" });
+    expect(confirmed.record.id).not.toBe(original.id);
+    await expect(call("read", { id: original.id }, agent)).resolves.toEqual({ record: original });
+  },
+);
+
 it("rechecks candidate versions and new matches before saving an acknowledged append", async () => {
   const preference = (title: string, body: string) => ({ ...content(body), title });
   const python = preference(

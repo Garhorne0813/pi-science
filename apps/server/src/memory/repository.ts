@@ -500,12 +500,21 @@ class Transaction {
     subjectRecords: MemoryRecord[],
     acknowledged: MemoryCandidateVersion[],
   ): MemoryAppendConflict | undefined {
-    const query = tokens(content.title + " " + content.body).slice(0, 64);
-    if (query.length < 2) return;
     const eligible = subjectRecords.filter(
       (record) => this.recallable(record) && guardedKinds.has(record.kind) && !scientific(record),
     );
-    const candidates = this.rank(eligible, query, { minimumOverlap: 2, minimumSimilarity: 0.2 })
+    const title = equivalentText(content.title);
+    const titleMatches = eligible
+      .filter((record) => record.kind === content.kind && equivalentText(record.title) === title)
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .slice(0, MEMORY_APPEND_CANDIDATE_LIMIT);
+    const query = tokens(content.title + " " + content.body).slice(0, 64);
+    const related =
+      query.length >= 2 && titleMatches.length < MEMORY_APPEND_CANDIDATE_LIMIT
+        ? this.rank(eligible, query, { minimumOverlap: 2, minimumSimilarity: 0.2 })
+        : [];
+    const matchedIds = new Set(titleMatches.map((record) => record.id));
+    const candidates = [...titleMatches, ...related.filter((record) => !matchedIds.has(record.id))]
       .slice(0, MEMORY_APPEND_CANDIDATE_LIMIT)
       .map(({ id, title, body, revision, contentHash, kind }) => ({
         id,
