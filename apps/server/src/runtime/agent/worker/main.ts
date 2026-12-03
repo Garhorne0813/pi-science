@@ -1,5 +1,4 @@
-import { configPath } from "../../../storage/persistence.js";
-import { SqliteStateStore } from "../../../storage/sqlite/state-store.js";
+import { ExecutionBridge } from "./execution-bridge.js";
 import type { RuntimeResult } from "../agent-runtime-types.js";
 import { workerRequestSchema, type WorkerEvent } from "./protocol.js";
 import { SessionRuntime } from "./session-runtime.js";
@@ -7,10 +6,13 @@ import { EnvironmentBridge } from "./environment-bridge.js";
 import { ApprovalBridge } from "./approval-bridge.js";
 
 let runtime: SessionRuntime | undefined;
-let executionStore: SqliteStateStore | undefined;
 let shuttingDown = false;
 const approvals = new ApprovalBridge(send);
 const environments = new EnvironmentBridge(send);
+const executions = new ExecutionBridge((event) => {
+  if (!process.connected) throw new Error("Worker IPC is disconnected");
+  send(event);
+});
 
 function send(message: WorkerEvent): void {
   if (process.connected) process.send?.(message);
@@ -39,6 +41,10 @@ async function handle(input: unknown): Promise<void> {
     return;
   }
   const message = decoded.data;
+  if (message.type === "execution_result") {
+    executions.receive(message);
+    return;
+  }
   if (message.type === "environment_result") {
     environments.receive(message);
     return;
@@ -54,9 +60,6 @@ async function handle(input: unknown): Promise<void> {
   try {
     if (message.type === "initialize") {
       if (runtime) throw new Error("worker is already initialized");
-      executionStore = new SqliteStateStore({
-        path: message.options.executionDatabasePath ?? configPath("state.sqlite"),
-      });
       runtime = await SessionRuntime.open(
         message.options,
         (event) => send({ type: "runtime_event", event }),
@@ -65,7 +68,7 @@ async function handle(input: unknown): Promise<void> {
           process.exit(1);
         },
         approvals.acquire,
-        executionStore,
+        executions.request,
         message.options.environmentOperations ? environments.request : undefined,
       );
       send({ type: "ready", sessionId: runtime.sessionId });
@@ -100,7 +103,6 @@ async function shutdown(): Promise<void> {
   } catch (error) {
     send({ type: "fatal", error: String(error) });
   }
-  await executionStore?.close().catch((error) => send({ type: "fatal", error: String(error) }));
   process.exit(0);
 }
 
@@ -108,6 +110,7 @@ process.on("message", (message: unknown) => {
   void handle(message);
 });
 process.once("disconnect", () => {
+  executions.disconnect();
   void shutdown();
 });
 process.once("SIGTERM", () => {

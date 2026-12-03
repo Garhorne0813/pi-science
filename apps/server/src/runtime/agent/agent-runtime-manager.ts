@@ -7,6 +7,7 @@ import {
 import { join, resolve } from "node:path";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
 import { metadataRoot } from "../../storage/persistence.js";
+import type { ExecutionRepository } from "../executions/execution-repository.js";
 import { AgentCoreRuntimeClient, type HandleEnvironmentOperation } from "./agent-runtime-client.js";
 import { AgentRuntimeCapacityError } from "./agent-runtime-errors.js";
 import type { AgentRuntimeStartOptions } from "./worker/protocol.js";
@@ -68,7 +69,7 @@ export async function closeIdleWorkspaceRuntimes(cwd: string): Promise<void> {
 export class AgentRuntimeManager {
   constructor(
     private readonly onWorkerExit?: (cwd: string, sessionId: string) => Promise<void>,
-    private readonly executionDatabasePath?: string,
+    private readonly executions?: ExecutionRepository,
     private readonly handleEnvironment?: HandleEnvironmentOperation,
   ) {}
   private readonly retirements = new Map<
@@ -204,13 +205,11 @@ export class AgentRuntimeManager {
       runtime = await AgentCoreRuntimeClient.start(
         {
           ...options,
-          executionDatabasePath: this.executionDatabasePath
-            ? resolve(this.executionDatabasePath)
-            : undefined,
           deferActivation: true,
         },
         undefined,
         this.handleEnvironment,
+        this.executions,
       );
     } catch (error) {
       capacity.delete(slot);
@@ -222,11 +221,14 @@ export class AgentRuntimeManager {
       for (const [identity, owner] of processOwners)
         if (owner === slot) processOwners.delete(identity);
     };
-    runtime.once("exit", release);
+    runtime.once("exit", () => {
+      void runtime.drainExecutionRequests().then(release);
+    });
     const dispatchDrain = bindSubagentDispatch(this, runtime, options);
     let drained: Promise<void> | undefined;
     const drain = () =>
       (drained ??= (async () => {
+        await runtime.drainExecutionRequests();
         await dispatchDrain();
         await this.onWorkerExit?.(options.cwd, runtime.sessionId);
       })().catch((error) => {

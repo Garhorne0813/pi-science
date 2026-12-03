@@ -1,3 +1,9 @@
+import {
+  executionRequestSchema,
+  executionResponseSchema,
+  type ExecutionRequest,
+  type ExecutionResponse,
+} from "./execution-contract.js";
 import { productInputSchema } from "../../events/product-input.js";
 import type { PromptConfiguration } from "../prompts/compose.js";
 import { z } from "zod";
@@ -36,7 +42,6 @@ export interface AgentRuntimeStartOptions {
   /** Opaque service-issued authority, never a model tool parameter. */
   executionGrantId?: string;
   sessionsRoot: string;
-  executionDatabasePath?: string;
   model: { provider: string; modelId: string };
   thinking?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   settings?: RuntimeSettings;
@@ -84,6 +89,7 @@ export type EnvironmentResponse = z.infer<typeof environmentResponseSchema>;
 
 export type WorkerCommand =
   | EnvironmentResponse
+  | ExecutionResponse
   | { type: "approval_granted"; id: string }
   | { type: "initialize"; requestId: string; options: AgentRuntimeStartOptions }
   | ({ type: "command"; requestId: string } & RuntimeCommand)
@@ -91,6 +97,7 @@ export type WorkerCommand =
   | { type: "shutdown" };
 
 export type WorkerEvent =
+  | ExecutionRequest
   | { type: "environment_request"; id: string; operation: EnvironmentOperation }
   | { type: "environment_cancel"; id: string }
   | { type: "approval_acquire"; id: string; key: string }
@@ -142,7 +149,6 @@ const startOptionsSchema = z
     skillPolicy: skillPolicySchema.optional(),
     env: z.record(z.string(), z.string()).optional(),
     credentialEnvNames: z.array(z.string()).optional(),
-    executionDatabasePath: z.string().min(1).optional(),
     deferActivation: z.boolean().optional(),
     environmentOperations: z.boolean().optional(),
     initialApproval: initialSessionApprovalSchema.optional(),
@@ -150,6 +156,7 @@ const startOptionsSchema = z
   .strict();
 export const workerRequestSchema = z.discriminatedUnion("type", [
   environmentResponseSchema,
+  executionResponseSchema,
   z.object({ type: z.literal("approval_granted"), id: z.string().uuid() }).strict(),
   z
     .object({
@@ -177,6 +184,7 @@ export const workerRequestSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("shutdown") }).strict(),
 ]);
 export const workerEventSchema = z.discriminatedUnion("type", [
+  executionRequestSchema,
   z
     .object({
       type: z.literal("environment_request"),

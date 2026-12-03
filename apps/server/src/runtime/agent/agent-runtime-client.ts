@@ -10,7 +10,20 @@ import { EventEmitter } from "node:events";
 import { runtimeApprovalQueue } from "./approval-queue.js";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { configPath } from "../../storage/persistence.js";
+import { bindBashExecutions } from "./bash-execution-handler.js";
+import {
+  executionRepository,
+  type ExecutionRepository,
+} from "../executions/execution-repository.js";
+import {
+  checkExecutionRequestSize,
+  MAX_EXECUTION_REQUESTS,
+  ExecutionRequestError,
+  type BashExecutionOperation,
+  type ExecutionRequest,
+  type ExecutionResponse,
+  type RequestBashExecution,
+} from "./worker/execution-contract.js";
 import { AgentRuntimeExitedError, AgentRuntimeTimeoutError } from "./agent-runtime-errors.js";
 import type { AgentRuntime, RuntimeResult, RuntimeSkillPolicy } from "./agent-runtime-types.js";
 import {
@@ -180,6 +193,8 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   private closed = false;
   private currentSessionId = "";
   private stderrTail = "";
+  private handleExecution?: RequestBashExecution;
+  private readonly executionRequests = new Map<string, Promise<ExecutionResponse["result"]>>();
   private readonly environmentRequests = new Map<string, AbortController>();
   private readonly approvalLeases = new Map<
     string,
@@ -209,6 +224,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     options: AgentRuntimeStartOptions,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     handleEnvironment?: HandleEnvironmentOperation,
+    executions: ExecutionRepository = executionRepository,
   ): Promise<AgentCoreRuntimeClient> {
     // Bind all Worker callers (sessions, titles, research and subagents) at one
     // trusted boundary. Parent tasks may retain their already validated revision.
@@ -235,7 +251,6 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     const launch = {
       ...options,
       environmentOperations: !!environmentOperations,
-      executionDatabasePath: options.executionDatabasePath ?? configPath("state.sqlite"),
       settings: {
         ...options.settings,
         modelConfigBackend: backend,
@@ -270,7 +285,16 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
           : undefined;
       if (typeof sessionId !== "string" || !sessionId)
         throw new Error("agent runtime returned no session ID");
+      if (options.sessionId && options.sessionId !== sessionId)
+        throw new Error("agent runtime returned an unexpected session ID");
       client.currentSessionId = sessionId;
+      if (!options.allowedTools || options.allowedTools.includes("bash")) {
+        client.handleExecution = bindBashExecutions(executions, {
+          cwd: client.cwd,
+          sessionId,
+          candidateId: options.sandboxCandidateId,
+        });
+      }
       client.startupMsValue = Date.now() - forkedAt;
       if (!options.deferActivation) {
         const activated = await client.sendCommand("activate");
@@ -337,7 +361,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   }
 
   async shutdown(): Promise<void> {
-    if (this.closed) return;
+    if (this.closed) return this.drainExecutionRequests();
     const child = this.child;
     const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
     this.send({ type: "shutdown" }).catch(() => child.kill("SIGTERM"));
@@ -347,6 +371,12 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     } finally {
       clearTimeout(timer);
     }
+    await this.drainExecutionRequests();
+  }
+
+  /** After exit no new requests are admitted, but accepted repository work may still commit. */
+  async drainExecutionRequests(): Promise<void> {
+    await Promise.allSettled(this.executionRequests.values());
   }
 
   private request(
@@ -412,6 +442,10 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       return;
     }
     const value = decoded.data;
+    if (value.type === "execution_request") {
+      void this.handleExecutionRequest(value);
+      return;
+    }
     if (value.type === "environment_cancel") {
       this.environmentRequests.get(value.id)?.abort();
       return;
@@ -473,7 +507,6 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     }
     if (value.type === "runtime_event") this.emit("event", value.event);
     if (value.type === "fatal") this.emit("stderr", value.error);
-    if (value.type === "ready") this.currentSessionId = value.sessionId;
     if (value.type !== "result") return;
     const pending = this.pending.get(value.requestId);
     if (!pending) return;
@@ -483,6 +516,47 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       this.emit("malformed", `invalid result for ${pending.command}`);
       pending.reject(new Error(`invalid agent worker result for ${pending.command}`));
     } else pending.resolve(value.result);
+  }
+
+  private async handleExecutionRequest({ id, operation }: ExecutionRequest): Promise<void> {
+    if (this.closed || this.executionRequests.has(id)) return;
+    let result: ExecutionResponse["result"];
+    if (this.executionRequests.size >= MAX_EXECUTION_REQUESTS) {
+      result = { code: "OVERLOADED", error: "Execution storage is overloaded" };
+    } else {
+      const task = this.executeBashOperation(operation);
+      this.executionRequests.set(id, task);
+      try {
+        result = await task;
+      } finally {
+        this.executionRequests.delete(id);
+      }
+    }
+    if (!this.closed)
+      await this.send({ type: "execution_result", id, result }).catch(() => undefined);
+  }
+
+  private async executeBashOperation(
+    operation: BashExecutionOperation,
+  ): Promise<ExecutionResponse["result"]> {
+    let dispatched = false;
+    try {
+      if (!this.handleExecution)
+        throw new ExecutionRequestError(
+          "REJECTED",
+          "Execution storage is unavailable for this session",
+        );
+      checkExecutionRequestSize(operation);
+      dispatched = true;
+      return { value: await this.handleExecution(operation) };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (error instanceof ExecutionRequestError) return { code: error.code, error: message };
+      if (dispatched && (operation.action === "start" || operation.action === "finish")) {
+        return { code: "OUTCOME_UNKNOWN", error: `${message}; outcome unknown` };
+      }
+      return { code: "REJECTED", error: message };
+    }
   }
 
   private handleExit(code: number | null, signal: NodeJS.Signals | null, cause?: Error): void {

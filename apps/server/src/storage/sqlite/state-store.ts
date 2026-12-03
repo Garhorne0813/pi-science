@@ -145,6 +145,11 @@ export class SqliteStateStore {
     return this.closePromise;
   }
 
+  /** A fault can reject a request before SQLite has stopped executing it. */
+  async waitForFailedWorkerExit(): Promise<void> {
+    await this.failedWorkerExit;
+  }
+
   diagnostics(): SqliteDiagnostics {
     return {
       status: this.state,

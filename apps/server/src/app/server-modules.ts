@@ -117,7 +117,7 @@ export function createServerModules(
   const agentCore = new AgentCoreSessionService(events, environments, sessionServer, {
     manager: new AgentRuntimeManager(
       sessionServer.onWorkerExit,
-      stateStore.databasePath !== ":memory:" ? stateStore.databasePath : undefined,
+      executions,
       async (cwd, operation, signal) => {
         signal.throwIfAborted();
         const current =

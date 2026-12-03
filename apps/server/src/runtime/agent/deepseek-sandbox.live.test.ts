@@ -6,7 +6,8 @@ import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { ModelConfigService } from "../../model-config/model-config-service.js";
 import { readJson, configPath, writeJsonAtomic } from "../../storage/persistence.js";
-import { executionRepository } from "../executions/execution-repository.js";
+import { SqliteStateStore } from "../../storage/sqlite/state-store.js";
+import { ExecutionRepository } from "../executions/execution-repository.js";
 import { workspacePolicy } from "../sandbox/policy.js";
 import { prepareSandbox, launcherPath } from "../sandbox/process.js";
 import { AgentRuntimeManager } from "./agent-runtime-manager.js";
@@ -171,11 +172,17 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
     const root = resolve("../../.runtime/live-tests");
     await mkdir(root, { recursive: true });
     const cwd = await mkdtemp(join(root, "deepseek-"));
+    const home = await mkdtemp(join(root, "deepseek-state-"));
     const savedHome = process.env.PI_SCIENCE_HOME;
     const savedMode = process.env.PI_SCIENCE_EXECUTION_MODE;
-    process.env.PI_SCIENCE_HOME = join(cwd, ".settings");
+    process.env.PI_SCIENCE_HOME = home;
     process.env.PI_SCIENCE_EXECUTION_MODE = "required";
-    const manager = new AgentRuntimeManager();
+    const stateStore = new SqliteStateStore({
+      path: configPath("state.sqlite"),
+      separateReader: true,
+    });
+    const executionRepository = new ExecutionRepository(stateStore);
+    const manager = new AgentRuntimeManager(undefined, executionRepository);
     const requests: RequestEvidence[] = [];
     let gateway: Awaited<ReturnType<typeof officialGateway>> | undefined;
     let passed = false;
@@ -207,6 +214,7 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
       } finally {
         await prepared.cleanup();
       }
+      await stateStore.start();
       await mkdir(join(cwd, ".pi-science"), { recursive: true });
       await writeFile(join(cwd, ".pi-science/protected"), "LIVE_TEST_PROTECTED");
       await mkdir(join(cwd, ".pi/agents"), { recursive: true });
@@ -267,11 +275,33 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
       const command =
         'set -e; test -z "$DEEPSEEK_API_KEY"; test ! -r .pi-science/protected; printf main-isolated > main.txt; echo main-isolated';
       const childCommand = command.replaceAll("main", "child");
+      const ledger = new ExecutionBudgetLedger(
+        cwd,
+        promptOperationId(runtime.sessionId, "live-once"),
+      );
+      await ledger.configure({
+        max_seconds: 180,
+        max_executions: 3,
+        by_kind: { bash: 2, subagent: 1 },
+      });
       const output = await runHiddenPrompt(
         runtime,
-        `Execute exactly these steps, without extra tool calls: (1) Call bash with command ${JSON.stringify(command)}. (2) Call subagent with agent='runner', wait_seconds=0, tools=['bash'], budget={max_seconds:60,max_executions:1,by_kind:{bash:1}}, and task asking it to call bash exactly once with command ${JSON.stringify(childCommand)}. (3) Use the returned task_id to call subagent_control with action='collect' and wait_seconds=120. (4) Summarize the collected actual results. Stop if any step fails; do not retry.`,
+        `Execute exactly these steps, without extra tool calls: (1) Call bash with command ${JSON.stringify(command)}. (2) Call subagent with agent='runner', wait_seconds=0, tools=['bash'], and task asking it to call bash exactly once with command ${JSON.stringify(childCommand)}. (3) Use the returned task_id to call subagent_control with action='collect' and wait_seconds=120. (4) Summarize the collected actual results. Stop if any step fails; do not retry.`,
         "live-once",
         Date.now() + 300_000,
+        (event) => {
+          if (
+            event.type === "interaction.requested" &&
+            event.kind === "permission" &&
+            event.method === "select" &&
+            event.title === "Run bash?"
+          ) {
+            void runtime.sendNotification("extension_ui_response", {
+              id: event.id,
+              value: event.message === command ? "once" : "deny",
+            });
+          }
+        },
       );
       expect(output.trim()).not.toBe("");
       expect(await readFile(join(cwd, "main.txt"), "utf8")).toBe("main-isolated");
@@ -288,10 +318,6 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
         });
         expect(record.artifacts.length).toBeGreaterThan(0);
       }
-      const ledger = new ExecutionBudgetLedger(
-        cwd,
-        promptOperationId(runtime.sessionId, "live-once"),
-      );
       expect(await ledger.status()).toMatchObject({ used: 3, usage: { bash: 2, subagent: 1 } });
       const taskDirectory = join(
         cwd,
@@ -306,7 +332,6 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
         params: {
           wait_seconds: 0,
           tools: ["bash"],
-          budget: { max_executions: 1, by_kind: { bash: 1 } },
         },
       });
       expect(requests.length).toBeGreaterThanOrEqual(5);
@@ -326,6 +351,7 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
       passed = true;
     } finally {
       await manager.shutdownAll();
+      await stateStore.close();
       if (gateway) {
         gateway.server.closeAllConnections();
         await new Promise<void>((resolveClose) => gateway!.server.close(() => resolveClose()));
@@ -356,6 +382,7 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
       if (savedMode === undefined) delete process.env.PI_SCIENCE_EXECUTION_MODE;
       else process.env.PI_SCIENCE_EXECUTION_MODE = savedMode;
       await rm(cwd, { recursive: true, force: true });
+      await rm(home, { recursive: true, force: true });
     }
   },
   360_000,
