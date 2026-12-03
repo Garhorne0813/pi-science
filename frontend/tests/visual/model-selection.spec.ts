@@ -61,14 +61,23 @@ test("Settings defaults and Composer session selection remain independent", asyn
     expect(rootBox.y + rootBox.height).toBeLessThanOrEqual(triggerBox.y);
   }
   await page.getByRole("menuitem", { name: /^Model/ }).click();
-  const submenu = page.getByRole("menu").filter({ has: page.getByRole("textbox", { name: "Search models", exact: true }) });
+  const submenu = page.locator("[data-astryx-submenu-regions]").filter({ has: page.getByRole("textbox", { name: "Search models", exact: true }) });
   await expect(submenu).toBeVisible();
+  await expect
+    .poll(async () =>
+      submenu.evaluate((el) => {
+        const popover = el.closest("[popover]");
+        const targets = popover && popover !== el ? [el, popover] : [el];
+        return targets.some((node) => node.getAnimations().some((a) => a.playState === "running"));
+      }),
+    )
+    .toBe(false);
   const bounds = await submenu.boundingBox();
   expect(bounds!.x).toBeGreaterThanOrEqual(0);
   expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
   if (isDesktop) {
     const rootBox = (await rootMenu.boundingBox())!;
-    expect(bounds!.x >= rootBox.x + rootBox.width || bounds!.x + bounds!.width <= rootBox.x).toBe(true);
+    expect(bounds!.x >= rootBox.x + rootBox.width - 1 || bounds!.x + bounds!.width <= rootBox.x + 1).toBe(true);
   }
   await page.screenshot({ path: testInfo.outputPath("composer-model-menu.png"), animations: "disabled" });
   await page.getByRole("textbox", { name: "Search models", exact: true }).fill("reasoner");

@@ -55,6 +55,7 @@ export function FileContextMenu({ entry, referenced, point, onClose, onToggleRef
         placement="below"
         alignment="start"
         menuWidth={200}
+        menuMaxHeight={480}
         onClose={() => onClose()}
       >
         {onCreateFile && <DropdownMenuItem icon={<FilePlus size={14} />} label={t("files.newFile")} onClick={onCreateFile} />}

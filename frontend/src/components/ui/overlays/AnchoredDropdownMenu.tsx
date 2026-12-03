@@ -43,6 +43,7 @@ export function AnchoredDropdownMenu({
   placement = "below",
   alignment = "end",
   menuWidth = 208,
+  menuMaxHeight,
   onClose,
   children,
 }: {
@@ -52,6 +53,7 @@ export function AnchoredDropdownMenu({
   placement?: LayerPlacement;
   alignment?: LayerAlignment;
   menuWidth?: number | string;
+  menuMaxHeight?: number;
   onClose: (restoreFocus: boolean) => void;
   children: ReactNode;
 }) {
@@ -85,6 +87,7 @@ export function AnchoredDropdownMenu({
       placement={placement}
       alignment={alignment}
       menuWidth={menuWidth}
+      menuMaxHeight={menuMaxHeight}
       aria-label={ariaLabel}
       onKeyDownCapture={(event) => {
         if (event.key === "Tab") {

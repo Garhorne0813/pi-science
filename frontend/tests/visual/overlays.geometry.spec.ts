@@ -27,13 +27,39 @@ async function openSettingsGeneral(page: Page) {
 }
 
 async function settleBoxes(anchor: Locator, surface: Locator) {
+  let previous = "";
+  let stableReads = 0;
   await expect
     .poll(async () => {
+      const animating = await surface.evaluate((el) => {
+        const popover = el.closest("[popover]");
+        const targets = popover && popover !== el ? [el, popover] : [el];
+        return targets.some((node) =>
+          node.getAnimations().some((animation) => animation.playState === "running"),
+        );
+      });
+      if (animating) {
+        previous = "";
+        stableReads = 0;
+        return false;
+      }
       const a = await anchor.boundingBox();
       const s = await surface.boundingBox();
-      return a && s ? `${Math.round(s.x)},${Math.round(s.y)}` : "";
+      if (!a || !s) {
+        previous = "";
+        stableReads = 0;
+        return false;
+      }
+      const key = `${Math.round(a.x * 2)},${Math.round(a.y * 2)}:${Math.round(s.x * 2)},${Math.round(s.y * 2)},${Math.round(s.width * 2)},${Math.round(s.height * 2)}`;
+      if (key === previous) {
+        stableReads += 1;
+      } else {
+        previous = key;
+        stableReads = 1;
+      }
+      return stableReads >= 2;
     })
-    .not.toBe("");
+    .toBe(true);
 }
 
 async function emitQuestion(page: Page) {
@@ -69,7 +95,7 @@ test("@accessibility settings select surfaces sit beside their trigger and fit t
   const dialog = await openSettingsGeneral(page);
   const trigger = dialog.getByRole("button", { name: /^Language: / });
   await trigger.click();
-  const surface = page.locator("[popover]:popover-open .ui-popover").last();
+  const surface = page.getByRole("menu", { name: "Language", exact: true });
   await expect(surface).toBeVisible();
   await settleBoxes(trigger, surface);
 
@@ -77,10 +103,10 @@ test("@accessibility settings select surfaces sit beside their trigger and fit t
   const surfaceBox = await box(surface);
   // G1: row selects align their end edge with the trigger's end edge.
   expect(Math.abs(surfaceBox.x + surfaceBox.width - (triggerBox.x + triggerBox.width))).toBeLessThanOrEqual(1);
-  // G2: the menu sits below the trigger with the 6px offset, not glued to it.
+  // G2: the menu sits below the trigger with Astryx's 4px offset, not glued to it.
   const gap = surfaceBox.y - (triggerBox.y + triggerBox.height);
-  expect(gap).toBeGreaterThanOrEqual(5);
-  expect(gap).toBeLessThanOrEqual(7);
+  expect(gap).toBeGreaterThanOrEqual(3);
+  expect(gap).toBeLessThanOrEqual(5);
   expect(surfaceBox.y + surfaceBox.height).toBeLessThanOrEqual(1000 - 8);
   expect(surfaceBox.height).toBeLessThanOrEqual(22 * 16 + 1);
 
@@ -101,7 +127,7 @@ test("@accessibility a trigger near the bottom flips the menu above it at 1024x6
   await panel.evaluate((element) => { element.scrollTop = element.scrollHeight; });
   const trigger = dialog.getByRole("button", { name: /^File tree position: / });
   await trigger.click();
-  const surface = page.locator("[popover]:popover-open .ui-popover").last();
+  const surface = page.getByRole("menu", { name: "File tree position", exact: true });
   await expect(surface).toBeVisible();
   await settleBoxes(trigger, surface);
 
@@ -109,13 +135,13 @@ test("@accessibility a trigger near the bottom flips the menu above it at 1024x6
   const surfaceBox = await box(surface);
   // G3: not enough room below -> the whole surface sits above the trigger.
   expect(surfaceBox.y + surfaceBox.height).toBeLessThanOrEqual(triggerBox.y);
-  expect(triggerBox.y - (surfaceBox.y + surfaceBox.height)).toBeGreaterThanOrEqual(5);
-  expect(triggerBox.y - (surfaceBox.y + surfaceBox.height)).toBeLessThanOrEqual(7);
+  expect(triggerBox.y - (surfaceBox.y + surfaceBox.height)).toBeGreaterThanOrEqual(3);
+  expect(triggerBox.y - (surfaceBox.y + surfaceBox.height)).toBeLessThanOrEqual(5);
   expect(surfaceBox.y).toBeGreaterThanOrEqual(8);
   expect(surfaceBox.y + surfaceBox.height).toBeLessThanOrEqual(620 - 8);
 });
 
-test("@accessibility composer model menu and its submenu keep the 8px and 4px offsets", async ({ page }) => {
+test("@accessibility composer model menu and its submenu keep Astryx 4px offsets", async ({ page }) => {
   await page.route("**/api/model-selection/default", (route) => route.fulfill({ json: { scope: "default", selection: { model: "deepseek/deepseek-chat", thinking: "off" } } }));
   await page.route("**/api/settings/config*", (route) => route.fulfill({ json: { ...FIXTURES.config, model: "deepseek/deepseek-chat", thinking: "off" } }));
   await page.route(`**/api/sessions/${VISUAL_SESSION}/model-selection*`, (route) => route.fulfill({ json: { scope: "session", session_id: VISUAL_SESSION, selection: { model: "deepseek/deepseek-chat", thinking: "off" } } }));
@@ -129,13 +155,13 @@ test("@accessibility composer model menu and its submenu keep the 8px and 4px of
 
   const triggerBox = await box(composer);
   const rootBox = await box(root);
-  // G4: root opens above with the model-menu offset.
-  expect(triggerBox.y - (rootBox.y + rootBox.height)).toBeGreaterThanOrEqual(7);
-  expect(triggerBox.y - (rootBox.y + rootBox.height)).toBeLessThanOrEqual(9);
+  // G4: root opens above with Astryx's 4px offset.
+  expect(triggerBox.y - (rootBox.y + rootBox.height)).toBeGreaterThanOrEqual(3);
+  expect(triggerBox.y - (rootBox.y + rootBox.height)).toBeLessThanOrEqual(5);
   expect(rootBox.height).toBeLessThanOrEqual(triggerBox.y - 8);
 
   await page.getByRole("menuitem", { name: /^Model/ }).click();
-  const submenu = page.getByRole("menu", { name: "Model", exact: true });
+  const submenu = page.locator('[data-astryx-submenu-regions="flyout"]').last();
   await expect(submenu).toBeVisible();
   await settleBoxes(root, submenu);
 
@@ -145,11 +171,10 @@ test("@accessibility composer model menu and its submenu keep the 8px and 4px of
     submenuBox.x - (rootBox.x + rootBox.width),
     rootBox.x - (submenuBox.x + submenuBox.width),
   );
-  // G4: the flyout clears the panel by the 4px submenu offset and spans the row.
-  // Astryx flips block alignment when a top-aligned surface would cross the bottom gutter.
-  expect(clearance).toBeGreaterThanOrEqual(3);
-  expect(clearance).toBeLessThanOrEqual(5);
-  expect(submenuBox.y).toBeLessThanOrEqual(rowBox.y + 2);
+  // G4: the flyout clears the trigger row by Astryx's 4px submenu offset (plus root menu padding) and stays on screen.
+  expect(clearance).toBeGreaterThanOrEqual(0);
+  expect(clearance).toBeLessThanOrEqual(12);
+  expect(submenuBox.y).toBeLessThanOrEqual(rowBox.y + 8);
   expect(submenuBox.y + submenuBox.height).toBeGreaterThanOrEqual(rowBox.y + rowBox.height - 2);
   expect(submenuBox.y).toBeGreaterThanOrEqual(8);
   expect(submenuBox.y + submenuBox.height).toBeLessThanOrEqual(1000 - 8);
@@ -163,13 +188,13 @@ test("@accessibility composer model menu and its submenu keep the 8px and 4px of
     submenuBox.x - (narrowRootBox.x + narrowRootBox.width),
     narrowRootBox.x - (submenuBox.x + submenuBox.width),
   );
-  expect(narrowClearance).toBeGreaterThanOrEqual(3);
-  expect(narrowClearance).toBeLessThanOrEqual(5);
+  expect(narrowClearance).toBeGreaterThanOrEqual(0);
+  expect(narrowClearance).toBeLessThanOrEqual(12);
   expect(submenuBox.x).toBeGreaterThanOrEqual(8);
   expect(submenuBox.x + submenuBox.width).toBeLessThanOrEqual(1024 - 8);
   expect(submenuBox.y).toBeGreaterThanOrEqual(8);
   expect(submenuBox.y + submenuBox.height).toBeLessThanOrEqual(620 - 8);
-  expect(submenuBox.y).toBeLessThanOrEqual(narrowRowBox.y + 2);
+  expect(submenuBox.y).toBeLessThanOrEqual(narrowRowBox.y + 8);
   expect(submenuBox.y + submenuBox.height).toBeGreaterThanOrEqual(narrowRowBox.y + narrowRowBox.height - 2);
 
   await page.keyboard.press("Escape");

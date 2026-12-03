@@ -94,15 +94,15 @@ test("10,000-model Composer menu limits mounted items and meets interaction budg
   await composer.click();
   await page.getByRole("menuitem", { name: /^Model/ }).click();
   await expect(page.getByRole("menuitemradio")).toHaveCount(50);
-  const submenu = page.getByRole("menu").filter({ has: page.getByRole("textbox", { name: "Search models", exact: true }) });
+  const submenu = page.locator("[data-astryx-submenu-regions]").filter({ has: page.getByRole("textbox", { name: "Search models", exact: true }) });
   const bounds = await submenu.boundingBox();
   expect(bounds).not.toBeNull();
-  // Follow a real pointer path through Radix's submenu grace area before
+  // Follow a real pointer path through the submenu grace area before
   // clicking a control far from the parent trigger.
   await page.mouse.move(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2, { steps: 10 });
   const openReadyMs = Date.now() - openStart;
   const pageStart = Date.now();
-  await page.getByRole("menuitem", { name: "Next", exact: true }).click();
+  await page.getByRole("button", { name: "Next", exact: true }).click();
   await expect(page.getByRole("menuitemradio", { name: "model-50", exact: true })).toBeVisible();
   await expect(page.getByRole("menuitemradio")).toHaveCount(50);
   const pageReadyMs = Date.now() - pageStart;

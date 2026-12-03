@@ -130,7 +130,8 @@ export function InspectorTabs({
 
   useEffect(() => {
     const activeEl = tabScrollRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    activeEl?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    const tabItem = activeEl?.closest<HTMLElement>("[data-inspector-tab-item]") ?? activeEl;
+    tabItem?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activeTabId, tabs.length]);
 
   // Keep Tab inside the expanded dialog so keyboard users cannot reach the
@@ -195,7 +196,7 @@ export function InspectorTabs({
             ref={tabScrollRef}
             role="tablist"
             aria-label={t("filePreview.openFiles")}
-            className="h-11 min-w-0 flex-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            className="h-11 min-w-0 flex-1 overflow-x-auto overflow-y-hidden [container-type:inline-size] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             <div className="flex h-11 w-max min-w-full items-stretch px-1">
               {tabs.map((tab, index) => {
@@ -204,9 +205,10 @@ export function InspectorTabs({
                 return (
                   <div
                     key={tab.id}
+                    data-inspector-tab-item=""
                     title={title}
                     className={cn(
-                      "group relative flex h-full min-w-28 max-w-48 shrink-0 cursor-default items-center gap-1 pl-2.5 pr-1 outline-none transition-colors",
+                      "group relative flex h-full min-w-[min(7rem,100cqi)] max-w-[min(12rem,100cqi)] shrink-0 cursor-default items-center gap-1 pl-2.5 pr-1 outline-none transition-colors",
                       active ? "bg-surface-raised text-text" : "text-muted hover:bg-surface-hover/70 hover:text-text",
                     )}
                   >

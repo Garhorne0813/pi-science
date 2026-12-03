@@ -316,7 +316,7 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
             ariaLabel={t("sidebar.manageSession", { name: activeLabel })}
             placement="below"
             alignment="end"
-            menuWidth={208}
+            menuWidth={196}
             onClose={closeSessionMenu}
           >
             <DropdownMenuItem
