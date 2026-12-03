@@ -367,6 +367,7 @@
   "conversation.modelMenu.back": "Back",
   "conversation.sessionUnavailable": "The current conversation is not available; refresh the page and try again",
   "conversation.clickToInsert": "Insert path",
+  "conversation.insertFileName": "Insert file name",
   "conversation.scrollToLatest": "Back to latest",
   "conversation.threadNav": "Conversation",
   "conversation.attachment": "Attachment",

@@ -367,6 +367,7 @@
   "conversation.modelMenu.back": "返回",
   "conversation.sessionUnavailable": "当前会话不可用，请刷新页面后重试",
   "conversation.clickToInsert": "插入路径",
+  "conversation.insertFileName": "插入文件名",
   "conversation.scrollToLatest": "回到最新",
   "conversation.threadNav": "对话",
   "conversation.attachment": "附件",

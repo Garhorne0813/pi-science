@@ -5,6 +5,7 @@ import type { ComponentProps } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { i18nReady } from "../../i18n";
 import { FeedbackContext } from "../feedback/feedback-context";
+import type { ComposerEntity } from "../../lib/conversation/composer-document";
 
 class MockSpeechRecognition {
   continuous = false;
@@ -86,9 +87,12 @@ interface HarnessProps {
   cancel?: (entryId: string) => Promise<void>;
   toast?: (message: string, tone?: string) => void;
   sessionId?: string;
+  files?: File[];
+  entities?: ComposerEntity[];
+  setEntities?: (next: ComposerEntity[]) => void;
 }
 
-function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbort = noop, onDismissPrompt, cancel = noop, toast = vi.fn(), sessionId = "session-1" }: HarnessProps) {
+function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbort = noop, onDismissPrompt, cancel = noop, toast = vi.fn(), sessionId = "session-1", files = [], entities = [], setEntities }: HarnessProps) {
   const [input, setInput] = useState(initialInput);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   runtime.state = {
@@ -110,10 +114,10 @@ function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbo
   const composer = {
     input,
     setInput,
-    entities: [],
-    setEntities: vi.fn(),
+    entities,
+    setEntities: setEntities ?? vi.fn(),
     mentions: [],
-    files: [],
+    files,
     setFiles: vi.fn(),
     workspaceReferences: [],
     quote: null,
@@ -280,5 +284,53 @@ describe("editing a queued message in the composer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit queued message" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Could not update the queue", "error"));
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+  });
+});
+
+describe("uploaded file chips insert at the caret", () => {
+  const file = (name: string) => new File(["x"], name, { type: "text/csv" });
+
+  const placeCaret = (input: string, caret: number) => {
+    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+    expect(textarea.value).toBe(input);
+    textarea.setSelectionRange(caret, caret);
+    return textarea;
+  };
+
+  it("inserts the file name where the caret is instead of appending it", () => {
+    render(<Harness working={false} initialInput="Read  and summarize" files={[file("shikimate.csv")]} />);
+    const textarea = placeCaret("Read  and summarize", 5);
+    fireEvent.click(screen.getByRole("button", { name: "Insert file name shikimate.csv" }));
+    expect(textarea.value).toBe("Read shikimate.csv and summarize");
+    expect(textarea.selectionStart).toBe(18);
+    expect(document.activeElement).toBe(textarea);
+  });
+
+  it("inserts at the end when the caret sits at the end", () => {
+    render(<Harness working={false} initialInput="Compare with " files={[file("results.csv")]} />);
+    const textarea = placeCaret("Compare with ", "Compare with ".length);
+    fireEvent.click(screen.getByRole("button", { name: "Insert file name results.csv" }));
+    expect(textarea.value).toBe("Compare with results.csv");
+    expect(textarea.selectionStart).toBe("Compare with results.csv".length);
+  });
+
+  it("drops a reference token the insertion cuts through", () => {
+    const setEntities = vi.fn();
+    const report = { cwd: "/tmp/pr244", path: "report.md", name: "report.md", isDir: false };
+    const entity: ComposerEntity = { id: "ref-report", kind: "reference", start: 10, end: 20, reference: report };
+    render(<Harness working={false} initialInput="Summarize @report.md now" entities={[entity]} setEntities={setEntities} files={[file("data.csv")]} />);
+    const textarea = placeCaret("Summarize @report.md now", 12);
+    fireEvent.click(screen.getByRole("button", { name: "Insert file name data.csv" }));
+    expect(textarea.value).toBe("Summarize data.csv now");
+    expect(setEntities).toHaveBeenCalledWith([]);
+    expect(textarea.selectionStart).toBe(18);
+  });
+
+  it("keeps UTF-16 offsets for a file name with spaces and Chinese", () => {
+    render(<Harness working={false} initialInput="报告：" files={[file("实验 数据.csv")]} />);
+    const textarea = placeCaret("报告：", 3);
+    fireEvent.click(screen.getByRole("button", { name: "Insert file name 实验 数据.csv" }));
+    expect(textarea.value).toBe("报告：实验 数据.csv");
+    expect(textarea.selectionStart).toBe(12);
   });
 });

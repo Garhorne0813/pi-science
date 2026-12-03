@@ -103,6 +103,18 @@ export function applyComposerEdit(document: ComposerDocument, intent: ComposerEd
   return { value: nextValue, entities: validComposerEntities(nextValue, shifted), caret: start + inserted.length };
 }
 
+/** Insert plain text at the current selection. Bindings the insertion cuts through are dropped by
+ *  `applyComposerEdit`; the rest shift with the text, so the returned entities stay token-accurate. */
+export function insertComposerText(document: ComposerDocument, text: string, selectionStart: number, selectionEnd: number): ComposerDocument & { caret: number } {
+  const start = Math.min(Math.max(Number.isFinite(selectionStart) ? selectionStart : document.value.length, 0), document.value.length);
+  const end = Math.min(Math.max(Number.isFinite(selectionEnd) ? selectionEnd : start, start), document.value.length);
+  return applyComposerEdit(
+    document,
+    { value: document.value, entities: document.entities, selectionStart: start, selectionEnd: end, inputType: "insertText" },
+    document.value.slice(0, start) + text + document.value.slice(end),
+  );
+}
+
 /** The common prefix and suffix bracket the smallest changed range an untransacted edit can localize. */
 function minimalChangeRange(previous: string, nextValue: string) {
   const limit = Math.min(previous.length, nextValue.length);

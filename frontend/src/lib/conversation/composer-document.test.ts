@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyComposerEdit, inlineWorkspaceReferences, updateComposerDocument, validComposerEntities, type ComposerDocument, type ComposerEntity } from "./composer-document";
+import { applyComposerEdit, inlineWorkspaceReferences, insertComposerText, updateComposerDocument, validComposerEntities, type ComposerDocument, type ComposerEntity } from "./composer-document";
 
 const ref = { cwd: "/workspace", path: "data/protein.csv", name: "protein.csv", isDir: false };
 const reference = (start: number, id = "ref-1") => ({
@@ -128,5 +128,41 @@ describe("composer structured document", () => {
     const document: ComposerDocument = { value: "@data/protein.csv", entities: [reference(0)] };
     expect(updateComposerDocument(document, "@data/protein.csv!")).toEqual({ value: "@data/protein.csv!", entities: [reference(0)], caret: 18 });
   });
-});
 
+  it("inserts a file name at the caret and shifts a later binding", () => {
+    const token = "@data/protein.csv";
+    const document: ComposerDocument = { value: `Use  then ${token}`, entities: [reference(10)] };
+    const next = insertComposerText(document, "results.csv", 4, 4);
+    expect(next.value).toBe(`Use results.csv then ${token}`);
+    expect(next.caret).toBe(15);
+    expect(next.entities).toMatchObject([{ start: 21, end: 38 }]);
+  });
+
+  it("replaces the selected range and reports the caret after the insertion", () => {
+    const document: ComposerDocument = { value: "alpha beta", entities: [] };
+    const next = insertComposerText(document, "gamma", 0, 5);
+    expect(next.value).toBe("gamma beta");
+    expect(next.caret).toBe(5);
+  });
+
+  it("drops a binding the insertion cuts through instead of leaving stale offsets", () => {
+    const report = { cwd: "/workspace", path: "report.md", name: "report.md", isDir: false };
+    const entity: ComposerEntity = { id: "ref-report", kind: "reference", start: 10, end: 20, reference: report };
+    const next = insertComposerText({ value: "Summarize @report.md now", entities: [entity] }, "data.csv", 12, 12);
+    expect(next.value).toBe("Summarize data.csv now");
+    expect(next.entities).toEqual([]);
+    expect(next.caret).toBe(18);
+  });
+
+  it("clamps an out-of-range selection before inserting", () => {
+    const document: ComposerDocument = { value: "abc", entities: [] };
+    expect(insertComposerText(document, "!", 99, 120)).toMatchObject({ value: "abc!", caret: 4 });
+    expect(insertComposerText(document, "X", -5, -1)).toMatchObject({ value: "Xabc", caret: 1 });
+  });
+
+  it("counts caret offsets in UTF-16 units for non-ASCII file names", () => {
+    const next = insertComposerText({ value: "总结：", entities: [] }, "实验 数据.csv", 3, 3);
+    expect(next.value).toBe("总结：实验 数据.csv");
+    expect(next.caret).toBe(12);
+  });
+});
