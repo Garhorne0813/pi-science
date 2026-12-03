@@ -1,3 +1,4 @@
+import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { createHash } from "node:crypto";
 import { PromptRequestRepository } from "../../runtime/node/prompt-request-repository.js";
 import { PromptSubmissionService } from "../../runtime/node/session-use-cases.js";
@@ -8,9 +9,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workspaceFile } from "../../storage/persistence.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { registerNodeSessionRoutes } from "./node-session-routes.js";
+import { registerNodeSessionRoutes as registerNodeRoutesWithTitles } from "./node-session-routes.js";
 import { NodeSessionService } from "../../runtime/node/node-session-service.js";
-import { registerSessionReadRoutes } from "./session-routes.js";
+import { registerSessionReadRoutes as registerReadRoutesWithTitles } from "./session-routes.js";
 import { sessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import { SessionTitleRepository } from "../../runtime/node/session-titles.js";
 import { AgentSessionRegistry } from "../../runtime/agent/agent-session-registry.js";
@@ -24,7 +25,33 @@ const nodeSessionService = new NodeSessionService(undefined, undefined, {
 });
 const original = { home: process.env.PI_SCIENCE_HOME };
 
+let titleStore: InMemorySqliteStateStore;
+let titleRepository: SessionTitleRepository;
+
+function registerNodeSessionRoutes(
+  app: Parameters<typeof registerNodeRoutesWithTitles>[0],
+  sessions: Parameters<typeof registerNodeRoutesWithTitles>[1],
+  repository: Parameters<typeof registerNodeRoutesWithTitles>[2],
+  ai?: Parameters<typeof registerNodeRoutesWithTitles>[3],
+  titles = titleRepository,
+  approvals?: Parameters<typeof registerNodeRoutesWithTitles>[5],
+  useCases?: Parameters<typeof registerNodeRoutesWithTitles>[6],
+): void {
+  registerNodeRoutesWithTitles(app, sessions, repository, ai, titles, approvals, useCases);
+}
+
+function registerSessionReadRoutes(
+  app: Parameters<typeof registerReadRoutesWithTitles>[0],
+  repository: Parameters<typeof registerReadRoutesWithTitles>[1],
+  sessions: Parameters<typeof registerReadRoutesWithTitles>[2],
+): void {
+  registerReadRoutesWithTitles(app, repository, sessions, titleRepository);
+}
+
 beforeEach(async () => {
+  titleStore = new InMemorySqliteStateStore();
+  await titleStore.start();
+  titleRepository = new SessionTitleRepository(titleStore);
   const root = join(
     tmpdir(),
     `pi-science-node-routes-${Date.now()}-${Math.random().toString(16).slice(2)}`,
@@ -42,6 +69,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   await nodeSessionService.shutdownAll();
+  await titleStore.close();
   for (const [key, value] of Object.entries(original)) {
     const environmentKey = key === "home" ? "PI_SCIENCE_HOME" : key;
     if (value === undefined) delete process.env[environmentKey];
@@ -484,9 +512,10 @@ describe("native Node conversation routes", () => {
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ ok: true, title: "AI 自动标题", revision: 1 });
     // No client PUT involved: the title is already on disk and in the list.
-    const raw = await readFile(join(cwd, ".pi-science", "session-titles.jsonl"), "utf8");
-    expect(raw).toContain('"session_id":"session-title-persist"');
-    expect(raw).toContain("AI 自动标题");
+    expect(await titleRepository.getTitleEntry(cwd, "session-title-persist")).toEqual({
+      title: "AI 自动标题",
+      revision: 1,
+    });
     const listed = await server.inject({
       method: "GET",
       url: `/api/sessions?cwd=${encodeURIComponent(cwd)}`,
@@ -519,9 +548,7 @@ describe("native Node conversation routes", () => {
     });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ ok: true, title: null });
-    await expect(
-      readFile(join(cwd, ".pi-science", "session-titles.jsonl"), "utf8"),
-    ).rejects.toThrow();
+    expect(await titleRepository.getTitleEntry(cwd, "session-title-null")).toBeNull();
     await server.close();
   });
 
@@ -549,13 +576,10 @@ describe("native Node conversation routes", () => {
       expect(put.statusCode).toBe(200);
       release("生成的标题");
       expect((await slow).json()).toEqual({ ok: true, title: null, superseded: true });
-      const raw = await readFile(join(cwd, ".pi-science", "session-titles.jsonl"), "utf8");
-      expect(JSON.parse(raw.trim())).toMatchObject({
-        session_id: "session-title-race",
+      expect(await titleRepository.getTitleEntry(cwd, "session-title-race")).toEqual({
         title: "用户标题",
         revision: 1,
       });
-      expect(raw).not.toContain("生成的标题");
     } finally {
       await server.close();
     }
@@ -622,7 +646,7 @@ describe("native Node conversation routes", () => {
         return super.commitGeneratedTitle(...args);
       }
     }
-    const titles = new DeleteLandsBeforeWrite();
+    const titles = new DeleteLandsBeforeWrite(titleStore);
     const server = Fastify({ logger: false });
     registerNodeSessionRoutes(
       server,
@@ -642,9 +666,7 @@ describe("native Node conversation routes", () => {
       });
       expect(response.statusCode).toBe(200);
       expect(response.json()).toEqual({ ok: true, title: null, deleted: true });
-      await expect(
-        readFile(join(cwd, ".pi-science", "session-titles.jsonl"), "utf8"),
-      ).rejects.toThrow();
+      expect(await titleRepository.getTitleEntry(cwd, "session-delete-race")).toBeNull();
     } finally {
       await server.close();
     }
@@ -712,8 +734,10 @@ describe("native Node conversation routes", () => {
       expect((await automatic).json()).toEqual({ ok: true, title: null, superseded: true });
       releases[1]!("手动标题");
       expect((await manual).json()).toEqual({ ok: true, title: "手动标题", revision: 1 });
-      const raw = await readFile(join(cwd, ".pi-science", "session-titles.jsonl"), "utf8");
-      expect(JSON.parse(raw.trim())).toMatchObject({ title: "手动标题", revision: 1 });
+      expect(await titleRepository.getTitleEntry(cwd, "session-title-priority")).toMatchObject({
+        title: "手动标题",
+        revision: 1,
+      });
     } finally {
       for (const release of releases) release("");
       await server.close();
@@ -742,9 +766,7 @@ describe("native Node conversation routes", () => {
       });
       expect(response.statusCode).toBe(200);
       expect(response.json()).toEqual({ ok: true, title: null, deleted: true });
-      await expect(
-        readFile(join(cwd, ".pi-science", "session-titles.jsonl"), "utf8"),
-      ).rejects.toThrow();
+      expect(await titleRepository.getTitleEntry(cwd, "session-vanished")).toBeNull();
     } finally {
       await server.close();
     }
@@ -772,8 +794,10 @@ describe("native Node conversation routes", () => {
       const response = await server.inject({ method: "POST", url, payload: { manual: true } });
       expect(response.statusCode).toBe(200);
       expect(response.json()).toEqual({ ok: true, title: "AI 新标题", revision: 2 });
-      const raw = await readFile(join(cwd, ".pi-science", "session-titles.jsonl"), "utf8");
-      expect(JSON.parse(raw.trim())).toMatchObject({ title: "AI 新标题", revision: 2 });
+      expect(await titleRepository.getTitleEntry(cwd, "session-manual")).toMatchObject({
+        title: "AI 新标题",
+        revision: 2,
+      });
     } finally {
       await server.close();
     }
@@ -1430,12 +1454,7 @@ describe("native Node conversation routes", () => {
     const sessions = list.json() as Array<{ id: string; name: string | null }>;
     expect(sessions.some((s) => s.id === "session-a" && s.name === "gone soon")).toBe(false);
 
-    // The title file no longer references the deleted session.
-    const { readFile } = await import("node:fs/promises");
-    const raw = await readFile(join(cwd, ".pi-science", "session-titles.jsonl"), "utf8").catch(
-      () => "",
-    );
-    expect(raw.includes("gone soon")).toBe(false);
+    expect(await titleRepository.getTitleEntry(cwd, "session-a")).toBeNull();
     await server.close();
   });
 });

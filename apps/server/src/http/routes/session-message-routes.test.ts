@@ -1,3 +1,4 @@
+import { SessionTitleRepository } from "../../runtime/node/session-titles.js";
 import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
 import Fastify from "fastify";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
@@ -87,7 +88,14 @@ function harness(
     dispatcher,
     ...(options.recoverOnStartup ? { knownWorkspaces: async () => [cwd] } : {}),
   });
-  if (options.nodeRoutes) registerNodeSessionRoutes(app, sessions, repository);
+  if (options.nodeRoutes)
+    registerNodeSessionRoutes(
+      app,
+      sessions,
+      repository,
+      undefined,
+      new SessionTitleRepository(store),
+    );
   return { app, queue, command, dispatcher, steers };
 }
 

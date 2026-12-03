@@ -1,10 +1,12 @@
+import { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SessionTitleRepository } from "./session-titles.js";
 
 const cleanup: string[] = [];
+let store: SqliteStateStore;
 
 async function workspace(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), `pi-science-titles-${Date.now()}-`));
@@ -12,19 +14,28 @@ async function workspace(): Promise<string> {
   return dir;
 }
 
+beforeEach(async () => {
+  store = new SqliteStateStore({
+    path: join(await workspace(), "state.sqlite"),
+    separateReader: true,
+  });
+  await store.start();
+});
+
 afterEach(async () => {
+  await store.close();
   await Promise.all(cleanup.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
 describe("SessionTitleRepository", () => {
   it("returns an empty map when no titles were stored", async () => {
-    const repo = new SessionTitleRepository();
+    const repo = new SessionTitleRepository(store);
     const titles = await repo.getTitles(await workspace());
     expect(titles.size).toBe(0);
   });
 
   it("upserts a title (later write wins for the same session)", async () => {
-    const repo = new SessionTitleRepository();
+    const repo = new SessionTitleRepository(store);
     const cwd = await workspace();
     await repo.setTitle(cwd, "s1", "first");
     await repo.setTitle(cwd, "s1", "second");
@@ -33,15 +44,15 @@ describe("SessionTitleRepository", () => {
     expect(titles.get("s1")).toBe("second");
     expect(titles.get("s2")).toBe("other");
     expect(titles.size).toBe(2);
-    // The superseded entry is actually removed from the file (not just shadowed).
-    const file = join(cwd, ".pi-science", "session-titles.jsonl");
-    const raw = await readFile(file, "utf8");
-    expect(raw.match(/"first"/)).toBeNull();
-    expect(raw.match(/"second"/)).not.toBeNull();
+    const raw = await store.all("SELECT session_id, title FROM session_titles ORDER BY session_id");
+    expect(raw).toEqual([
+      { session_id: "s1", title: "second" },
+      { session_id: "s2", title: "other" },
+    ]);
   });
 
   it("deletes a title for a session and keeps the others", async () => {
-    const repo = new SessionTitleRepository();
+    const repo = new SessionTitleRepository(store);
     const cwd = await workspace();
     await repo.setTitle(cwd, "s1", "one");
     await repo.setTitle(cwd, "s2", "two");
@@ -52,7 +63,7 @@ describe("SessionTitleRepository", () => {
   });
 
   it("is isolated per workspace", async () => {
-    const repo = new SessionTitleRepository();
+    const repo = new SessionTitleRepository(store);
     const a = await workspace();
     const b = await workspace();
     await repo.setTitle(a, "s1", "in-a");
@@ -60,46 +71,29 @@ describe("SessionTitleRepository", () => {
     expect((await repo.getTitles(a)).get("s1")).toBe("in-a");
   });
 
-  it("keeps the file as valid JSONL with a trailing newline and leaves no temp files", async () => {
-    const repo = new SessionTitleRepository();
+  it("retains revisions and a delete tombstone across reopen", async () => {
+    const repo = new SessionTitleRepository(store);
     const cwd = await workspace();
+    const late = repo.beginGeneration(cwd, "s2", "automatic");
     await repo.setTitle(cwd, "s1", "one");
-    await repo.setTitle(cwd, "s2", "two");
     await repo.setTitle(cwd, "s1", "one-updated");
     await repo.deleteTitle(cwd, "s2");
-    const file = join(cwd, ".pi-science", "session-titles.jsonl");
-    const raw = await readFile(file, "utf8");
-    expect(raw.endsWith("\n")).toBe(true);
-    expect(
-      raw
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line)),
-    ).toEqual([
-      { session_id: "s1", title: "one-updated", updated_at: expect.any(String), revision: 2 },
-    ]);
-    const { readdir } = await import("node:fs/promises");
-    const entries = await readdir(join(cwd, ".pi-science"));
-    expect(entries).toEqual(expect.not.arrayContaining([expect.stringContaining(".tmp")]));
-  });
-
-  it("ignores corrupt records when reading", async () => {
-    const repo = new SessionTitleRepository();
-    const cwd = await workspace();
-    const { mkdir, writeFile } = await import("node:fs/promises");
-    await mkdir(join(cwd, ".pi-science"), { recursive: true });
-    await writeFile(
-      join(cwd, ".pi-science", "session-titles.jsonl"),
-      '{"session_id":"s1","title":"ok","updated_at":"2026-01-01T00:00:00.000Z"}\nnot-json\n{"session_id":"s2","title":123}\n',
-      "utf8",
-    );
-    const titles = await repo.getTitles(cwd);
-    expect(titles.get("s1")).toBe("ok");
-    expect(titles.has("s2")).toBe(false);
+    await store.close();
+    await store.start();
+    const reopened = new SessionTitleRepository(store);
+    expect(await reopened.getTitleEntry(cwd, "s1")).toEqual({ title: "one-updated", revision: 2 });
+    expect(await reopened.getTitleEntry(cwd, "s2")).toBeNull();
+    expect(await repo.commitGeneratedTitle(cwd, "s2", "late", late, 0)).toMatchObject({
+      applied: false,
+      reason: "gone",
+    });
+    await expect(reopened.setTitle(cwd, "s2", "late manual")).rejects.toMatchObject({
+      code: "session_not_found",
+    });
   });
 
   it("starts a fresh session at revision 0 and bumps it on every write", async () => {
-    const repo = new SessionTitleRepository();
+    const repo = new SessionTitleRepository(store);
     const cwd = await workspace();
     expect(await repo.getTitleEntry(cwd, "s1")).toBeNull();
     await repo.setTitle(cwd, "s1", "first");
@@ -108,33 +102,22 @@ describe("SessionTitleRepository", () => {
     expect(await repo.getTitleEntry(cwd, "s1")).toEqual({ title: "second", revision: 2 });
   });
 
-  it("reads a record written before revisions existed as 0 and stores 1 on the next write", async () => {
-    const repo = new SessionTitleRepository();
+  it("leaves the pre-cutover journal in place and uses the fresh database", async () => {
+    const repo = new SessionTitleRepository(store);
     const cwd = await workspace();
     const { mkdir, writeFile } = await import("node:fs/promises");
     await mkdir(join(cwd, ".pi-science"), { recursive: true });
-    await writeFile(
-      join(cwd, ".pi-science", "session-titles.jsonl"),
-      '{"session_id":"legacy","title":"Old title","updated_at":"2026-01-01T00:00:00.000Z"}\n',
-      "utf8",
-    );
-    expect(await repo.getTitleEntry(cwd, "legacy")).toEqual({ title: "Old title", revision: 0 });
-    expect(
-      await repo.commitGeneratedTitle(
-        cwd,
-        "legacy",
-        "New title",
-        repo.beginGeneration(cwd, "legacy", "automatic"),
-        0,
-      ),
-    ).toEqual({ applied: true, revision: 1 });
+    const path = join(cwd, ".pi-science", "session-titles.jsonl");
+    const legacy = '{"session_id":"legacy","title":"Old title"}\n';
+    await writeFile(path, legacy);
+    expect(await repo.getTitleEntry(cwd, "legacy")).toBeNull();
+    await repo.setTitle(cwd, "legacy", "New title");
     expect(await repo.getTitleEntry(cwd, "legacy")).toEqual({ title: "New title", revision: 1 });
-    await repo.setTitle(cwd, "legacy", "Forced title");
-    expect(await repo.getTitleEntry(cwd, "legacy")).toEqual({ title: "Forced title", revision: 2 });
+    expect(await readFile(path, "utf8")).toBe(legacy);
   });
 
   it("applies a conditional write on an equal revision", async () => {
-    const repo = new SessionTitleRepository();
+    const repo = new SessionTitleRepository(store);
     const cwd = await workspace();
     await repo.setTitle(cwd, "s1", "base");
     const entry = await repo.getTitleEntry(cwd, "s1");
@@ -150,12 +133,10 @@ describe("SessionTitleRepository", () => {
     expect(await repo.getTitleEntry(cwd, "s1")).toEqual({ title: "generated", revision: 2 });
   });
 
-  it("refuses a stale conditional write without touching the file or the revision", async () => {
-    const repo = new SessionTitleRepository();
+  it("refuses a stale conditional write without changing the title or revision", async () => {
+    const repo = new SessionTitleRepository(store);
     const cwd = await workspace();
     await repo.setTitle(cwd, "s1", "manual");
-    const file = join(cwd, ".pi-science", "session-titles.jsonl");
-    const before = await readFile(file, "utf8");
     expect(
       await repo.commitGeneratedTitle(
         cwd,
@@ -165,12 +146,11 @@ describe("SessionTitleRepository", () => {
         0,
       ),
     ).toMatchObject({ applied: false, revision: 1, reason: "stale" });
-    expect(await readFile(file, "utf8")).toBe(before);
     expect(await repo.getTitleEntry(cwd, "s1")).toEqual({ title: "manual", revision: 1 });
   });
 
   it("refuses a conditional write for a session that has no record yet from a stale expectation", async () => {
-    const repo = new SessionTitleRepository();
+    const repo = new SessionTitleRepository(store);
     const cwd = await workspace();
     expect(
       await repo.commitGeneratedTitle(
@@ -181,17 +161,13 @@ describe("SessionTitleRepository", () => {
         3,
       ),
     ).toMatchObject({ applied: false, revision: 0, reason: "stale" });
-    await expect(
-      readFile(join(cwd, ".pi-science", "session-titles.jsonl"), "utf8"),
-    ).rejects.toThrow();
+    expect(await repo.getTitleEntry(cwd, "missing")).toBeNull();
   });
 
   it("refuses a conditional write whose guard no longer allows it and says why", async () => {
-    const repo = new SessionTitleRepository();
+    const repo = new SessionTitleRepository(store);
     const cwd = await workspace();
     await repo.setTitle(cwd, "s1", "kept");
-    const file = join(cwd, ".pi-science", "session-titles.jsonl");
-    const before = await readFile(file, "utf8");
     expect(
       await repo.commitGeneratedTitle(
         cwd,
@@ -202,12 +178,11 @@ describe("SessionTitleRepository", () => {
         async () => false,
       ),
     ).toMatchObject({ applied: false, reason: "gone" });
-    expect(await readFile(file, "utf8")).toBe(before);
     expect(await repo.getTitleEntry(cwd, "s1")).toEqual({ title: "kept", revision: 1 });
   });
 
   it("initializes a title only when the session has none", async () => {
-    const repo = new SessionTitleRepository();
+    const repo = new SessionTitleRepository(store);
     const cwd = await workspace();
     expect(await repo.createTitle(cwd, "s1", "derived")).toEqual({
       applied: true,
@@ -221,7 +196,7 @@ describe("SessionTitleRepository", () => {
   });
 
   it("drops an automatic result once a manual regenerate has started", async () => {
-    const repo = new SessionTitleRepository();
+    const repo = new SessionTitleRepository(store);
     const cwd = await workspace();
     const auto = repo.beginGeneration(cwd, "s1", "automatic");
     const manual = repo.beginGeneration(cwd, "s1", "manual");
@@ -239,7 +214,7 @@ describe("SessionTitleRepository", () => {
   });
 
   it("refuses the automatic result that finishes after the manual one", async () => {
-    const repo = new SessionTitleRepository();
+    const repo = new SessionTitleRepository(store);
     const cwd = await workspace();
     const auto = repo.beginGeneration(cwd, "s1", "automatic");
     const manual = repo.beginGeneration(cwd, "s1", "manual");
@@ -254,8 +229,36 @@ describe("SessionTitleRepository", () => {
     expect(await repo.getTitleEntry(cwd, "s1")).toEqual({ title: "manual", revision: 1 });
   });
 
+  it("fences a deletion that commits between the generation guard and its write", async () => {
+    const repo = new SessionTitleRepository(store);
+    const cwd = await workspace();
+    const id = "session";
+    await repo.setTitle(cwd, id, "original");
+    const claim = repo.beginGeneration(cwd, id, "manual");
+    const result = await repo.commitGeneratedTitle(cwd, id, "stale", claim, 1, async () => {
+      await repo.deleteTitle(cwd, id);
+      return true;
+    });
+    expect(result).toEqual({ applied: false, revision: 2, reason: "gone" });
+    expect(await repo.getTitleEntry(cwd, id)).toBeNull();
+  });
+
+  it("commits only one of two writes with the same expected revision", async () => {
+    const first = new SessionTitleRepository(store);
+    const second = new SessionTitleRepository(store);
+    const cwd = await workspace();
+    const id = "session";
+    await first.setTitle(cwd, id, "original");
+    const results = await Promise.all([
+      first.commitGeneratedTitle(cwd, id, "first", first.beginGeneration(cwd, id, "manual"), 1),
+      second.commitGeneratedTitle(cwd, id, "second", second.beginGeneration(cwd, id, "manual"), 1),
+    ]);
+    expect(results.filter((result) => result.applied)).toHaveLength(1);
+    expect(await first.getTitleEntry(cwd, id)).toMatchObject({ revision: 2 });
+  });
+
   it("keeps a hand-written title that lands while a generation runs", async () => {
-    const repo = new SessionTitleRepository();
+    const repo = new SessionTitleRepository(store);
     const cwd = await workspace();
     const manual = repo.beginGeneration(cwd, "s1", "manual");
     await repo.setTitle(cwd, "s1", "typed by hand");

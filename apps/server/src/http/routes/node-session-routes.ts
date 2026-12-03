@@ -22,7 +22,6 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { NodeSessionService } from "../../runtime/node/node-session-service.js";
 import type { AgentSessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import type { SessionTitleRepository } from "../../runtime/node/session-titles.js";
-import { sessionTitleRepository } from "../../runtime/node/session-titles.js";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
 import type { AiTitleService } from "../../runtime/title/ai-title-service.js";
 import { SessionCreateRepository } from "../../modules/sessions/session-create-repository.js";
@@ -69,8 +68,8 @@ export function registerNodeSessionRoutes(
   app: FastifyInstance,
   nodeSessionService: NodeSessionService,
   sessionRepository: AgentSessionRepository,
-  aiTitleService?: AiTitleService,
-  titles: SessionTitleRepository = sessionTitleRepository,
+  aiTitleService: AiTitleService | undefined,
+  titles: SessionTitleRepository,
   approvals?: { mcp: McpConnectorService; events: ConversationEventHub },
   useCases?: {
     promptSubmissions?: PromptSubmissionService;

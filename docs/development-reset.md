@@ -2,6 +2,8 @@
 
 Pi-Science uses the current development data format. To start with fresh application state, stop every running server and worker. Start the application with a new, empty `PI_SCIENCE_HOME` and open a new workspace directory. The application initializes its current SQLite schema on startup. If an earlier development database has a different schema checksum, use the fresh home above. Startup does not delete any existing data. The session index and history use the current Agent Core format. Older transcript files stay on disk for backup.
 
+Session titles are stored in `state.sqlite`. Legacy `session-titles.jsonl` files stay in the workspace as backups. A fresh home starts without imported titles.
+
 Before removing or reusing old directories, make a backup of the old `PI_SCIENCE_HOME` and the relevant workspaces. Include hidden workspace metadata. Removing those directories or their metadata can delete sessions, queues, artifact snapshots, environments, settings and credential references. Keep original research files and any separate credential store in the backup.
 
 To reset the browser cache, use the browser's site-data settings for the Pi-Science origin. Clearing that data removes prompt drafts, delivery recovery IDs and other preferences saved on that origin. Review conversation history before submitting messages whose delivery was uncertain.

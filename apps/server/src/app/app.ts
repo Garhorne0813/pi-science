@@ -1,3 +1,4 @@
+import { SessionTitleRepository } from "../runtime/node/session-titles.js";
 import { SessionQueueRepository } from "../modules/session/session-queue-repository.js";
 import { defaultErrorHandler } from "../http/error-handler.js";
 import { registerMemoryRoutes } from "../http/routes/memory-routes.js";
@@ -208,8 +209,9 @@ export function buildApp(
     );
   });
 
+  const titles = new SessionTitleRepository(stateStore);
   if (config.nodeSessions || config.nodePiManager)
-    registerSessionReadRoutes(app, sessionRepository, nodeSessionService);
+    registerSessionReadRoutes(app, sessionRepository, nodeSessionService, titles);
   if (config.nodeSse || config.nodePiManager) registerSseRoutes(app, nodeSessionService, events);
   if (config.nodeFiles) registerFileReadRoutes(app);
   if (config.nodePiManager)
@@ -218,7 +220,7 @@ export function buildApp(
       nodeSessionService,
       sessionRepository,
       new AiTitleService(),
-      undefined,
+      titles,
       sqliteEnabled ? { mcp, events } : undefined,
       modules,
     );
