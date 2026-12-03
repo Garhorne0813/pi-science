@@ -390,6 +390,42 @@ it("uses the same subject for normalized deduplication without losing units or i
   ).rejects.toMatchObject({ kind: "invalid_input" });
 });
 
+it("replaces a corrected preference without affecting independent preferences", async () => {
+  const preference = (body: string) => ({ ...content(body), title: "Coding language preference" });
+  const python = preference("Use Python by default for coding");
+  const go = preference("Use Go by default for coding");
+  const rust = preference("I also like writing command-line tools in Rust");
+  const otherProject = { ...agent, projectId: "project-b" };
+  const { record: original } = await call("write", { content: { ...python, pinned: true } }, agent);
+  const { record: independent } = await call("write", { content: rust }, agent);
+  const { record: other } = await call("write", { content: python }, otherProject);
+
+  const search = await call("agent.search", { q: "coding language", scope: "project" }, agent);
+  expect(search.records.map((record: MemoryRecord) => record.id).sort()).toEqual(
+    [original.id, independent.id].sort(),
+  );
+  const { record } = await call("read", { id: original.id }, agent);
+  const correction = {
+    operation: "replace",
+    id: record.id,
+    expectedRevision: record.revision,
+    contentHash: record.contentHash,
+    content: go,
+  };
+  await expect(call("write", correction, agent)).resolves.toMatchObject({
+    record: { id: original.id, body: go.body, revision: original.revision + 1, pinned: true },
+  });
+  await expect(call("write", correction, agent)).rejects.toMatchObject({ kind: "conflict" });
+
+  const recalled = await call("recall", { q: "coding language" }, agent);
+  expect(recalled.records.map(({ body }: MemoryRecord) => body).sort()).toEqual(
+    [go.body, rust.body].sort(),
+  );
+  await expect(call("read", { id: other.id }, otherProject)).resolves.toMatchObject({
+    record: { body: python.body, revision: other.revision },
+  });
+});
+
 it("recalls applicable core memory and only related unpinned records", async () => {
   const writeRecord = async (value: Record<string, unknown>) =>
     (await call("write", { content: value })).record;
