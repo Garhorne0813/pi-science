@@ -1,10 +1,9 @@
 /** Dialog header geometry (#293 r6, item 15).
  *
  *  The three dialogs that render Astryx `DialogHeader` on a zero-padded Dialog
- *  (memory editor, project modal, approval dialog) must keep the header inside
+ *  (memory archives, project modal, approval dialog) must keep the header inside
  *  the card: title 20/28/600 at 14/16, close box 32×32 at 12/8, divider 15px
- *  under the title, header padding 20/16/20/16. A busy memory dialog hides the
- *  close button and keeps its title and divider in place.
+ *  under the title, header padding 20/16/20/16.
  *
  *  Runs once at the two viewports the design specifies; the suite is the
  *  regression net for `DialogHeaderInset`. */
@@ -180,14 +179,15 @@ async function expectHeaderGeometry(page: Page, name: string, lines: 1 | 2) {
   return g;
 }
 
-test("memory editor header stays inside the card", async ({ page }) => {
+test("memory archive header stays inside the card", async ({ page }) => {
   for (const viewport of VIEWPORTS) {
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
     await page.goto(workspaceRoute(VISUAL_CWD, "/memory"));
-    await page.getByRole("button", { name: "Create memory" }).first().click();
-    const g = await expectHeaderGeometry(page, "Create memory", 1);
+    await page.getByRole("button", { name: "More actions", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Historical research archives", exact: true }).click();
+    const g = await expectHeaderGeometry(page, "Historical research archives", 1);
     if (viewport.name === "narrow") {
-      // Compact memory editor is a bottom sheet: full width, flush with the viewport.
+      // Compact memory dialog is a bottom sheet: full width, flush with the viewport.
       expectNear(g.dialog.width, viewport.width, "sheet width");
       expectNear(g.dialog.y + g.dialog.height, viewport.height, "sheet bottom");
     }
@@ -213,15 +213,12 @@ test("approval dialog header stays inside the card", async ({ page }) => {
   }
 });
 
-test("busy memory dialog blocks dismissal and keeps its header in place", async ({ page }) => {
+test("inline memory editor keeps its draft while saving", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 620 });
   await page.goto(workspaceRoute(VISUAL_CWD, "/memory"));
-  await page.getByRole("button", { name: "Create memory" }).first().click();
-  const idle = await expectHeaderGeometry(page, "Create memory", 1);
-
-  const dialog = page.getByRole("dialog", { name: "Create memory" });
-  await dialog.getByLabel("Title", { exact: true }).fill("Header geometry");
-  await dialog.getByLabel("Body", { exact: true }).fill("Saving must not move the header.");
+  await page.getByRole("button", { name: "New memory", exact: true }).click();
+  const body = page.getByRole("textbox", { name: "Body", exact: true });
+  await body.fill("Saving must keep the draft visible.");
   let finishSave!: () => void;
   const pendingSave = new Promise<void>((resolve) => { finishSave = resolve; });
   await page.route("**/api/memory/records**", async (route) => {
@@ -230,31 +227,15 @@ test("busy memory dialog blocks dismissal and keeps its header in place", async 
     await route.fulfill({ status: 201, json: { record: { id: "visual-memory" } } });
   });
 
-  // Astryx exposes required dialogs as alertdialogs.
-  const busyDialog = page.getByRole("alertdialog", { name: "Create memory" });
+  const save = page.getByRole("button", { name: "Save", exact: true });
   try {
-    await dialog.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(busyDialog.getByRole("button", { name: /Saving/ })).toBeDisabled();
-    await settle(busyDialog);
-    const busy = await readHeader(busyDialog);
-    await expect(busyDialog.getByRole("button", { name: "Close", exact: true })).toHaveCount(0);
-    expect(busy.closeCount, "busy close button count").toBe(0);
-    await page.keyboard.press("Escape");
-    await expect(busyDialog).toBeVisible();
-    expect(busy.dividerCount, "busy divider count").toBe(1);
-    for (const key of ["x", "y"] as const) {
-      expectNear(busy.title?.[key], idle.title?.[key], `busy title ${key}`, 0.5);
-      expectNear(busy.header?.[key], idle.header?.[key], `busy header ${key}`, 0.5);
-    }
-    expect(busy.headerPadding).toEqual(idle.headerPadding);
-    expectNear(
-      busy.header ? busy.header.y + busy.header.height : null,
-      idle.header ? idle.header.y + idle.header.height : null,
-      "busy divider y",
-      0.5,
-    );
+    await save.click();
+    await expect(save).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+    await body.press("Escape");
+    await expect(body).toHaveValue("Saving must keep the draft visible.");
   } finally {
     finishSave();
   }
-  await expect(page.getByRole("status").filter({ hasText: "Saved" })).toBeVisible();
+  await expect(body).toHaveCount(0);
 });

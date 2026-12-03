@@ -120,7 +120,7 @@ describe("execution routes", () => {
       (
         await app.inject({
           method: "GET",
-          url: `/api/executions?cwd=${encodeURIComponent(cwd)}&kind=nope`,
+          url: `/api/executions?cwd=${encodeURIComponent(cwd)}&session_id=A&only_errors=nope`,
         })
       ).statusCode,
     ).toBe(400);
@@ -138,84 +138,67 @@ describe("execution routes", () => {
 describe("execution history and previews", () => {
   it("paginates beyond 100 records, searches all history, and strictly isolates sessions", async () => {
     const cwd = await workspace();
-    // Seed one event log in bulk so the test exercises real persistence without quadratic writes.
-    const rows = Array.from({ length: 125 }, (_, index) => ({
-      schema_version: 1,
-      event_id: `event-${index}`,
-      execution_id: `exec-${index}`,
-      sequence: 1,
-      event_type: "execution.started",
-      kind: "tool",
-      surface: "pi",
-      workspace_id: cwd,
-      created_at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
-      producer: "test",
-      payload: {
-        correlation: index === 0 ? {} : { session_id: index % 2 ? "A" : "B" },
-        request: { tool: index === 0 ? "oldest-needle" : "read" },
-      },
-    }));
-    for (const row of rows) {
+    for (let index = 0; index <= 126; index++) {
+      const id = `exec-${index}`;
       await executionRepository.start(cwd, {
-        execution_id: row.execution_id,
+        execution_id: id,
         kind: "tool",
         surface: "pi",
-        producer: row.producer,
-        created_at: row.created_at,
-        correlation: row.payload.correlation,
-        request: row.payload.request,
+        producer: "test",
+        created_at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+        correlation: index === 126 ? {} : { session_id: index === 125 ? "B" : "A" },
+        request: { tool: index < 3 ? "older-needle" : "read" },
       });
+      if (index < 3) {
+        await executionRepository.finish(cwd, id, {
+          status: (["failed", "lost", "cancelled"] as const)[index]!,
+          producer: "test",
+        });
+      }
     }
     const app = Fastify();
     registerExecutionRoutes(app, undefined, executionRepository);
-    const get = async (query: string) =>
-      (await app.inject(`/api/executions?cwd=${encodeURIComponent(cwd)}&${query}`)).json();
-    expect(await get("limit=100")).toMatchObject({
+    const inject = (query: string) =>
+      app.inject(`/api/executions?cwd=${encodeURIComponent(cwd)}${query}`);
+    const get = async (query: string) => (await inject(`&session_id=A&${query}`)).json();
+    expect((await inject("")).statusCode).toBe(400);
+    expect(await get("limit=1")).toMatchObject({
+      executions: [{ execution_id: "exec-124" }],
       total: 125,
       filtered_total: 125,
-      limit: 100,
+      status_counts: { running: 122, failed: 1, lost: 1, cancelled: 1 },
+      limit: 1,
       offset: 0,
     });
     const older = await get("limit=100&offset=100");
     expect(older.executions).toHaveLength(25);
     expect(older.executions.at(-1).execution_id).toBe("exec-0");
-    const found = await get("search=oldest-needle");
-    expect(found).toMatchObject({ total: 125, filtered_total: 1 });
-    expect(found.executions[0].execution_id).toBe("exec-0");
-    const session = await get("session_id=A");
-    expect(session.total).toBe(62);
-    expect(
-      session.executions.every(
-        (run: { correlation: { session_id?: string } }) => run.correlation.session_id === "A",
-      ),
-    ).toBe(true);
-    expect((await get("from=2026-01-01T00:00:00Z&to=2026-01-01T00:00:00Z")).filtered_total).toBe(1);
-    expect(await get("target_id=exec-50&limit=50")).toMatchObject({
-      target_offset: 50,
-      target_in_scope: true,
-      target_matches: true,
+    expect(await get("search=older-needle&limit=1")).toMatchObject({
+      total: 125,
+      filtered_total: 3,
+      executions: [{ execution_id: "exec-2", status: "cancelled" }],
     });
-    expect(await get("target_id=exec-0&limit=50")).toMatchObject({
-      target_offset: 100,
-      target_in_scope: true,
-      target_matches: true,
+    expect(await get("search=older-needle&only_errors=true&limit=1&offset=1")).toMatchObject({
+      total: 125,
+      filtered_total: 2,
+      executions: [{ execution_id: "exec-0", status: "failed" }],
     });
-    expect(await get("target_id=exec-0&session_id=A")).toMatchObject({
-      target_offset: null,
-      target_in_scope: false,
-      target_matches: false,
+    expect(await get("only_errors=true&limit=2")).toMatchObject({
+      executions: [
+        { execution_id: "exec-1", status: "lost" },
+        { execution_id: "exec-0", status: "failed" },
+      ],
+      filtered_total: 2,
     });
-    expect(await get("target_id=exec-0&kind=job")).toMatchObject({
-      target_offset: null,
-      target_in_scope: true,
-      target_matches: false,
+    expect((await inject("&session_id=B")).json()).toMatchObject({
+      total: 1,
+      executions: [{ execution_id: "exec-125" }],
     });
-    expect(await get("limit=1")).toMatchObject({
-      status_counts: { running: 125 },
-      completed_duration_ms: 0,
-    });
-    expect((await get("kind=job")).filtered_total).toBe(0);
-    expect((await get("status=failed")).filtered_total).toBe(0);
+    expect((await inject("&session_id=empty")).json()).toMatchObject({ total: 0, executions: [] });
+    const unassociated = await app.inject(
+      `/api/executions/exec-126?cwd=${encodeURIComponent(cwd)}`,
+    );
+    expect(unassociated.json()).toMatchObject({ execution_id: "exec-126", correlation: {} });
     await app.close();
   });
 
@@ -257,21 +240,20 @@ describe("execution history and previews", () => {
     "limit=1001",
     "offset=-1",
     "offset=0.5",
-    "from=invalid",
-    "to=invalid",
-    "from=2026-02-01&to=2026-01-01",
+    "only_errors=invalid",
   ])("rejects malformed query %s", async (query) => {
     const cwd = await workspace();
     const app = Fastify();
     registerExecutionRoutes(app, undefined, executionRepository);
     expect(
-      (await app.inject(`/api/executions?cwd=${encodeURIComponent(cwd)}&${query}`)).statusCode,
+      (await app.inject(`/api/executions?cwd=${encodeURIComponent(cwd)}&session_id=A&${query}`))
+        .statusCode,
     ).toBe(400);
     await app.close();
   });
 });
 
-it.each(["status=succeeded&limit=1", "limit=1&offset=1", "status=succeeded&prior=failed"])(
+it.each(["search=stale-job&limit=1", "limit=1&offset=1", "search=stale-job&prior=failed"])(
   "lists reconciled projections after background recovery: %s",
   async (query) => {
     const cwd = await workspace();
@@ -284,7 +266,7 @@ it.each(["status=succeeded&limit=1", "limit=1&offset=1", "status=succeeded&prior
       surface: "local",
       producer: "test",
       created_at: "2026-01-01T00:00:00Z",
-      correlation: { job_id: id },
+      correlation: { job_id: id, session_id: "A" },
     });
     if (query.includes("prior=failed"))
       await executionRepository.finish(cwd, "stale-job", {
@@ -313,6 +295,7 @@ it.each(["status=succeeded&limit=1", "limit=1&offset=1", "status=succeeded&prior
       surface: "pi",
       producer: "test",
       created_at: "2026-02-01T00:00:00Z",
+      correlation: { session_id: "A" },
     });
     const jobs = new JobCoordinator(undefined, {}, executionRepository);
     const app = Fastify();
@@ -320,11 +303,15 @@ it.each(["status=succeeded&limit=1", "limit=1&offset=1", "status=succeeded&prior
     try {
       // A plain list must not scan Jobs to repair this stale projection.
       const stale = await app.inject(
-        `/api/executions?cwd=${encodeURIComponent(cwd)}&status=succeeded`,
+        `/api/executions?cwd=${encodeURIComponent(cwd)}&session_id=A&search=stale-job`,
       );
-      expect(stale.json().executions).toHaveLength(0);
+      expect(stale.json().executions[0].status).toBe(
+        query.includes("prior=failed") ? "failed" : "running",
+      );
       await jobs.startReconciliation(async () => [cwd]);
-      const response = await app.inject(`/api/executions?cwd=${encodeURIComponent(cwd)}&${query}`);
+      const response = await app.inject(
+        `/api/executions?cwd=${encodeURIComponent(cwd)}&session_id=A&${query}`,
+      );
       expect(response.statusCode).toBe(200);
       expect(response.json()).toMatchObject({
         executions: [{ execution_id: "stale-job", status: "succeeded" }],
@@ -337,7 +324,7 @@ it.each(["status=succeeded&limit=1", "limit=1&offset=1", "status=succeeded&prior
   },
 );
 
-it.each(["kind=tool&limit=20", "status=succeeded&limit=20", "limit=20&offset=100"])(
+it.each(["search=tool&limit=20", "only_errors=true&limit=20", "limit=20&offset=100"])(
   "does not read historical Jobs for a large list: %s",
   async (queryString) => {
     const cwd = await workspace();
@@ -355,7 +342,7 @@ it.each(["kind=tool&limit=20", "status=succeeded&limit=20", "limit=20&offset=100
        SELECT 'exec-' || n, ?1, json_set(?2,
          '$.execution_id', 'exec-' || n,
          '$.kind', CASE WHEN n < 20000 THEN 'job' ELSE 'tool' END,
-         '$.correlation', json(CASE WHEN n < 20000 THEN json_object('job_id', 'job-' || n) ELSE '{}' END)
+         '$.correlation', json(CASE WHEN n < 20000 THEN json_object('session_id', 'A', 'job_id', 'job-' || n) ELSE json_object('session_id', 'A') END)
        ), 0, 0 FROM ids`,
       [template.workspace_id, JSON.stringify(template)],
     );
@@ -368,11 +355,11 @@ it.each(["kind=tool&limit=20", "status=succeeded&limit=20", "limit=20&offset=100
     registerExecutionRoutes(app, { logs: async () => null, get }, repository);
     try {
       const response = await app.inject(
-        `/api/executions?cwd=${encodeURIComponent(cwd)}&${queryString}`,
+        `/api/executions?cwd=${encodeURIComponent(cwd)}&session_id=A&${queryString}`,
       );
       expect(response.statusCode).toBe(200);
       expect(response.json().executions).toHaveLength(
-        queryString.includes("status=succeeded") ? 0 : 20,
+        queryString.includes("only_errors=true") ? 0 : 20,
       );
       expect(query).toHaveBeenCalledTimes(1);
       expect(get).not.toHaveBeenCalled();

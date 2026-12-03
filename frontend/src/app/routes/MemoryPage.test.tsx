@@ -98,7 +98,8 @@ it("archives directly and restores from Undo", async () => {
   record.status = "active";
   mount();
   fireEvent.click(await screen.findByRole("button", { name: "Archive" }));
-  const undo = await screen.findByRole("button", { name: "Undo" });
+  // jsdom does not include the top-layer toast popover in its accessibility tree.
+  const undo = (await screen.findByText("Undo")).closest("button")!;
   expect(screen.queryByText(initial.title)).toBeNull();
   fireEvent.click(undo);
   expect(await screen.findByText(initial.title)).toBeVisible();
@@ -133,7 +134,7 @@ it.each(["record", "proposal"])("keeps the original %s CAS while refreshing an o
   await act(async () => { await client.refetchQueries({ queryKey: ["memory", "proj"] }); });
   expect(screen.getByRole("textbox", { name: "Body" })).toHaveValue("Original draft edit");
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("This memory changed while you were editing");
+  expect(await screen.findByText(/This memory changed while you were editing/)).toBeVisible();
   expect(requests.find((request) => request.method === "PATCH")?.body).toMatchObject({
     expectedRevision: 3,
     contentHash: kind === "record" ? "hash-3" : "proposal-v1",

@@ -1,483 +1,85 @@
-import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } from "react";
-import { Button } from "@astryxdesign/core/Button";
-import { DropdownMenu, DropdownMenuCheckboxItem } from "@astryxdesign/core/DropdownMenu";
-import {
-  Table,
-  pixel,
-  proportional,
-  useTableColumnSettings,
-  useTableColumnSettingsState,
-  useTableRowExpansion,
-  useTableSelection,
-  useTableSelectionState,
-  useTableSortable,
-  useTableSortableState,
-  type ColumnSettingsOption,
-  type TableColumn,
-  type TablePlugin,
-  type TableSortState,
-  type UseTableColumnSettingsConfig,
-  type UseTableSortableConfig,
-} from "@astryxdesign/core/Table";
-import { Columns3 } from "lucide-react";
+import type { ReactNode } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { ExecutionRecord } from "@pi-science/contracts";
-import { cn } from "../../lib/ui";
+import { EXECUTION_ERROR_STATUSES, type ExecutionRecord, type ExecutionStatus } from "@pi-science/contracts";
 import { ExecutionStatusIcon } from "./ExecutionStatusIcon";
 import {
   executionDuration,
   executionError,
-  executionLabel,
   executionPreview,
   executionShortLabel,
   formatTimestamp,
-  isProblemExecution,
-  outputCount,
 } from "./run-formatters";
 
-export interface ExecutionLedgerProps {
-  runs: ExecutionRecord[];
-  selectedId: string | null;
-  onSelect: (executionId: string) => void;
-  groupBySession?: boolean;
-  sessionTitles?: Record<string, string>;
-  showSession?: boolean;
-}
+const errorStatuses: ReadonlySet<ExecutionStatus> = new Set(EXECUTION_ERROR_STATUSES);
 
-type LedgerColumnKey = "execution" | "kind" | "status" | "started" | "session" | "duration";
-type LedgerRowRecord = ExecutionRecord & Record<string, unknown>;
-
-const DEFAULT_LEDGER_COLUMNS: LedgerColumnKey[] = ["execution", "duration"];
-
-function executionSummaryText(run: ExecutionRecord): string | undefined {
-  return isProblemExecution(run)
-    ? executionError(run) || run.result.output_preview || run.result.stdout_preview
-    : run.result.output_preview || run.result.stdout_preview || run.result.stderr_preview;
-}
-
-export function durationMs(run: ExecutionRecord, now: number = Date.now()): number {
-  const start = Date.parse(run.started_at ?? run.created_at);
-  if (!Number.isFinite(start)) return 0;
-  if (run.ended_at) {
-    const end = Date.parse(run.ended_at);
-    if (!Number.isFinite(end) || end < start) return 0;
-    return end - start;
-  }
-  // In-flight runs have no end timestamp yet; compare their elapsed time so
-  // the comparator never subtracts two infinities (which yields NaN).
-  if (run.status === "pending" || run.status === "running") return Math.max(0, now - start);
-  return 0;
-}
-
-/** Compares durations from one clock snapshot: a single comparison pair must
- *  never observe two different `now` values, which makes ordering racy for
- *  in-flight runs whose elapsed time changes between the two calls. */
-export function compareDuration(a: ExecutionRecord, b: ExecutionRecord, now: number): number {
-  return durationMs(a, now) - durationMs(b, now);
-}
-
-function LedgerTable({
-  runs,
-  columns,
-  selectedId,
-  sortConfig,
-  columnSettingsConfig,
-  selectedKeys,
-  setSelectedKeys,
-  expandedKeys,
-  onToggleExpand,
-  sessionTitles,
-}: {
-  runs: LedgerRowRecord[];
-  columns: TableColumn<LedgerRowRecord>[];
-  selectedId: string | null;
-  sortConfig: UseTableSortableConfig<LedgerColumnKey>;
-  columnSettingsConfig: UseTableColumnSettingsConfig<LedgerColumnKey>;
-  selectedKeys: Set<string>;
-  setSelectedKeys: Dispatch<SetStateAction<Set<string>>>;
-  expandedKeys: Set<string>;
-  onToggleExpand: (key: string) => void;
-  sessionTitles: Record<string, string>;
-}) {
-  const { t } = useTranslation();
-  const sortPlugin = useTableSortable<LedgerRowRecord, LedgerColumnKey>(sortConfig);
-  const columnSettingsPlugin = useTableColumnSettings<LedgerRowRecord, LedgerColumnKey>(columnSettingsConfig);
-  const { selectionConfig } = useTableSelectionState<LedgerRowRecord>({
-    data: runs,
-    idKey: "execution_id",
-    selectedKeys,
-    setSelectedKeys,
-  });
-  const selectionPlugin = useTableSelection<LedgerRowRecord>({
-    ...selectionConfig,
-    hasRowHighlight: false,
-    getRowLabel: (run) => run.execution_id,
-  });
-  const expansionPlugin = useTableRowExpansion<LedgerRowRecord>({
-    expandedKeys,
-    onToggle: onToggleExpand,
-    getRowKey: (run) => run.execution_id,
-    getRowLabel: (run) => run.execution_id,
-    renderExpanded: (run) => {
-      const summary = executionSummaryText(run);
-      const sessionId = run.correlation.session_id;
-      const outputs = outputCount(run);
-      return (
-        <div className="space-y-1.5 py-1 text-xs text-muted">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <span>
-              <strong className="font-medium text-text">{t("runs.field.producer")}:</strong> {run.producer}
-            </span>
-            <span>
-              <strong className="font-medium text-text">{t("runs.field.surface")}:</strong>{" "}
-              {t(`runs.surface.${run.surface}`, { defaultValue: run.surface })}
-            </span>
-            {sessionId && (
-              <span>
-                <strong className="font-medium text-text">{t("runs.column.session")}:</strong>{" "}
-                {sessionTitles[sessionId] || sessionId}
-              </span>
-            )}
-            {outputs > 0 && <span>{t("runs.outputCount", { count: outputs })}</span>}
-          </div>
-          {summary && (
-            <p className={cn("whitespace-pre-wrap break-all font-mono text-[11px]", isProblemExecution(run) && "text-error-text")}>
-              {executionPreview(summary, 240)}
-            </p>
-          )}
-        </div>
-      );
-    },
-  });
-  const rowHighlightPlugin = useMemo<TablePlugin<LedgerRowRecord>>(
-    () => ({
-      transformBodyRow(props, item) {
-        const isSelected = item.execution_id === selectedId;
-        return {
-          ...props,
-          htmlProps: {
-            ...props.htmlProps,
-            className: cn(props.htmlProps.className, "runs-ledger-row", isSelected && "runs-ledger-row-selected"),
-          },
-        };
-      },
-    }),
-    [selectedId],
-  );
-
-  return (
-    <Table<LedgerRowRecord>
-      data={runs}
-      columns={columns}
-      idKey="execution_id"
-      density="compact"
-      dividers="rows"
-      verticalAlign="top"
-      hasHover
-      plugins={{
-        columnSettings: columnSettingsPlugin,
-        sort: sortPlugin,
-        selection: selectionPlugin,
-        expansion: expansionPlugin,
-        highlight: rowHighlightPlugin,
-      }}
-    />
-  );
+function scrollToTarget(row: HTMLLIElement | null) {
+  row?.scrollIntoView?.({ block: "nearest" });
 }
 
 export function ExecutionLedger({
   runs,
-  selectedId,
-  onSelect,
-  groupBySession,
-  sessionTitles = {},
-  showSession = true,
-}: ExecutionLedgerProps) {
+  expandedId,
+  targetId,
+  onToggle,
+  renderDetails,
+}: {
+  runs: ExecutionRecord[];
+  expandedId: string | null;
+  targetId?: string;
+  onToggle: (id: string) => void;
+  renderDetails: (run: ExecutionRecord) => ReactNode;
+}) {
   const { t } = useTranslation();
-  const [sort, setSort] = useState<TableSortState<LedgerColumnKey>>([]);
-  const [activeColumnKeys, setActiveColumnKeys] = useState<LedgerColumnKey[]>(DEFAULT_LEDGER_COLUMNS);
-  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
-  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
-  const [columnsOpen, setColumnsOpen] = useState(false);
-
-  const typedRuns = runs as LedgerRowRecord[];
-  const showSessionOption = showSession && !groupBySession;
-
-  const columnOptions = useMemo<ColumnSettingsOption<LedgerColumnKey>[]>(() => {
-    const base: ColumnSettingsOption<LedgerColumnKey>[] = [
-      { key: "execution", label: t("runs.column.execution"), isAlwaysVisible: true },
-      { key: "kind", label: t("runs.column.kind") },
-      { key: "status", label: t("runs.column.status") },
-      { key: "started", label: t("runs.column.started") },
-    ];
-    if (showSessionOption) {
-      base.push({ key: "session", label: t("runs.column.session") });
-    }
-    base.push({ key: "duration", label: t("runs.column.duration") });
-    return base;
-  }, [showSessionOption, t]);
-
-  const effectiveActiveKeys = useMemo(
-    () => (showSessionOption ? activeColumnKeys : activeColumnKeys.filter((key) => key !== "session")),
-    [activeColumnKeys, showSessionOption],
-  );
-
-  const columnState = useTableColumnSettingsState<LedgerColumnKey>({
-    columns: columnOptions,
-    activeColumnKeys: effectiveActiveKeys,
-    defaultColumnKeys: DEFAULT_LEDGER_COLUMNS,
-    onChangeActiveColumnKeys: (keys) => setActiveColumnKeys([...keys]),
-  });
-
-  const isSessionColumnVisible = effectiveActiveKeys.includes("session");
-  const isKindColumnVisible = effectiveActiveKeys.includes("kind");
-  const isStatusColumnVisible = effectiveActiveKeys.includes("status");
-  const isStartedColumnVisible = effectiveActiveKeys.includes("started");
-
-  // One snapshot per sort input: in-flight durations are measured against the
-  // same instant instead of a fresh Date.now() per comparison.
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- one clock snapshot per sort input; the body deliberately reads no value
-  const durationSortNow = useMemo(() => Date.now(), [typedRuns, sort]);
-  const { sortedData, sortConfig } = useTableSortableState<LedgerRowRecord, LedgerColumnKey>({
-    data: typedRuns,
-    sort,
-    onSortChange: setSort,
-    comparators: {
-      execution: (a, b) => executionShortLabel(a).localeCompare(executionShortLabel(b)),
-      kind: (a, b) => t(`runs.kind.${a.kind}`).localeCompare(t(`runs.kind.${b.kind}`)),
-      status: (a, b) => t(`runs.status.${a.status}`).localeCompare(t(`runs.status.${b.status}`)),
-      started: (a, b) => Date.parse(a.started_at ?? a.created_at) - Date.parse(b.started_at ?? b.created_at),
-      duration: (a, b) => compareDuration(a, b, durationSortNow),
-    },
-  });
-
-  const { selectionState } = useTableSelectionState<LedgerRowRecord>({
-    data: typedRuns,
-    idKey: "execution_id",
-    selectedKeys,
-    setSelectedKeys,
-  });
-
-  const toggleExpand = useCallback((key: string) => {
-    setExpandedKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
-
-  const allColumns = useMemo<TableColumn<LedgerRowRecord>[]>(
-    () => [
-      {
-        key: "execution",
-        header: t("runs.execution"),
-        sortable: true,
-        width: proportional(1, { minWidth: 160 }),
-        renderCell: (run) => {
-          const outputs = outputCount(run);
-          const label = executionShortLabel(run);
-          const source = executionPreview(executionLabel(run));
-          const summary = executionSummaryText(run);
-          const selected = run.execution_id === selectedId;
-          const sessionTitle = sessionTitles[run.correlation.session_id || ""];
-          return (
-            <button
-              type="button"
-              onClick={() => onSelect(run.execution_id)}
-              aria-current={selected ? "true" : undefined}
-              className="flex w-full min-w-0 flex-col items-start rounded-small text-left outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-            >
-              <span className="flex w-full min-w-0 items-center gap-2">
-                <ExecutionStatusIcon status={run.status} />
-                <span title={source} className="min-w-0 flex-1 truncate text-[13px] font-medium text-text">
-                  {label}
-                </span>
-                {label !== source && <span className="sr-only">{source}</span>}
-              </span>
-              <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 pl-5 text-ui-caption tabular-nums text-muted">
-                {run.request.source === "chat" && <span className="text-accent">{t("runs.source.chat")}</span>}
-                {!isKindColumnVisible && <span>{t(`runs.kind.${run.kind}`)}</span>}
-                {!isStartedColumnVisible && <span>{formatTimestamp(run.started_at ?? run.created_at)}</span>}
-                {!isStatusColumnVisible && (
-                  isProblemExecution(run) ? (
-                    <span>{t(`runs.status.${run.status}`)}</span>
-                  ) : (
-                    <span className="sr-only">{t(`runs.status.${run.status}`)}</span>
-                  )
-                )}
-                {outputs > 0 && <span>{t("runs.outputCount", { count: outputs })}</span>}
-              </span>
-              {showSessionOption && !isSessionColumnVisible && (
-                <span title={run.correlation.session_id} className="mt-1 block max-w-full truncate pl-5 text-xs text-muted">
-                  {sessionTitle || run.correlation.session_id || t("runs.unassociated")}
-                </span>
-              )}
-              {summary && (
-                <span className={cn("mt-1 line-clamp-2 whitespace-pre-wrap break-all pl-5 text-xs", isProblemExecution(run) ? "text-error-text" : "text-muted")}>
-                  {executionPreview(summary, 240)}
-                </span>
-              )}
-            </button>
-          );
-        },
-      },
-      {
-        key: "kind",
-        header: t("runs.column.kind"),
-        sortable: true,
-        width: pixel(104),
-        renderCell: (run) => <span className="text-xs text-muted">{t(`runs.kind.${run.kind}`)}</span>,
-      },
-      {
-        key: "status",
-        header: t("runs.column.status"),
-        sortable: true,
-        width: pixel(96),
-        renderCell: (run) => (
-          <span className={cn("inline-flex items-center gap-1.5 text-xs", isProblemExecution(run) ? "text-error-text" : "text-muted")}>
-            <ExecutionStatusIcon status={run.status} />
-            <span>{t(`runs.status.${run.status}`)}</span>
-          </span>
-        ),
-      },
-      {
-        key: "started",
-        header: t("runs.column.started"),
-        sortable: true,
-        width: pixel(120),
-        renderCell: (run) => <span className="text-xs tabular-nums text-muted">{formatTimestamp(run.started_at ?? run.created_at)}</span>,
-      },
-      ...(showSessionOption
-        ? [
-            {
-              key: "session",
-              header: t("runs.column.session"),
-              width: pixel(120),
-              renderCell: (run: LedgerRowRecord) => (
-                <span title={run.correlation.session_id} className="block truncate text-xs text-muted">
-                  {sessionTitles[run.correlation.session_id || ""] || run.correlation.session_id || t("runs.unassociated")}
-                </span>
-              ),
-            } satisfies TableColumn<LedgerRowRecord>,
-          ]
-        : []),
-      {
-        key: "duration",
-        header: t("runs.duration"),
-        align: "end",
-        sortable: true,
-        width: pixel(76),
-        renderCell: (run) => (
-          <span className="whitespace-nowrap font-mono text-xs tabular-nums text-muted">
-            {executionDuration(run, "")}
-          </span>
-        ),
-      },
-    ],
-    [
-      isKindColumnVisible,
-      isSessionColumnVisible,
-      isStartedColumnVisible,
-      isStatusColumnVisible,
-      onSelect,
-      selectedId,
-      sessionTitles,
-      showSessionOption,
-      t,
-    ],
-  );
-
-  const groups = groupBySession
-    ? [...new Set(sortedData.map((run) => run.correlation.session_id ?? ""))].map((id) => ({
-        id,
-        runs: sortedData.filter((run) => (run.correlation.session_id ?? "") === id),
-      }))
-    : [{ id: "", runs: sortedData }];
-
   return (
-    <section aria-label={t("runs.ledger")} className="runs-ledger-pane min-w-0">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1.5">
-        <div className="flex items-center gap-2 text-xs text-muted">
-          {selectionState.hasSelection && (
-            <>
-              <span className="font-medium text-text">{t("runs.selectedCount", { count: selectionState.selectedCount })}</span>
-              <Button
-                variant="ghost"
-                size="sm"
-                label={t("runs.clearSelection")}
-                onClick={selectionState.clearSelection}
-              />
-            </>
-          )}
-        </div>
-        <DropdownMenu
-          isMenuOpen={columnsOpen}
-          onOpenChange={setColumnsOpen}
-          placement="below"
-          alignment="end"
-          menuWidth={200}
-          aria-label={columnsOpen ? t("runs.columnsSettings") : undefined}
-          header={
-            <div className="border-b border-faint px-2.5 py-1.5 text-xs font-medium text-muted">
-              {t("runs.columnsSettings")}
-            </div>
-          }
-          footer={
-            <div className="border-t border-faint px-1.5 py-1">
-              <Button
-                variant="ghost"
-                size="sm"
-                label={t("runs.resetColumns")}
-                onClick={() => columnState.resetToDefault()}
-              />
-            </div>
-          }
-          renderTrigger={(triggerProps) => (
+    <ul aria-label={t("runs.title")} className="min-w-0 divide-y divide-faint overflow-hidden rounded-card border border-border bg-surface-raised">
+      {runs.map((run) => {
+        const expanded = expandedId === run.execution_id;
+        const label = executionShortLabel(run);
+        const tool = run.request.tool && executionPreview(run.request.tool, 60);
+        const error = errorStatuses.has(run.status) && executionError(run);
+        const Chevron = expanded ? ChevronDown : ChevronRight;
+        return (
+          <li
+            key={run.execution_id}
+            ref={run.execution_id === targetId ? scrollToTarget : undefined}
+            className="min-w-0"
+          >
             <button
-              {...triggerProps}
               type="button"
-              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-small px-2 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-text"
+              aria-expanded={expanded}
+              onClick={() => onToggle(run.execution_id)}
+              className="group flex w-full min-w-0 items-start gap-2 p-4 text-left transition-colors aria-[expanded=false]:hover:bg-surface-hover aria-expanded:bg-surface-selected dark:aria-expanded:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
             >
-              <Columns3 size={13} aria-hidden="true" />
-              {t("runs.columns")}
+              <span className="mt-0.5 shrink-0">
+                <ExecutionStatusIcon status={run.status} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block break-words text-ui-body font-semibold text-text">{label}</span>
+                <span className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-ui-caption tabular-nums text-muted">
+                  <span>{t(`runs.status.${run.status}`)}</span>
+                  <span className="min-w-0 break-words">
+                    {tool && tool !== label ? tool : t(`runs.kind.${run.kind}`)}
+                  </span>
+                  <time dateTime={run.created_at}>{formatTimestamp(run.created_at)}</time>
+                  <span>{executionDuration(run)}</span>
+                </span>
+                {error && (!expanded || !run.result.error) && (
+                  <span className="mt-1 block break-words text-ui-caption text-error-text">
+                    {executionPreview(error)}
+                  </span>
+                )}
+              </span>
+              <Chevron
+                size={16}
+                aria-hidden="true"
+                className="mt-0.5 shrink-0 text-muted group-hover:text-text"
+              />
             </button>
-          )}
-        >
-          {columnOptions.map((option) => (
-            <DropdownMenuCheckboxItem
-              key={option.key}
-              label={option.label}
-              value={columnState.isColumnActive(option.key)}
-              isDisabled={!columnState.isColumnToggleable(option.key)}
-              onChange={() => columnState.toggleColumn(option.key)}
-            />
-          ))}
-        </DropdownMenu>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {groups.map((group) => (
-          <div key={group.id}>
-            {groupBySession && (
-              <h3 className="break-all bg-surface-2 px-3 py-2 text-xs text-muted">
-                {sessionTitles[group.id] || group.id || t("runs.unassociated")}
-              </h3>
-            )}
-            <LedgerTable
-              runs={group.runs}
-              columns={allColumns}
-              selectedId={selectedId}
-              sortConfig={sortConfig}
-              columnSettingsConfig={columnState.columnSettingsConfig}
-              selectedKeys={selectedKeys}
-              setSelectedKeys={setSelectedKeys}
-              expandedKeys={expandedKeys}
-              onToggleExpand={toggleExpand}
-              sessionTitles={sessionTitles}
-            />
-          </div>
-        ))}
-      </div>
-    </section>
+            {expanded && renderDetails(run)}
+          </li>
+        );
+      })}
+    </ul>
   );
 }

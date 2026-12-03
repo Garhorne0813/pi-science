@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from "react";
 import type { ComponentType, ReactNode, Ref } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Loader2 } from "lucide-react";
+import { Braces, Loader2 } from "lucide-react";
 import type { VirtuosoHandle, VirtuosoProps } from "react-virtuoso";
 import { getClient, getSessionName } from "../../lib/client/pi-science-client";
 import { queryClient } from "../../lib/client/query-client";
@@ -12,6 +12,7 @@ import { useUiStore } from "../../lib/ui";
 import { cn } from "../../lib/ui";
 import { useRequiredWorkspaceCwd } from "../../lib/workspace";
 import { agentActionTextByTurns } from "../../lib/conversation";
+import { SessionExecutionButton } from "../../components/conversation/SessionExecutionButton";
 import { ConversationComposer } from "../../components/conversation/ConversationComposer";
 import { ConversationWelcome } from "../../components/conversation/ConversationWelcome";
 import { ConversationInteractionDock } from "../../components/conversation/ConversationInteractionDock";
@@ -53,7 +54,7 @@ export function LiveSessionPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
   const navigate = useNavigate();
   const workspaceCwd = useRequiredWorkspaceCwd();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const showRuns = searchParams.get("view") === "runs";
   const focusedBlockId = searchParams.get("focus");
   // Field-level selectors, not a whole-store subscription: a streamed token only
@@ -86,6 +87,7 @@ export function LiveSessionPage() {
   const respondToInteraction = useRuntimeStore((s) => s.respondToInteraction);
   const interactionPending = Boolean(pendingInteraction || pendingQuestionnaire);
   const previousInteraction = useRef({ pending: interactionPending, session: activeSessionId, cwd: workspaceCwd });
+  const openInspector = useUiStore((state) => state.openInspector);
   const removeWorkspaceReference = useUiStore((state) => state.removeWorkspaceReference);
 
   const messageIndexQuery = useQuery({
@@ -131,8 +133,11 @@ export function LiveSessionPage() {
   const actionTextByBlock = useMemo(() => agentActionTextByTurns(turns), [turns]);
   // Stable so memoized turns are not invalidated on every streamed token.
   const openExecution = useCallback((executionId: string) => {
-    navigate(`/workspace/${encodeURIComponent(workspaceCwd)}/runs?execution=${encodeURIComponent(executionId)}`);
-  }, [navigate, workspaceCwd]);
+    const root = `/workspace/${encodeURIComponent(workspaceCwd)}`;
+    const params = new URLSearchParams({ execution: executionId });
+    if (sessionId) params.set("view", "runs");
+    navigate(sessionId ? `${root}/session/${encodeURIComponent(sessionId)}?${params}` : `${root}/runs?${params}`);
+  }, [navigate, sessionId, workspaceCwd]);
   const conversationCodeRunner = useMemo(() => ({ cwd: workspaceCwd, sessionId: activeSessionId ?? "scratch", onOpenRun: openExecution }), [workspaceCwd, activeSessionId, openExecution]);
 
   const { suggestions, setSuggestions } = useTurnEffects(working, thread.blocks);
@@ -237,19 +242,29 @@ export function LiveSessionPage() {
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
-      <header className="relative flex h-11 shrink-0 items-center border-b border-faint bg-bg/95 px-6 pr-24 backdrop-blur-sm">
+      {!showRuns && <header className="relative flex h-11 shrink-0 items-center justify-between gap-2 border-b border-faint bg-bg/95 px-6 pr-24 backdrop-blur-sm">
         <div className="flex min-w-0 items-center gap-2.5">
           <span className={cn("h-2 w-2 shrink-0 rounded-full transition-colors duration-normal",
             working ? "bg-accent" : status === "ready" ? "bg-ok" : status === "connecting" ? "bg-warn" : status === "error" ? "bg-error" : "bg-muted"
           )} title={status} />
           <h1 className="min-w-0 truncate text-ui-label font-semibold tracking-[-0.01em] text-text">{title}</h1>
         </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {sessionId && activeSessionId === sessionId && (
+            <button type="button" aria-label={t("notebook.openSessionKernel")} title={t("notebook.openSessionKernel")}
+              onClick={() => openInspector({ variant: "notebook-panel" })}
+              className="flex h-7 w-7 items-center justify-center rounded-full text-muted hover:bg-surface-2 hover:text-text">
+              <Braces size={14} aria-hidden="true" />
+            </button>
+          )}
+          <SessionExecutionButton cwd={workspaceCwd} sessionId={sessionId} onOpen={() => setSearchParams({ view: "runs" })} />
+        </div>
         {working && <div aria-hidden="true" className="stream-header-bar" />}
-      </header>
+      </header>}
 
       {showRuns ? (
         <Suspense fallback={<div className="flex min-h-0 flex-1 items-center justify-center"><Loader2 size={18} className="animate-spin text-muted" /></div>}>
-          <SessionRunsPage sessionId={sessionId ?? activeSessionId ?? undefined} />
+          <SessionRunsPage sessionId={sessionId} />
         </Suspense>
       ) : (
       <>

@@ -1,6 +1,5 @@
 import { openJsonEventStream } from "../client/event-stream";
-import { queryClient } from "../client/query-client";
-import { runsKey } from "./runs";
+import { invalidateRuns } from "./runs";
 
 const SIGNAL_DEBOUNCE_MS = 150;
 
@@ -21,7 +20,7 @@ function createSubscription(cwd: string): WorkspaceSubscription {
   const signal = () => {
     timer ??= setTimeout(() => {
       timer = null;
-      void queryClient.invalidateQueries({ queryKey: runsKey(cwd) });
+      void invalidateRuns(cwd);
     }, SIGNAL_DEBOUNCE_MS);
   };
   const closeStream = openJsonEventStream<unknown>(`/api/executions/events?cwd=${encodeURIComponent(cwd)}`, {

@@ -198,6 +198,15 @@ export function createSessionActions(set: SetState, get: GetState): Pick<Runtime
       optimisticSessionIds.delete(sessionId);
       set((state) => ({ sessions: state.sessions.filter((session) => session.id !== sessionId) }));
     },
-    setDraft: (text: string) => set({ draft: text }),
+    setDraft: (text, key) => set((state) => {
+      const previous = key ? state.sessionDrafts[key] ?? "" : state.draft;
+      const next = typeof text === "function" ? text(previous) : text;
+      if (!key) return { draft: next };
+      if (next === previous) return state;
+      const sessionDrafts = { ...state.sessionDrafts };
+      if (next) sessionDrafts[key] = next;
+      else delete sessionDrafts[key];
+      return { sessionDrafts };
+    }),
   };
 }

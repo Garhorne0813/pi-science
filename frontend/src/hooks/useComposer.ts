@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from "uuid";
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { sessionKey } from "../lib/client/session-key";
 import { useRuntimeStore } from "../lib/agent-runtime";
 import { useUiStore } from "../lib/ui";
 import { apiRequest } from "../lib/client/api";
@@ -41,14 +42,15 @@ export function useComposer(params: {
   const enqueueMessage = useRuntimeStore((s) => s.enqueueMessage);
   const activeSessionId = useRuntimeStore((s) => s.activeSessionId);
   const referenceScope = conversationKey;
-  const input = useRuntimeStore((s) => s.draft);
+  const draftKey = conversationKey ? sessionKey(cwd, conversationKey) : undefined;
+  const input = useRuntimeStore((s) => draftKey ? s.sessionDrafts[draftKey] ?? "" : s.draft);
   const setDraft = useRuntimeStore((s) => s.setDraft);
   const quote = useActiveMessageQuote();
   const composerRevisionRef = useRef(0);
   const setInput = useCallback((value: SetStateAction<string>) => {
     composerRevisionRef.current += 1;
-    setDraft(typeof value === "function" ? value(useRuntimeStore.getState().draft) : value);
-  }, [setDraft]);
+    setDraft(value, draftKey);
+  }, [draftKey, setDraft]);
   const [files, updateFiles] = useState<File[]>([]);
   const [entities, updateEntities] = useState<ComposerEntity[]>([]);
   const setFiles = useCallback<React.Dispatch<React.SetStateAction<File[]>>>((value) => { composerRevisionRef.current += 1; updateFiles(value); }, []);
@@ -76,7 +78,9 @@ export function useComposer(params: {
 
   useEffect(() => {
     const unsubscribeRuntime = useRuntimeStore.subscribe((state, previous) => {
-      if (state.draft !== previous.draft || (previous.activeSessionId !== null && state.activeSessionId !== previous.activeSessionId)) composerRevisionRef.current += 1;
+      const currentDraft = draftKey ? state.sessionDrafts[draftKey] : state.draft;
+      const previousDraft = draftKey ? previous.sessionDrafts[draftKey] : previous.draft;
+      if (currentDraft !== previousDraft || (previous.activeSessionId !== null && state.activeSessionId !== previous.activeSessionId)) composerRevisionRef.current += 1;
     });
     const unsubscribeUi = useUiStore.subscribe((state, previous) => {
       const current = state.workspaceReferences.filter((reference) => reference.cwd === cwd && (reference.conversationKey === undefined || reference.conversationKey === referenceScope));
@@ -84,7 +88,7 @@ export function useComposer(params: {
       if (current.length !== before.length || current.some((reference, index) => reference !== before[index])) composerRevisionRef.current += 1;
     });
     return () => { unsubscribeRuntime(); unsubscribeUi(); composerRevisionRef.current += 1; };
-  }, [cwd, referenceScope]);
+  }, [cwd, draftKey, referenceScope]);
 
   useEffect(() => {
     const composerContext = { cwd, conversationKey, sessionId: activeSessionId };
@@ -99,17 +103,22 @@ export function useComposer(params: {
       && conversationKey !== null && conversationKey === activeSessionId;
     if (previousContext && (!sameDraft || previousContext.sessionId !== activeSessionId) && !adoptedDraft && !adoptedRegionQuestionSession) {
       setCommandNotice(null);
-      setInput("");
+      if (!draftKey) setInput("");
       setEntities([]);
       setFiles([]);
+    }
+    const state = useRuntimeStore.getState();
+    if (adoptedRegionQuestionSession && draftKey && state.draft) {
+      if (!state.sessionDrafts[draftKey]) setInput(state.draft);
+      setDraft("");
     }
     // Support opening a fresh conversation with a pre-filled prompt from
     // another surface (e.g. the Skills "let the assistant write it" dialog).
     const initialDraft = (location.state as { initialDraft?: string } | null)?.initialDraft;
-    if (initialDraft && !useRuntimeStore.getState().draft) {
+    if (initialDraft && !(draftKey ? state.sessionDrafts[draftKey] : state.draft)) {
       setInput(initialDraft);
     }
-  }, [activeSessionId, conversationKey, cwd, location.state, setEntities, setFiles, setInput]);
+  }, [activeSessionId, conversationKey, cwd, draftKey, location.state, setDraft, setEntities, setFiles, setInput]);
 
   const uploadFiles = useCallback(async (fileList: FileList | File[]) => {
     const arr = Array.from(fileList);
@@ -262,7 +271,9 @@ export function useComposer(params: {
       .catch(() => {
         // The thread keeps the failed message and its retry action when a newer draft owns the composer.
         const composer = composerContextRef.current;
-        if (composer?.cwd !== cwd || composer.conversationKey !== sentFrom || composerRevisionRef.current !== sentRevision || useRuntimeStore.getState().draft) return;
+        const state = useRuntimeStore.getState();
+        const currentDraft = draftKey ? state.sessionDrafts[draftKey] : state.draft;
+        if (composer?.cwd !== cwd || composer.conversationKey !== sentFrom || composerRevisionRef.current !== sentRevision || currentDraft) return;
         setInput(originalDraft);
         research.setMode(sentResearchMode);
         setEntities(sentEntities);

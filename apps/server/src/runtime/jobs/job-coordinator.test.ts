@@ -157,9 +157,7 @@ describe("job coordinator", () => {
       const cwd = await workspace();
       const ledger = new ExecutionBudgetLedger(cwd, "job-tree");
       await ledger.configure({ max_seconds: 30, by_kind: { job: 1 } });
-      const child = await ledger.createChild("child", {
-        max_seconds: mode === "deadline" ? 3 : 30,
-      });
+      const child = await ledger.createChild("child");
       const coordinator = jobCoordinator({ PATH: process.env.PATH });
       const job = await coordinator.submit(
         cwd,
@@ -175,6 +173,7 @@ describe("job coordinator", () => {
       await waitFor(
         () => coordinator.get(cwd, job.job_id),
         (record) => !!record?.ownership?.child,
+        15_000,
       );
       await expect(
         coordinator.submit(
@@ -183,9 +182,17 @@ describe("job coordinator", () => {
           { owner: "job-tree", nodeId: "child" },
         ),
       ).rejects.toThrow("job budget exhausted");
-      if (mode === "cancel") await child.cancel();
+      // Start the short deadline after spawn so slow runners still exercise
+      // termination of a live process.
+      if (mode === "deadline") await child.configure({ max_seconds: 1 });
+      else await child.cancel();
       const record = await waitFor(() => coordinator.get(cwd, job.job_id), terminal);
-      expect(record?.status).toBe(mode === "cancel" ? "cancelled" : "timed_out");
+      expect(record).toMatchObject({
+        status: mode === "deadline" ? "timed_out" : "cancelled",
+        stderr: expect.stringContaining(
+          mode === "deadline" ? "time budget exhausted" : "task cancelled",
+        ),
+      });
       await expect(readFile(join(cwd, "late.txt"))).rejects.toThrow();
       expect(await ledger.status()).toMatchObject({ used: 1, usage: { job: 1 } });
     },

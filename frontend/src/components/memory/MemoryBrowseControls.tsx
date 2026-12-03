@@ -9,7 +9,7 @@ export function MemoryBrowseControls({
   onChange,
 }: {
   filter: MemoryFilter;
-  pending: number;
+  pending: number | null | undefined;
   onChange: (filter: MemoryFilter) => void;
 }) {
   const { t } = useTranslation();
@@ -26,7 +26,7 @@ export function MemoryBrowseControls({
           className={memoryButton + (filter === value ? " border-accent text-accent" : "")}
         >
           {t(`memory.browse.${value}`)}
-          {value === "pending" ? ` (${pending})` : ""}
+          {value === "pending" ? ` (${pending === null ? t("common.unknownCount") : pending ?? "…"})` : ""}
         </button>
       ))}
     </div>

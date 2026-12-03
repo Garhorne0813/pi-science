@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import type { MemoryContent, MemoryRecord } from "@pi-science/contracts";
+import { useFeedback } from "../feedback/feedback-context";
 import { workspaceFiles } from "../../lib/workspace";
 import { MemorySources } from "./MemorySources";
 import { memoryButton, memoryInput, memoryPrimary } from "./memory-ui";
@@ -34,6 +35,7 @@ export function MemoryEditor({
   cancel: () => void;
 }) {
   const { t } = useTranslation();
+  const { confirm } = useFeedback();
   const id = useId();
   const [body, setBody] = useState(record?.body ?? "");
   const [title, setTitle] = useState(record?.title ?? "");
@@ -47,6 +49,19 @@ export function MemoryEditor({
     queryFn: ({ signal }) => workspaceFiles.search(cwd, fileQuery.trim(), signal),
     enabled: fileQuery.trim().length >= 2,
   });
+  async function dismiss() {
+    if (busy) return;
+    const dirty = body !== (record?.body ?? "") || title !== (record?.title ?? "") ||
+      scope !== (record?.scope ?? "project") || kind !== (record?.kind ?? "reference") ||
+      pinned || JSON.stringify(sources) !== JSON.stringify(record?.sources ?? []);
+    if (!dirty || await confirm({
+      title: t("memory.unsavedChanges"),
+      message: t("memory.discardDraft"),
+      confirmLabel: t("common.discard"),
+      destructive: true,
+    })) cancel();
+  }
+
   const submit = () => {
     if (!body.trim() || busy) return;
     save({
@@ -73,7 +88,7 @@ export function MemoryEditor({
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.stopPropagation();
-          cancel();
+          void dismiss();
         }
         if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
           event.preventDefault();
@@ -184,7 +199,7 @@ export function MemoryEditor({
         <button className={memoryPrimary} type="submit" disabled={busy || !body.trim()}>
           {t("common.save")}
         </button>
-        <button className={memoryButton} type="button" onClick={cancel}>
+        <button className={memoryButton} type="button" disabled={busy} onClick={() => void dismiss()}>
           {t("common.cancel")}
         </button>
       </div>

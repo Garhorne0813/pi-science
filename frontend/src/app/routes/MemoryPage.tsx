@@ -1,16 +1,18 @@
 import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { Ellipsis, Plus, Search } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { MemoryBrowseResult, MemoryRecord } from "@pi-science/contracts";
+import { ErrorState } from "../../components/ui/controls";
 import { useFeedback } from "../../components/feedback/feedback-context";
 import { WorkspacePage, WorkspacePageHeader } from "../../components/layout/WorkspacePage";
 import {
   MemoryBrowseControls,
   type MemoryFilter,
 } from "../../components/memory/MemoryBrowseControls";
+import { ProjectArchives } from "../../components/memory/ProjectArchives";
 import { MemoryDialog } from "../../components/memory/MemoryDialog";
 import { MemoryEditor, type MemoryDraft } from "../../components/memory/MemoryEditor";
 import { MemoryHistory, type MemoryHistoryData } from "../../components/memory/MemoryHistory";
@@ -55,6 +57,10 @@ export function MemoryPage() {
 function WorkspaceMemory({ cwd }: { cwd: string }) {
   const { t } = useTranslation();
   const { confirm, toast } = useFeedback();
+  const [showArchives, setShowArchives] = useState(false);
+  const reportArchiveError = useCallback((message: string | null) => {
+    if (message) toast(message, "error");
+  }, [toast]);
   const client = useQueryClient();
   const openSettings = useUiStore((state) => state.openSettings);
   const [params, setParams] = useSearchParams();
@@ -105,7 +111,7 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
     refetchInterval: runsOpen ? 2000 : false,
     enabled: runsOpen,
   });
-  const pending = (reviews.data?.records.length ?? 0) + (reviews.data?.proposals.length ?? 0);
+  const pending = reviews.data ? reviews.data.records.length + reviews.data.proposals.length : reviews.isError ? null : undefined;
   const filteredProposals = (reviews.data?.proposals ?? []).filter((proposal) => {
     if (runFilter) return proposal.runId === runFilter;
     if (filter === "archived" || page !== 1) return false;
@@ -360,6 +366,7 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
                   });
                 }}
               />
+              <DropdownMenuItem label={t("memory.archives")} onClick={() => setShowArchives(true)} />
               <DropdownMenuItem label={t("memory.runHistory")} onClick={() => setRunsOpen(true)} />
               <DropdownMenuItem label={t("memory.export")} onClick={() => void exportRecords()} />
               <DropdownMenuItem label={t("memory.openSettings")} onClick={() => openSettings(cwd, "memory")} />
@@ -394,11 +401,16 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
             </button>
           </div>
         )}
-        {(error || records.error || reviews.error) && (
-          <p role="alert" className="text-error-text">
-            {error || String(records.error || reviews.error)}
-          </p>
-        )}
+        {error && <p role="alert" className="text-error-text">{error}</p>}
+        {([
+          ["records", records],
+          ["reviews", reviews],
+        ] as const).map(([section, query]) => query.isError && (
+          <ErrorState key={section} retry={() => void query.refetch()} retryLabel={t("common.retry")} busy={query.isFetching}>
+            {t("common.loadFailed", { section: t(`memory.${section}`) })}
+            {query.data && <p>{t("common.refreshFailed")}</p>}
+          </ErrorState>
+        ))}
         {editing?.type === "new" && (
           <MemoryEditor
             cwd={cwd}
@@ -409,7 +421,7 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
           />
         )}
         {records.isPending && <p role="status">{t("common.loading")}</p>}
-        {!records.isPending && !visible.length && !proposals.length && (
+        {records.isSuccess && reviews.isSuccess && !visible.length && !proposals.length && (
           <p className="py-8 text-center text-ui-label text-muted">
             {t(runFilter ? "memory.noSuggestions" : "memory.noRecords")}
           </p>
@@ -483,6 +495,11 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
           </nav>
         )}
       </div>
+      {showArchives && (
+        <MemoryDialog title={t("memory.archives")} close={() => setShowArchives(false)} size="wide">
+          <ProjectArchives cwd={cwd} onError={reportArchiveError} />
+        </MemoryDialog>
+      )}
       {history && (
         <MemoryDialog title={t("memory.history")} close={() => setHistory(undefined)}>
           {history.data ? (

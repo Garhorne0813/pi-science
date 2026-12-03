@@ -23,11 +23,7 @@ const databasePath = String(
 if (!databasePath) throw new Error("SQLite worker database path is missing");
 
 const database = new DatabaseSync(databasePath, { timeout: 5_000, allowExtension: false });
-// Match JSONL behavior for Unicode search and imported timestamp formats.
-database.function("execution_timestamp", { deterministic: true }, (value) => {
-  const timestamp = typeof value === "string" ? Date.parse(value) : NaN;
-  return Number.isFinite(timestamp) ? timestamp : null;
-});
+// Preserve Unicode search for persisted execution evidence.
 database.function("execution_matches_search", { deterministic: true }, (json, needle) => {
   if (typeof json !== "string" || typeof needle !== "string") return 0;
   const record = parseExecutionRecord(json);

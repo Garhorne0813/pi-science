@@ -33,28 +33,8 @@ export function executionShortLabel(run: ExecutionRecord): string {
   return executionPreview(executionLabel(run));
 }
 
-export function executionSearchText(run: ExecutionRecord): string {
-  return [run.execution_id, run.kind, run.surface, run.status, run.producer, executionLabel(run), ...run.files.read.map((file) => file.path), ...run.files.written.map((file) => file.path)].join("\n");
-}
-
-export function outputCount(run: ExecutionRecord): number {
-  return Math.max(run.files.written.length, run.artifacts.filter((artifact) => artifact.relation === "output").length);
-}
-
-export function isActiveExecution(run: ExecutionRecord): boolean {
-  return run.status === "pending" || run.status === "running";
-}
-
-export function isProblemExecution(run: ExecutionRecord): boolean {
-  return !["pending", "running", "succeeded"].includes(run.status);
-}
-
-export function executionCommandText(run: ExecutionRecord): string {
-  return run.request.command?.join(" ") || String(run.request.tool || "");
-}
-
 export function executionError(run: ExecutionRecord): string {
-  return String(run.result.error || run.result.stderr_preview || "").trim();
+  return (run.result.error?.trim() || run.result.stderr_preview?.trim() || "");
 }
 
 export function workspaceRelativePath(path: string, cwd: string): string | null {
@@ -68,8 +48,7 @@ export function fileName(path: string): string {
   return path.split("/").pop() || path;
 }
 
-export function executionDuration(run: ExecutionRecord, runningLabel: string): string {
-  if (!run.ended_at && ["pending", "running"].includes(run.status)) return runningLabel;
+export function executionDuration(run: ExecutionRecord): string {
   const start = Date.parse(run.started_at ?? run.created_at);
   const end = run.ended_at ? Date.parse(run.ended_at) : Number.NaN;
   if (!Number.isFinite(start) || !Number.isFinite(end)) return "—";

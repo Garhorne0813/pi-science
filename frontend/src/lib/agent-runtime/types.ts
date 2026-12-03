@@ -135,6 +135,7 @@ export interface RuntimeState {
 
   // Draft (unsent message)
   draft: string;
+  sessionDrafts: Record<string, string>;
 
   // Actions
   connect: (cwd: string, sessionId?: string) => Promise<void>;
@@ -162,7 +163,7 @@ export interface RuntimeState {
   createNewSession: (options?: { idempotencyKey?: string }) => Promise<string>;
   deleteSession: (sessionId: string) => Promise<void>;
   removeSession: (sessionId: string) => void;
-  setDraft: (text: string) => void;
+  setDraft: (text: string | ((previous: string) => string), key?: string) => void;
 }
 
 export interface SessionReplacement {

@@ -118,12 +118,10 @@ describe("ExecutionRepository", () => {
         executions: [{ execution_id: "a" }],
         total: 2,
         filtered_total: 2,
-        completed_duration_ms: 123,
-        completed_duration_count: 1,
         status_counts: { running: 1, succeeded: 1 },
       });
       expect(
-        await repository.query(cwd, { session_id: "s1", status: "running", offset: 1 }),
+        await repository.query(cwd, { session_id: "s1", search: "running", offset: 1 }),
       ).toMatchObject({
         executions: [],
         total: 2,
@@ -141,89 +139,40 @@ describe("ExecutionRepository", () => {
     }
   });
 
-  it("combines SQLite search, time bounds, and target location without changing scope totals", async () => {
+  it("combines Unicode search and errors before pagination without changing scope counts", async () => {
     const cwd = await workspace();
-    const state = new InMemorySqliteStateStore();
-    await state.start();
-    try {
-      const sqlite = new ExecutionRepository(state);
-      const start = "2026-01-01T09:00:00.000Z";
-      const end = "2026-01-01T12:00:00.000Z";
-
-      for (const [id, session, created_at, ended_at] of [
-        ["b", "s1", start, end],
-        ["a", "s1", start, end],
-        ["other-session", "s2", start, end],
-        ["invalid-end", "s1", start, "invalid"],
-        ["before-window", "s1", start, "2026-01-01T09:59:59.999Z"],
-        ["no-start", "s1", "invalid", end],
-      ] as const) {
-        await sqlite.start(cwd, {
-          execution_id: id,
-          kind: "tool",
-          surface: "pi",
-          producer: "test",
-          created_at,
-          correlation: { session_id: session },
-        });
-        await sqlite.finish(cwd, id, {
-          status: "succeeded",
-          producer: "test",
-          ended_at,
-          result: { output_preview: "ÜBER 中文" },
-        });
-      }
+    const sqlite = await sqliteRepository();
+    for (const [id, session, status] of [
+      ["b", "s1", "interrupted"],
+      ["a", "s1", "timed_out"],
+      ["other-session", "s2", "failed"],
+      ["cancelled", "s1", "cancelled"],
+    ] as const) {
       await sqlite.start(cwd, {
-        execution_id: "running",
+        execution_id: id,
         kind: "tool",
         surface: "pi",
         producer: "test",
-        created_at: start,
-        correlation: { session_id: "s1" },
-        request: { input: { title: "ÜBER 中文" } },
+        created_at: "2026-01-01T09:00:00.000Z",
+        correlation: { session_id: session },
       });
-
-      const filters = {
-        session_id: "s1",
-        kind: "tool",
-        status: "succeeded",
-        search: "über 中文",
-        from: "2026-01-01T11:00:00+01:00",
-        to: "2026-01-01T11:00:00.000Z",
-        limit: 1,
-      } as const;
-      expect(await sqlite.query(cwd, { ...filters, target_id: "b" })).toMatchObject({
-        executions: [{ execution_id: "a" }],
-        total: 6,
-        filtered_total: 2,
-        status_counts: { running: 1, succeeded: 5 },
-        target_offset: 1,
-        target_in_scope: true,
-        target_matches: true,
+      await sqlite.finish(cwd, id, {
+        status,
+        producer: "test",
+        result: { output_preview: "ÜBER 中文" },
       });
-      for (const [target_id, target_in_scope] of [
-        ["running", true],
-        ["other-session", false],
-        ["missing", false],
-      ] as const) {
-        expect(await sqlite.query(cwd, { ...filters, target_id })).toMatchObject({
-          target_in_scope,
-          target_matches: false,
-          target_offset: null,
-        });
-      }
-      expect(
-        await sqlite.query(cwd, { ...filters, status: "running", target_id: "running" }),
-      ).toMatchObject({
-        executions: [{ execution_id: "running" }],
-        total: 6,
-        filtered_total: 1,
-        target_offset: 0,
-        target_matches: true,
-      });
-    } finally {
-      await state.close();
     }
+    const filters = { session_id: "s1", only_errors: true, search: "über 中文", limit: 1 };
+    expect(await sqlite.query(cwd, filters)).toMatchObject({
+      executions: [{ execution_id: "a" }],
+      total: 3,
+      filtered_total: 2,
+      status_counts: { interrupted: 1, timed_out: 1, cancelled: 1 },
+    });
+    expect(await sqlite.query(cwd, { ...filters, offset: 1 })).toMatchObject({
+      executions: [{ execution_id: "b" }],
+      filtered_total: 2,
+    });
   });
 
   it("reduces a lifecycle into one queryable execution", async () => {

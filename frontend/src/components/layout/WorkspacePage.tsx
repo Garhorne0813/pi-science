@@ -8,7 +8,7 @@ import { cn } from "../../lib/ui";
 import { useRuntimeStore } from "../../lib/agent-runtime";
 import { readLastConversation } from "../../lib/conversation/last-conversation";
 
-export function BackToConversationLink() {
+export function BackToConversationLink({ to: destination }: { to?: string } = {}) {
   const { t } = useTranslation();
   const { cwd = "" } = useParams<{ cwd: string }>();
   const location = useLocation();
@@ -18,7 +18,7 @@ export function BackToConversationLink() {
   const targetsNewConversation = searchParams.get("conversation") === "new";
   const sessionId = querySessionId || runtimeSessionId || readLastConversation(cwd);
   const root = `/workspace/${encodeURIComponent(cwd)}`;
-  const to = targetsNewConversation ? `${root}/new` : sessionId ? `${root}/session/${encodeURIComponent(sessionId)}` : root;
+  const to = destination ?? (targetsNewConversation ? `${root}/new` : sessionId ? `${root}/session/${encodeURIComponent(sessionId)}` : root);
   return <Link to={to} className="mb-2 inline-flex min-h-8 items-center gap-1.5 rounded-input pr-2 text-sm font-medium text-accent hover:bg-surface-2"><ArrowLeft size={15} />{t("conversation.backToConversation")}</Link>;
 }
 
@@ -60,17 +60,19 @@ export function WorkspacePageHeader({
   title,
   description,
   actions,
+  backTo,
   className,
 }: {
   title: ReactNode;
   description?: ReactNode;
   actions?: ReactNode;
+  backTo?: string;
   className?: string;
 }) {
   return (
     <header className={cn("flex flex-col gap-4 border-b border-faint pb-5 md:flex-row md:items-start md:justify-between", className)}>
       <div className="min-w-0">
-        <BackToConversationLink />
+        <BackToConversationLink to={backTo} />
         <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.03em] text-text sm:text-[28px]">{title}</h1>
         {description && <div className="mt-1.5 max-w-[65ch] text-ui-body leading-relaxed text-muted md:overflow-hidden md:text-ellipsis md:whitespace-nowrap">{description}</div>}
       </div>
