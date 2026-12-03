@@ -24,6 +24,43 @@ test("file load failure is not an empty folder and keyboard actions remain visib
   await page.screenshot({ path: info.outputPath("files-keyboard.png") });
 });
 
+test("scrolling the file tree dismisses an open cursor-anchored context menu", async ({ page }) => {
+  const manyFiles = Array.from({ length: 60 }, (_, index) => ({
+    name: `cohort_${String(index + 1).padStart(2, "0")}_measurements.csv`,
+    path: `cohort_${String(index + 1).padStart(2, "0")}_measurements.csv`,
+    isDir: false,
+    size: 128,
+    modified: 1786795200,
+  }));
+  await page.route(/\/api\/files\?/, (route) => route.fulfill({ json: manyFiles }));
+  await page.goto(workspaceRoute(VISUAL_CWD, "/files"));
+
+  const tree = page.locator("#main-content").getByRole("tree");
+  const firstFile = tree.getByRole("button", { name: "cohort_01_measurements.csv", exact: true });
+  await expect(firstFile).toBeVisible();
+
+  await firstFile.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "cohort_01_measurements.csv", exact: true });
+  await expect(menu).toBeVisible();
+
+  // Wheel-scroll the file list away from the open menu: the context menu must
+  // dismiss instead of remaining at the old viewport point over a different row.
+  const listBox = (await tree.boundingBox())!;
+  const menuBox = (await menu.boundingBox())!;
+  const wheelY = Math.min(listBox.y + listBox.height - 24, menuBox.y + menuBox.height + 40);
+  await page.mouse.move(listBox.x + 24, wheelY);
+  await page.mouse.wheel(0, 320);
+
+  await expect
+    .poll(() =>
+      tree.evaluate(
+        (el) => el.scrollTop > 0 || Array.from(el.querySelectorAll("*")).some((node) => node.scrollTop > 0),
+      ),
+    )
+    .toBe(true);
+  await expect(menu).toHaveCount(0);
+});
+
 test("memory errors keep unknown counts and offer section retry", async ({ page }) => {
   await page.route("**/api/memory/records?*", route => route.fulfill({ status: 503, json: { error: "Offline" } }));
   await page.route("**/api/memory/reviews?*", route => route.fulfill({ status: 503, json: { error: "Offline" } }));

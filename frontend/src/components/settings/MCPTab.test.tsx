@@ -463,7 +463,7 @@ describe("MCPTab", () => {
     fireEvent.click(paperToggle);
 
     const secondToggle = screen.getByRole("checkbox", { name: "Enable Second Server" });
-    expect(secondToggle).toBeDisabled();
+    await waitFor(() => expect(secondToggle).toBeDisabled());
     expect(within(secondToggle.closest("tr") as HTMLElement).getByRole("button", { name: "Test" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Add connector" })).toBeDisabled();
 

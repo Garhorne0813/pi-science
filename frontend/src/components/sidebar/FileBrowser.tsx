@@ -4,7 +4,8 @@ import { AtSign, Folder, FolderOpen, ChevronRight, ChevronDown, RefreshCw, Folde
 import { useTranslation } from "react-i18next";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { cn, copyTextToClipboard, useUiStore } from "../../lib/ui";
-import { pinnedFileInspector } from "../../lib/artifacts";
+import { pinnedFileInspector, previewKindForName } from "../../lib/artifacts";
+import { preloadTablePreview } from "../inspector/table-preview-loader";
 import { absoluteWorkspacePath } from "../../lib/files/workspace-path";
 import { SIDEBAR_FILE_LIMIT, downloadWorkspaceFile, sortFileEntries, subscribeWorkspaceFileEvents, workspaceFiles, type WorkspaceGitLineStats } from "../../lib/workspace";
 import { baseName, createDraft, editErrorFor, parentDir, planCommit, projectEditRows, renameDraft, type EditRow, type FileKind, type InlineEditDraft } from "../../lib/workspace/inline-file-edit";
@@ -481,6 +482,9 @@ export function FileBrowser({
       }
       toggleFolder(entry.compactRootPath ?? entry.path);
       return;
+    }
+    if (previewKindForName(entry.name) === "table") {
+      void preloadTablePreview().catch(() => undefined);
     }
     // File-tree clicks resolve the newest published version first so the
     // inspector shows the version badge and diff controls for artifacts.

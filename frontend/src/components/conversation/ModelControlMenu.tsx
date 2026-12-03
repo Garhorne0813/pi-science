@@ -1,10 +1,17 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuGroup,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSubMenu,
+} from "@astryxdesign/core/DropdownMenu";
+import { InternationalizationProvider } from "@astryxdesign/core/i18n";
+import { Check, ChevronDown, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { OVERLAY_OFFSET } from "../ui/overlays/overlay-geometry";
-import { useAnchoredOverlay } from "../ui/overlays/useAnchoredOverlay";
 
 import type { AvailableModel } from "../../lib/client/pi-science-client";
+import { cn } from "../../lib/ui";
 
 const EN_THINKING_LABELS: Record<string, string> = {
   off: "Off",
@@ -26,13 +33,8 @@ const ZH_THINKING_LABELS: Record<string, string> = {
   max: "最高",
 };
 
-const MENU_CONTENT_CLASS =
-  "ui-popover z-[90] flex min-h-0 flex-1 flex-col min-w-[220px] max-w-[min(300px,calc(100vw-16px))] rounded-card p-1.5 text-xs text-text outline-none";
-const MENU_ROOT_CLASS =
-  "ui-popover z-[90] flex min-h-0 flex-1 flex-col overflow-hidden min-w-[210px] max-w-[min(260px,calc(100vw-16px))] rounded-card p-1.5 text-xs text-text outline-none";
-const MENU_ITEM_CLASS =
-  "flex w-full min-h-9 cursor-default select-none items-center gap-2 rounded-input px-2.5 py-2 text-left text-xs text-text outline-none transition-colors hover:bg-surface-2 focus-visible:bg-surface-2 aria-expanded:bg-surface-2 disabled:opacity-40";
-const GROUP_HEADER_CLASS = "sticky top-0 z-10 bg-surface-raised px-2.5 pb-1 pt-2 text-ui-meta font-medium text-muted";
+const PAGE_BUTTON_CLASS =
+  "inline-flex h-7 cursor-pointer items-center rounded-small px-2 text-ui-caption text-text transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-40";
 
 type MenuLabels = {
   model: string;
@@ -78,13 +80,13 @@ export function ModelControlMenu({
 }) {
   const { i18n, t } = useTranslation();
   const isChinese = i18n.resolvedLanguage?.startsWith("zh") ?? false;
+  const astryxLocale = isChinese ? "zh-CN" : "en";
   const narrow = useNarrowMenu();
   const [open, setOpen] = useState(false);
-  const [panel, setPanel] = useState<"model" | "effort" | null>(null);
-  const [desktopSub, setDesktopSub] = useState<"model" | "effort" | null>(null);
+  const [modelSubOpen, setModelSubOpen] = useState(false);
   const [modelQuery, setModelQuery] = useState("");
-  const modelTriggerRef = useRef<HTMLButtonElement>(null);
-  const effortTriggerRef = useRef<HTMLButtonElement>(null);
+  const modelSearchRef = useRef<HTMLInputElement>(null);
+  const modelRadioGroupRef = useRef<HTMLDivElement>(null);
 
   const index = useMemo(
     () => ({
@@ -136,13 +138,12 @@ export function ModelControlMenu({
     [index, models, normalizedQuery],
   );
   const [modelPage, setModelPage] = useState(0);
-  const rootTriggerRef = useRef<HTMLButtonElement>(null);
-  const rootMenuRef = useRef<HTMLDivElement>(null);
   const currentPage = Math.min(modelPage, Math.max(0, Math.ceil(visibleModels.length / 50) - 1));
   useEffect(() => {
     setModelPage(0);
   }, [normalizedQuery]);
-  const groups = useMemo(() => {
+  const groups = useMemo<ModelGroup[]>(() => {
+    if (!(open && modelSubOpen)) return [];
     const providers = new Map<string, AvailableModel[]>();
     for (const model of visibleModels.slice(currentPage * 50, (currentPage + 1) * 50)) {
       const entries = providers.get(model.provider) ?? [];
@@ -150,391 +151,230 @@ export function ModelControlMenu({
       providers.set(model.provider, entries);
     }
     return [...providers].map(([provider, entries]) => ({ provider, models: entries }));
-  }, [visibleModels, currentPage]);
+  }, [open, modelSubOpen, visibleModels, currentPage]);
+
+  useEffect(() => {
+    if (!(open && modelSubOpen && narrow)) return;
+    modelSearchRef.current?.focus();
+    const frame = window.requestAnimationFrame(() => {
+      modelSearchRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [open, modelSubOpen, narrow]);
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (!next) {
+      setModelSubOpen(false);
       setModelQuery("");
       setModelPage(0);
-      setPanel(null);
-      setDesktopSub(null);
     }
   };
 
-  const closeAll = () => handleOpenChange(false);
-
-  const modelListProps = {
-    labels,
-    selectedModel,
-    modelQuery,
-    onModelQuery: setModelQuery,
-    groups,
-    visibleModels,
-    currentPage,
-    onPrevious: () => setModelPage(currentPage - 1),
-    onNext: () => setModelPage(currentPage + 1),
-    onModelChange: (next: string) => {
-      onModelChange(next);
-      closeAll();
-    },
-    isChinese,
+  const handleModelSelect = (next: string) => {
+    onModelChange(next);
+    setModelQuery("");
+    setModelPage(0);
   };
 
   const handleThinkingSelect = (level: string) => {
     onThinkingChange(level);
-    closeAll();
   };
 
   const effortDisabled = !selectedModel || thinkingLevels.length === 0;
-  const showModelSub = open && !narrow && desktopSub === "model";
-  const showEffortSub = open && !narrow && !effortDisabled && desktopSub === "effort";
+  const submenuPresentation = narrow ? "drill-in" : "flyout";
 
-  const root = useAnchoredOverlay({
-    open,
-    onOpenChange: handleOpenChange,
-    anchorRef: rootTriggerRef,
-    placement: "above",
-    alignment: "start",
-    offset: OVERLAY_OFFSET.modelMenu,
-    role: "none",
-    hasAutoFocus: true,
-    hasCloseButton: false,
-    className: "z-[90] border-0 bg-transparent shadow-none",
-  });
-  const modelSub = useAnchoredOverlay({
-    open: showModelSub,
-    onOpenChange: (next) => setDesktopSub(next ? "model" : null),
-    anchorRef: modelTriggerRef,
-    placement: "end",
-    alignment: "start",
-    offset: OVERLAY_OFFSET.submenu,
-    offsetFrom: rootMenuRef,
-    role: "none",
-    hasAutoFocus: false,
-    hasCloseButton: false,
-    className: "z-[95] border-0 bg-transparent shadow-none",
-  });
-  const effortSub = useAnchoredOverlay({
-    open: showEffortSub,
-    onOpenChange: (next) => setDesktopSub(next ? "effort" : null),
-    anchorRef: effortTriggerRef,
-    placement: "end",
-    alignment: "start",
-    offset: OVERLAY_OFFSET.submenu,
-    offsetFrom: rootMenuRef,
-    role: "none",
-    hasAutoFocus: false,
-    hasCloseButton: false,
-    className: "z-[95] border-0 bg-transparent shadow-none",
-  });
+  const i18nOverrides = useMemo(
+    () => ({
+      [astryxLocale]: {
+        "@astryx.dropdownMenu.back": labels.back,
+        "@astryx.dropdownMenu.backTo": labels.back,
+      },
+    }),
+    [astryxLocale, labels.back],
+  );
 
-  const menuBody = open ? (
-    <>
-      <div
-        ref={rootMenuRef}
-        role="menu"
+  const modelSearchHeader = (
+    <div className="border-b border-faint px-1.5 pb-1.5 pt-1">
+      <div className="flex h-8 items-center gap-1.5 rounded-input bg-surface-2 px-2">
+        <Search size={12} className="shrink-0 text-muted" />
+        <input
+          ref={modelSearchRef}
+          type="text"
+          value={modelQuery}
+          onChange={(event) => setModelQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              const items = Array.from(
+                modelRadioGroupRef.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [],
+              );
+              const target = event.key === "ArrowDown" ? items[0] : items.at(-1);
+              target?.focus();
+            }
+          }}
+          placeholder={labels.searchPlaceholder}
+          aria-label={labels.searchPlaceholder}
+          autoFocus={narrow}
+          data-autofocus={narrow ? "" : undefined}
+          className="min-w-0 flex-1 bg-transparent text-xs text-text outline-none placeholder:text-muted"
+        />
+      </div>
+    </div>
+  );
+
+  const modelPaginationFooter =
+    visibleModels.length > 50 ? (
+      <div className="flex items-center justify-between gap-2 border-t border-faint px-1.5 py-1">
+        <button
+          type="button"
+          disabled={currentPage === 0}
+          onClick={() => setModelPage(currentPage - 1)}
+          className={PAGE_BUTTON_CLASS}
+        >
+          {isChinese ? "上一页" : "Previous"}
+        </button>
+        <span className="text-ui-meta tabular-nums text-muted">
+          {currentPage * 50 + 1}–{Math.min((currentPage + 1) * 50, visibleModels.length)} / {visibleModels.length}
+        </span>
+        <button
+          type="button"
+          disabled={(currentPage + 1) * 50 >= visibleModels.length}
+          onClick={() => setModelPage(currentPage + 1)}
+          className={PAGE_BUTTON_CLASS}
+        >
+          {isChinese ? "下一页" : "Next"}
+        </button>
+      </div>
+    ) : undefined;
+
+  return (
+    <InternationalizationProvider locale={astryxLocale} overrides={i18nOverrides}>
+      <DropdownMenu
+        isMenuOpen={open}
+        onOpenChange={handleOpenChange}
+        placement="above"
+        alignment="start"
+        menuWidth={narrow ? 360 : 232}
+        menuMaxHeight={360}
         data-side="top"
-        aria-label={labels.trigger}
-        className={MENU_ROOT_CLASS}
-      >
-        {narrow ? (
-          panel === null ? (
-            <>
-              <button
-                type="button"
-                role="menuitem"
-                className={MENU_ITEM_CLASS}
-                onClick={() => setPanel("model")}
-              >
-                <span className="font-medium">{labels.model}</span>
-                <span className="ml-auto max-w-[120px] truncate text-muted">{modelLabel}</span>
-                <ChevronRight size={13} className="shrink-0 text-muted" />
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                disabled={effortDisabled}
-                className={MENU_ITEM_CLASS}
-                onClick={() => {
-                  if (!effortDisabled) setPanel("effort");
-                }}
-              >
-                <span className="font-medium">{labels.effort}</span>
-                <span className="ml-auto text-muted">{thinkingLabel}</span>
-                <ChevronRight size={13} className="shrink-0 text-muted" />
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                role="menuitem"
-                className={MENU_ITEM_CLASS}
-                onClick={() => setPanel(null)}
-              >
-                <ChevronLeft size={13} className="shrink-0 text-muted" />
-                <span className="font-medium">{labels.back}</span>
-              </button>
-              {panel === "model" ? (
-                <ModelList {...modelListProps} autoFocusSearch />
-              ) : (
-                <EffortList
-                  thinking={thinking}
-                  thinkingLevels={thinkingLevels}
-                  isChinese={isChinese}
-                  onThinkingChange={handleThinkingSelect}
-                />
+        aria-label={open ? labels.trigger : undefined}
+        renderTrigger={(triggerProps) => (
+          <button
+            {...triggerProps}
+            type="button"
+            disabled={disabled}
+            aria-label={labels.trigger}
+            className="group flex h-7 min-h-0 min-w-0 max-w-[420px] items-center gap-2 rounded-input px-2.5 text-left text-xs text-text outline-none transition-colors hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent/25 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <span className="flex min-w-0 flex-1 items-center gap-1.5">
+              <span className="min-w-0 truncate">{modelLabel}</span>
+              <span className="shrink-0 text-muted">{thinkingLabel}</span>
+              {contextPercent != null && (
+                <span
+                  role="img"
+                  aria-label={contextRingLabel}
+                  title={contextRingLabel}
+                  className="ml-1 shrink-0"
+                >
+                  <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 -rotate-90" fill="none">
+                    <circle cx="8" cy="8" r="5.5" stroke="var(--border)" strokeWidth="2" />
+                    <circle
+                      cx="8"
+                      cy="8"
+                      r="5.5"
+                      pathLength="100"
+                      stroke={nearCompaction ? "var(--warn)" : "var(--accent)"}
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeDasharray={`${ringPercent} 100`}
+                    />
+                  </svg>
+                </span>
               )}
-            </>
-          )
-        ) : (
-          <>
-            <button
-              ref={modelTriggerRef}
-              type="button"
-              role="menuitem"
-              aria-haspopup="menu"
-              aria-expanded={desktopSub === "model"}
-              aria-controls={modelSub.overlayId}
-              className={MENU_ITEM_CLASS}
-              onMouseEnter={() => setDesktopSub("model")}
-              onClick={() => setDesktopSub("model")}
-              onKeyDown={(event) => {
-                if (event.key === "ArrowRight") {
-                  event.preventDefault();
-                  setDesktopSub("model");
-                }
-              }}
-            >
+            </span>
+            <ChevronDown
+              size={13}
+              className={
+                open
+                  ? "shrink-0 rotate-180 text-muted transition-transform duration-150"
+                  : "shrink-0 text-muted transition-transform duration-150"
+              }
+            />
+          </button>
+        )}
+      >
+        <DropdownMenuSubMenu
+          label={
+            <span className="flex w-full min-w-0 items-center gap-3">
               <span className="font-medium">{labels.model}</span>
               <span className="ml-auto max-w-[120px] truncate text-muted">{modelLabel}</span>
-              <ChevronRight size={13} className="shrink-0 text-muted" />
-            </button>
+            </span>
+          }
+          presentation={submenuPresentation}
+          menuWidth={360}
+          onOpenChange={setModelSubOpen}
+          header={modelSearchHeader}
+          footer={modelPaginationFooter}
+        >
+          {open && modelSubOpen &&
+            (groups.length === 0 ? (
+              <p className="px-2.5 py-4 text-center text-[11px] text-muted">{labels.searchEmpty}</p>
+            ) : (
+              <DropdownMenuRadioGroup
+                ref={modelRadioGroupRef}
+                value={selectedModel}
+                onChange={handleModelSelect}
+                label={labels.model}
+              >
+                {groups.map((group) => (
+                  <DropdownMenuGroup key={group.provider} title={group.provider}>
+                    {group.models.map((item) => (
+                      <DropdownMenuRadioItem
+                        key={item.id}
+                        value={item.id}
+                        label={<span className="block whitespace-normal [overflow-wrap:anywhere]">{item.model}</span>}
+                        endContent={item.id === selectedModel ? <Check size={14} strokeWidth={2.25} className="shrink-0 text-accent" aria-hidden="true" /> : undefined}
+                        className={cn("[&_.astryx-dropdown-menu-radio]:hidden", item.id === selectedModel && "bg-accent-soft")}
+                      />
+                    ))}
+                  </DropdownMenuGroup>
+                ))}
+              </DropdownMenuRadioGroup>
+            ))}
+        </DropdownMenuSubMenu>
 
-            <button
-              ref={effortTriggerRef}
-              type="button"
-              role="menuitem"
-              disabled={effortDisabled}
-              aria-haspopup="menu"
-              aria-expanded={desktopSub === "effort"}
-              aria-controls={effortSub.overlayId}
-              className={MENU_ITEM_CLASS}
-              onMouseEnter={() => {
-                if (!effortDisabled) setDesktopSub("effort");
-              }}
-              onClick={() => {
-                if (!effortDisabled) setDesktopSub("effort");
-              }}
-              onKeyDown={(event) => {
-                if (!effortDisabled && event.key === "ArrowRight") {
-                  event.preventDefault();
-                  setDesktopSub("effort");
-                }
-              }}
-            >
+        <DropdownMenuSubMenu
+          label={
+            <span className="flex w-full min-w-0 items-center gap-3">
               <span className="font-medium">{labels.effort}</span>
               <span className="ml-auto text-muted">{thinkingLabel}</span>
-              <ChevronRight size={13} className="shrink-0 text-muted" />
-            </button>
-          </>
-        )}
-      </div>
-      {!narrow &&
-        modelSub.renderOverlay(
-          <div role="menu" aria-label={labels.model} className={MENU_CONTENT_CLASS}>
-            <ModelList {...modelListProps} />
-          </div>,
-        )}
-      {!narrow &&
-        !effortDisabled &&
-        effortSub.renderOverlay(
-          <div role="menu" aria-label={labels.effort} className={MENU_CONTENT_CLASS}>
-            <EffortList
-              thinking={thinking}
-              thinkingLevels={thinkingLevels}
-              isChinese={isChinese}
-              onThinkingChange={handleThinkingSelect}
-            />
-          </div>,
-        )}
-    </>
-  ) : null;
-
-  return (
-    <div className="contents">
-      <button
-        ref={(node) => {
-          rootTriggerRef.current = node;
-          root.triggerRef(node);
-        }}
-        type="button"
-        disabled={disabled}
-        aria-label={labels.trigger}
-        {...root.triggerProps}
-        className="group flex h-7 min-h-0 min-w-0 max-w-[420px] items-center gap-2 rounded-input px-2.5 text-left text-xs text-text outline-none transition-colors hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent/25 disabled:cursor-not-allowed disabled:opacity-50"
-      >
-        <span className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span className="min-w-[4rem] truncate">{modelLabel}</span>
-          <span className="shrink-0 text-muted max-lg:hidden">{thinkingLabel}</span>
-          {contextPercent != null && (
-            <span
-              role="img"
-              aria-label={contextRingLabel}
-              title={contextRingLabel}
-              className="ml-1 shrink-0"
-            >
-              <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 -rotate-90" fill="none">
-                <circle cx="8" cy="8" r="5.5" stroke="var(--border)" strokeWidth="2" />
-                <circle
-                  cx="8"
-                  cy="8"
-                  r="5.5"
-                  pathLength="100"
-                  stroke={nearCompaction ? "var(--warn)" : "var(--accent)"}
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeDasharray={`${ringPercent} 100`}
-                />
-              </svg>
             </span>
+          }
+          isDisabled={effortDisabled}
+          presentation={submenuPresentation}
+          menuWidth={180}
+        >
+          {open && !effortDisabled && (
+            <DropdownMenuRadioGroup
+              value={thinking}
+              onChange={handleThinkingSelect}
+              label={labels.effort}
+            >
+              {thinkingLevels.map((level) => (
+                <DropdownMenuRadioItem
+                  key={level}
+                  value={level}
+                  label={formatThinkingLabel(level, isChinese)}
+                  endContent={level === thinking ? <Check size={14} strokeWidth={2.25} className="shrink-0 text-accent" aria-hidden="true" /> : undefined}
+                  className={cn("[&_.astryx-dropdown-menu-radio]:hidden", level === thinking && "bg-accent-soft")}
+                />
+              ))}
+            </DropdownMenuRadioGroup>
           )}
-        </span>
-        <ChevronDown size={13} className={open ? "shrink-0 rotate-180 text-muted transition-transform duration-150" : "shrink-0 text-muted transition-transform duration-150"} />
-      </button>
-      {root.renderOverlay(menuBody)}
-    </div>
-  );
-}
-
-function ModelList({
-  labels,
-  selectedModel,
-  modelQuery,
-  onModelQuery,
-  groups,
-  visibleModels,
-  currentPage,
-  onPrevious,
-  onNext,
-  onModelChange,
-  isChinese,
-  autoFocusSearch = false,
-}: {
-  labels: MenuLabels;
-  selectedModel: string;
-  modelQuery: string;
-  onModelQuery: (value: string) => void;
-  groups: ModelGroup[];
-  visibleModels: AvailableModel[];
-  currentPage: number;
-  onPrevious: () => void;
-  onNext: () => void;
-  onModelChange: (model: string) => void;
-  isChinese: boolean;
-  autoFocusSearch?: boolean;
-}) {
-  return (
-    <>
-      <div className="mb-1.5 border-b border-faint pb-1.5">
-        <div className="flex h-8 items-center gap-1.5 rounded-input bg-surface-2 px-2">
-          <Search size={12} className="shrink-0 text-muted" />
-          <input
-            type="text"
-            value={modelQuery}
-            onChange={(event) => onModelQuery(event.target.value)}
-            placeholder={labels.searchPlaceholder}
-            aria-label={labels.searchPlaceholder}
-            autoFocus={autoFocusSearch}
-            data-autofocus={autoFocusSearch ? "" : undefined}
-            className="min-w-0 flex-1 bg-transparent text-xs text-text outline-none placeholder:text-muted"
-          />
-        </div>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        {groups.length === 0 && <p className="px-2.5 py-4 text-center text-[11px] text-muted">{labels.searchEmpty}</p>}
-        {groups.map((group) => (
-          <div key={group.provider} role="group" aria-label={group.provider}>
-            <div className={GROUP_HEADER_CLASS}>{group.provider}</div>
-            {group.models.map((model) => {
-              const checked = selectedModel === model.id;
-              return (
-                <button
-                  key={model.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={checked}
-                  onClick={() => onModelChange(model.id)}
-                  className={MENU_ITEM_CLASS}
-                >
-                  <span className="min-w-0 flex-1 truncate">{model.model}</span>
-                  {checked && <Check size={14} className="shrink-0 text-accent" />}
-                </button>
-              );
-            })}
-          </div>
-        ))}
-      </div>
-      {visibleModels.length > 50 && (
-        <div className="flex items-center justify-between border-t border-border pt-1">
-          <button
-            type="button"
-            role="menuitem"
-            disabled={currentPage === 0}
-            onClick={onPrevious}
-            className={MENU_ITEM_CLASS}
-          >
-            {isChinese ? "上一页" : "Previous"}
-          </button>
-          <span className="text-ui-meta text-muted">
-            {currentPage * 50 + 1}–{Math.min((currentPage + 1) * 50, visibleModels.length)} / {visibleModels.length}
-          </span>
-          <button
-            type="button"
-            role="menuitem"
-            disabled={(currentPage + 1) * 50 >= visibleModels.length}
-            onClick={onNext}
-            className={MENU_ITEM_CLASS}
-          >
-            {isChinese ? "下一页" : "Next"}
-          </button>
-        </div>
-      )}
-    </>
-  );
-}
-
-function EffortList({
-  thinking,
-  thinkingLevels,
-  isChinese,
-  onThinkingChange,
-}: {
-  thinking: string;
-  thinkingLevels: string[];
-  isChinese: boolean;
-  onThinkingChange: (level: string) => void;
-}) {
-  return (
-    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-      {thinkingLevels.map((level) => {
-        const checked = thinking === level;
-        return (
-          <button
-            key={level}
-            type="button"
-            role="menuitemradio"
-            aria-checked={checked}
-            onClick={() => onThinkingChange(level)}
-            className={MENU_ITEM_CLASS}
-          >
-            <span className="min-w-0 flex-1 truncate">{formatThinkingLabel(level, isChinese)}</span>
-            {checked && <Check size={14} className="shrink-0 text-accent" />}
-          </button>
-        );
-      })}
-    </div>
+        </DropdownMenuSubMenu>
+      </DropdownMenu>
+    </InternationalizationProvider>
   );
 }
 

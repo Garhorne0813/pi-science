@@ -25,7 +25,7 @@ export function SettingsRow({
       <div className="min-w-0 flex-1">
         <div className="text-ui-label font-medium text-text">{label}</div>
         {description && (
-          <p className="mt-1 text-ui-caption leading-relaxed text-muted">
+          <p className="mt-1 text-[13px] leading-relaxed text-settings-secondary">
             {description}
           </p>
         )}

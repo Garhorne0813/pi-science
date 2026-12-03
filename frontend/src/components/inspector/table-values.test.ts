@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   MISSING_TABLE_CELL_VALUES,
   compareNumericTableCellValues,
+  compareParsedNumericTableCellValues,
   isMissingTableCellValue,
   isNumericTableColumn,
   parseNumericTableCellValue,
@@ -187,5 +188,148 @@ describe("TB-01 differential evidence", () => {
     expect(isMissingTableCellValue("+5")).toBe(false);
     expect(compareNumericTableCellValues("-", "NA")).toBe(0);
     expect(compareNumericTableCellValues("-", "-2")).toBe(1);
+  });
+});
+
+describe("R30 scientific numeric comparator properties", () => {
+  const mixedPool: Array<string | undefined> = [
+    "-Infinity",
+    "-inf",
+    "-1e9999",
+    "-2e309",
+    "-1e309",
+    "-9007199254740993",
+    "-9007199254740992",
+    "-10",
+    "-1.00000000000000002",
+    "-1.00000000000000001",
+    "-2e-324",
+    "-1e-324",
+    "-1e-400",
+    "-0.0",
+    "0",
+    "+0.000",
+    "0e500",
+    "1e-400",
+    "1e-324",
+    "2e-324",
+    ".5",
+    "0.50",
+    "1.00000000000000001",
+    "1.00000000000000002",
+    "1.2",
+    "0001.200",
+    "12e-1",
+    "0.12e+1",
+    "9007199254740992",
+    "9007199254740993",
+    "1e309",
+    "2e309",
+    "1e9999",
+    "+inf",
+    "Infinity",
+    "",
+    "-",
+    "NA",
+    "n/a",
+    "NaN",
+    "1e10000",
+    "not-a-number",
+    undefined,
+  ];
+
+  it("satisfies reflexivity and antisymmetry across all mixed numeric, extreme, and missing values", () => {
+    const parsedPool = mixedPool.map((value) => parseNumericTableCellValue(value));
+    for (let i = 0; i < mixedPool.length; i += 1) {
+      expect(compareNumericTableCellValues(mixedPool[i], mixedPool[i])).toBe(0);
+      expect(compareParsedNumericTableCellValues(parsedPool[i], parsedPool[i])).toBe(0);
+      for (let j = 0; j < mixedPool.length; j += 1) {
+        const ab = compareNumericTableCellValues(mixedPool[i], mixedPool[j]);
+        const ba = compareNumericTableCellValues(mixedPool[j], mixedPool[i]);
+        const parsedAb = compareParsedNumericTableCellValues(parsedPool[i], parsedPool[j]);
+        const expectedAntisym = ba === 0 ? 0 : -Math.sign(ba);
+        expect(Math.sign(ab), `antisymmetry ${mixedPool[i]} vs ${mixedPool[j]}`).toBe(expectedAntisym);
+        expect(Math.sign(parsedAb), `pre-parsed parity ${mixedPool[i]} vs ${mixedPool[j]}`).toBe(Math.sign(ab));
+      }
+    }
+  });
+
+  it("satisfies transitivity across 2,000 deterministic triples", () => {
+    const random = mulberry32(0x30101);
+    const parsedPool = mixedPool.map((value) => parseNumericTableCellValue(value));
+    for (let trial = 0; trial < 2000; trial += 1) {
+      const i = randomInt(random, mixedPool.length);
+      const j = randomInt(random, mixedPool.length);
+      const k = randomInt(random, mixedPool.length);
+      const ab = compareParsedNumericTableCellValues(parsedPool[i], parsedPool[j]);
+      const bc = compareParsedNumericTableCellValues(parsedPool[j], parsedPool[k]);
+      const ac = compareParsedNumericTableCellValues(parsedPool[i], parsedPool[k]);
+      if (ab <= 0 && bc <= 0) {
+        expect(ac, `transitivity ${mixedPool[i]} <= ${mixedPool[j]} <= ${mixedPool[k]}`).toBeLessThanOrEqual(0);
+        if (ab < 0 || bc < 0) {
+          expect(ac, `strict transitivity ${mixedPool[i]}, ${mixedPool[j]}, ${mixedPool[k]}`).toBeLessThan(0);
+        }
+      }
+    }
+  });
+
+  it("treats equivalent decimal, sign, zero, infinity, and missing representations as equal", () => {
+    const equivalenceClasses: string[][] = [
+      ["0", "-0", "+0", "0.0", "-0.000", "+0.0", "0e999", "-0.0e-999", "000.000"],
+      ["1.2", "1.20", "+1.2", "0001.200", "12e-1", "0.12e+1", "1.200E0", "0.012e2"],
+      ["-0.005", "-.0050", "-5e-3", "-50e-4", "-00.00500"],
+      ["inf", "+inf", "Infinity", "+INFINITY"],
+      ["-inf", "-INF", "-Infinity", "-INFINITY"],
+      ["", " ", "-", "NA", "n/a", "NaN", "1e10000", "text"],
+    ];
+    for (const group of equivalenceClasses) {
+      for (const a of group) {
+        for (const b of group) {
+          expect(compareNumericTableCellValues(a, b), `${a} == ${b}`).toBe(0);
+        }
+      }
+    }
+  });
+
+  it("preserves original order under stable sorting for equal numeric and missing keys", () => {
+    const rows = [
+      { id: 0, value: "NA" },
+      { id: 1, value: "1.20" },
+      { id: 2, value: "1.00000000000000002" },
+      { id: 3, value: "12e-1" },
+      { id: 4, value: "-" },
+      { id: 5, value: "1.00000000000000001" },
+      { id: 6, value: "0001.2" },
+      { id: 7, value: "" },
+      { id: 8, value: "1e-324" },
+      { id: 9, value: "2e-324" },
+    ];
+    const cache = new WeakMap(rows.map((r) => [r, parseNumericTableCellValue(r.value)]));
+    const sorted = [...rows].sort((a, b) =>
+      compareParsedNumericTableCellValues(cache.get(a) ?? null, cache.get(b) ?? null),
+    );
+    expect(sorted.map((r) => r.id)).toEqual([8, 9, 5, 2, 1, 3, 6, 0, 4, 7]);
+  });
+
+  it("matches independent BigInt oracle across 10,000 random scientific pairs with zero drift", () => {
+    const random = mulberry32(0x30102);
+    const makeScientific = () => {
+      const sign = random() < 0.45 ? "-" : random() < 0.15 ? "+" : "";
+      const intLen = 1 + randomInt(random, 22);
+      const intDigits = randomDigits(random, intLen).replace(/^0+/, "") || "0";
+      const hasFrac = random() < 0.65;
+      const fracDigits = hasFrac ? randomDigits(random, 1 + randomInt(random, 18)) : "";
+      const exp = random() < 0.45 ? `e${random() < 0.5 ? "-" : "+"}${randomInt(random, 420)}` : "";
+      return `${sign}${intDigits}${hasFrac ? `.${fracDigits}` : ""}${exp}`;
+    };
+    const samples = Array.from({ length: 250 }, makeScientific);
+    const parsed = samples.map((s) => parseNumericTableCellValue(s));
+    for (let trial = 0; trial < 10000; trial += 1) {
+      const i = randomInt(random, samples.length);
+      const j = randomInt(random, samples.length);
+      const expected = referenceCompare(samples[i], samples[j]);
+      expect(Math.sign(compareParsedNumericTableCellValues(parsed[i], parsed[j]))).toBe(expected);
+      expect(Math.sign(compareNumericTableCellValues(samples[i], samples[j]))).toBe(expected);
+    }
   });
 });

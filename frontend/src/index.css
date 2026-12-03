@@ -18,6 +18,21 @@
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
+/* Keep Astryx's trigger-sized minimum while allowing options to use a wider
+   surface. Large triggers still fit, and every menu remains within the viewport. */
+[popover]:has(.settings-select-menu) {
+  inline-size: max-content;
+  max-inline-size: min(max(anchor-size(width), 24rem), calc(100vw - 16px));
+}
+[popover]:has(.settings-select-searchable) {
+  min-inline-size: min(max(anchor-size(width), 16rem), calc(100vw - 16px));
+}
+.settings-select-menu [role="menuitemradio"] > span:has(.settings-select-end) {
+  min-width: 0;
+  max-width: 45%;
+  flex-shrink: 1;
+}
+
 @theme inline {
   --color-bg: var(--bg);
   --color-surface: var(--surface);
@@ -32,6 +47,7 @@
   --color-strong: var(--border-strong);
   --color-text: var(--text);
   --color-muted: var(--muted);
+  --color-settings-secondary: var(--settings-secondary);
   --color-accent: var(--accent);
   --color-accent-fill: var(--accent-fill);
   --color-accent-fg: var(--accent-fg);
@@ -245,6 +261,7 @@
   --text: #0e131b;
   --text-rgb: 14 19 27;
   --muted: #5a6472;
+  --settings-secondary: #5a6472;
   --muted-rgb: 90 100 114;
   /* Accent roles: --accent for interactive text/tint/icons; --accent-fill
      for solid fills carrying white text (WCAG AA >= 4.5:1). */
@@ -379,6 +396,7 @@
   --text: #f3f5f8;
   --text-rgb: 243 245 248;
   --muted: #a6b0bf;
+  --settings-secondary: #c0c8d4;
   --muted-rgb: 166 176 191;
   --accent: #6ea3ff;
   --accent-rgb: 110 163 255;
@@ -627,11 +645,7 @@
     pointer-events: none;
   }
 
-  /* Living cobalt caret + gentle block settle while an assistant reply streams via SSE. */
-  .md-streaming-active > div > :last-child {
-    animation: stream-block-in 180ms var(--ease-standard) both;
-  }
-
+  /* A static caret marks the current streaming position without dimming the text. */
   .md-streaming-active > div > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
   .md-streaming-active > div > :is(ul, ol):last-child > li:last-child::after,
   .md-streaming-active > div > blockquote:last-child > p:last-child::after {
@@ -643,8 +657,6 @@
     vertical-align: -0.16em;
     border-radius: 999px;
     background: var(--accent);
-    box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 45%, transparent);
-    animation: stream-caret-pulse 1.05s ease-in-out infinite;
   }
 
   /* Runs uses explicit layout classes because Tailwind's dev scanner does not
@@ -972,16 +984,6 @@
 @keyframes stream-sweep {
   0% { transform: translateX(0); }
   100% { transform: translateX(365%); }
-}
-
-@keyframes stream-block-in {
-  from { opacity: 0.45; }
-  to { opacity: 1; }
-}
-
-@keyframes stream-caret-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.25; }
 }
 
 @media (prefers-reduced-motion: reduce) {

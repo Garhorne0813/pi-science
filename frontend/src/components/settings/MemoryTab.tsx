@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { MemorySettings } from "@pi-science/contracts";
@@ -19,6 +19,10 @@ export function MemoryTab() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const models = useMemo(() => (catalog.data?.available_models ?? []).map((m) => ({
+    value: m.id,
+    label: m.label || m.id,
+  })), [catalog.data?.available_models]);
   const onDirtyChange = useCallback((dirty: boolean) => { if (dirty) setSaved(false); }, []);
   async function save(value: Omit<MemorySettings, "revision">) {
     if (!settings.data) return false;
@@ -76,10 +80,7 @@ export function MemoryTab() {
         <MemorySettingsForm
           key={settings.data.revision}
           value={settings.data}
-          models={(catalog.data?.available_models ?? []).map((m) => ({
-            value: m.id,
-            label: m.label || m.id,
-          }))}
+          models={models}
           onDirtyChange={onDirtyChange}
           busy={saving}
           save={save}

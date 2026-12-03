@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { DateTimeInput, type ISODateTimeString } from "@astryxdesign/core/DateTimeInput";
+import { Popover } from "@astryxdesign/core/Popover";
 import { Search, SlidersHorizontal, CalendarDays, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ExecutionRecord } from "@pi-science/contracts";
 import { formatDateTime } from "../../i18n/format";
 import { SettingsSelectMenu } from "../settings/SettingsSelectMenu";
-import { OVERLAY_OFFSET } from "../ui/overlays/overlay-geometry";
-import { useAnchoredOverlay } from "../ui/overlays/useAnchoredOverlay";
 
 export const RUN_KINDS: ExecutionRecord["kind"][] = ["tool", "kernel_cell", "job", "research_agent", "research_evaluation"];
 export const RUN_STATUSES: ExecutionRecord["status"][] = ["pending", "running", "succeeded", "failed", "timed_out", "cancelled", "interrupted", "lost"];
@@ -47,37 +46,28 @@ function ToolbarPopover({
   width?: number | string;
   children: ReactNode;
 }) {
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const overlay = useAnchoredOverlay({
-    open: isOpen,
-    onOpenChange,
-    anchorRef: triggerRef,
-    placement: "below",
-    alignment: "end",
-    offset: OVERLAY_OFFSET.menu,
-    width,
-    role: "dialog",
-    label,
-    hasAutoFocus: true,
-    hasCloseButton: false,
-    className: "z-[120] border-0 bg-transparent shadow-none",
-  });
-
   return (
-    <div className="contents">
-      <button
-        ref={(node) => {
-          triggerRef.current = node;
-          overlay.triggerRef(node);
-        }}
-        type="button"
-        {...overlay.triggerProps}
-        className="flex min-h-10 cursor-pointer items-center gap-2 rounded-input border border-border bg-surface px-3 text-sm text-text transition-colors hover:bg-surface-hover"
-      >
-        {triggerContent}
-      </button>
-      {overlay.renderOverlay(children)}
-    </div>
+    <Popover
+      isOpen={isOpen}
+      onOpenChange={onOpenChange}
+      placement="below"
+      alignment="end"
+      width={width}
+      padding={4}
+      label={label}
+      hasCloseButton={false}
+      content={isOpen ? children : null}
+    >
+      {(triggerProps) => (
+        <button
+          {...triggerProps}
+          type="button"
+          className="flex min-h-10 cursor-pointer items-center gap-2 rounded-input border border-border bg-surface px-3 text-sm text-text transition-colors hover:bg-surface-hover"
+        >
+          {triggerContent}
+        </button>
+      )}
+    </Popover>
   );
 }
 
@@ -134,10 +124,10 @@ export function RunsToolbar({ search, kind, status, from, to, onChange, onClear 
       label={t("runs.timeWindow")}
       isOpen={timeOpen}
       onOpenChange={setTimeOpen}
-      width="min(360px, calc(100vw - 24px))"
+      width={360}
       triggerContent={<><CalendarDays size={16} />{t("runs.timeWindow")}{(from || to) && <span className="h-2 w-2 rounded-full bg-accent" />}</>}
     >
-      <div className="ui-popover space-y-3 rounded-card p-4 text-text">
+      <div className="space-y-3 text-text">
         <p className="text-xs leading-5 text-muted">{t("runs.timeWindowHint")}</p>
         <div role="group" aria-label={t("runs.presetsLabel")} className="flex flex-wrap items-center gap-1.5">
           {TIME_PRESETS.map((preset) => (
@@ -178,10 +168,10 @@ export function RunsToolbar({ search, kind, status, from, to, onChange, onClear 
       label={t("runs.filters")}
       isOpen={filtersOpen}
       onOpenChange={setFiltersOpen}
-      width="min(280px, calc(100vw - 24px))"
+      width={280}
       triggerContent={<><SlidersHorizontal size={16} />{t("runs.filters")}{filters > 0 && <span className="rounded bg-surface-2 px-1.5 text-xs">{filters}</span>}</>}
     >
-      <div className="ui-popover space-y-3 rounded-card p-4 text-text">
+      <div className="space-y-3 text-text">
         <div className="text-sm text-text"><span className="mb-1 block text-ui-caption font-medium text-muted">{t("runs.kindFilter")}</span><SettingsSelectMenu variant="field" ariaLabel={t("runs.kindFilter")} value={kind || "all"} options={[{ value: "all", label: t("runs.allKinds") }, ...RUN_KINDS.map((value) => ({ value, label: t(`runs.kind.${value}`) }))]} onSelect={(next) => onChange({ kind: next === "all" ? null : next })} /></div>
         <div className="text-sm text-text"><span className="mb-1 block text-ui-caption font-medium text-muted">{t("runs.statusFilter")}</span><SettingsSelectMenu variant="field" ariaLabel={t("runs.statusFilter")} value={status || "all"} options={[{ value: "all", label: t("runs.allStatuses") }, ...RUN_STATUSES.map((value) => ({ value, label: t(`runs.status.${value}`) }))]} onSelect={(next) => onChange({ status: next === "all" ? null : next })} /></div>
       </div>

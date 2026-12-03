@@ -444,4 +444,121 @@ describe("WorkspaceCommandPalette", () => {
     });
     expect(useUiStore.getState().inspectorData).toBeNull();
   });
+
+  it("renders local command and session matches immediately while remote file search is still pending (S4.4)", async () => {
+    const pendingRemote = deferred<{ name: string; path: string; isDir: boolean }[]>();
+    vi.spyOn(workspaceFiles, "search").mockImplementation(() => pendingRemote.promise);
+    useRuntimeStore.setState({
+      cwd: "/proj",
+      sessions: Array.from({ length: 10 }, (_, index) => ({
+        id: `s${index}`,
+        name: `Project session ${index}`,
+        updatedAt: "2026-01-01T00:00:00Z",
+      })) as never,
+    });
+    renderHarness();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    const input = within(dialog).getByRole("combobox");
+
+    // Local keyword/session match appears immediately even though workspaceFiles.search
+    // has not settled yet.
+    fireEvent.change(input, { target: { value: "s9" } });
+    expect(await within(dialog).findByRole("option", { name: /Project session 9/ })).toBeInTheDocument();
+
+    // When remote search later resolves for the same query, remote file matches merge in
+    // alongside the local results and remain selectable.
+    await act(async () => {
+      pendingRemote.resolve([{ name: "s9-report.csv", path: "runs/s9-report.csv", isDir: false }]);
+      await Promise.resolve();
+    });
+    expect(await within(dialog).findByRole("option", { name: /s9-report\.csv/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole("option", { name: /Project session 9/ })).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("option", { name: /s9-report\.csv/ }));
+    await waitFor(() => {
+      expect(pinnedFileInspector).toHaveBeenCalledWith("runs/s9-report.csv", "s9-report.csv", undefined, "/proj");
+    });
+  });
+
+  it("cancels pending query B and revalidates A when returning A -> B (pending) -> A", async () => {
+    let alphaCalls = 0;
+    const pendingBeta = deferred<{ name: string; path: string; isDir: boolean }[]>();
+    let betaSignal: AbortSignal | undefined;
+
+    vi.spyOn(workspaceFiles, "search").mockImplementation((_cwd, query, signal) => {
+      if (query === "alpha") {
+        alphaCalls += 1;
+        return Promise.resolve([
+          alphaCalls === 1
+            ? { name: "alpha-v1.csv", path: "data/alpha-v1.csv", isDir: false }
+            : { name: "alpha-v2.csv", path: "data/alpha-v2.csv", isDir: false },
+        ]);
+      }
+      if (query === "beta") {
+        betaSignal = signal;
+        return pendingBeta.promise;
+      }
+      return Promise.resolve([]);
+    });
+
+    renderHarness();
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    const input = within(dialog).getByRole("combobox");
+
+    // 1. A resolves with alpha-v1.csv
+    fireEvent.change(input, { target: { value: "alpha" } });
+    expect(await within(dialog).findByRole("option", { name: /alpha-v1\.csv/ })).toBeInTheDocument();
+
+    // 2. Switch to B while B stays pending
+    fireEvent.change(input, { target: { value: "beta" } });
+    await waitFor(() => expect(betaSignal).toBeDefined());
+    expect(betaSignal?.aborted).toBe(false);
+
+    // 3. Return to A: must abort pending B AND revalidate A freshly
+    fireEvent.change(input, { target: { value: "alpha" } });
+    expect(betaSignal?.aborted).toBe(true);
+    expect(await within(dialog).findByRole("option", { name: /alpha-v2\.csv/ })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("option", { name: /alpha-v1\.csv/ })).toBeNull();
+
+    // 4. Late resolution of stale B must be completely discarded
+    await act(async () => {
+      pendingBeta.resolve([{ name: "stale-beta.csv", path: "data/stale-beta.csv", isDir: false }]);
+      await Promise.resolve();
+    });
+    expect(within(dialog).queryByRole("option", { name: /stale-beta\.csv/ })).toBeNull();
+    expect(within(dialog).getByRole("option", { name: /alpha-v2\.csv/ })).toBeInTheDocument();
+  });
+
+  it("revalidates remote search results when workspace files change while the palette stays open", async () => {
+    let filesOnDisk = [{ name: "report-old.csv", path: "runs/report-old.csv", isDir: false }];
+    const searchSpy = vi.spyOn(workspaceFiles, "search").mockImplementation(async () => filesOnDisk);
+    const entriesKey = [...workspaceFilesKey("/proj", "directory", ""), "entries"];
+    queryClient.setQueryData(entriesKey, { entries: [{ name: "README.md", path: "README.md", isDir: false }] });
+
+    renderHarness();
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    const input = within(dialog).getByRole("combobox");
+
+    fireEvent.change(input, { target: { value: "report" } });
+    expect(await within(dialog).findByRole("option", { name: /report-old\.csv/ })).toBeInTheDocument();
+
+    // Background task replaces report-old.csv with report-new.csv and updates directory cache.
+    filesOnDisk = [{ name: "report-new.csv", path: "runs/report-new.csv", isDir: false }];
+    act(() => {
+      queryClient.setQueryData(entriesKey, {
+        entries: [
+          { name: "README.md", path: "README.md", isDir: false },
+          { name: "runs", path: "runs", isDir: true },
+        ],
+      });
+    });
+
+    expect(await within(dialog).findByRole("option", { name: /report-new\.csv/ })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("option", { name: /report-old\.csv/ })).toBeNull();
+    expect(searchSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
 });

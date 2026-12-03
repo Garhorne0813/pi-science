@@ -24,7 +24,7 @@ import { WorkspaceImagePreview } from "./WorkspaceImagePreview";
 import { PreviewZoomControls, clampPreviewScale } from "./PreviewZoomControls";
 import { ProvenancePanel } from "./ProvenancePanel";
 import { ArtifactDiffPanel } from "./ArtifactDiffPanel";
-const TablePreview = lazy(() => import("./TablePreview").then((module) => ({ default: module.TablePreview })));
+import { getLoadedTablePreview, LazyTablePreview, preloadTablePreview } from "./table-preview-loader";
 import { TableChart } from "./TableChart";
 import { canChart } from "@/lib/shared";
 const DocxView = lazy(() => import("./OfficePreview").then((module) => ({ default: module.DocxView })));
@@ -143,13 +143,17 @@ export function FilePreviewInspector({
           }
         }
         if (needsText && data.content === undefined) {
-          const f = await readArtifact(
-            data.path,
-            data.root,
-            cwd,
-            kind === "markdown" ? MARKDOWN_PREVIEW_BYTES : undefined,
-            data.sha256,
-          );
+          const tablePreload = kind === "table" ? preloadTablePreview().catch(() => null) : null;
+          const [f] = await Promise.all([
+            readArtifact(
+              data.path,
+              data.root,
+              cwd,
+              kind === "markdown" ? MARKDOWN_PREVIEW_BYTES : undefined,
+              data.sha256,
+            ),
+            tablePreload,
+          ]);
           if (cancelled) return;
           if (f && f.encoding === "utf8") {
             setText(f.data);
@@ -698,7 +702,7 @@ function Body({
   }
   if (kind === "table") {
     return text !== null ? (
-      <TableView table={parseTableFile(filename, text)} />
+      <TableView filename={filename} text={text} />
     ) : (
       <Note text={t("filePreview.loading")} />
     );
@@ -751,10 +755,16 @@ function MarkdownPreviewNotice({
 
 /** Tabular file preview with a Table ↔ Chart toggle. The Chart tab appears only
  *  when the data has a numeric column to plot (P1-5 native chart surface). */
-function TableView({ table }: { table: import("@/lib/shared").ParsedTable }) {
+function TableView({ filename, text }: { filename: string; text: string }) {
   const { t } = useTranslation();
+  const table = useMemo(() => parseTableFile(filename, text), [filename, text]);
   const [view, setView] = useState<"table" | "chart">("table");
   const chartable = canChart(table);
+  // Lock the component reference for this TableView instance inside a stable
+  // `<Suspense>` tree: preloaded opens render synchronously without hitting
+  // React 19's 300ms fallback throttle, while a cold open that started via
+  // LazyTablePreview never swaps component types or remounts on parent updates.
+  const [TablePreviewComponent] = useState(() => getLoadedTablePreview() ?? LazyTablePreview);
   return (
     <div className="flex h-full flex-col">
       {chartable && (
@@ -774,7 +784,7 @@ function TableView({ table }: { table: import("@/lib/shared").ParsedTable }) {
           <TableChart table={table} />
         ) : (
           <Suspense fallback={null}>
-            <TablePreview table={table} />
+            <TablePreviewComponent table={table} />
           </Suspense>
         )}
       </div>

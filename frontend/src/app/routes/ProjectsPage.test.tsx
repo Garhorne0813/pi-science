@@ -182,4 +182,91 @@ describe("ProjectsPage loading", () => {
     expect(screen.queryByRole("link", { name: "Open Cached" })).not.toBeInTheDocument();
     client.clear();
   });
+
+  it("mounts zero closed action menus for 40 cards at rest, preserves trigger identity, and supports keyboard navigation", async () => {
+    const forty = Array.from({ length: 40 }, (_, i) => ({
+      name: `Project ${String(i + 1).padStart(2, "0")}`,
+      path: `/projects/project-${i + 1}`,
+      project_id: `p-${i + 1}`,
+      session_count: i,
+      last_modified: `2026-09-${String((i % 28) + 1).padStart(2, "0")}T00:00:00Z`,
+    }));
+    vi.mocked(apiRequest).mockImplementation(async (path) => (path === "/api/workspaces/pinned" ? { paths: [] } : forty));
+    const client = renderPage();
+    await screen.findByRole("link", { name: "Open Project 01" });
+
+    // Zero closed action menus across 40 project cards at rest (the single
+    // page-level Astryx sort DropdownMenu keeps only its hidden popover shell).
+    expect(screen.queryAllByRole("menu")).toHaveLength(0);
+    expect(document.querySelectorAll('article [role="menu"], article [popover]')).toHaveLength(0);
+    expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(0);
+
+    const trigger = screen.getByRole("button", { name: "Manage Project 01" });
+    expect(trigger).toHaveAttribute("aria-haspopup", "menu");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+
+    // Keyboard open with ArrowDown focuses the first menuitem without replacing the trigger node.
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    const menu = await screen.findByRole("menu", { name: "Manage Project 01" });
+    expect(screen.getAllByRole("menu")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Manage Project 01" })).toBe(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    expect(items).toHaveLength(3);
+    expect(document.activeElement).toBe(items[0]);
+
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items[1]);
+    fireEvent.keyDown(menu, { key: "End" });
+    expect(document.activeElement).toBe(items[2]);
+    fireEvent.keyDown(menu, { key: "Home" });
+    expect(document.activeElement).toBe(items[0]);
+
+    // Escape closes the shared menu and restores focus to the exact trigger button.
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    });
+    expect(screen.getByRole("button", { name: "Manage Project 01" })).toBe(trigger);
+
+    // Reopen via click and filter out the active card: menu closes cleanly.
+    fireEvent.click(trigger);
+    expect(await screen.findByRole("menu", { name: "Manage Project 01" })).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Project 40" } });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    // Open menu on Project 40 and trigger Rename -> enters inline rename mode cleanly.
+    fireEvent.click(screen.getByRole("button", { name: "Manage Project 40" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Rename" })).toHaveValue("Project 40");
+
+    // Cancel rename, verify pointercancel / drag-away never swallows next click, and Tab closes cleanly.
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Rename" }), { key: "Escape" });
+    const trigger40 = screen.getByRole("button", { name: "Manage Project 40" });
+    fireEvent.click(trigger40);
+    const menu40 = await screen.findByRole("menu", { name: "Manage Project 40" });
+    fireEvent.pointerDown(trigger40, { pointerId: 3 });
+    fireEvent.pointerCancel(window, { pointerId: 3 });
+    fireEvent.keyDown(menu40, { key: "Tab" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    fireEvent.click(trigger40);
+    const menu40Again = await screen.findByRole("menu", { name: "Manage Project 40" });
+    fireEvent.pointerDown(trigger40, { pointerId: 4 });
+    fireEvent.pointerUp(window, { pointerId: 4 });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    fireEvent.keyDown(menu40Again, { key: "Tab", shiftKey: true });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    fireEvent.click(trigger40);
+    expect(await screen.findByRole("menu", { name: "Manage Project 40" })).toBeInTheDocument();
+
+    client.clear();
+  });
 });

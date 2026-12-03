@@ -117,7 +117,7 @@ export function MemoryBrowseControls({
     { field, options }: (typeof fields)[number],
     mobile = false,
   ) => (
-    <label
+    <div
       key={field}
       className={
         mobile
@@ -138,7 +138,7 @@ export function MemoryBrowseControls({
         variant={mobile ? "row" : "compact"}
         className={mobile ? "min-h-11 w-auto max-w-[65%]" : "w-full"}
       />
-    </label>
+    </div>
   );
   return (
     <>

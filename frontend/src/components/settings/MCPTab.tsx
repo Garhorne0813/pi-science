@@ -156,7 +156,7 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
   if (connectorRead.isLoading) return <div className="flex min-h-[240px] items-center justify-center text-sm text-muted"><Loader2 size={18} className="mr-2 animate-spin" />{t("settings.mcpPage.loading")}</div>;
 
   return <div className="space-y-card pt-card">
-    <div><p className="text-ui-body text-muted">{t("settings.mcpPage.canonicalDescription")}</p><p className="mt-1 text-ui-caption text-muted">{t("settings.mcpPage.stateHint")}</p></div>
+    <div><p className="text-ui-body text-settings-secondary">{t("settings.mcpPage.canonicalDescription")}</p><p className="mt-1 text-[13px] text-settings-secondary">{t("settings.mcpPage.stateHint")}</p></div>
     <div className="flex flex-wrap items-center gap-2">
       <label className="relative min-w-52 flex-1"><span className="sr-only">{t("settings.mcpPage.search")}</span><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input type="search" disabled={!actionsEnabled} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("settings.mcpPage.searchPlaceholder")} className="h-10 w-full rounded-input bg-surface-raised pl-9 pr-3 text-ui-label text-text shadow-sm outline-none transition-shadow focus:ring-2 focus:ring-accent/25" /></label>
       <SettingsSelectMenu
@@ -200,7 +200,7 @@ function ConnectorForm({ form, advanced, editing, busy, error, onChange, onAdvan
       {remote && <Field disabled={busy} label={t("settings.mcpPage.fieldHeaders")} value={form.headers} mono onChange={(headers) => onChange({ headers })} />}
       {remote && <><Field disabled={busy} label={t("settings.mcpPage.terms")} value={form.terms_url} mono onChange={(terms_url) => onChange({ terms_url })} /><Field disabled={busy} label={t("settings.mcpPage.privacy")} value={form.privacy_url} mono onChange={(privacy_url) => onChange({ privacy_url })} /></>}
       <label className="flex cursor-pointer select-none items-center gap-2 text-xs text-muted md:col-span-2"><input type="checkbox" disabled={busy} checked={form.expose_resources} onChange={(event) => onChange({ expose_resources: event.target.checked })} />{t("settings.mcpPage.fieldExposeResources")}</label>
-      <p className="text-[10px] text-muted md:col-span-2">{t("settings.mcpPage.bindingsHint")}</p>
+      <p className="text-[13px] text-settings-secondary md:col-span-2">{t("settings.mcpPage.bindingsHint")}</p>
     </>}
     {error && <p role="alert" className="rounded-input bg-error/10 px-3 py-2 text-xs text-error-text md:col-span-2">{error}</p>}
     <div className="flex justify-end gap-2 md:col-span-2"><button type="button" disabled={busy} onClick={onCancel} className="min-h-10 px-3 text-ui-caption text-muted disabled:opacity-50">{t("settings.mcpPage.cancel")}</button><button type="button" disabled={busy || !form.name || !form.display_name || !form.location || (remote && !isHttpUrl(form.location))} onClick={onSave} className="min-h-10 rounded-input bg-accent px-3 text-ui-caption text-white disabled:opacity-50">{t(editing ? "settings.mcpPage.saveChanges" : "settings.mcpPage.createAndEnable")}</button></div>

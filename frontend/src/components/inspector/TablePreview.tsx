@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Search, X } from "lucide-react";
 import {
   Table,
@@ -16,9 +16,10 @@ import {
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/ui";
 import {
-  compareNumericTableCellValues,
+  compareParsedNumericTableCellValues,
   isNumericTableColumn,
   parseNumericTableCellValue,
+  type ParsedNumericTableCellValue,
 } from "./table-values";
 
 // Shared tabular preview: first row of data is the header (csv and xlsx alike).
@@ -63,15 +64,47 @@ export function TablePreview({ table }: { table: TableData }) {
     );
   }, [columnKeys, normalizedFilter, rowRecords]);
 
+  // Lazily parse and cache exact decimal sort keys per numeric column on first
+  // sort access so wide scientific matrices pay zero upfront O(R*C) parse cost
+  // at mount while still avoiding repeated regex parsing across comparisons.
+  const numericKeyCaches = useMemo(
+    () => ({
+      records: rowRecords,
+      byColumn: new Map<string, WeakMap<TableRowRecord, ParsedNumericTableCellValue>>(),
+    }),
+    [rowRecords],
+  );
+
+  const getParsedNumericCell = useCallback(
+    (key: string, record: TableRowRecord): ParsedNumericTableCellValue => {
+      let colCache = numericKeyCaches.byColumn.get(key);
+      if (!colCache) {
+        colCache = new WeakMap<TableRowRecord, ParsedNumericTableCellValue>();
+        numericKeyCaches.byColumn.set(key, colCache);
+      }
+      if (colCache.has(record)) {
+        return colCache.get(record) ?? null;
+      }
+      const parsed = parseNumericTableCellValue(record[key]);
+      colCache.set(record, parsed);
+      return parsed;
+    },
+    [numericKeyCaches],
+  );
+
   const comparators = useMemo(() => {
     const map: Record<string, TableSortComparator<TableRowRecord>> = {};
     for (let index = 0; index < columnKeys.length; index += 1) {
       if (!numeric[index]) continue;
       const key = columnKeys[index]!;
-      map[key] = (a, b) => compareNumericTableCellValues(a[key], b[key]);
+      map[key] = (a, b) =>
+        compareParsedNumericTableCellValues(
+          getParsedNumericCell(key, a),
+          getParsedNumericCell(key, b),
+        );
     }
     return map;
-  }, [columnKeys, numeric]);
+  }, [columnKeys, getParsedNumericCell, numeric]);
 
   const { sortedData, sort, sortConfig } = useTableSortableState<TableRowRecord>({
     data: filteredRecords,
@@ -91,11 +124,13 @@ export function TablePreview({ table }: { table: TableData }) {
     const missing: TableRowRecord[] = [];
     for (const record of sortedData) {
       const raw = record[activeSortKey];
-      const isMissing = isNumeric ? !parseNumericTableCellValue(raw) : (raw ?? "").trim() === "";
+      const isMissing = isNumeric
+        ? !getParsedNumericCell(activeSortKey, record)
+        : (raw ?? "").trim() === "";
       (isMissing ? missing : present).push(record);
     }
     return missing.length > 0 ? [...present, ...missing] : sortedData;
-  }, [activeSortKey, columnKeys, numeric, sortedData]);
+  }, [activeSortKey, columnKeys, getParsedNumericCell, numeric, sortedData]);
 
   const columns = useMemo<TableColumn<TableRowRecord>[]>(
     () =>
@@ -123,6 +158,7 @@ export function TablePreview({ table }: { table: TableData }) {
 
   const alignClassPlugin = useMemo<TablePlugin<TableRowRecord>>(
     () => ({
+      rowModel: "flat",
       transformHeaderCell(props, col) {
         const isNumeric = col.align === "end";
         return {
@@ -153,9 +189,21 @@ export function TablePreview({ table }: { table: TableData }) {
   const rowsVirtualization = useTableRowsVirtualization({ rowHeight: 34, initialViewportHeight: 480 });
   const columnsVirtualization = useTableColumnsVirtualization({ initialViewportWidth: 800 });
   const shouldVirtualize = displayRows.length > 60 || columns.length > 16;
+  const plugins = useMemo(
+    () => ({
+      sort: sortPlugin,
+      resize: resizePlugin,
+      align: alignClassPlugin,
+    }),
+    [sortPlugin, resizePlugin, alignClassPlugin],
+  );
+  const virtualization = useMemo(
+    () => (shouldVirtualize ? [rowsVirtualization, columnsVirtualization] : undefined),
+    [shouldVirtualize, rowsVirtualization, columnsVirtualization],
+  );
 
   return (
-    <div className="flex min-h-full min-w-full flex-col bg-surface">
+    <div className={cn("flex min-w-full flex-col bg-surface", shouldVirtualize ? "h-full min-h-0" : "min-h-full")}>
       {table.rows.length > 0 && (
         <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2/90 px-3 py-1.5 backdrop-blur-sm">
           <label className="relative flex min-w-0 flex-[1_1_180px] max-w-xs items-center">
@@ -189,7 +237,7 @@ export function TablePreview({ table }: { table: TableData }) {
       {displayRows.length === 0 && normalizedFilter ? (
         <div className="px-4 py-8 text-center text-ui-caption text-muted">{t("table.noMatchingRows")}</div>
       ) : (
-        <div className={cn("min-w-full flex-1", shouldVirtualize && "h-[480px] overflow-auto")}>
+        <div className={cn("min-w-full flex-1", shouldVirtualize && "min-h-0 h-[480px] overflow-hidden")}>
           <Table<TableRowRecord>
             data={displayRows}
             columns={columns}
@@ -199,12 +247,8 @@ export function TablePreview({ table }: { table: TableData }) {
             dividers="rows"
             textOverflow="truncate"
             hasHover
-            plugins={{
-              sort: sortPlugin,
-              resize: resizePlugin,
-              align: alignClassPlugin,
-            }}
-            virtualization={shouldVirtualize ? [rowsVirtualization, columnsVirtualization] : undefined}
+            plugins={plugins}
+            virtualization={virtualization}
           />
         </div>
       )}

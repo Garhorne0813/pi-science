@@ -1,5 +1,6 @@
-import { useCallback, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { Button } from "@astryxdesign/core/Button";
+import { DropdownMenu, DropdownMenuCheckboxItem } from "@astryxdesign/core/DropdownMenu";
 import {
   Table,
   pixel,
@@ -22,8 +23,6 @@ import { Columns3 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ExecutionRecord } from "@pi-science/contracts";
 import { cn } from "../../lib/ui";
-import { OVERLAY_OFFSET } from "../ui/overlays/overlay-geometry";
-import { useAnchoredOverlay } from "../ui/overlays/useAnchoredOverlay";
 import { ExecutionStatusIcon } from "./ExecutionStatusIcon";
 import {
   executionDuration,
@@ -200,7 +199,6 @@ export function ExecutionLedger({
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
   const [columnsOpen, setColumnsOpen] = useState(false);
-  const columnsTriggerRef = useRef<HTMLButtonElement>(null);
 
   const typedRuns = runs as LedgerRowRecord[];
   const showSessionOption = showSession && !groupBySession;
@@ -397,24 +395,6 @@ export function ExecutionLedger({
       }))
     : [{ id: "", runs: sortedData }];
 
-  const handleColumnsOpenChange = (next: boolean) => {
-    setColumnsOpen(next);
-  };
-
-  const columnsMenu = useAnchoredOverlay({
-    open: columnsOpen,
-    onOpenChange: handleColumnsOpenChange,
-    anchorRef: columnsTriggerRef,
-    placement: "below",
-    alignment: "end",
-    offset: OVERLAY_OFFSET.menu,
-    role: "dialog",
-    label: t("runs.columnsSettings"),
-    hasAutoFocus: true,
-    hasCloseButton: false,
-    className: "z-[120] border-0 bg-transparent shadow-none",
-  });
-
   return (
     <section aria-label={t("runs.ledger")} className="runs-ledger-pane min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1.5">
@@ -431,44 +411,49 @@ export function ExecutionLedger({
             </>
           )}
         </div>
-        <div className="contents">
-          <button
-            ref={(node) => {
-              columnsTriggerRef.current = node;
-              columnsMenu.triggerRef(node);
-            }}
-            type="button"
-            {...columnsMenu.triggerProps}
-            className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-small px-2 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-text"
-          >
-            <Columns3 size={13} aria-hidden="true" />
-            {t("runs.columns")}
-          </button>
-          {columnsMenu.renderOverlay(
-            <div className="ui-popover min-w-44 space-y-2 rounded-card p-3 text-xs text-text">
-              <p className="font-medium text-muted">{t("runs.columnsSettings")}</p>
-              <div className="space-y-1.5">
-                {columnOptions.map((option) => (
-                  <label key={option.key} className="flex cursor-pointer items-center gap-2 select-none">
-                    <input
-                      type="checkbox"
-                      checked={columnState.isColumnActive(option.key)}
-                      disabled={!columnState.isColumnToggleable(option.key)}
-                      onChange={() => columnState.toggleColumn(option.key)}
-                    />
-                    <span className={cn(option.isAlwaysVisible && "text-muted")}>{option.label}</span>
-                  </label>
-                ))}
-              </div>
+        <DropdownMenu
+          isMenuOpen={columnsOpen}
+          onOpenChange={setColumnsOpen}
+          placement="below"
+          alignment="end"
+          menuWidth={200}
+          aria-label={columnsOpen ? t("runs.columnsSettings") : undefined}
+          header={
+            <div className="border-b border-faint px-2.5 py-1.5 text-xs font-medium text-muted">
+              {t("runs.columnsSettings")}
+            </div>
+          }
+          footer={
+            <div className="border-t border-faint px-1.5 py-1">
               <Button
                 variant="ghost"
                 size="sm"
                 label={t("runs.resetColumns")}
                 onClick={() => columnState.resetToDefault()}
               />
-            </div>,
+            </div>
+          }
+          renderTrigger={(triggerProps) => (
+            <button
+              {...triggerProps}
+              type="button"
+              className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-small px-2 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-text"
+            >
+              <Columns3 size={13} aria-hidden="true" />
+              {t("runs.columns")}
+            </button>
           )}
-        </div>
+        >
+          {columnOptions.map((option) => (
+            <DropdownMenuCheckboxItem
+              key={option.key}
+              label={option.label}
+              value={columnState.isColumnActive(option.key)}
+              isDisabled={!columnState.isColumnToggleable(option.key)}
+              onChange={() => columnState.toggleColumn(option.key)}
+            />
+          ))}
+        </DropdownMenu>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {groups.map((group) => (

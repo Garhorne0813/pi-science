@@ -602,7 +602,7 @@ describe("review regressions", () => {
     const columnsBtn = screen.getByRole("button", { name: "Columns" });
     fireEvent.pointerDown(columnsBtn);
     fireEvent.click(columnsBtn);
-    const statusCheckbox = await screen.findByRole("checkbox", { name: "Status" });
+    const statusCheckbox = await screen.findByRole("menuitemcheckbox", { name: "Status" });
     fireEvent.click(statusCheckbox);
     expect(screen.getAllByRole("columnheader", { name: "Status" }).length).toBeGreaterThan(0);
 

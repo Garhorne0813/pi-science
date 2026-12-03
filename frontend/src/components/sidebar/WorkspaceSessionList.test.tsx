@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../../i18n";
@@ -24,7 +24,13 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // Drain Astryx's single-frame pending live-region announcement queue so an
+  // error toast from one test cannot land during the next test.
+  await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+  for (const region of document.querySelectorAll("[data-astryx-live-region]")) {
+    region.textContent = "";
+  }
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -33,11 +39,11 @@ function LocationProbe() {
   return <p data-testid="location">{useLocation().pathname}</p>;
 }
 
-function renderList() {
+function renderList(query = "") {
   return render(
     <MemoryRouter initialEntries={["/elsewhere"]}>
       <FeedbackProvider>
-        <WorkspaceSessionList cwd={cwd} />
+        <WorkspaceSessionList cwd={cwd} query={query} />
         <LocationProbe />
       </FeedbackProvider>
     </MemoryRouter>,
@@ -256,5 +262,122 @@ describe("conversation menu actions", () => {
     release(jsonResponse({ ok: true, title: "Renamed" }));
     expect(await screen.findByRole("button", { name: "Manage conversation: Renamed" })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("mounts zero closed menus at rest and keeps trigger DOM identity across open and Escape close", async () => {
+    vi.stubGlobal("fetch", vi.fn());
+    renderList();
+
+    expect(screen.queryByRole("menu")).toBeNull();
+    const triggerBefore = screen.getByRole("button", { name: "Manage conversation: Alpha" });
+    expect(triggerBefore).toHaveAttribute("aria-haspopup", "menu");
+    expect(triggerBefore).toHaveAttribute("aria-expanded", "false");
+
+    triggerBefore.focus();
+    fireEvent.keyDown(triggerBefore, { key: "Enter" });
+    const menu = await screen.findByRole("menu");
+    expect(triggerBefore).toHaveAttribute("aria-expanded", "true");
+    expect(within(menu).getByRole("menuitem", { name: "Rename conversation" })).toHaveFocus();
+
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(within(menu).getByRole("menuitem", { name: "Regenerate title with AI" })).toHaveFocus();
+    fireEvent.keyDown(menu, { key: "End" });
+    expect(within(menu).getByRole("menuitem", { name: "Delete conversation" })).toHaveFocus();
+    fireEvent.keyDown(menu, { key: "Home" });
+    expect(within(menu).getByRole("menuitem", { name: "Rename conversation" })).toHaveFocus();
+
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    const triggerAfter = screen.getByRole("button", { name: "Manage conversation: Alpha" });
+    expect(triggerAfter).toBe(triggerBefore);
+    await waitFor(() => expect(triggerAfter).toHaveFocus());
+  });
+
+  it("closes the shared menu automatically if the active session is removed", async () => {
+    vi.stubGlobal("fetch", vi.fn());
+    renderList();
+
+    await openMenu("Alpha");
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+
+    act(() => {
+      useRuntimeStore.setState({
+        sessions: [{ id: "session-b", cwd, name: "Beta" }],
+      });
+    });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  });
+
+  it("closes the shared menu when the active session is filtered out by query or title change", async () => {
+    vi.stubGlobal("fetch", vi.fn());
+    const view = renderList("");
+
+    await openMenu("Alpha");
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+
+    // Filter out Alpha via search query without removing it from store sessions.
+    view.rerender(
+      <MemoryRouter initialEntries={["/elsewhere"]}>
+        <FeedbackProvider>
+          <WorkspaceSessionList cwd={cwd} query="Beta" />
+          <LocationProbe />
+        </FeedbackProvider>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    // Open menu on Beta while filtered, then change Beta's title so it no longer matches "Beta".
+    await openMenu("Beta");
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    act(() => {
+      useRuntimeStore.setState({
+        sessions: [
+          { id: "session-a", cwd, name: "Alpha" },
+          { id: "session-b", cwd, name: "Gamma" },
+        ],
+      });
+    });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  });
+
+  it("clears pointer suppression on pointercancel or drag-away and supports Tab/Shift+Tab dismissal", async () => {
+    vi.stubGlobal("fetch", vi.fn());
+    renderList();
+
+    const trigger = screen.getByRole("button", { name: "Manage conversation: Alpha" });
+    await openMenu("Alpha");
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+
+    // Simulate pointerdown on the open trigger followed by pointercancel (no click).
+    fireEvent.pointerDown(trigger, { pointerId: 1 });
+    fireEvent.pointerCancel(window, { pointerId: 1 });
+    // Close via Escape to mimic light-dismiss having closed it, then verify the
+    // very next click is NOT swallowed.
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    fireEvent.click(trigger);
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+
+    // Simulate pointerdown followed by pointerup outside without a click (drag-away).
+    fireEvent.pointerDown(trigger, { pointerId: 2 });
+    fireEvent.pointerUp(window, { pointerId: 2 });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    fireEvent.click(trigger);
+    const menu = await screen.findByRole("menu");
+
+    // Tab and Shift+Tab close the menu without trapping focus.
+    fireEvent.keyDown(menu, { key: "Tab" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    fireEvent.click(trigger);
+    const reopened = await screen.findByRole("menu");
+    fireEvent.keyDown(reopened, { key: "Tab", shiftKey: true });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   });
 });

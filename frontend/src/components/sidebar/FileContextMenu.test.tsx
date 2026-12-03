@@ -6,12 +6,12 @@ import { FileContextMenu, type FileListEntry } from "./FileContextMenu";
 const file: FileListEntry = { path: "reports/q1.csv", name: "q1.csv", isDir: false, size: 10, modified: 1 };
 const folder: FileListEntry = { path: "reports", name: "reports", isDir: true, size: 0, modified: 1 };
 
-function renderMenu(entry: FileListEntry, onDownload?: () => void) {
-  render(
+function renderMenu(entry: FileListEntry, onDownload?: () => void, onClose: () => void = () => undefined) {
+  return render(
     <FileContextMenu
       entry={entry}
       point={{ x: 10, y: 20 }}
-      onClose={() => undefined}
+      onClose={onClose}
       referenced={false}
       onToggleReference={() => undefined}
       onCopy={() => undefined}
@@ -54,5 +54,26 @@ describe("FileContextMenu download item", () => {
   it("hides Download when the caller offers no handler", () => {
     renderMenu(file);
     expect(screen.queryByRole("menuitem", { name: "Download" })).toBeNull();
+  });
+
+  it("dismisses on external scroll and window resize while allowing internal menu scroll", () => {
+    const onClose = vi.fn();
+    const externalScroller = document.createElement("div");
+    document.body.appendChild(externalScroller);
+    try {
+      renderMenu(file, vi.fn(), onClose);
+      const menu = screen.getByRole("menu", { name: file.name });
+
+      fireEvent.scroll(menu);
+      expect(onClose).not.toHaveBeenCalled();
+
+      fireEvent.scroll(externalScroller);
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      fireEvent.resize(window);
+      expect(onClose).toHaveBeenCalledTimes(2);
+    } finally {
+      externalScroller.remove();
+    }
   });
 });

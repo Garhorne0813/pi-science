@@ -159,8 +159,7 @@ function ServiceCard({ provider, search, open, onToggle, onDialog }: ServiceCard
       <DropdownMenu
         placement="below"
         alignment="end"
-        menuWidth={176}
-        className="z-[120]"
+        menuWidth={184}
         isMenuOpen={menuOpen}
         onOpenChange={setMenuOpen}
         renderTrigger={(triggerProps) => (

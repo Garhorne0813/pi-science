@@ -1,7 +1,7 @@
 import { SettingsSaveMode } from "./SettingsSaveMode";
 import { useSettingsDraftStatus } from "./SettingsDraftStatus";
 import { SettingsToggle } from "./SettingsToggle";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { settingsSchema, type MemorySettings } from "@pi-science/contracts";
 import { Section } from "./Section";
@@ -11,6 +11,12 @@ import { SettingsSaveBar } from "./SettingsSaveBar";
 import { useSettingsAutosave } from "./useSettingsAutosave";
 
 const draftKey = "pi-science.memory-settings-draft";
+const emptyModels: Array<{ value: string; label: string }> = [];
+function withUnavailableModel(options: typeof emptyModels, selected: string, unavailableLabel: string) {
+  return options.some((option) => option.value === selected)
+    ? options
+    : [...options, { value: selected, label: `${selected} · ${unavailableLabel}` }];
+}
 export function clearMemorySettingsDraft() { try { sessionStorage.removeItem(draftKey); } catch { /* storage unavailable */ } }
 
 const inputClass =
@@ -20,7 +26,7 @@ export function MemorySettingsForm({
   value,
   busy,
   save,
-  models = [],
+  models = emptyModels,
   onDirtyChange,
 }: {
   models?: Array<{ value: string; label: string }>;
@@ -31,6 +37,11 @@ export function MemorySettingsForm({
 }) {
   const { t } = useTranslation();
   const [s, set] = useState(() => { try { const draft = JSON.parse(sessionStorage.getItem(draftKey) || "null"); if (draft?.recall && draft?.extraction && draft?.dream && draft?.budget && draft?.review) return draft as MemorySettings; } catch { /* invalid draft */ } return value; });
+  const inheritLabel = t("memory.inheritModel");
+  const unavailableLabel = t("memory.modelUnavailable");
+  const baseModelOptions = useMemo(() => [{ value: "inherit", label: inheritLabel }, ...models], [inheritLabel, models]);
+  const extractionOptions = useMemo(() => withUnavailableModel(baseModelOptions, s.extraction.model, unavailableLabel), [baseModelOptions, s.extraction.model, unavailableLabel]);
+  const dreamOptions = useMemo(() => withUnavailableModel(baseModelOptions, s.dream.model, unavailableLabel), [baseModelOptions, s.dream.model, unavailableLabel]);
   const draft = JSON.stringify(s);
   const dirty = draft !== JSON.stringify(value);
   const [attempt, setAttempt] = useState<{ draft: string; saved: boolean } | null>(null);
@@ -105,21 +116,11 @@ export function MemorySettingsForm({
             : "memory.dreamModel",
         )}
         value={s[kind].model}
-        options={[
-          { value: "inherit", label: t("memory.inheritModel") },
-          ...models,
-          ...(s[kind].model !== "inherit" &&
-          !models.some((m) => m.value === s[kind].model)
-            ? [
-                {
-                  value: s[kind].model,
-                  label: s[kind].model + " · " + t("memory.modelUnavailable"),
-                },
-              ]
-            : []),
-        ]}
+        options={kind === "extraction" ? extractionOptions : dreamOptions}
         disabled={busy}
         searchable
+        maxVisibleOptions={50}
+        moreResultsLabel={t("settings.selection.refineSearch")}
         onSelect={(model) => set({ ...s, [kind]: { ...s[kind], model } })}
         variant="field"
         className="w-full sm:w-60"

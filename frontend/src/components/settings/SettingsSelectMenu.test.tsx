@@ -5,7 +5,7 @@ import { SettingsSelectMenu } from "./SettingsSelectMenu";
 afterEach(cleanup);
 
 describe("SettingsSelectMenu", () => {
-  it("opens the menu above the settings dialog (portal z-index above the z-[95] overlay)", async () => {
+  it("renders the menu inside an Astryx top-layer popover surface", async () => {
     render(
       <SettingsSelectMenu
         value="light"
@@ -17,11 +17,12 @@ describe("SettingsSelectMenu", () => {
     const trigger = screen.getByRole("button", { name: "Appearance: Light" });
     fireEvent.pointerDown(trigger);
     fireEvent.click(trigger);
-    const menu = await screen.findByRole("menu");
-    expect(menu).toHaveClass("z-[130]");
+    const menu = await screen.findByRole("menu", { name: "Appearance" });
+    expect(menu.closest("[popover]")).not.toBeNull();
+    expect(menu).toHaveClass("astryx-dropdown-menu");
   });
 
-  it("shows the selected value, marks it with a check, and calls onSelect with the picked value", async () => {
+  it("shows a check on the selected radio item and calls onSelect with the picked value", async () => {
     const onSelect = vi.fn();
     render(
       <SettingsSelectMenu
@@ -37,8 +38,12 @@ describe("SettingsSelectMenu", () => {
     fireEvent.click(trigger);
     const current = await screen.findByRole("menuitemradio", { name: "Light" });
     expect(current).toHaveAttribute("aria-checked", "true");
-    expect(current.querySelector("svg")).not.toBeNull();
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Dark" }));
+    expect(current.querySelector(".lucide-check")).not.toBeNull();
+    expect(current).toHaveClass("[&_.astryx-dropdown-menu-radio]:hidden");
+    const other = screen.getByRole("menuitemradio", { name: "Dark" });
+    expect(other).toHaveAttribute("aria-checked", "false");
+    expect(other.querySelector(".lucide-check")).toBeNull();
+    fireEvent.click(other);
     expect(onSelect).toHaveBeenCalledWith("dark");
   });
 
@@ -94,7 +99,7 @@ describe("SettingsSelectMenu", () => {
     expect(trigger).not.toHaveClass("w-full");
   });
 
-  it("caps the menu height to the viewport and scrolls long lists", async () => {
+  it("caps the menu height via Astryx menuMaxHeight so long lists scroll inside the viewport", async () => {
     const options = Array.from({ length: 30 }, (_, index) => ({ value: `m${index}`, label: `Model ${index}` }));
     render(
       <SettingsSelectMenu
@@ -107,13 +112,10 @@ describe("SettingsSelectMenu", () => {
     const trigger = screen.getByRole("button", { name: "Default model: Model 0" });
     fireEvent.pointerDown(trigger);
     fireEvent.click(trigger);
-    const menu = await screen.findByRole("menu");
-    // The adapter caps the surface through inline geometry instead of a dvh class.
-    expect(menu).toHaveClass("flex", "min-h-0", "flex-1", "flex-col", "overflow-y-auto", "overscroll-contain");
+    const menu = await screen.findByRole("menu", { name: "Default model" });
     const surface = menu.closest("[popover]") as HTMLElement | null;
-    const maxHeight = Number.parseFloat(surface?.style.maxHeight ?? "");
-    expect(maxHeight).toBeGreaterThan(0);
-    expect(maxHeight).toBeLessThanOrEqual(22 * 16);
+    expect(surface).not.toBeNull();
+    expect(surface?.style.getPropertyValue("--x-maxBlockSize") || menu.style.getPropertyValue("--x-maxHeight")).toContain("352px");
   });
 
   it("searchable menu focuses the filter, filters options, and selects a filtered item", async () => {

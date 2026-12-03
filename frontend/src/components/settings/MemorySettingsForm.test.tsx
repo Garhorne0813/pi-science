@@ -4,6 +4,15 @@ import { settingsSchema } from "@pi-science/contracts";
 import { MemorySettingsForm } from "./MemorySettingsForm";
 import i18n from "../../i18n";
 
+const menuRenders = vi.hoisted(() => [] as Array<{ ariaLabel: string; options: unknown }>);
+vi.mock("./SettingsSelectMenu", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./SettingsSelectMenu")>();
+  return { ...actual, SettingsSelectMenu: (props: React.ComponentProps<typeof actual.SettingsSelectMenu>) => {
+    menuRenders.push({ ariaLabel: props.ariaLabel, options: props.options });
+    return <actual.SettingsSelectMenu {...props} />;
+  } };
+});
+
 beforeAll(async () => {
   await i18n.changeLanguage("en");
 });
@@ -168,4 +177,40 @@ it("flushes a valid draft when closed and retains it until the server confirms",
   fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
   expect(screen.getByRole("spinbutton", { name: "Daily token limit" })).toHaveValue(value.budget.dailyTokens);
   expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+});
+
+it("limits model results while keeping an unavailable selection searchable", async () => {
+  const value = settingsSchema.parse({ enabled: true });
+  render(<MemorySettingsForm
+    value={{ ...value, extraction: { ...value.extraction, enabled: true, model: "missing/model" }, revision: 1 }}
+    busy={false}
+    save={vi.fn(async () => true)}
+    models={Array.from({ length: 55 }, (_, i) => ({ value: `model-${i}`, label: `Model ${i}` }))}
+  />);
+  const trigger = screen.getByRole("button", { name: "Extraction model: missing/model · Unavailable" });
+  fireEvent.pointerDown(trigger);
+  fireEvent.click(trigger);
+  expect(await screen.findAllByRole("menuitemradio")).toHaveLength(50);
+  expect(screen.getByText(/refine.*search/i)).toBeInTheDocument();
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "missing/model" } });
+  expect(await screen.findByRole("menuitemradio", { name: "missing/model · Unavailable" })).toHaveAttribute("aria-checked", "true");
+});
+
+it("keeps model option references stable when an unrelated field changes", () => {
+  menuRenders.length = 0;
+  const value = settingsSchema.parse({ enabled: true });
+  render(<MemorySettingsForm
+    value={{ ...value, extraction: { ...value.extraction, enabled: true }, dream: { ...value.dream, enabled: true }, revision: 1 }}
+    busy={false}
+    save={vi.fn(async () => true)}
+    models={[{ value: "configured/model", label: "Configured model" }]}
+  />);
+  const optionsFor = (label: string) => menuRenders.filter((render) => render.ariaLabel === label).at(-1)?.options;
+  const extraction = optionsFor("Extraction model");
+  const dream = optionsFor("Dream model");
+  expect(extraction).toBeDefined();
+  expect(dream).toBeDefined();
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Daily token limit" }), { target: { value: "12345" } });
+  expect(optionsFor("Extraction model")).toBe(extraction);
+  expect(optionsFor("Dream model")).toBe(dream);
 });

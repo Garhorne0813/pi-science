@@ -277,7 +277,7 @@ export function ComputeSettings({ workspaceCwd }: ComputeSettingsProps) {
                     {showPassword.draft ? <EyeOff size={15} /> : <Eye size={15} />}
                   </button>
                 </span>
-                <span className="mt-1 block font-normal text-[10px] leading-4 text-muted/75">{t("settings.computePage.passwordNotSaved")}</span>
+                <span className="mt-1 block font-normal text-[13px] leading-4 text-settings-secondary">{t("settings.computePage.passwordNotSaved")}</span>
               </span>
             </label>
           )}
