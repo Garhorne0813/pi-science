@@ -1,4 +1,5 @@
 import { SessionTitleRepository } from "../../runtime/node/session-titles.js";
+import { SqliteAdmissionError } from "../../storage/sqlite/errors.js";
 import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
 import Fastify from "fastify";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
@@ -403,6 +404,29 @@ describe("follow-up queue routes", () => {
         expect.any(AbortSignal),
       ),
     );
+  });
+
+  it("returns the durable steer ACK when the writer rejects settlement and repairs without resending", async () => {
+    const { app, queue, command, steers } = harness({ streaming: true });
+    await queue.enqueue(cwd, sessionId, { id: first, text: "do this now" });
+    vi.spyOn(queue, "settle").mockRejectedValueOnce(new SqliteAdmissionError("SQLITE_OVERLOADED"));
+    try {
+      const dispatch = await app.inject({
+        method: "POST",
+        url: `/api/sessions/${sessionId}/queue/${first}/dispatch?cwd=${encodeURIComponent(cwd)}`,
+      });
+      expect(dispatch.statusCode).toBe(202);
+      expect(dispatch.json()).toMatchObject({ ok: true, status: "accepted" });
+      expect(await steers.lookup(cwd, sessionId, first, "do this now")).toMatchObject({
+        status: "accepted",
+      });
+      await vi.waitFor(async () =>
+        expect((await queue.read(cwd, sessionId)).entries[0]?.status).toBe("dispatched"),
+      );
+      expect(command).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.close();
+    }
   });
 
   it("delivers a queued entry immediately as a steer", async () => {

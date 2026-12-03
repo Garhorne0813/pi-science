@@ -604,9 +604,18 @@ export function registerSessionMessageRoutes(
         }
         if (result.success) {
           await steers.settle(workspace, sessionId, deliveryId, receipt.attemptId, "accepted");
-          const settled = await queue.settle(workspace, sessionId, entry.id, entry.claim_id, {
-            status: "dispatched",
-          });
+          const settled = await queue
+            .settle(workspace, sessionId, entry.id, entry.claim_id, {
+              status: "dispatched",
+            })
+            .catch((error: unknown) => {
+              app.log.warn(
+                { sessionId, entryId: entry.id, err: error },
+                "Accepted steer queue settlement deferred",
+              );
+              return null;
+            });
+          if (!settled) dispatcher.kick(workspace, sessionId, { immediate: true });
           return reply.code(202).send({ ok: true, status: "accepted", entry: settled ?? entry });
         }
         const code = typeof result.code === "string" && result.code ? result.code : "steer_failed";

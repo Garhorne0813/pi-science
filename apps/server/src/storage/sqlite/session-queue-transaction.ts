@@ -12,57 +12,13 @@ import {
   type QueueRetryResult,
 } from "../../modules/session/session-queue-command.js";
 
-/** Terminal entries stay readable after they settle so a refresh still shows
- *  what happened, but the document must not grow without bound. */
-const TERMINAL_ENTRY_LIMIT = 20;
+import {
+  emptyQueue,
+  normalizeQueue,
+  trimQueue,
+} from "../../modules/session/session-queue-snapshot.js";
+
 const MAX_UNCONFIRMED_RETRIES = 3;
-const DISMISSED_ENTRY_LIMIT = 20;
-const TERMINAL_STATUSES = new Set<QueuedMessage["status"]>(["dispatched", "cancelled"]);
-function emptyQueue(sessionId: string, now: number): SessionQueue {
-  return {
-    session_id: sessionId,
-    paused: false,
-    entries: [],
-    updated_at: new Date(now).toISOString(),
-  };
-}
-
-/** A dispatch that threw between the claim and the settle leaves its entry in
- *  `dispatching`, a state no other operation accepts. Reading recovers such an
- *  entry once its claim is old enough, and `stale_claim` records the reason. */
-function recoverStaleClaims(doc: SessionQueue, now: number): SessionQueue {
-  const timestamp = new Date(now).toISOString();
-  let recovered = false;
-  const entries = doc.entries.map((entry) => {
-    if (entry.status !== "dispatching") return entry;
-    const claimedAt = Date.parse(entry.updated_at);
-    if (now < (entry.lease_until ?? claimedAt + STALE_CLAIM_MS)) return entry;
-    recovered = true;
-    return {
-      ...entry,
-      status: "queued" as const,
-      error_code: "stale_claim",
-      claim_id: undefined,
-      lease_until: undefined,
-      updated_at: timestamp,
-    };
-  });
-  return recovered ? { ...doc, entries, updated_at: timestamp } : doc;
-}
-
-function trim(doc: SessionQueue): SessionQueue {
-  const terminal = doc.entries.filter((entry) => TERMINAL_STATUSES.has(entry.status));
-  const dismissed = doc.entries
-    .filter((entry) => entry.status === "indeterminate" && entry.dismissed_at)
-    .sort((left, right) => left.dismissed_at!.localeCompare(right.dismissed_at!));
-  const drop = new Set(
-    [
-      ...terminal.slice(0, Math.max(0, terminal.length - TERMINAL_ENTRY_LIMIT)),
-      ...dismissed.slice(0, Math.max(0, dismissed.length - DISMISSED_ENTRY_LIMIT)),
-    ].map((entry) => entry.id),
-  );
-  return drop.size ? { ...doc, entries: doc.entries.filter((entry) => !drop.has(entry.id)) } : doc;
-}
 
 export function executeQueue(database: DatabaseSync, command: QueueCommand): unknown {
   database.exec("BEGIN IMMEDIATE");
@@ -114,7 +70,7 @@ class QueueTransaction {
             }),
         })
       : emptyQueue(command.sessionId, this.now);
-    this.doc = trim(recoverStaleClaims(this.stored, this.now));
+    this.doc = normalizeQueue(this.stored, this.now);
   }
 
   private get aborted(): boolean {
@@ -183,7 +139,7 @@ class QueueTransaction {
       created_at: now,
       updated_at: now,
     };
-    this.save(trim({ ...doc, entries: [...doc.entries, entry], updated_at: now }));
+    this.save(trimQueue({ ...doc, entries: [...doc.entries, entry], updated_at: now }));
     return { ok: true, created: true, entry };
   }
 
@@ -398,7 +354,7 @@ class QueueTransaction {
 
   private replace(doc: SessionQueue, entry: QueuedMessage): void {
     this.save(
-      trim({
+      trimQueue({
         ...doc,
         entries: doc.entries.map((candidate) => (candidate.id === entry.id ? entry : candidate)),
         updated_at: entry.updated_at,

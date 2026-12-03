@@ -14,7 +14,7 @@ let queue = Promise.resolve();
 port.on("message", (request: SqliteRequest) => {
   if (request.type === "get" && request.sql === "SELECT 1 /* stall */") return;
   queue = queue.then(async () => {
-    if (request.type === "run" && request.sql.endsWith("/* gate */")) {
+    if ((request.type === "run" || request.type === "get") && request.sql.endsWith("/* gate */")) {
       const releasePath = request.params[0];
       if (typeof releasePath !== "string") throw new Error("SQLite fixture requires a gate path");
       while (!existsSync(releasePath)) await setTimeout(10);
