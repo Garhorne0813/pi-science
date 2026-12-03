@@ -45,3 +45,34 @@ it("rejects worker-supplied scope, SQL and ambiguous identity components", () =>
   ])
     expect(request(operation).success).toBe(false);
 });
+
+it("acknowledges same-status settlement and rejects a conflicting terminal status", async () => {
+  const store = new InMemorySqliteStateStore();
+  try {
+    await store.start();
+    const repository = new ExecutionRepository(store);
+    const cwd = process.cwd();
+    const key = { operationId: "operation", invocationId: "invocation" };
+    const settle = bindBashExecutions(repository, { cwd, sessionId: "owner" });
+    await settle({ action: "start", ...key, request: {}, runtime: {} });
+
+    const original = {
+      action: "finish",
+      ...key,
+      status: "failed",
+      result: { error: "first" },
+    } as const;
+    await expect(settle(original)).resolves.toBe(true);
+    await expect(settle({ ...original, result: { error: "duplicate" } })).resolves.toBe(true);
+    await expect(settle({ ...original, status: "succeeded" })).rejects.toMatchObject({
+      code: "REJECTED",
+    });
+    await expect(settle({ action: "settled", ...key, status: "failed" })).resolves.toBe(true);
+    await expect(settle({ action: "settled", ...key, status: "succeeded" })).resolves.toBe(false);
+    expect(
+      await repository.get(cwd, executionIdFor("bash", "owner", "operation", "invocation")),
+    ).toMatchObject({ status: "failed", result: { error: "first" } });
+  } finally {
+    await store.close();
+  }
+});

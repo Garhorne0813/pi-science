@@ -38,3 +38,53 @@ it.each([true, false])(
     ]);
   },
 );
+
+it.each(["succeeded", "failed"] as const)(
+  "backs off on definite overload and records the %s settlement when capacity returns",
+  async (status) => {
+    vi.useFakeTimers();
+    try {
+      const overload = new ExecutionRequestError("OVERLOADED", "execution storage is overloaded");
+      const request = vi
+        .fn<RequestBashExecution>()
+        .mockRejectedValueOnce(overload)
+        .mockRejectedValueOnce(overload)
+        .mockResolvedValueOnce(true);
+      const operation = { ...settlement, status };
+      const result = settleBashExecution(request, operation);
+      await vi.advanceTimersByTimeAsync(249);
+      expect(request).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(request).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(500);
+      await expect(result).resolves.toBeUndefined();
+      expect(request.mock.calls).toEqual([[operation], [operation], [operation]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("stops retrying on sustained overload", async () => {
+  vi.useFakeTimers();
+  try {
+    const overload = new ExecutionRequestError("OVERLOADED", "execution storage is overloaded");
+    const request = vi.fn<RequestBashExecution>().mockRejectedValue(overload);
+    const rejected = expect(settleBashExecution(request, settlement)).rejects.toBe(overload);
+    await vi.runAllTimersAsync();
+    await rejected;
+    expect(request).toHaveBeenCalledTimes(5);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not retry a definite ownership rejection", async () => {
+  const error = new ExecutionRequestError(
+    "REJECTED",
+    "execution record does not belong to this invocation",
+  );
+  const request = vi.fn<RequestBashExecution>().mockRejectedValue(error);
+  await expect(settleBashExecution(request, settlement)).rejects.toBe(error);
+  expect(request).toHaveBeenCalledTimes(1);
+});

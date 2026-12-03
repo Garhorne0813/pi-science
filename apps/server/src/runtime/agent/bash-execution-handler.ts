@@ -71,6 +71,11 @@ export function bindBashExecutions(
       artifacts: operation.artifacts,
     });
     if (!saved) throw new Error("Execution settlement record is missing");
+    if (saved.status !== operation.status)
+      throw new ExecutionRequestError(
+        "REJECTED",
+        `Execution already settled as ${saved.status}; cannot settle as ${operation.status}`,
+      );
     return true;
   };
 }
