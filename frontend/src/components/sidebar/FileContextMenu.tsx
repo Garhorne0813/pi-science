@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { DropdownMenuDivider, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { Copy, Download, ExternalLink, FilePlus, FolderPlus, Link2, Pencil, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -38,7 +38,31 @@ export function FileContextMenu({ entry, referenced, point, onClose, onToggleRef
 }) {
   const { t } = useTranslation();
   const cursorAnchorRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const hasCreateActions = Boolean(onCreateFile || onCreateFolder);
+
+  // A cursor-anchored context menu sits at fixed viewport coordinates rather
+  // than following a scrolling file row, so external scroll or resize must
+  // dismiss it before another row slides underneath the open menu.
+  useEffect(() => {
+    const handleScroll = (event: Event) => {
+      const menuId = cursorAnchorRef.current?.getAttribute("aria-controls");
+      const menuEl = menuId ? document.getElementById(menuId) : null;
+      const surface = menuEl?.closest("[popover]") ?? menuEl;
+      if (event.target instanceof Node && surface?.contains(event.target)) {
+        return;
+      }
+      onCloseRef.current();
+    };
+    const handleResize = () => onCloseRef.current();
+    window.addEventListener("scroll", handleScroll, true);
+    window.addEventListener("resize", handleResize);
+    return () => {
+      window.removeEventListener("scroll", handleScroll, true);
+      window.removeEventListener("resize", handleResize);
+    };
+  }, []);
 
   return (
     <>
