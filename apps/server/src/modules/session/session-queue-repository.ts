@@ -1,4 +1,5 @@
-import type { QueuedMessage, SessionQueue } from "@pi-science/contracts";
+import { emptyQueue, normalizeQueue } from "./session-queue-snapshot.js";
+import { sessionQueueSchema, type QueuedMessage, type SessionQueue } from "@pi-science/contracts";
 import type { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { workspaceIdentity } from "../../support/workspace-identity.js";
 import {
@@ -33,8 +34,10 @@ export class SessionQueueRepository {
     signal?: AbortSignal,
   ): Promise<T> {
     const workspace = workspaceIdentity(cwd);
-    return this.store.serialized(this.lockKey(workspace, sessionId), () =>
-      this.submit(workspace, sessionId, operation, signal),
+    return this.store.serializedBounded(
+      this.lockKey(workspace, sessionId),
+      { workspace, sessionId, operation },
+      () => this.submit(workspace, sessionId, operation, signal),
     );
   }
 
@@ -60,7 +63,28 @@ export class SessionQueueRepository {
     }
   }
 
-  read(cwd: string, sessionId: string, signal?: AbortSignal): Promise<SessionQueue> {
+  async read(cwd: string, sessionId: string, signal?: AbortSignal): Promise<SessionQueue> {
+    const workspace = workspaceIdentity(cwd);
+    const row = await this.store.get<{ paused: number; updated_at: string; entries: string }>(
+      `
+      SELECT paused, updated_at, (
+        SELECT json_group_array(json(payload_json) ORDER BY ordinal)
+        FROM session_queue_entries WHERE workspace_path = ? AND session_id = ?
+      ) AS entries
+      FROM session_queue_state WHERE workspace_path = ? AND session_id = ?
+    `,
+      [workspace, sessionId, workspace, sessionId],
+    );
+    const now = Date.now();
+    if (!row) return emptyQueue(sessionId, now);
+    const snapshot = sessionQueueSchema.parse({
+      session_id: sessionId,
+      paused: row.paused === 1,
+      updated_at: row.updated_at,
+      entries: JSON.parse(row.entries),
+    });
+    const normalized = normalizeQueue(snapshot, now);
+    if (normalized === snapshot || signal?.aborted) return normalized;
     return this.run(cwd, sessionId, { type: "read" }, signal);
   }
 
@@ -151,11 +175,15 @@ export class SessionQueueRepository {
   ): Promise<T | null> {
     const workspace = workspaceIdentity(cwd);
     // Keep the Server's same-session handoff barrier without holding a SQLite transaction over IPC.
-    return this.store.serialized(this.lockKey(workspace, sessionId), async () => {
-      if (!(await this.submit<boolean>(workspace, sessionId, { type: "hasClaim", entry: claim })))
-        return null;
-      return operation();
-    });
+    return this.store.serializedBounded(
+      this.lockKey(workspace, sessionId),
+      { workspace, sessionId, claim },
+      async () => {
+        if (!(await this.submit<boolean>(workspace, sessionId, { type: "hasClaim", entry: claim })))
+          return null;
+        return operation();
+      },
+    );
   }
 
   async withLease<T>(

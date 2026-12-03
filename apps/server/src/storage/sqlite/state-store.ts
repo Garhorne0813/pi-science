@@ -70,6 +70,11 @@ export interface SqliteDiagnostics {
   journal_mode: string | null;
   pending_requests: number;
   writer: SqliteQueueDiagnostics;
+  serialized_admission: {
+    pending_requests: number;
+    pending_bytes: number;
+    rejected_requests: number;
+  };
   reader?: SqliteQueueDiagnostics;
   error?: string;
   error_code?: string;
@@ -110,6 +115,9 @@ export class SqliteStateStore {
   private pendingBytes = 0;
   private rejectedRequests = 0;
   private readonly keyedOperations = new Map<string, Promise<void>>();
+  private serializedCount = 0;
+  private serializedBytes = 0;
+  private serializedRejected = 0;
   private state: SqliteDiagnostics["status"] = "closed";
   private schemaVersion: number | null = null;
   private journalMode: string | null = null;
@@ -216,6 +224,11 @@ export class SqliteStateStore {
       journal_mode: this.journalMode,
       pending_requests: this.pending.size + (this.reader?.pending.size ?? 0),
       writer: this.queueDiagnostics(),
+      serialized_admission: {
+        pending_requests: this.serializedCount,
+        pending_bytes: this.serializedBytes,
+        rejected_requests: this.serializedRejected,
+      },
       ...(this.reader ? { reader: this.reader.queueDiagnostics() } : {}),
       ...(this.failure ? { error: this.failure.message, error_code: this.failure.code } : {}),
     };
@@ -229,6 +242,40 @@ export class SqliteStateStore {
       oldest_request_ms: oldest ? Math.round(performance.now() - oldest.admittedAt) : null,
       rejected_requests: this.rejectedRequests,
     };
+  }
+
+  /** Reserve space before retaining work in a serialized Server-side handoff. */
+  async serializedBounded<T>(
+    key: string,
+    payload: unknown,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    let bytes: number;
+    try {
+      bytes = this.admit(this.serializedCount, this.serializedBytes, payload);
+    } catch (error) {
+      if (error instanceof SqliteAdmissionError) this.serializedRejected++;
+      throw error;
+    }
+    this.serializedCount++;
+    this.serializedBytes += bytes;
+    try {
+      return await this.serialized(key, operation);
+    } finally {
+      this.serializedCount--;
+      this.serializedBytes -= bytes;
+    }
+  }
+
+  private admit(count: number, pendingBytes: number, payload: unknown): number {
+    const { maxPendingRequests, maxPendingBytes, maxRequestBytes } = this.admission;
+    if (count >= maxPendingRequests) throw new SqliteAdmissionError("SQLITE_OVERLOADED");
+    // Include bound binary arguments and batch envelopes in the encoded payload size.
+    const bytes = serialize(payload).byteLength;
+    if (bytes > Math.min(maxRequestBytes, maxPendingBytes))
+      throw new SqliteAdmissionError("SQLITE_REQUEST_TOO_LARGE");
+    if (bytes + pendingBytes > maxPendingBytes) throw new SqliteAdmissionError("SQLITE_OVERLOADED");
+    return bytes;
   }
 
   /** Serializes an app-owned domain critical section without holding a SQLite
@@ -441,22 +488,11 @@ export class SqliteStateStore {
       // and state checks let them complete even when the business queue is full.
       let bytes = 0;
       if (!lifecycleRequest && request.type !== "migrate") {
-        const { maxPendingRequests, maxPendingBytes, maxRequestBytes } = this.admission;
-        if (this.pending.size >= maxPendingRequests) {
-          this.rejectedRequests++;
-          reject(new SqliteAdmissionError("SQLITE_OVERLOADED"));
-          return;
-        }
-        // Use the encoded payload size, including bound binary arguments and batch envelopes.
-        bytes = serialize(message).byteLength;
-        if (bytes > Math.min(maxRequestBytes, maxPendingBytes)) {
-          this.rejectedRequests++;
-          reject(new SqliteAdmissionError("SQLITE_REQUEST_TOO_LARGE"));
-          return;
-        }
-        if (this.pendingBytes + bytes > maxPendingBytes) {
-          this.rejectedRequests++;
-          reject(new SqliteAdmissionError("SQLITE_OVERLOADED"));
+        try {
+          bytes = this.admit(this.pending.size, this.pendingBytes, message);
+        } catch (error) {
+          if (error instanceof SqliteAdmissionError) this.rejectedRequests++;
+          reject(error);
           return;
         }
       }

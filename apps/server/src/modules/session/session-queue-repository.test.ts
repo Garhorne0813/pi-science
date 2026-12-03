@@ -201,6 +201,77 @@ describe("SessionQueueRepository", () => {
     expect((await queue.read(cwd, sessionId)).entries[0]?.status).toBe("queued");
   }, 20_000);
 
+  it("bounds requests retained by a gated same-session handoff", async () => {
+    const path = store.databasePath;
+    await store.close();
+    store = new SqliteStateStore({
+      path,
+      separateReader: true,
+      admission: { maxPendingRequests: 3, maxPendingBytes: 3_000, maxRequestBytes: 2_000 },
+    });
+    await store.start();
+    const queue = new SessionQueueRepository(store);
+    await queue.enqueue(cwd, sessionId, { id: first, text: "steer" });
+    const entry = await queue.claimNext(cwd, sessionId);
+    if (!entry) throw new Error("missing claim");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const handoff = queue.withClaim(cwd, sessionId, entry, () => gate);
+    const pending = queue.enqueue(cwd, sessionId, { id: second, text: "x".repeat(1600) });
+    let remaining: Promise<unknown> | undefined;
+    try {
+      await expect(
+        queue.enqueue(cwd, sessionId, { id: "byte-overflow", text: "x".repeat(1600) }),
+      ).rejects.toMatchObject({ code: "SQLITE_OVERLOADED" });
+      remaining = queue.enqueue(cwd, sessionId, { id: "third", text: "third" });
+      await expect(
+        queue.enqueue(cwd, sessionId, { id: "count-overflow", text: "fourth" }),
+      ).rejects.toMatchObject({ code: "SQLITE_OVERLOADED" });
+      expect(store.diagnostics().serialized_admission).toMatchObject({
+        pending_requests: 3,
+        rejected_requests: 2,
+        pending_bytes: expect.any(Number),
+      });
+      expect((await queue.read(cwd, sessionId)).entries.map((item) => item.id)).toEqual([first]);
+    } finally {
+      release();
+      await Promise.all([handoff, pending, remaining]);
+    }
+    expect(store.diagnostics().serialized_admission).toMatchObject({
+      pending_requests: 0,
+      pending_bytes: 0,
+    });
+    expect((await queue.read(cwd, sessionId)).entries.map((item) => item.id)).toEqual([
+      first,
+      second,
+      "third",
+    ]);
+  }, 20_000);
+
+  it("reads a normal snapshot while a writer request is gated", async () => {
+    const path = store.databasePath;
+    await store.close();
+    store = new SqliteStateStore({
+      path,
+      separateReader: true,
+      workerPath: new URL("../../storage/sqlite/test-fixtures/gated-worker.ts", import.meta.url),
+    });
+    await store.start();
+    const queue = new SessionQueueRepository(store);
+    await queue.enqueue(cwd, sessionId, { id: first, text: "committed" });
+    const release = join(cwd, "release-writer");
+    const gated = store.run("SELECT 1 /* gate */", [release]);
+    try {
+      expect((await queue.read(cwd, sessionId)).entries[0]?.text).toBe("committed");
+      expect(store.diagnostics().writer.pending_requests).toBe(1);
+    } finally {
+      await writeFile(release, "");
+      await gated;
+    }
+  }, 20_000);
+
   it("keeps sessions apart", async () => {
     const queue = new SessionQueueRepository(store);
     await queue.enqueue(cwd, sessionId, { id: first, text: "for a" });
