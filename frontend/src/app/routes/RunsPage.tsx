@@ -187,23 +187,31 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
     </div>
   );
 
-  return (
-    <WorkspacePage contentClassName="space-y-4">
-      <WorkspacePageHeader
-        title={t("runs.title")}
-        backTo={currentSessionId ? sessionHref(currentSessionId) : root}
+  const header = (
+    <WorkspacePageHeader
+      title={t("runs.title")}
+      backTo={currentSessionId ? sessionHref(currentSessionId) : root}
+    />
+  );
+
+  if (selectedSessionId) {
+    return (
+      <SessionHistory
+        key={JSON.stringify([cwd, selectedSessionId, executionId])}
+        header={header}
+        cwd={cwd}
+        sessionId={selectedSessionId}
+        sessionPicker={sessionPicker}
+        target={target.data}
+        liveConnected={liveConnected}
+        renderDetails={renderDetails}
       />
-      {selectedSessionId ? (
-        <SessionHistory
-          key={JSON.stringify([cwd, selectedSessionId, executionId])}
-          cwd={cwd}
-          sessionId={selectedSessionId}
-          sessionPicker={sessionPicker}
-          target={target.data}
-          liveConnected={liveConnected}
-          renderDetails={renderDetails}
-        />
-      ) : executionId ? (
+    );
+  }
+
+  return (
+    <WorkspacePage fixedHeader={header}>
+      {executionId ? (
         target.data ? (
           renderDetails(target.data)
         ) : target.isError ? (
@@ -235,6 +243,7 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
 }
 
 function SessionHistory({
+  header,
   cwd,
   sessionId,
   sessionPicker,
@@ -242,6 +251,7 @@ function SessionHistory({
   liveConnected,
   renderDetails,
 }: {
+  header: ReactNode;
   cwd: string;
   sessionId: string;
   sessionPicker: ReactNode;
@@ -274,23 +284,30 @@ function SessionHistory({
   if (pinTarget && target && !runsById.has(target.execution_id)) runs.unshift(target);
 
   return (
-    <>
-      <RunsToolbar
-        sessionPicker={sessionPicker}
-        search={search}
-        onlyErrors={onlyErrors}
-        onSearch={(value) => {
-          setSearch(value);
-          setPinTarget(false);
-          setExpandedId(null);
-        }}
-        onOnlyErrors={(value) => {
-          if (value === onlyErrors) return;
-          setOnlyErrors(value);
-          setPinTarget(false);
-          setExpandedId(null);
-        }}
-      />
+    <WorkspacePage
+      contentClassName="space-y-4"
+      fixedHeader={
+        <div className="space-y-4">
+          {header}
+          <RunsToolbar
+            sessionPicker={sessionPicker}
+            search={search}
+            onlyErrors={onlyErrors}
+            onSearch={(value) => {
+              setSearch(value);
+              setPinTarget(false);
+              setExpandedId(null);
+            }}
+            onOnlyErrors={(value) => {
+              if (value === onlyErrors) return;
+              setOnlyErrors(value);
+              setPinTarget(false);
+              setExpandedId(null);
+            }}
+          />
+        </div>
+      }
+    >
       {summary && (
         <p
           aria-live="polite"
@@ -334,6 +351,6 @@ function SessionHistory({
           </Button>
         </div>
       )}
-    </>
+    </WorkspacePage>
   );
 }

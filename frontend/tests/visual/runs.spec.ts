@@ -69,10 +69,23 @@ test("conversation-scoped history, append pagination, and inline evidence @acces
   expect(otherSessionRequests).toEqual([]);
   await expect(page.getByRole("button", { name: /Analysis 124/ })).toHaveAttribute("aria-expanded", "false");
   await expect(page.getByRole("region", { name: "Execution details" })).toHaveCount(0);
+
+  const heading = page.getByRole("heading", { name: "Executions", exact: true });
+  const search = page.getByRole("searchbox", { name: "Search executions" });
+  const firstRun = page.getByRole("button", { name: /Analysis 124/ });
+  const headingTop = await heading.evaluate((el) => el.getBoundingClientRect().top);
+  const searchTop = await search.evaluate((el) => el.getBoundingClientRect().top);
+  await firstRun.hover();
+  const rowTop = await firstRun.evaluate((el) => el.getBoundingClientRect().top);
+  await page.mouse.wheel(0, 220);
+  await expect.poll(() => firstRun.evaluate((el) => el.getBoundingClientRect().top)).toBeLessThan(rowTop - 100);
+  expect(await heading.evaluate((el) => el.getBoundingClientRect().top)).toBe(headingTop);
+  expect(await search.evaluate((el) => el.getBoundingClientRect().top)).toBe(searchTop);
+
   await page.getByRole("button", { name: "Load more" }).click();
   await expect(page.getByRole("button", { name: /Analysis 25\b/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /Analysis 124/ })).toBeAttached();
-  await page.getByRole("searchbox", { name: "Search executions" }).fill("analysis-0");
+  await search.fill("analysis-0");
   const filters = page.getByRole("group", { name: "Filter executions" });
   await expect(filters.getByRole("button", { name: "All executions" })).toHaveAttribute("aria-pressed", "true");
   const errors = filters.getByRole("button", { name: "Only errors" });
