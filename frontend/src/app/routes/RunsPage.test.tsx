@@ -164,13 +164,14 @@ it("starts with the opening conversation even when empty and resets browsing sta
   const picker = screen.getByRole("combobox", { name: "Conversation" });
   expect(picker).toHaveDisplayValue("Conversation A");
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "no match" } });
-  fireEvent.click(screen.getByRole("checkbox", { name: "Only errors" }));
+  fireEvent.click(screen.getByRole("button", { name: "Only errors" }));
   fireEvent.change(picker, { target: { value: "B" } });
 
   const job = await screen.findByRole("button", { name: /node train.js/ });
   expect(job).toHaveAttribute("aria-expanded", "false");
   expect(screen.getByRole("searchbox")).toHaveValue("");
-  expect(screen.getByRole("checkbox")).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "All executions" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: "Only errors" })).toHaveAttribute("aria-pressed", "false");
   expect(screen.queryByRole("tab")).toBeNull();
   expect(requests().some((url) => url.pathname.endsWith("/logs"))).toBe(false);
   expect(listRequests().at(-1)?.searchParams.get("offset")).toBe("0");
@@ -248,11 +249,17 @@ it("loads later pages and sends both filters to the server before pagination", a
   expect(await screen.findByText("Task 99", { exact: true })).toBeVisible();
   expect(screen.getByText("Task 0", { exact: true })).toBeVisible();
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Task 12" } });
-  fireEvent.click(screen.getByRole("checkbox", { name: "Only errors" }));
+  fireEvent.click(screen.getByRole("button", { name: "Only errors" }));
   expect(await screen.findByText("Task 121", { exact: true })).toBeVisible();
   expect(screen.queryByText("Task 120", { exact: true })).toBeNull();
   expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   expect(listRequests().at(-1)?.searchParams.toString()).toContain("search=Task+12&only_errors=true&offset=0");
+  expect(screen.getByRole("button", { name: "Only errors" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(screen.getByRole("button", { name: "All executions" }));
+  expect(await screen.findByText("Task 120", { exact: true })).toBeVisible();
+  expect(screen.getByRole("searchbox")).toHaveValue("Task 12");
+  expect(screen.getByRole("button", { name: "All executions" })).toHaveAttribute("aria-pressed", "true");
+  expect(listRequests().at(-1)?.searchParams.has("only_errors")).toBe(false);
   expect(listRequests().every((url) => url.searchParams.get("session_id") === "B")).toBe(true);
 });
 
@@ -307,7 +314,8 @@ it("opens an older direct record in its actual conversation and deduplicates it 
   records = [...Array.from({ length: 50 }, (_, index) => ({ ...toolExecution, execution_id: `fresh-${index}`, request: { tool: `newer-${index}` } })), kernelExecution];
   show("/workspace/%2Fworkspace/runs?session_id=A&execution=exec_kernel");
   const detail = await screen.findByRole("region", { name: "Execution details" });
-  expect(within(detail).getByRole("heading", { name: "print('ok')" })).toBeVisible();
+  expect(detail).toBeVisible();
+  expect(screen.getByRole("button", { name: /print\('ok'\)/ })).toHaveAttribute("aria-expanded", "true");
   expect(screen.getByRole("combobox")).toHaveValue("B");
   expect(listRequests().every((url) => url.searchParams.get("session_id") === "B")).toBe(true);
   fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
@@ -321,7 +329,7 @@ it.each(["only errors", "search"])("drops the direct target after applying %s an
   expect(await screen.findByRole("region", { name: "Execution details" })).toBeVisible();
 
   if (filter === "only errors") {
-    fireEvent.click(screen.getByRole("checkbox", { name: "Only errors" }));
+    fireEvent.click(screen.getByRole("button", { name: "Only errors" }));
     expect(await screen.findByRole("button", { name: /node train.js/ })).toBeVisible();
     expect(listRequests().at(-1)?.searchParams.get("only_errors")).toBe("true");
   } else {

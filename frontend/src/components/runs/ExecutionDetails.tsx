@@ -4,12 +4,15 @@ import { ArrowUpRight, Crosshair } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import type { ExecutionLog, ExecutionRecord } from "@pi-science/contracts";
+import { cn } from "../../lib/ui";
+import { Button, buttonClass } from "../ui/controls";
 import { executionArguments, isActiveExecution, runLogQuery } from "../../lib/runs";
 import { executionDuration, executionShortLabel, formatTimestamp } from "./run-formatters";
 
 interface ExecutionDetailsProps {
   run: ExecutionRecord;
   cwd: string;
+  inCard?: boolean;
   onCopy: (text: string) => void;
   onOpenFile: (path: string) => void;
   onLocateFile: (path: string) => void;
@@ -17,14 +20,13 @@ interface ExecutionDetailsProps {
   onAsk: (run: ExecutionRecord, log?: ExecutionLog) => void;
 }
 
-const actionClass =
-  "inline-flex min-h-8 items-center gap-1.5 rounded-input border border-border bg-surface px-2.5 text-xs text-text hover:bg-surface-hover";
 const blockClass =
-  "max-h-64 overflow-auto rounded-input border border-border bg-surface px-3 py-2 font-mono text-[13px] leading-relaxed text-text";
+  "max-h-64 overflow-auto rounded-input border border-faint bg-surface px-3 py-2 font-mono text-[13px] leading-relaxed text-text";
 
 export function ExecutionDetails({
   run,
   cwd,
+  inCard = false,
   onCopy,
   onOpenFile,
   onLocateFile,
@@ -58,22 +60,28 @@ export function ExecutionDetails({
   return (
     <section
       aria-label={t("runs.details")}
-      className="min-w-0 space-y-4 border-t border-faint bg-bg/60 p-3 sm:px-5 sm:py-4"
+      className={
+        inCard
+          ? "mx-4 min-w-0 space-y-4 border-t border-faint py-4"
+          : "min-w-0 space-y-4 rounded-card border border-border bg-surface-raised p-4"
+      }
     >
-      <header className="space-y-1">
-        <h2 className="break-words text-sm font-semibold text-text">{executionShortLabel(run)}</h2>
-        <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
-          <span>{t(`runs.status.${run.status}`)}</span>
-          <time dateTime={run.created_at}>{formatTimestamp(run.created_at)}</time>
-          <span>{executionDuration(run)}</span>
-        </p>
-      </header>
+      {!inCard && (
+        <header className="space-y-1">
+          <h2 className="break-words text-ui-body font-semibold text-text">{executionShortLabel(run)}</h2>
+          <p className="flex flex-wrap gap-x-3 gap-y-1 text-ui-caption text-muted">
+            <span>{t(`runs.status.${run.status}`)}</span>
+            <time dateTime={run.created_at}>{formatTimestamp(run.created_at)}</time>
+            <span>{executionDuration(run)}</span>
+          </p>
+        </header>
+      )}
 
       {(result.error || result.exit_code != null || (summary && summary !== stdout?.trim())) && (
         <DetailSection title={t("runs.result")}>
           {result.error && (
             <p
-              className="max-h-48 overflow-auto whitespace-pre-wrap break-words text-sm text-error-text"
+              className="max-h-48 overflow-auto whitespace-pre-wrap break-words text-ui-label text-error-text"
               tabIndex={0}
             >
               {result.error}
@@ -83,16 +91,16 @@ export function ExecutionDetails({
             <EvidenceBlock title={t("runs.resultPreview")} text={summary} onCopy={onCopy} wrap />
           )}
           {result.exit_code != null && (
-            <p className="text-xs text-muted">{t("runs.exitCode", { code: result.exit_code })}</p>
+            <p className="text-ui-caption text-muted">{t("runs.exitCode", { code: result.exit_code })}</p>
           )}
         </DetailSection>
       )}
 
       {(request.code || command || request.tool || argsText) && (
         <DetailSection title={t("runs.input")}>
-          {request.tool && <p className="break-words text-sm text-text">{request.tool}</p>}
+          {request.tool && <p className="break-words text-ui-label text-text">{request.tool}</p>}
           {request.code_truncated === true && (
-            <p className="text-xs text-warn-text">{t("runs.codeTruncated")}</p>
+            <p className="text-ui-caption text-warn-text">{t("runs.codeTruncated")}</p>
           )}
           {request.code && <EvidenceBlock title={t("runs.code")} text={request.code} onCopy={onCopy} />}
           {command && <EvidenceBlock title={t("runs.command")} text={command} onCopy={onCopy} />}
@@ -103,17 +111,17 @@ export function ExecutionDetails({
       {(log.isPending || log.isError || log.data?.complete === false || stdout || stderr) && (
         <DetailSection title={t("runs.log")}>
           {log.isPending && (
-            <p role="status" className="text-xs text-muted">
+            <p role="status" className="text-ui-caption text-muted">
               {t("common.loading")}
             </p>
           )}
           {log.isError && (
-            <p role="alert" className="text-xs text-error-text">
+            <p role="alert" className="text-ui-caption text-error-text">
               {t("runs.logError")}
             </p>
           )}
           {(log.data?.complete === false || (!log.data && (stdout || stderr))) && (
-            <p className="text-xs text-muted">{t("runs.logPreview")}</p>
+            <p className="text-ui-caption text-muted">{t("runs.logPreview")}</p>
           )}
           {stderr && <EvidenceBlock title="stderr" text={stderr} onCopy={onCopy} />}
           {stdout && <EvidenceBlock title="stdout" text={stdout} onCopy={onCopy} />}
@@ -136,24 +144,23 @@ export function ExecutionDetails({
         <DetailSection title={t("runs.artifacts")}>
           <div className="flex flex-wrap gap-2">
             {run.artifacts.map((artifact) => (
-              <button
-                type="button"
+              <Button
                 key={`${artifact.artifact_id}:${artifact.version}:${artifact.relation}`}
                 onClick={() => onOpenArtifact(artifact)}
-                className={`${actionClass} max-w-full text-left`}
+                className="max-w-full justify-start text-left"
               >
                 <span className="min-w-0 break-all">
                   {artifact.artifact_id} · v{artifact.version} · {t(`runs.artifact.${artifact.relation}`)}
                 </span>
                 <ArrowUpRight size={13} aria-hidden="true" className="shrink-0" />
-              </button>
+              </Button>
             ))}
           </div>
         </DetailSection>
       )}
 
-      <details className="rounded-input border border-border px-3 py-2">
-        <summary className="cursor-pointer text-sm font-medium text-text">
+      <details className="rounded-input border border-faint bg-surface p-3">
+        <summary className="cursor-pointer text-ui-label font-medium text-text">
           {t("runs.advancedEvidence")}
         </summary>
         <div className="mt-3 space-y-3">
@@ -168,15 +175,15 @@ export function ExecutionDetails({
 
       {(locateHref || sessionId) && (
         <div className="flex flex-wrap gap-2">
+          {sessionId && (
+            <Button primary onClick={() => onAsk(run, log.data)}>
+              {t("runs.askAgent")}
+            </Button>
+          )}
           {locateHref && (
-            <Link to={locateHref} className={actionClass}>
+            <Link to={locateHref} className={buttonClass}>
               {t("runs.locateExecution")}
             </Link>
-          )}
-          {sessionId && (
-            <button type="button" className={actionClass} onClick={() => onAsk(run, log.data)}>
-              {t("runs.askAgent")}
-            </button>
           )}
         </div>
       )}
@@ -199,13 +206,16 @@ function FileList({
   if (!files.length) return null;
   return (
     <DetailSection title={title}>
-      <ul className="divide-y divide-faint rounded-input border border-border">
+      <ul className="space-y-2">
         {files.map((file) => (
-          <li key={`${file.path}:${file.detection}`} className="flex min-w-0 items-center gap-2 px-2">
+          <li
+            key={`${file.path}:${file.detection}`}
+            className="flex min-w-0 items-center gap-2 rounded-input border border-faint bg-surface p-2"
+          >
             <button
               type="button"
               onClick={() => onOpen(file.path)}
-              className="flex min-h-8 min-w-0 flex-1 items-center gap-2 px-1 py-1.5 text-left text-xs text-text hover:text-accent"
+              className="flex min-h-8 min-w-0 flex-1 items-center gap-2 px-1 py-1.5 text-left text-ui-caption text-link hover:underline"
             >
               <span className="min-w-0 break-all font-mono">{file.path}</span>
               <ArrowUpRight size={13} aria-hidden="true" className="shrink-0" />
@@ -215,7 +225,7 @@ function FileList({
               onClick={() => onLocate(file.path)}
               aria-label={t("files.revealInTree")}
               title={t("files.revealInTree")}
-              className="rounded-small p-2 text-muted hover:bg-surface-hover hover:text-accent"
+              className={cn(buttonClass, "min-h-8 px-2 py-1")}
             >
               <Crosshair size={14} aria-hidden="true" />
             </button>
@@ -241,16 +251,15 @@ function EvidenceBlock({
   return (
     <div className="min-w-0">
       <div className="mb-1 flex items-center justify-between gap-2">
-        <p className="text-xs font-medium text-muted">{title}</p>
+        <p className="text-ui-caption font-medium text-muted">{title}</p>
         {onCopy && (
-          <button
-            type="button"
-            className={actionClass}
+          <Button
+            className="min-h-8 px-2.5 py-1 text-ui-caption"
             onClick={() => onCopy(text)}
             aria-label={t("runs.copyField", { field: title })}
           >
             {t("conversation.copy")}
-          </button>
+          </Button>
         )}
       </div>
       <pre
@@ -267,7 +276,7 @@ function EvidenceBlock({
 function DetailSection({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="min-w-0 space-y-2">
-      <h3 className="text-xs font-semibold text-muted">{title}</h3>
+      <h3 className="text-ui-label font-semibold text-text">{title}</h3>
       {children}
     </section>
   );

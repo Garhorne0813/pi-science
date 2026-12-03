@@ -32,10 +32,7 @@ export function ExecutionLedger({
 }) {
   const { t } = useTranslation();
   return (
-    <ul
-      aria-label={t("runs.title")}
-      className="min-w-0 divide-y divide-faint overflow-hidden rounded-card border border-border bg-surface"
-    >
+    <ul aria-label={t("runs.title")} className="min-w-0 space-y-4">
       {runs.map((run) => {
         const expanded = expandedId === run.execution_id;
         const label = executionShortLabel(run);
@@ -46,19 +43,20 @@ export function ExecutionLedger({
           <li
             key={run.execution_id}
             ref={run.execution_id === targetId ? scrollToTarget : undefined}
-            className="min-w-0"
+            className="min-w-0 rounded-card border border-border bg-surface-raised"
           >
             <button
               type="button"
               aria-expanded={expanded}
               onClick={() => onToggle(run.execution_id)}
-              className="flex w-full min-w-0 items-start gap-2 px-3 py-3 text-left hover:bg-surface-hover focus-visible:outline-accent sm:px-4"
+              className="group flex w-full min-w-0 items-start gap-2 rounded-card p-4 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
             >
-              <Chevron size={15} aria-hidden="true" className="mt-0.5 shrink-0 text-muted" />
-              <ExecutionStatusIcon status={run.status} />
+              <span className="mt-0.5 shrink-0">
+                <ExecutionStatusIcon status={run.status} />
+              </span>
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-medium text-text">{label}</span>
-                <span className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums text-muted">
+                <span className="block break-words text-ui-body font-semibold text-text">{label}</span>
+                <span className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-ui-caption tabular-nums text-muted">
                   <span>{t(`runs.status.${run.status}`)}</span>
                   <span className="min-w-0 break-words">
                     {tool && tool !== label ? tool : t(`runs.kind.${run.kind}`)}
@@ -66,12 +64,17 @@ export function ExecutionLedger({
                   <time dateTime={run.created_at}>{formatTimestamp(run.created_at)}</time>
                   <span>{executionDuration(run)}</span>
                 </span>
-                {error && (
-                  <span className="mt-1 block truncate text-xs text-error-text">
+                {error && (!expanded || !run.result.error) && (
+                  <span className="mt-1 block break-words text-ui-caption text-error-text">
                     {executionPreview(error)}
                   </span>
                 )}
               </span>
+              <Chevron
+                size={16}
+                aria-hidden="true"
+                className="mt-0.5 shrink-0 text-muted group-hover:text-text"
+              />
             </button>
             {expanded && renderDetails(run)}
           </li>

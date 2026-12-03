@@ -72,7 +72,11 @@ test("conversation-scoped history, append pagination, and inline evidence @acces
   await expect(page.getByRole("button", { name: /Analysis 25\b/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /Analysis 124/ })).toBeAttached();
   await page.getByRole("searchbox", { name: "Search executions" }).fill("analysis-0");
-  await page.getByRole("checkbox", { name: "Only errors" }).check();
+  const filters = page.getByRole("group", { name: "Filter executions" });
+  await expect(filters.getByRole("button", { name: "All executions" })).toHaveAttribute("aria-pressed", "true");
+  const errors = filters.getByRole("button", { name: "Only errors" });
+  await errors.press("Enter");
+  await expect(errors).toHaveAttribute("aria-pressed", "true");
   expect(requests.some((url) => url.pathname.endsWith("/logs"))).toBe(false);
   await page.getByRole("button", { name: /Analysis 0\b/ }).click();
 
@@ -94,7 +98,8 @@ test("an explicit historical run opens in its actual session and remains unique 
   const requests = await installRuns(page);
   await page.goto(`${root}/runs?session_id=${VISUAL_SESSION}&execution=exec-0`);
   const detail = page.getByRole("region", { name: "Execution details" });
-  await expect(detail.getByRole("heading", { name: "Analysis 0" })).toBeVisible();
+  await expect(detail).toBeVisible();
+  await expect(page.getByRole("button", { name: /Analysis 0\b/ })).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByRole("combobox", { name: "Conversation" })).toHaveValue(other);
   await page.getByRole("button", { name: "Load more" }).click();
   await expect(page.getByRole("button", { name: /Analysis 25\b/ })).toBeVisible();
@@ -120,7 +125,8 @@ test("file provenance links straight to a historical execution", async ({ page }
   await page.getByRole("button", { name: "exec-0", exact: true }).click();
   await expect(page).toHaveURL(`${root}/runs?execution=exec-0`);
   await expect(page.getByRole("combobox", { name: "Conversation" })).toHaveValue(other);
-  await expect(page.getByRole("region", { name: "Execution details" }).getByRole("heading", { name: "Analysis 0" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Execution details" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Analysis 0\b/ })).toHaveAttribute("aria-expanded", "true");
   await page.getByRole("link", { name: "Back to conversation" }).click();
   await expect(page).toHaveURL(`${root}/session/${VISUAL_SESSION}`);
 });

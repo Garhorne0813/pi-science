@@ -1,11 +1,11 @@
 import { useDeferredValue, useEffect, useState, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { ArrowLeft } from "lucide-react";
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import type { ArtifactManifest, ExecutionLog, ExecutionRecord } from "@pi-science/contracts";
 import { useFeedback } from "../../components/feedback/feedback-context";
-import { WorkspacePage } from "../../components/layout/WorkspacePage";
+import { WorkspacePage, WorkspacePageHeader } from "../../components/layout/WorkspacePage";
+import { Button, inputClass } from "../../components/ui/controls";
 import { ExecutionDetails } from "../../components/runs/ExecutionDetails";
 import { ExecutionLedger } from "../../components/runs/ExecutionLedger";
 import { RunsToolbar } from "../../components/runs/RunsToolbar";
@@ -17,7 +17,7 @@ import { getSessionName } from "../../lib/client/session-names";
 import { sessionKey } from "../../lib/client/session-key";
 import { askExecutionPrompt, runQuery, sessionRunHistoryQuery } from "../../lib/runs";
 import { subscribeExecutionInvalidation } from "../../lib/runs/execution-events";
-import { useUiStore } from "../../lib/ui";
+import { cn, useUiStore } from "../../lib/ui";
 import { useRequiredWorkspaceCwd } from "../../lib/workspace";
 
 const PAGE_SIZE = 50;
@@ -134,11 +134,12 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
     }
   }
 
-  function renderDetails(run: ExecutionRecord) {
+  function renderDetails(run: ExecutionRecord, inCard = false) {
     return (
       <ExecutionDetails
         run={run}
         cwd={cwd}
+        inCard={inCard}
         onCopy={(value) => void copyEvidence(value)}
         onOpenFile={openFile}
         onLocateFile={locateFile}
@@ -164,52 +165,40 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
     );
   }
 
-  const backTo = currentSessionId ? sessionHref(currentSessionId) : root;
-  return (
-    <WorkspacePage contentClassName="max-w-[880px] space-y-4">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-faint pb-3">
-        <h1 className="text-2xl font-semibold text-text">{t("runs.title")}</h1>
-        <Link
-          to={backTo}
-          className="inline-flex min-h-8 items-center gap-1.5 rounded-input px-2 text-sm font-medium text-accent hover:bg-surface-hover"
-        >
-          <ArrowLeft size={15} aria-hidden="true" />
-          {t("conversation.backToConversation")}
-        </Link>
-      </header>
-
-      {selectedSessionId && (
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label={t("runs.session")}
-            value={selectedSessionId}
-            onChange={(event) => selectSession(event.target.value)}
-            className="h-control w-full max-w-xs rounded-input border border-border bg-surface px-3 text-sm text-text"
-          >
-            {[...options].map(([id, name]) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-          </select>
-          {sessionsHasMore && (
-            <button
-              type="button"
-              disabled={sessionsLoading}
-              onClick={() => void loadMoreSessions()}
-              className="min-h-9 rounded-input border border-border bg-surface px-3 text-sm text-text hover:bg-surface-hover disabled:opacity-60"
-            >
-              {t(sessionsLoading ? "conversation.loadingSessions" : "conversation.loadMoreSessions")}
-            </button>
-          )}
-        </div>
+  const sessionPicker = selectedSessionId && (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <select
+        aria-label={t("runs.session")}
+        value={selectedSessionId}
+        onChange={(event) => selectSession(event.target.value)}
+        className={cn(inputClass, "w-0 min-w-32 flex-1")}
+      >
+        {[...options].map(([id, name]) => (
+          <option key={id} value={id}>
+            {name}
+          </option>
+        ))}
+      </select>
+      {sessionsHasMore && (
+        <Button disabled={sessionsLoading} onClick={() => void loadMoreSessions()}>
+          {t(sessionsLoading ? "conversation.loadingSessions" : "conversation.loadMoreSessions")}
+        </Button>
       )}
+    </div>
+  );
 
+  return (
+    <WorkspacePage contentClassName="space-y-4">
+      <WorkspacePageHeader
+        title={t("runs.title")}
+        backTo={currentSessionId ? sessionHref(currentSessionId) : root}
+      />
       {selectedSessionId ? (
         <SessionHistory
           key={JSON.stringify([cwd, selectedSessionId, executionId])}
           cwd={cwd}
           sessionId={selectedSessionId}
+          sessionPicker={sessionPicker}
           target={target.data}
           liveConnected={liveConnected}
           renderDetails={renderDetails}
@@ -218,7 +207,7 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
         target.data ? (
           renderDetails(target.data)
         ) : target.isError ? (
-          <p role="alert" className="break-words text-sm text-error-text">
+          <p role="alert" className="break-words text-ui-label text-error-text">
             {t(
               target.error instanceof ApiError && target.error.status === 404
                 ? "runs.targetMissing"
@@ -227,12 +216,17 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
             )}
           </p>
         ) : (
-          <p role="status" className="text-sm text-muted">
+          <p role="status" className="text-ui-label text-muted">
             {t("common.loading")}
           </p>
         )
       ) : (
-        <p role="status" className="text-sm text-muted">
+        <p
+          role="status"
+          className={
+            sessionsLoading ? "text-ui-label text-muted" : "py-8 text-center text-ui-label text-muted"
+          }
+        >
           {t(sessionsLoading ? "common.loading" : "runs.noSessions")}
         </p>
       )}
@@ -243,15 +237,17 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
 function SessionHistory({
   cwd,
   sessionId,
+  sessionPicker,
   target,
   liveConnected,
   renderDetails,
 }: {
   cwd: string;
   sessionId: string;
+  sessionPicker: ReactNode;
   target?: ExecutionRecord;
   liveConnected: boolean;
-  renderDetails: (run: ExecutionRecord) => ReactNode;
+  renderDetails: (run: ExecutionRecord, inCard: boolean) => ReactNode;
 }) {
   const { t } = useTranslation();
   const [expandedId, setExpandedId] = useState<string | null>(target?.execution_id ?? null);
@@ -279,16 +275,8 @@ function SessionHistory({
 
   return (
     <>
-      {summary && (
-        <p aria-live="polite" className="flex flex-wrap gap-x-3 gap-y-1 text-sm tabular-nums text-muted">
-          <span className="font-medium text-text">{t("runs.count", { count: summary.total ?? 0 })}</span>
-          {summary.activeCount > 0 && <span>{t("runs.sessionActive", { count: summary.activeCount })}</span>}
-          {summary.errorCount > 0 && (
-            <span className="text-error-text">{t("runs.problemCount", { count: summary.errorCount })}</span>
-          )}
-        </p>
-      )}
       <RunsToolbar
+        sessionPicker={sessionPicker}
         search={search}
         onlyErrors={onlyErrors}
         onSearch={(value) => {
@@ -297,13 +285,26 @@ function SessionHistory({
           setExpandedId(null);
         }}
         onOnlyErrors={(value) => {
+          if (value === onlyErrors) return;
           setOnlyErrors(value);
           setPinTarget(false);
           setExpandedId(null);
         }}
       />
+      {summary && (
+        <p
+          aria-live="polite"
+          className="flex flex-wrap gap-x-3 gap-y-1 text-ui-caption tabular-nums text-muted"
+        >
+          <span className="font-medium text-text">{t("runs.count", { count: summary.total ?? 0 })}</span>
+          {summary.activeCount > 0 && <span>{t("runs.sessionActive", { count: summary.activeCount })}</span>}
+          {summary.errorCount > 0 && (
+            <span className="text-error-text">{t("runs.problemCount", { count: summary.errorCount })}</span>
+          )}
+        </p>
+      )}
       {history.isError && (
-        <p role="alert" className="text-sm text-error-text">
+        <p role="alert" className="text-ui-label text-error-text">
           {t("runs.loadError")}
         </p>
       )}
@@ -313,29 +314,24 @@ function SessionHistory({
           targetId={pinTarget && summary ? target?.execution_id : undefined}
           expandedId={expandedId}
           onToggle={(id) => setExpandedId((open) => (open === id ? null : id))}
-          renderDetails={renderDetails}
+          renderDetails={(run) => renderDetails(run, true)}
         />
       ) : history.isPending ? (
-        <p role="status" className="text-sm text-muted">
+        <p role="status" className="text-ui-label text-muted">
           {t("common.loading")}
         </p>
       ) : (
         !history.isError && (
-          <p className="rounded-card border border-border bg-surface p-5 text-sm text-muted">
+          <p role="status" className="py-8 text-center text-ui-label text-muted">
             {t("runs.emptyState")}
           </p>
         )
       )}
       {history.hasNextPage && (
         <div className="flex justify-center">
-          <button
-            type="button"
-            disabled={history.isFetching}
-            onClick={() => void history.fetchNextPage()}
-            className="min-h-9 rounded-input border border-border bg-surface px-4 text-sm text-text hover:bg-surface-hover disabled:opacity-60"
-          >
+          <Button disabled={history.isFetching} onClick={() => void history.fetchNextPage()}>
             {t(history.isFetchingNextPage ? "common.loading" : "runs.loadMore")}
-          </button>
+          </Button>
         </div>
       )}
     </>
