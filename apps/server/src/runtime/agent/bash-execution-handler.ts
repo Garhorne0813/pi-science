@@ -1,5 +1,9 @@
-import { executionIdFor, type ExecutionRepository } from "../executions/execution-repository.js";
-import type { RequestBashExecution } from "./worker/execution-contract.js";
+import {
+  ExecutionAlreadyRecordedError,
+  executionIdFor,
+  type ExecutionRepository,
+} from "../executions/execution-repository.js";
+import { ExecutionRequestError, type RequestBashExecution } from "./worker/execution-contract.js";
 
 interface ExecutionOwner {
   cwd: string;
@@ -15,24 +19,30 @@ export function bindBashExecutions(
     const { operationId, invocationId } = operation;
     const id = executionIdFor("bash", owner.sessionId, operationId, invocationId);
     if (operation.action === "start") {
-      await repository.start(
-        owner.cwd,
-        {
-          execution_id: id,
-          kind: "tool",
-          surface: "local",
-          producer: "bash",
-          correlation: {
-            session_id: owner.sessionId,
-            operation_id: operationId,
-            tool_call_id: invocationId,
-            ...(owner.candidateId ? { candidate_id: owner.candidateId } : {}),
+      try {
+        await repository.start(
+          owner.cwd,
+          {
+            execution_id: id,
+            kind: "tool",
+            surface: "local",
+            producer: "bash",
+            correlation: {
+              session_id: owner.sessionId,
+              operation_id: operationId,
+              tool_call_id: invocationId,
+              ...(owner.candidateId ? { candidate_id: owner.candidateId } : {}),
+            },
+            request: operation.request,
+            runtime: operation.runtime,
           },
-          request: operation.request,
-          runtime: operation.runtime,
-        },
-        { requireNew: true },
-      );
+          { requireNew: true },
+        );
+      } catch (error) {
+        if (error instanceof ExecutionAlreadyRecordedError)
+          throw new ExecutionRequestError("REJECTED", error.message);
+        throw error;
+      }
       return true;
     }
     const record = await repository.get(owner.cwd, id);
@@ -45,9 +55,14 @@ export function bindBashExecutions(
         record.correlation.tool_call_id !== invocationId ||
         record.correlation.candidate_id !== owner.candidateId)
     )
-      throw new Error("Execution record does not belong to this invocation");
+      throw new ExecutionRequestError(
+        "REJECTED",
+        "Execution record does not belong to this invocation",
+      );
     if (operation.action === "exists") return record !== null;
-    if (!record) throw new Error("Execution admission record is missing");
+    if (operation.action === "settled") return record?.status === operation.status;
+    if (!record)
+      throw new ExecutionRequestError("REJECTED", "Execution admission record is missing");
     const saved = await repository.finish(owner.cwd, id, {
       producer: "bash",
       status: operation.status,

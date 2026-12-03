@@ -221,11 +221,14 @@ export class AgentRuntimeManager {
       for (const [identity, owner] of processOwners)
         if (owner === slot) processOwners.delete(identity);
     };
-    runtime.once("exit", release);
+    runtime.once("exit", () => {
+      void runtime.drainExecutionRequests().then(release);
+    });
     const dispatchDrain = bindSubagentDispatch(this, runtime, options);
     let drained: Promise<void> | undefined;
     const drain = () =>
       (drained ??= (async () => {
+        await runtime.drainExecutionRequests();
         await dispatchDrain();
         await this.onWorkerExit?.(options.cwd, runtime.sessionId);
       })().catch((error) => {

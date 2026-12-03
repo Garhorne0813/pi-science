@@ -24,8 +24,27 @@ const evidence = {
     .optional(),
   artifacts: z.array(executionArtifactRefSchema).optional(),
 };
+const settlementStatus = z.enum(["succeeded", "failed", "cancelled", "timed_out"]);
+const executionErrorCode = z.enum([
+  "REJECTED",
+  "OVERLOADED",
+  "PAYLOAD_TOO_LARGE",
+  "OUTCOME_UNKNOWN",
+]);
+
+export class ExecutionRequestError extends Error {
+  constructor(
+    readonly code: z.infer<typeof executionErrorCode>,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ExecutionRequestError";
+  }
+}
+
 const bashExecutionOperationSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("exists"), ...invocation }).strict(),
+  z.object({ action: z.literal("settled"), ...invocation, status: settlementStatus }).strict(),
   z
     .object({
       action: z.literal("start"),
@@ -38,7 +57,7 @@ const bashExecutionOperationSchema = z.discriminatedUnion("action", [
     .object({
       action: z.literal("finish"),
       ...invocation,
-      status: z.enum(["succeeded", "failed", "cancelled", "timed_out"]),
+      status: settlementStatus,
       result: data,
       ...evidence,
     })
@@ -59,7 +78,7 @@ export const executionResponseSchema = z
     id: z.string().uuid(),
     result: z.union([
       z.object({ value: z.boolean() }).strict(),
-      z.object({ error: z.string() }).strict(),
+      z.object({ code: executionErrorCode, error: z.string() }).strict(),
     ]),
   })
   .strict();
@@ -70,6 +89,15 @@ export type BashExecutionOperation = z.infer<typeof bashExecutionOperationSchema
 export type RequestBashExecution = (operation: BashExecutionOperation) => Promise<boolean>;
 
 export function checkExecutionRequestSize(operation: BashExecutionOperation): void {
-  if (Buffer.byteLength(JSON.stringify(operation)) > MAX_EXECUTION_REQUEST_BYTES)
-    throw new Error("Execution storage request exceeds the size limit");
+  let payload: string;
+  try {
+    payload = JSON.stringify(operation);
+  } catch {
+    throw new ExecutionRequestError("REJECTED", "Execution storage request is not serializable");
+  }
+  if (Buffer.byteLength(payload) > MAX_EXECUTION_REQUEST_BYTES)
+    throw new ExecutionRequestError(
+      "PAYLOAD_TOO_LARGE",
+      "Execution storage request exceeds the size limit",
+    );
 }

@@ -28,6 +28,8 @@ const TERMINAL_STATUSES = new Set<ExecutionStatus>([
   "lost",
 ]);
 
+export class ExecutionAlreadyRecordedError extends Error {}
+
 export interface StartExecutionInput {
   execution_id?: string;
   kind: ExecutionKind;
@@ -76,7 +78,14 @@ export class ExecutionRepository {
   // Server callers share their managed store. Standalone callers open
   // the same durable database for the duration of the operation.
   private async withStore<T>(operation: (store: SqliteStateStore) => Promise<T>): Promise<T> {
-    if (this.store) return operation(this.store);
+    if (this.store) {
+      try {
+        return await operation(this.store);
+      } catch (error) {
+        await this.store.waitForFailedWorkerExit();
+        throw error;
+      }
+    }
     const store = new SqliteStateStore({ path: configPath("state.sqlite") });
     try {
       await store.start();
@@ -239,7 +248,7 @@ export class ExecutionRepository {
       const record = executionRecordFromStart(cwd, executionId, input);
       const result = await store.run(...statementArgs(executionRecordInsert(record)));
       if (options?.requireNew && Number(result.changes) === 0)
-        throw new Error(
+        throw new ExecutionAlreadyRecordedError(
           "Bash invocation already recorded; inspect its result before issuing a new invocation",
         );
       const saved = await this.readRecord(store, cwd, executionId);

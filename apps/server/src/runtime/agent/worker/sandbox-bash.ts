@@ -9,6 +9,7 @@ import {
 import { withFileWriteLock, workspaceFile } from "../../../storage/persistence.js";
 import { executionIdFor, executionRepository } from "../../executions/execution-repository.js";
 import { bindBashExecutions } from "../bash-execution-handler.js";
+import { settleBashExecution } from "./settle-bash-execution.js";
 import type { RequestBashExecution } from "./execution-contract.js";
 import { workspacePolicy } from "../../sandbox/policy.js";
 import { skillResourcePolicy } from "../../sandbox/skill-resources.js";
@@ -221,7 +222,7 @@ export function sandboxBashTool(
               environment_revision_id: installed.revisionId,
             };
             settlementAttempted = true;
-            await requestExecution({
+            await settleBashExecution(requestExecution, {
               action: "finish",
               ...invocationKey,
               status: "succeeded",
@@ -347,7 +348,7 @@ export function sandboxBashTool(
           };
           const evidence = await outputs();
           settlementAttempted = true;
-          await requestExecution({
+          await settleBashExecution(requestExecution, {
             action: "finish",
             ...invocationKey,
             status: "succeeded",
@@ -397,7 +398,7 @@ export function sandboxBashTool(
           // An unacknowledged settlement may already be durable. Do not send a second one.
           if (started && !settlementAttempted) {
             const evidence = await outputs();
-            await requestExecution({
+            await settleBashExecution(requestExecution, {
               action: "finish",
               ...invocationKey,
               status: timedOut

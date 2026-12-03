@@ -10,7 +10,6 @@ import { EventEmitter } from "node:events";
 import { runtimeApprovalQueue } from "./approval-queue.js";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { SqliteStateError } from "../../storage/sqlite/errors.js";
 import { bindBashExecutions } from "./bash-execution-handler.js";
 import {
   executionRepository,
@@ -19,6 +18,8 @@ import {
 import {
   checkExecutionRequestSize,
   MAX_EXECUTION_REQUESTS,
+  ExecutionRequestError,
+  type BashExecutionOperation,
   type ExecutionRequest,
   type ExecutionResponse,
   type RequestBashExecution,
@@ -193,7 +194,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   private currentSessionId = "";
   private stderrTail = "";
   private handleExecution?: RequestBashExecution;
-  private readonly executionRequests = new Set<string>();
+  private readonly executionRequests = new Map<string, Promise<ExecutionResponse["result"]>>();
   private readonly environmentRequests = new Map<string, AbortController>();
   private readonly approvalLeases = new Map<
     string,
@@ -360,7 +361,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   }
 
   async shutdown(): Promise<void> {
-    if (this.closed) return;
+    if (this.closed) return this.drainExecutionRequests();
     const child = this.child;
     const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
     this.send({ type: "shutdown" }).catch(() => child.kill("SIGTERM"));
@@ -370,6 +371,12 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     } finally {
       clearTimeout(timer);
     }
+    await this.drainExecutionRequests();
+  }
+
+  /** After exit no new requests are admitted, but accepted repository work may still commit. */
+  async drainExecutionRequests(): Promise<void> {
+    await Promise.allSettled(this.executionRequests.values());
   }
 
   private request(
@@ -515,27 +522,41 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     if (this.closed || this.executionRequests.has(id)) return;
     let result: ExecutionResponse["result"];
     if (this.executionRequests.size >= MAX_EXECUTION_REQUESTS) {
-      result = { error: "Execution storage is overloaded" };
+      result = { code: "OVERLOADED", error: "Execution storage is overloaded" };
     } else {
-      this.executionRequests.add(id);
+      const task = this.executeBashOperation(operation);
+      this.executionRequests.set(id, task);
       try {
-        if (!this.handleExecution)
-          throw new Error("Execution storage is unavailable for this session");
-        checkExecutionRequestSize(operation);
-        result = { value: await this.handleExecution(operation) };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        const unknown =
-          operation.action !== "exists" &&
-          error instanceof SqliteStateError &&
-          error.code === "SQLITE_TIMEOUT";
-        result = { error: unknown ? `${message}; outcome unknown` : message };
+        result = await task;
       } finally {
         this.executionRequests.delete(id);
       }
     }
     if (!this.closed)
       await this.send({ type: "execution_result", id, result }).catch(() => undefined);
+  }
+
+  private async executeBashOperation(
+    operation: BashExecutionOperation,
+  ): Promise<ExecutionResponse["result"]> {
+    let dispatched = false;
+    try {
+      if (!this.handleExecution)
+        throw new ExecutionRequestError(
+          "REJECTED",
+          "Execution storage is unavailable for this session",
+        );
+      checkExecutionRequestSize(operation);
+      dispatched = true;
+      return { value: await this.handleExecution(operation) };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (error instanceof ExecutionRequestError) return { code: error.code, error: message };
+      if (dispatched && (operation.action === "start" || operation.action === "finish")) {
+        return { code: "OUTCOME_UNKNOWN", error: `${message}; outcome unknown` };
+      }
+      return { code: "REJECTED", error: message };
+    }
   }
 
   private handleExit(code: number | null, signal: NodeJS.Signals | null, cause?: Error): void {
