@@ -22,10 +22,34 @@ export function BackToConversationLink() {
   return <Link to={to} className="mb-2 inline-flex min-h-8 items-center gap-1.5 rounded-input pr-2 text-sm font-medium text-accent hover:bg-surface-2"><ArrowLeft size={15} />{t("conversation.backToConversation")}</Link>;
 }
 
-export function WorkspacePage({ children, className, contentClassName }: { children: ReactNode; className?: string; contentClassName?: string }) {
+const pageWidth = "mx-auto w-full max-w-[1120px] px-4 sm:px-6 lg:px-8";
+
+export function WorkspacePage({
+  children,
+  className,
+  contentClassName,
+  fixedHeader,
+}: {
+  children: ReactNode;
+  className?: string;
+  contentClassName?: string;
+  fixedHeader?: ReactNode;
+}) {
+  if (fixedHeader) {
+    return (
+      <div className={cn("flex h-full min-h-0 flex-col bg-bg", className)}>
+        <div className="shrink-0 overflow-hidden [scrollbar-gutter:stable]">
+          <div className={cn(pageWidth, "pt-6 lg:pt-8")}>{fixedHeader}</div>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+          <div className={cn(pageWidth, "pb-6 pt-4 lg:pb-8", contentClassName)}>{children}</div>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className={cn("h-full overflow-y-auto bg-bg [scrollbar-gutter:stable]", className)}>
-      <div className={cn("mx-auto w-full max-w-[1120px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8", contentClassName)}>
+      <div className={cn(pageWidth, "py-6 lg:py-8", contentClassName)}>
         {children}
       </div>
     </div>

@@ -313,71 +313,76 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
     );
 
   return (
-    <WorkspacePage>
-      <WorkspacePageHeader title={t("memory.title")} />
-      <div className="space-y-4">
-        <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2">
-          <label className="relative min-w-0">
-            <Search
-              size={16}
-              aria-hidden="true"
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted"
-            />
-            <input
-              type="search"
-              className={memoryInput + " pl-9"}
-              aria-label={t("memory.search")}
-              placeholder={t("memory.search")}
-              maxLength={500}
-              value={q}
-              onChange={(event) => browseTo(filter, event.target.value)}
-            />
-          </label>
-          <button
-            type="button"
-            className={memoryPrimary}
-            onClick={() => setEditing({ type: "new" })}
-          >
-            <Plus size={16} />
-            {t("memory.newRecord")}
-          </button>
-          <Menu.Root>
-            <Menu.Trigger className={memoryButton} aria-label={t("common.moreActions")}>
-              <Ellipsis size={18} />
-            </Menu.Trigger>
-            <Menu.Portal>
-              <Menu.Content
-                align="end"
-                className="ui-popover z-50 min-w-40 rounded-input p-1 text-ui-label"
-              >
-                <Menu.Item className={menuItem} onSelect={() => browseTo("archived")}>
-                  {t("memory.browse.archived")}
-                </Menu.Item>
-                <Menu.Item
-                  className={menuItem}
-                  disabled={busy}
-                  onSelect={() => {
-                    void mutate("/dream/run").then((result) => {
-                      if (result) setRunsOpen(true);
-                    });
-                  }}
+    <WorkspacePage
+      fixedHeader={
+        <div className="space-y-4">
+          <WorkspacePageHeader title={t("memory.title")} />
+          <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2">
+            <label className="relative min-w-0">
+              <Search
+                size={16}
+                aria-hidden="true"
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted"
+              />
+              <input
+                type="search"
+                className={memoryInput + " pl-9"}
+                aria-label={t("memory.search")}
+                placeholder={t("memory.search")}
+                maxLength={500}
+                value={q}
+                onChange={(event) => browseTo(filter, event.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className={memoryPrimary}
+              onClick={() => setEditing({ type: "new" })}
+            >
+              <Plus size={16} />
+              {t("memory.newRecord")}
+            </button>
+            <Menu.Root>
+              <Menu.Trigger className={memoryButton} aria-label={t("common.moreActions")}>
+                <Ellipsis size={18} />
+              </Menu.Trigger>
+              <Menu.Portal>
+                <Menu.Content
+                  align="end"
+                  className="ui-popover z-50 min-w-40 rounded-input p-1 text-ui-label"
                 >
-                  {t("memory.organize")}
-                </Menu.Item>
-                <Menu.Item className={menuItem} onSelect={() => setRunsOpen(true)}>
-                  {t("memory.runHistory")}
-                </Menu.Item>
-                <Menu.Item className={menuItem} onSelect={() => void exportRecords()}>
-                  {t("memory.export")}
-                </Menu.Item>
-                <Menu.Item className={menuItem} onSelect={() => openSettings(cwd, "memory")}>
-                  {t("memory.openSettings")}
-                </Menu.Item>
-              </Menu.Content>
-            </Menu.Portal>
-          </Menu.Root>
+                  <Menu.Item className={menuItem} onSelect={() => browseTo("archived")}>
+                    {t("memory.browse.archived")}
+                  </Menu.Item>
+                  <Menu.Item
+                    className={menuItem}
+                    disabled={busy}
+                    onSelect={() => {
+                      void mutate("/dream/run").then((result) => {
+                        if (result) setRunsOpen(true);
+                      });
+                    }}
+                  >
+                    {t("memory.organize")}
+                  </Menu.Item>
+                  <Menu.Item className={menuItem} onSelect={() => setRunsOpen(true)}>
+                    {t("memory.runHistory")}
+                  </Menu.Item>
+                  <Menu.Item className={menuItem} onSelect={() => void exportRecords()}>
+                    {t("memory.export")}
+                  </Menu.Item>
+                  <Menu.Item className={menuItem} onSelect={() => openSettings(cwd, "memory")}>
+                    {t("memory.openSettings")}
+                  </Menu.Item>
+                </Menu.Content>
+              </Menu.Portal>
+            </Menu.Root>
+          </div>
+          <MemoryBrowseControls filter={filter} pending={pending} onChange={browseTo} />
         </div>
-        <MemoryBrowseControls filter={filter} pending={pending} onChange={browseTo} />
+      }
+    >
+      <div className="space-y-4">
         {runFilter && (
           <button type="button" className={memoryButton} onClick={() => setRunFilter(undefined)}>
             {t("memory.backToList")}
