@@ -8,7 +8,7 @@ import { cn } from "../../lib/ui";
 import { useRuntimeStore } from "../../lib/agent-runtime";
 import { readLastConversation } from "../../lib/conversation/last-conversation";
 
-export function BackToConversationLink({ to: destination }: { to?: string } = {}) {
+export function BackToConversationLink({ to: destination, state }: { to?: string; state?: { workspaceReferenceSource: string } } = {}) {
   const { t } = useTranslation();
   const { cwd = "" } = useParams<{ cwd: string }>();
   const location = useLocation();
@@ -19,7 +19,7 @@ export function BackToConversationLink({ to: destination }: { to?: string } = {}
   const sessionId = querySessionId || runtimeSessionId || readLastConversation(cwd);
   const root = `/workspace/${encodeURIComponent(cwd)}`;
   const to = destination ?? (targetsNewConversation ? `${root}/new` : sessionId ? `${root}/session/${encodeURIComponent(sessionId)}` : root);
-  return <Link to={to} className="mb-2 inline-flex min-h-8 items-center gap-1.5 rounded-input pr-2 text-sm font-medium text-accent hover:bg-surface-2"><ArrowLeft size={15} />{t("conversation.backToConversation")}</Link>;
+  return <Link to={to} state={state} className="mb-2 inline-flex min-h-8 items-center gap-1.5 rounded-input pr-2 text-sm font-medium text-accent hover:bg-surface-2"><ArrowLeft size={15} />{t("conversation.backToConversation")}</Link>;
 }
 
 const pageWidth = "mx-auto w-full max-w-[1120px] px-4 sm:px-6 lg:px-8";
@@ -61,18 +61,20 @@ export function WorkspacePageHeader({
   description,
   actions,
   backTo,
+  backState,
   className,
 }: {
   title: ReactNode;
   description?: ReactNode;
   actions?: ReactNode;
   backTo?: string;
+  backState?: { workspaceReferenceSource: string };
   className?: string;
 }) {
   return (
     <header className={cn("flex flex-col gap-4 border-b border-faint pb-5 md:flex-row md:items-start md:justify-between", className)}>
       <div className="min-w-0">
-        <BackToConversationLink to={backTo} />
+        <BackToConversationLink to={backTo} state={backState} />
         <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.03em] text-text sm:text-[28px]">{title}</h1>
         {description && <div className="mt-1.5 max-w-[65ch] text-ui-body leading-relaxed text-muted md:overflow-hidden md:text-ellipsis md:whitespace-nowrap">{description}</div>}
       </div>

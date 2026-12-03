@@ -1,3 +1,4 @@
+import { blankComposerDraftKey } from "../../lib/client/session-key";
 /**
  * Characterization tests for LiveSessionPage.
  *
@@ -413,7 +414,7 @@ describe("composer send-failure restore", () => {
     await renderReady();
 
     act(() => {
-      useUiStore.getState().addWorkspaceReference({ cwd: CWD, path: "data/a.csv", name: "a.csv", isDir: false });
+      useUiStore.getState().addWorkspaceReference({ cwd: CWD, conversationKey: SESSION_ID, path: "data/a.csv", name: "a.csv", isDir: false });
       fireEvent.change(textarea(), { target: { value: "hello" } });
     });
     fireEvent.click(sendButton());
@@ -425,7 +426,7 @@ describe("composer send-failure restore", () => {
 
     await waitFor(() => expect(textarea()).toHaveValue("hello"));
     expect(useUiStore.getState().workspaceReferences).toEqual([
-      { cwd: CWD, path: "data/a.csv", name: "a.csv", isDir: false },
+      { cwd: CWD, conversationKey: SESSION_ID, path: "data/a.csv", name: "a.csv", isDir: false },
     ]);
   });
 
@@ -437,7 +438,7 @@ describe("composer send-failure restore", () => {
     await renderReady();
 
     act(() => {
-      useUiStore.getState().addWorkspaceReference({ cwd: CWD, path: "data/a.csv", name: "a.csv", isDir: false });
+      useUiStore.getState().addWorkspaceReference({ cwd: CWD, conversationKey: SESSION_ID, path: "data/a.csv", name: "a.csv", isDir: false });
       fireEvent.change(textarea(), { target: { value: "first attempt" } });
     });
     fireEvent.click(sendButton());
@@ -471,7 +472,7 @@ describe("conversation without workflow shortcuts", () => {
   it("sends a natural-language research prompt without adding a workflow prefix", async () => {
     const sendPrompt = vi.fn(async (_message: string): Promise<string | null> => null);
     useRuntimeStore.setState({ sendPrompt });
-    useUiStore.getState().addWorkspaceReference({ cwd: CWD, path: "methods/results.csv", name: "results.csv", isDir: false });
+    useUiStore.getState().addWorkspaceReference({ cwd: CWD, conversationKey: blankComposerDraftKey(CWD, "default"), path: "methods/results.csv", name: "results.csv", isDir: false });
     renderWorkspaceLanding();
     await screen.findByTestId("model-control");
     act(() => { fireEvent.change(textarea(), { target: { value: "Compare method A and method B" } }); });
@@ -1532,7 +1533,7 @@ describe("route-level completion lifecycle", () => {
     renderWorkspaceLanding();
     await screen.findByTestId("model-control");
 
-    act(() => { useUiStore.getState().addWorkspaceReference({ cwd: CWD, path: "data/protein.csv", name: "protein.csv", isDir: false }); });
+    act(() => { useUiStore.getState().addWorkspaceReference({ cwd: CWD, conversationKey: blankComposerDraftKey(CWD, "default"), path: "data/protein.csv", name: "protein.csv", isDir: false }); });
     await attachFile("protein.csv");
     await typeDraft("/skill:rev");
 
@@ -1545,7 +1546,7 @@ describe("route-level completion lifecycle", () => {
     expect(screen.getByText("protein.csv")).toBeInTheDocument();
     expect(screen.getByLabelText("Remove reference protein.csv")).toBeInTheDocument();
     expect(useUiStore.getState().workspaceReferences).toEqual([
-      { cwd: CWD, path: "data/protein.csv", name: "protein.csv", isDir: false },
+      { cwd: CWD, conversationKey: blankComposerDraftKey(CWD, "default"), path: "data/protein.csv", name: "protein.csv", isDir: false },
     ]);
   });
 

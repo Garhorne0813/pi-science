@@ -16,15 +16,23 @@ import { useActiveMessageQuote, useMessageQuoteStore } from "../lib/conversation
 import { composeQuotedPrompt } from "../lib/conversation/quoted-message";
 
 /** Keep both drafts reachable if the new session already has a draft. */
-function adoptComposerDraft(blankKey: string, sessionDraftKey: string): boolean {
+function adoptComposerDraft(cwd: string, blankKey: string, sessionId: string): boolean {
   const drafts = useRuntimeStore.getState().composerDrafts;
+  const { workspaceReferences, moveWorkspaceReferences } = useUiStore.getState();
+  const hasReferences = (key: string) => workspaceReferences.some(
+    (item) => item.cwd === cwd && item.conversationKey === key,
+  );
   const blank = drafts[blankKey];
-  if (!blank) return true;
-  if (drafts[sessionDraftKey]) return false;
+  if (!blank && !hasReferences(blankKey)) return true;
+  const targetKey = sessionKey(cwd, sessionId);
+  if (drafts[targetKey] || hasReferences(sessionId)) return false;
 
-  const next = { ...drafts, [sessionDraftKey]: blank };
-  delete next[blankKey];
-  useRuntimeStore.setState({ composerDrafts: next });
+  if (blank) {
+    const next = { ...drafts, [targetKey]: blank };
+    delete next[blankKey];
+    useRuntimeStore.setState({ composerDrafts: next });
+  }
+  moveWorkspaceReferences(cwd, blankKey, sessionId);
   return true;
 }
 
@@ -61,8 +69,8 @@ export function useComposer(params: {
   const sendSteer = useRuntimeStore((s) => s.sendSteer);
   const enqueueMessage = useRuntimeStore((s) => s.enqueueMessage);
   const activeSessionId = useRuntimeStore((s) => s.activeSessionId);
-  const referenceScope = conversationKey;
   const draftKey = conversationKey ? sessionKey(cwd, conversationKey) : blankComposerDraftKey(cwd, location.key);
+  const referenceScope = conversationKey ?? draftKey;
   const { value: input, files, entities } = useRuntimeStore(
     (s) => s.composerDrafts[draftKey] ?? EMPTY_COMPOSER_DRAFT,
   );
@@ -104,7 +112,7 @@ export function useComposer(params: {
   const composingRef = useRef(false);
   const allWorkspaceReferences = useUiStore((state) => state.workspaceReferences);
   const workspaceReferences = useMemo(
-    () => allWorkspaceReferences.filter((item) => item.cwd === cwd && (item.conversationKey === undefined || item.conversationKey === referenceScope)),
+    () => allWorkspaceReferences.filter((item) => item.cwd === cwd && item.conversationKey === referenceScope),
     [allWorkspaceReferences, cwd, referenceScope],
   );
   const clearWorkspaceReferences = useUiStore((state) => state.clearWorkspaceReferences);
@@ -118,8 +126,8 @@ export function useComposer(params: {
       if (currentDraft !== previousDraft || (previous.activeSessionId !== null && state.activeSessionId !== previous.activeSessionId)) composerRevisionRef.current += 1;
     });
     const unsubscribeUi = useUiStore.subscribe((state, previous) => {
-      const current = state.workspaceReferences.filter((reference) => reference.cwd === cwd && (reference.conversationKey === undefined || reference.conversationKey === referenceScope));
-      const before = previous.workspaceReferences.filter((reference) => reference.cwd === cwd && (reference.conversationKey === undefined || reference.conversationKey === referenceScope));
+      const current = state.workspaceReferences.filter((reference) => reference.cwd === cwd && reference.conversationKey === referenceScope);
+      const before = previous.workspaceReferences.filter((reference) => reference.cwd === cwd && reference.conversationKey === referenceScope);
       if (current.length !== before.length || current.some((reference, index) => reference !== before[index])) composerRevisionRef.current += 1;
     });
     return () => { unsubscribeRuntime(); unsubscribeUi(); composerRevisionRef.current += 1; };
@@ -138,7 +146,11 @@ export function useComposer(params: {
       && previousContext?.cwd === cwd && previousContext.conversationKey === null
       && conversationKey !== null && conversationKey === activeSessionId;
     if (adoptedRegionQuestionSession) {
-      adoptComposerDraft(previousContext.draftKey, draftKey);
+      adoptComposerDraft(cwd, previousContext.draftKey, conversationKey);
+    }
+    const referenceSource = (location.state as { workspaceReferenceSource?: string } | null)?.workspaceReferenceSource;
+    if (conversationKey === null && typeof referenceSource === "string" && referenceSource !== draftKey) {
+      useUiStore.getState().moveWorkspaceReferences(cwd, referenceSource, draftKey);
     }
     // Other surfaces can supply an initial prompt, but never overwrite a draft.
     const initialDraft = (location.state as { initialDraft?: string } | null)?.initialDraft;
@@ -306,7 +318,7 @@ export function useComposer(params: {
         // thread back to the blank composer.
         if (!sentSessionId || conversationKey !== null || composerContextRef.current?.draftKey !== draftKey) return;
         if (!window.location.pathname.match(/\/session\/[^/]+$/)) {
-          const replace = adoptComposerDraft(draftKey, sessionKey(cwd, sentSessionId));
+          const replace = adoptComposerDraft(cwd, draftKey, sentSessionId);
           navigate(`/workspace/${encodeURIComponent(cwd)}/session/${encodeURIComponent(sentSessionId)}`, { replace });
         }
       })

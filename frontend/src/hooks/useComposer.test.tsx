@@ -5,13 +5,14 @@ import { useState } from "react";
 import { useComposer } from "./useComposer";
 import { saveSteerRequest } from "../lib/client/prompt-request-cache";
 import { useRuntimeStore } from "../lib/agent-runtime";
+import { injectWorkspaceReferences } from "../lib/files";
 import { apiRequest } from "../lib/client/api";
 import { useUiStore } from "../lib/ui";
 import type { ResearchStarter } from "../components/conversation/ResearchModePicker";
 
 const { navigateMock, locationMock } = vi.hoisted(() => ({
   navigateMock: vi.fn(),
-  locationMock: { key: "blank", pathname: "/workspace/w" },
+  locationMock: { key: "blank", pathname: "/workspace/w", state: null as { workspaceReferenceSource: string } | null },
 }));
 
 vi.mock("react-router-dom", () => ({
@@ -26,7 +27,7 @@ vi.mock("../components/feedback/feedback-context", () => ({ useFeedback: () => (
 vi.mock("../lib/client/api", () => ({ apiRequest: vi.fn(async () => undefined) }));
 vi.mock("../lib/files", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/files")>(),
-  injectWorkspaceReferences: (message: string) => message,
+  injectWorkspaceReferences: vi.fn((message: string) => message),
 }));
 
 const sessionDraftKey = "/w\0s1";
@@ -61,6 +62,7 @@ beforeEach(() => {
   vi.mocked(apiRequest).mockClear();
   navigateMock.mockClear();
   locationMock.key = "blank";
+  locationMock.state = null;
   useUiStore.setState({ workspaceReferences: [] });
   useRuntimeStore.setState({
     working: false,
@@ -84,7 +86,7 @@ function renderPendingComposer() {
     hook.result.current.setInput("@data/protein.csv original");
     hook.result.current.setEntities([{ id: "protein", kind: "reference", start: 0, end: 17, reference: { cwd: "/w", path: "data/protein.csv", name: "protein.csv", isDir: false } }]);
     hook.result.current.setFiles([new File(["original"], "original.txt")]);
-    useUiStore.getState().addWorkspaceReference({ cwd: "/w", path: "data/old.csv", name: "old.csv", isDir: false });
+    useUiStore.getState().addWorkspaceReference({ cwd: "/w", conversationKey: "s1", path: "data/old.csv", name: "old.csv", isDir: false });
   });
   return { ...hook, sendPrompt, rejectSend: () => rejectSend(new Error("prompt rejected")) };
 }
@@ -117,7 +119,7 @@ describe("useComposer failed-send ownership", () => {
       if (changed === "runtime draft") { useRuntimeStore.getState().setDraft("new", sessionDraftKey); useRuntimeStore.getState().setDraft("", sessionDraftKey); }
       if (changed === "entities") { result.current.setEntities([{ id: "new", kind: "mention", name: "worker", start: 0, end: 7 }]); result.current.setEntities([]); }
       if (changed === "attachments") { result.current.setFiles([new File(["new"], "new.txt")]); result.current.setFiles([]); }
-      if (changed === "references") { useUiStore.getState().addWorkspaceReference({ cwd: "/w", path: "data/new.csv", name: "new.csv", isDir: false }); useUiStore.getState().clearWorkspaceReferences("/w"); }
+      if (changed === "references") { useUiStore.getState().addWorkspaceReference({ cwd: "/w", conversationKey: "s1", path: "data/new.csv", name: "new.csv", isDir: false }); useUiStore.getState().clearWorkspaceReferences("/w", "s1"); }
     });
     await act(async () => { rejectSend(); });
     expect(result.current.input).toBe("");
@@ -130,12 +132,12 @@ describe("useComposer failed-send ownership", () => {
     const { result, sendPrompt, rejectSend } = renderPendingComposer();
     act(() => { void result.current.handleSend(); });
     expect(sendPrompt.mock.calls[0]).toEqual(["@data/protein.csv original\n\n[Attached files: original.txt]"]);
-    act(() => { useUiStore.getState().addWorkspaceReference({ cwd: "/w", path: "data/new.csv", name: "new.csv", isDir: false }); });
+    act(() => { useUiStore.getState().addWorkspaceReference({ cwd: "/w", conversationKey: "s1", path: "data/new.csv", name: "new.csv", isDir: false }); });
     await act(async () => { rejectSend(); });
     expect(result.current.input).toBe("");
     expect(result.current.entities).toEqual([]);
     expect(result.current.files).toEqual([]);
-    expect(useUiStore.getState().workspaceReferences).toEqual([{ cwd: "/w", path: "data/new.csv", name: "new.csv", isDir: false }]);
+    expect(useUiStore.getState().workspaceReferences).toEqual([{ cwd: "/w", conversationKey: "s1", path: "data/new.csv", name: "new.csv", isDir: false }]);
   });
 
   it("does not restore after the runtime leaves and returns to the same session before rendering", async () => {
@@ -160,7 +162,7 @@ describe("useComposer failed-send ownership", () => {
     expect(result.current.input).toBe("@data/protein.csv original");
     expect(result.current.entities).toEqual([{ id: "protein", kind: "reference", start: 0, end: 17, reference: { cwd: "/w", path: "data/protein.csv", name: "protein.csv", isDir: false } }]);
     expect(result.current.files.map((file) => file.name)).toEqual(["original.txt"]);
-    expect(useUiStore.getState().workspaceReferences).toEqual([{ cwd: "/w", path: "data/old.csv", name: "old.csv", isDir: false }]);
+    expect(useUiStore.getState().workspaceReferences).toEqual([{ cwd: "/w", conversationKey: "s1", path: "data/old.csv", name: "old.csv", isDir: false }]);
   });
 
   it("restores the whole untouched draft so it can be retried", async () => {
@@ -174,7 +176,7 @@ describe("useComposer failed-send ownership", () => {
     expect(result.current.input).toBe("@data/protein.csv original");
     expect(result.current.entities).toEqual([{ id: "protein", kind: "reference", start: 0, end: 17, reference: { cwd: "/w", path: "data/protein.csv", name: "protein.csv", isDir: false } }]);
     expect(result.current.files.map((file) => file.name)).toEqual(["original.txt"]);
-    expect(useUiStore.getState().workspaceReferences).toEqual([{ cwd: "/w", path: "data/old.csv", name: "old.csv", isDir: false }]);
+    expect(useUiStore.getState().workspaceReferences).toEqual([{ cwd: "/w", conversationKey: "s1", path: "data/old.csv", name: "old.csv", isDir: false }]);
     act(() => { void result.current.handleSend(); });
     expect(sendPrompt.mock.calls).toEqual([["@data/protein.csv original\n\n[Attached files: original.txt]"], ["@data/protein.csv original\n\n[Attached files: original.txt]"]]);
     await act(async () => { rejectSend(); });
@@ -211,7 +213,7 @@ describe("useComposer onSend", () => {
 
     act(() => result.current.handleDrop(event));
 
-    expect(useUiStore.getState().workspaceReferences).toEqual([{ ...reference, conversationKey: null }]);
+    expect(useUiStore.getState().workspaceReferences).toEqual([{ ...reference, conversationKey: blankDraftKey }]);
     expect(apiRequest).not.toHaveBeenCalled();
   });
 
@@ -515,6 +517,93 @@ describe("useComposer draft identity", () => {
     await act(async () => { finishUpload(); });
     expect(result.current.files).toEqual([file]);
     expect(useRuntimeStore.getState().sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("adopts independent reference chips after the first ACK (text=%s)", async (withText) => {
+    let acknowledge!: (id: string) => void;
+    const sendPrompt = vi.fn()
+      .mockImplementationOnce(() => new Promise<string>((resolve) => { acknowledge = resolve; }))
+      .mockResolvedValue(null);
+    useRuntimeStore.setState({ sendPrompt });
+    const { result, rerender } = renderDraft("/w", null);
+    act(() => result.current.setInput("first message"));
+    await act(async () => { await result.current.handleSend(); });
+
+    const reference = { cwd: "/w", path: "data/next.csv", name: "next.csv", isDir: false };
+    const drop = {
+      preventDefault: vi.fn(),
+      dataTransfer: {
+        files: [],
+        getData: (type: string) => type === "application/x-pi-science-workspace-reference" ? JSON.stringify(reference) : "",
+      },
+    } as unknown as React.DragEvent;
+    act(() => {
+      result.current.handleDrop(drop);
+      if (withText) result.current.setInput("next message");
+    });
+    if (!withText) expect(useRuntimeStore.getState().composerDrafts[blankDraftKey]).toBeUndefined();
+
+    await act(async () => { acknowledge("s1"); });
+    expect(navigateMock).toHaveBeenCalledWith("/workspace/%2Fw/session/s1", { replace: true });
+    rerender({ cwd: "/w", conversationKey: "s1" });
+    expect(result.current.input).toBe(withText ? "next message" : "");
+    expect(result.current.workspaceReferences).toEqual([{ ...reference, conversationKey: "s1" }]);
+    await act(async () => { await result.current.handleSend(); });
+    expect(injectWorkspaceReferences).toHaveBeenLastCalledWith(
+      withText ? "next message" : "",
+      [{ ...reference, conversationKey: "s1" }],
+    );
+    expect(useUiStore.getState().workspaceReferences).toEqual([]);
+  });
+
+  it("isolates chips between different blank history entries in the same workspace", () => {
+    const { result, rerender } = renderDraft("/w", null);
+    const reference = { cwd: "/w", path: "data/a.csv", name: "a.csv", isDir: false };
+    act(() => useUiStore.getState().addWorkspaceReference({ ...reference, conversationKey: blankDraftKey }));
+    expect(result.current.workspaceReferences).toHaveLength(1);
+
+    locationMock.key = "another-blank";
+    rerender({ cwd: "/w", conversationKey: null });
+    expect(result.current.workspaceReferences).toEqual([]);
+    act(() => useUiStore.getState().clearWorkspaceReferences("/w", "/w\0\0another-blank"));
+    locationMock.key = "blank";
+    rerender({ cwd: "/w", conversationKey: null });
+    expect(result.current.workspaceReferences).toEqual([{ ...reference, conversationKey: blankDraftKey }]);
+  });
+
+  it("moves the Files page handoff into the new draft only", () => {
+    const source = "/w\0\0files-page";
+    const reference = { cwd: "/w", path: "data/a.csv", name: "a.csv", isDir: false };
+    const unrelated = { ...reference, conversationKey: "another-session" };
+    useUiStore.getState().addWorkspaceReference({ ...reference, conversationKey: source });
+    useUiStore.getState().addWorkspaceReference(unrelated);
+    locationMock.state = { workspaceReferenceSource: source };
+    const { result } = renderDraft("/w", null);
+    expect(result.current.workspaceReferences).toEqual([{ ...reference, conversationKey: blankDraftKey }]);
+    expect(useUiStore.getState().workspaceReferences).toEqual([
+      { ...reference, conversationKey: blankDraftKey }, unrelated,
+    ]);
+  });
+
+  it("preserves both reference sets when the new session already has chips", async () => {
+    let acknowledge!: (id: string) => void;
+    useRuntimeStore.setState({
+      sendPrompt: () => new Promise<string>((resolve) => { acknowledge = resolve; }),
+    });
+    const { result, rerender } = renderDraft("/w", null);
+    act(() => result.current.setInput("first message"));
+    await act(async () => { await result.current.handleSend(); });
+    act(() => {
+      useUiStore.getState().addWorkspaceReference({ cwd: "/w", conversationKey: blankDraftKey, path: "blank.csv", name: "blank.csv", isDir: false });
+      useUiStore.getState().addWorkspaceReference({ cwd: "/w", conversationKey: "s1", path: "existing.csv", name: "existing.csv", isDir: false });
+    });
+
+    await act(async () => { acknowledge("s1"); });
+    expect(navigateMock).toHaveBeenCalledWith("/workspace/%2Fw/session/s1", { replace: false });
+    rerender({ cwd: "/w", conversationKey: "s1" });
+    expect(result.current.workspaceReferences.map((ref) => ref.path)).toEqual(["existing.csv"]);
+    rerender({ cwd: "/w", conversationKey: null });
+    expect(result.current.workspaceReferences.map((ref) => ref.path)).toEqual(["blank.csv"]);
   });
 
   it("restores both structured bindings and attachments after A → B → A", () => {

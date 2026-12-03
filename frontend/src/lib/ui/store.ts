@@ -58,6 +58,7 @@ interface UiState {
   addWorkspaceReference: (reference: WorkspaceReference) => void;
   removeWorkspaceReference: (cwd: string, path: string, conversationKey?: string | null) => void;
   clearWorkspaceReferences: (cwd: string, conversationKey?: string | null) => void;
+  moveWorkspaceReferences: (cwd: string, from: string, to: string) => void;
   fileTreeReveal: FileTreeRevealRequest | null;
   revealInFileTree: (cwd: string, path: string) => void;
   clearFileTreeReveal: (id: number) => void;
@@ -331,11 +332,21 @@ export const useUiStore = create<UiState>((set) => ({
       : [...state.workspaceReferences, reference],
   })),
   removeWorkspaceReference: (cwd, path, conversationKey) => set((state) => ({
-    workspaceReferences: state.workspaceReferences.filter((item) => item.cwd !== cwd || item.path !== path || (item.conversationKey !== conversationKey && item.conversationKey !== undefined)),
+    workspaceReferences: state.workspaceReferences.filter((item) => item.cwd !== cwd || item.path !== path || item.conversationKey !== conversationKey),
   })),
   clearWorkspaceReferences: (cwd, conversationKey) => set((state) => ({
-    workspaceReferences: state.workspaceReferences.filter((item) => item.cwd !== cwd || (item.conversationKey !== conversationKey && item.conversationKey !== undefined)),
+    workspaceReferences: state.workspaceReferences.filter((item) => item.cwd !== cwd || item.conversationKey !== conversationKey),
   })),
+  moveWorkspaceReferences: (cwd, from, to) => set((state) => {
+    const ownsReference = (item: WorkspaceReference, key: string) =>
+      item.cwd === cwd && item.conversationKey === key;
+    if (!state.workspaceReferences.some((item) => ownsReference(item, from)) ||
+      state.workspaceReferences.some((item) => ownsReference(item, to))) return state;
+    return {
+      workspaceReferences: state.workspaceReferences.map((item) =>
+        ownsReference(item, from) ? { ...item, conversationKey: to } : item),
+    };
+  }),
   fileTreeReveal: null,
   revealInFileTree: (cwd, path) => set({
     fileTreeReveal: { id: ++fileTreeRevealSequence, cwd, path },

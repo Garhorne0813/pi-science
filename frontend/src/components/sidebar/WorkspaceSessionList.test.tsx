@@ -3,6 +3,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../../i18n";
 import { blankComposerDraftKey } from "../../lib/client/session-key";
+import { useUiStore } from "../../lib/ui";
 import { useRuntimeStore } from "../../lib/agent-runtime";
 import { FeedbackProvider } from "../feedback/FeedbackProvider";
 import { WorkspaceSessionList } from "./WorkspaceSessionList";
@@ -64,14 +65,19 @@ async function openRename(name: string) {
   return within(await screen.findByRole("dialog")).getByLabelText("Rename conversation");
 }
 
-it("stays on a workspace history entry that still owns an unsent draft", async () => {
+it.each(["text", "references"] as const)("stays on a workspace history entry that owns unsent %s", async (kind) => {
   const path = `/workspace/${encodeURIComponent(cwd)}`;
   const key = "returning-to-draft";
   const { loadSessions: originalLoadSessions, sessions } = useRuntimeStore.getState();
   const loaded = Promise.resolve(sessions);
   const loadSessions = vi.fn(() => loaded);
   useRuntimeStore.setState({ loadSessions });
-  useRuntimeStore.getState().setDraft("unfinished next message", blankComposerDraftKey(cwd, key));
+  const scope = blankComposerDraftKey(cwd, key);
+  if (kind === "text") {
+    useRuntimeStore.getState().setDraft("unfinished next message", scope);
+  } else {
+    useUiStore.getState().addWorkspaceReference({ cwd, conversationKey: scope, path: "next.txt", name: "next.txt", isDir: false });
+  }
   try {
     render(
       <MemoryRouter initialEntries={[{ pathname: path, key }]}>
@@ -85,7 +91,8 @@ it("stays on a workspace history entry that still owns an unsent draft", async (
     await act(async () => { await loaded; });
     expect(screen.getByTestId("location").textContent).toBe(path);
   } finally {
-    useRuntimeStore.getState().setDraft("", blankComposerDraftKey(cwd, key));
+    useRuntimeStore.getState().setDraft("", scope);
+    useUiStore.getState().clearWorkspaceReferences(cwd, scope);
     useRuntimeStore.setState({ loadSessions: originalLoadSessions });
   }
 });
@@ -180,7 +187,7 @@ describe("conversation menu actions", () => {
     fireEvent.change(input, { target: { value: "Renamed" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("boom");
+    expect(await within(screen.getByRole("dialog")).findByRole("alert")).toHaveTextContent("boom");
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByRole("textbox")).toHaveValue("Renamed");
     expect(screen.getByRole("button", { name: "Manage conversation: Alpha" })).toBeInTheDocument();
@@ -240,7 +247,7 @@ describe("conversation menu actions", () => {
     await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
 
     // The menu is gone, the request is not: the row still says so.
-    expect(screen.getByRole("status")).toHaveTextContent("Generating title");
+    expect(screen.getByText("Generating title")).toHaveAttribute("role", "status");
     expect(screen.getByRole("button", { name: "Manage conversation: Alpha" })).toBeInTheDocument();
 
     release(jsonResponse({ ok: true, title: "AlphaFold", revision: 1 }));

@@ -1,3 +1,4 @@
+import { blankComposerDraftKey } from "../../lib/client/session-key";
 import { Outlet, useLocation, useMatch } from "react-router-dom";
 import { lazy, Suspense, useState, useEffect, useRef, useCallback } from "react";
 import { useUiStore } from "../../lib/ui";
@@ -372,7 +373,7 @@ export function ProjectsLayout() {
         >
           <div className="relative flex h-full min-w-0 overflow-hidden">
             {showFileTree && activeCwd && (
-              FileTreePane ? <FileTreePane cwd={activeCwd} conversationKey={activeConversationSessionId} split={hasActivePreview} />
+              FileTreePane ? <FileTreePane cwd={activeCwd} conversationKey={activeConversationSessionId ?? blankComposerDraftKey(activeCwd, location.key)} split={hasActivePreview} />
                 : (
                   <div className="flex h-full flex-1 items-center justify-center gap-2 text-sm text-muted">
                     {FileTreePane === null ? (

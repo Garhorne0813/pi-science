@@ -8,7 +8,7 @@ import type { SessionInfo } from "../../lib/client/types";
 import { useRuntimeStore } from "../../lib/agent-runtime";
 import { regenerateSessionTitle, renameSession } from "../../lib/agent-runtime/naming";
 import { normalizeSessionTitle } from "../../lib/client/pi-science-client";
-import { cn } from "../../lib/ui";
+import { cn, useUiStore } from "../../lib/ui";
 import { useFeedback } from "../feedback/feedback-context";
 import { Modal } from "../ui/Modal";
 import { AnchoredDropdownMenu } from "../ui/overlays/AnchoredDropdownMenu";
@@ -113,7 +113,11 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
       if (current.pathname === workspaceRoot && merged.length > 0) {
         const { activeSessionId, composerDrafts } = useRuntimeStore.getState();
         // Returning to a blank history entry should recover its unsent draft.
-        if (!activeSessionId && !composerDrafts[blankComposerDraftKey(cwd, current.key)]) {
+        const blankKey = blankComposerDraftKey(cwd, current.key);
+        const hasReferences = useUiStore.getState().workspaceReferences.some(
+          (item) => item.cwd === cwd && item.conversationKey === blankKey,
+        );
+        if (!activeSessionId && !composerDrafts[blankKey] && !hasReferences) {
           navigate(`${workspaceRoot}/session/${merged[0].id}`);
         }
       }
