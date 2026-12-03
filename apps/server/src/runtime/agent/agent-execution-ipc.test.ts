@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
+import { SqliteAdmissionError } from "../../storage/sqlite/errors.js";
 import { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { ExecutionRepository, executionIdFor } from "../executions/execution-repository.js";
 import { AgentRuntimeManager } from "./agent-runtime-manager.js";
@@ -32,10 +33,7 @@ it("holds the session fence through worker exit and classifies a committed write
     const runtime = await first.start("old", options);
     const acknowledgements = vi.spyOn(runtime.child, "send");
     const start = repository.start.bind(repository);
-    const admission = vi.spyOn(repository, "start").mockImplementationOnce(async (...args) => {
-      await start(...args);
-      throw new Error("Storage acknowledgement lost");
-    });
+    const admission = vi.spyOn(repository, "start");
     const submit = (operation: BashExecutionOperation) => {
       const id = randomUUID();
       runtime.child.emit("message", { type: "execution_request", id, operation });
@@ -48,6 +46,26 @@ it("holds the session fence through worker exit and classifies a committed write
           expect.any(Function),
         ),
       );
+    admission.mockRejectedValueOnce(new SqliteAdmissionError("SQLITE_OVERLOADED"));
+    const overloaded = submit({
+      action: "start",
+      operationId: "operation",
+      invocationId: "overloaded",
+      request: {},
+      runtime: {},
+    });
+    await waitForResult(overloaded, { code: "OVERLOADED" });
+    expect(
+      await repository.get(
+        cwd,
+        executionIdFor("bash", runtime.sessionId, "operation", "overloaded"),
+      ),
+    ).toBeNull();
+
+    admission.mockImplementationOnce(async (...args) => {
+      await start(...args);
+      throw new Error("Storage acknowledgement lost");
+    });
     const lostKey = { operationId: "operation", invocationId: "lost-ack" };
     const lost = submit({ ...lostKey, action: "start", request: {}, runtime: {} });
     await waitForResult(lost, { code: "OUTCOME_UNKNOWN" });

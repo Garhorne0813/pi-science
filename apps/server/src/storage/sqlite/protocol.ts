@@ -20,7 +20,7 @@ export interface Migration {
   /** Checksums of previously shipped, schema-compatible migration revisions. */
 }
 
-export type SqliteRequest =
+export type SqliteRequest = { measureTiming?: true } & (
   | { id: number; type: "memory"; command: MemoryCommand }
   | { id: number; type: "get"; sql: string; params: SqlValue[] }
   | { id: number; type: "all"; sql: string; params: SqlValue[] }
@@ -29,7 +29,8 @@ export type SqliteRequest =
   | { id: number; type: "migrate"; migrations: Migration[] }
   | { id: number; type: "backup"; path: string }
   | { id: number; type: "checkpoint" }
-  | { id: number; type: "close" };
+  | { id: number; type: "close" }
+);
 
 export type SqliteRequestInput =
   | Omit<Extract<SqliteRequest, { type: "memory" }>, "id">
@@ -52,6 +53,7 @@ export interface SqliteResponse {
   id: number;
   ok: true;
   value: unknown;
+  timing?: { startedAt: number; processingMs: number };
 }
 
 export interface SqliteErrorResponse {

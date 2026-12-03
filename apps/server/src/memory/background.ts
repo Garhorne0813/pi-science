@@ -65,6 +65,8 @@ function scheduleDiagnostic(error: unknown, stage: string) {
     "EACCES",
     "EPERM",
     "SQLITE_BUSY",
+    "SQLITE_OVERLOADED",
+    "SQLITE_REQUEST_TOO_LARGE",
     "SQLITE_LOCKED",
     "SQLITE_CORRUPT",
     "SQLITE_IOERR",

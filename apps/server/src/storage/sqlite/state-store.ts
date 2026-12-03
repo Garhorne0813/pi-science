@@ -1,8 +1,14 @@
 import { parseMemoryCommand } from "../../modules/memory/commands.js";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
-import { errorFromWorker, classifySqliteError, SqliteStateError } from "./errors.js";
+import {
+  errorFromWorker,
+  classifySqliteError,
+  SqliteAdmissionError,
+  SqliteStateError,
+} from "./errors.js";
 import { loadMigrations, validateMigrations } from "./migrations.js";
 import type {
   Migration,
@@ -21,6 +27,10 @@ export interface SqliteStateStoreOptions {
   migrationTimeoutMs?: number;
   workerPath?: URL | string;
   separateReader?: boolean;
+  /** Independent budgets for each worker connection, measured before dispatch. */
+  admission?: Partial<SqliteAdmissionLimits>;
+  /** Optional successful request timings for measurements. Excludes SQL and payload data. */
+  onRequestTiming?: (sample: SqliteRequestTiming) => void;
   logger?: (
     level: "debug" | "warn" | "error",
     message: string,
@@ -28,11 +38,38 @@ export interface SqliteStateStoreOptions {
   ) => void;
 }
 
+export interface SqliteAdmissionLimits {
+  maxPendingRequests: number;
+  maxPendingBytes: number;
+  maxRequestBytes: number;
+}
+
+export interface SqliteRequestTiming {
+  lane: "writer" | "reader";
+  type: SqliteRequest["type"];
+  requestBytes: number;
+  admissionMs: number;
+  /** Includes dispatch IPC and the queue before the worker begins processing. */
+  dispatchAndQueueMs: number;
+  /** Includes SQLite execution and any commit. */
+  workerMs: number;
+  responseMs: number;
+}
+
+interface SqliteQueueDiagnostics {
+  pending_requests: number;
+  pending_bytes: number;
+  oldest_request_ms: number | null;
+  rejected_requests: number;
+}
+
 export interface SqliteDiagnostics {
   status: "starting" | "ready" | "failed" | "closing" | "closed";
   schema_version: number | null;
   journal_mode: string | null;
   pending_requests: number;
+  writer: SqliteQueueDiagnostics;
+  reader?: SqliteQueueDiagnostics;
   error?: string;
   error_code?: string;
 }
@@ -42,12 +79,22 @@ interface PendingRequest {
   reject: (error: unknown) => void;
   timer: NodeJS.Timeout;
   type: SqliteRequest["type"];
+  bytes: number;
+  admittedAt: number;
+  requestStartedAt: number;
 }
+
+const DEFAULT_ADMISSION_LIMITS: SqliteAdmissionLimits = {
+  maxPendingRequests: 256,
+  maxPendingBytes: 64 * 1024 * 1024,
+  maxRequestBytes: 16 * 1024 * 1024,
+};
 
 const DEFAULT_QUERY_TIMEOUT_MS = 30_000;
 const DEFAULT_MIGRATION_TIMEOUT_MS = 5 * 60_000;
 
 export class SqliteStateStore {
+  private readonly admission: SqliteAdmissionLimits;
   private readonly queryTimeoutMs: number;
   private readonly migrationTimeoutMs: number;
   private readonly logger?: SqliteStateStoreOptions["logger"];
@@ -58,7 +105,9 @@ export class SqliteStateStore {
   private notifyFailure?: (failure: SqliteStateError) => void;
   private failedWorkerExit?: Promise<number>;
   private nextRequestId = 1;
-  private pending = new Map<number, PendingRequest>();
+  private readonly pending = new Map<number, PendingRequest>();
+  private pendingBytes = 0;
+  private rejectedRequests = 0;
   private readonly keyedOperations = new Map<string, Promise<void>>();
   private state: SqliteDiagnostics["status"] = "closed";
   private schemaVersion: number | null = null;
@@ -71,6 +120,11 @@ export class SqliteStateStore {
     private readonly options: SqliteStateStoreOptions,
     private readonly readOnly = false,
   ) {
+    this.admission = { ...DEFAULT_ADMISSION_LIMITS, ...options.admission };
+    for (const [name, value] of Object.entries(this.admission)) {
+      if (!Number.isSafeInteger(value) || value <= 0)
+        throw new TypeError(`Invalid SQLite admission limit: ${name}`);
+    }
     this.queryTimeoutMs = Math.max(1, options.queryTimeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS);
     this.migrationTimeoutMs = Math.max(
       1,
@@ -156,7 +210,19 @@ export class SqliteStateStore {
       schema_version: this.schemaVersion,
       journal_mode: this.journalMode,
       pending_requests: this.pending.size + (this.reader?.pending.size ?? 0),
+      writer: this.queueDiagnostics(),
+      ...(this.reader ? { reader: this.reader.queueDiagnostics() } : {}),
       ...(this.failure ? { error: this.failure.message, error_code: this.failure.code } : {}),
+    };
+  }
+
+  private queueDiagnostics(): SqliteQueueDiagnostics {
+    const oldest = this.pending.values().next().value;
+    return {
+      pending_requests: this.pending.size,
+      pending_bytes: this.pendingBytes,
+      oldest_request_ms: oldest ? Math.round(performance.now() - oldest.admittedAt) : null,
+      rejected_requests: this.rejectedRequests,
     };
   }
 
@@ -314,6 +380,7 @@ export class SqliteStateStore {
       this.reader = undefined;
       const unacknowledged = [...this.pending.values()];
       this.pending.clear();
+      this.pendingBytes = 0;
       try {
         if (worker) await worker.terminate();
         await this.failedWorkerExit;
@@ -357,15 +424,43 @@ export class SqliteStateStore {
       );
     }
     const id = this.nextRequestId++;
-    const message = { ...request, id } as SqliteRequest;
+    const requestStartedAt = performance.now();
+    const message: SqliteRequest = {
+      ...request,
+      id,
+      ...(this.options.onRequestTiming ? { measureTiming: true } : {}),
+    };
     return new Promise<T>((resolve, reject) => {
+      // Migration and shutdown are lifecycle requests. Their separate deadlines
+      // and state checks let them complete even when the business queue is full.
+      let bytes = 0;
+      if (!lifecycleRequest && request.type !== "migrate") {
+        const { maxPendingRequests, maxPendingBytes, maxRequestBytes } = this.admission;
+        if (this.pending.size >= maxPendingRequests) {
+          this.rejectedRequests++;
+          reject(new SqliteAdmissionError("SQLITE_OVERLOADED"));
+          return;
+        }
+        // Use the encoded payload size, including bound binary arguments and batch envelopes.
+        bytes = serialize(message).byteLength;
+        if (bytes > Math.min(maxRequestBytes, maxPendingBytes)) {
+          this.rejectedRequests++;
+          reject(new SqliteAdmissionError("SQLITE_REQUEST_TOO_LARGE"));
+          return;
+        }
+        if (this.pendingBytes + bytes > maxPendingBytes) {
+          this.rejectedRequests++;
+          reject(new SqliteAdmissionError("SQLITE_OVERLOADED"));
+          return;
+        }
+      }
       const timer = setTimeout(() => {
         const error = new SqliteStateError(
           `SQLite ${request.type} request timed out after ${timeoutMs}ms`,
           "SQLITE_TIMEOUT",
         );
         if (this.state === "closing") {
-          this.pending.delete(id);
+          this.takePending(id);
           reject(error);
         } else this.handleWorkerFailure(error);
       }, timeoutMs);
@@ -374,12 +469,15 @@ export class SqliteStateStore {
         reject,
         timer,
         type: request.type,
+        bytes,
+        admittedAt: performance.now(),
+        requestStartedAt,
       });
+      this.pendingBytes += bytes;
       try {
         this.worker!.postMessage(message);
       } catch (error) {
-        clearTimeout(timer);
-        this.pending.delete(id);
+        this.takePending(id);
         reject(error);
       }
     });
@@ -390,12 +488,38 @@ export class SqliteStateStore {
       this.journalMode = message.journalMode;
       return;
     }
-    const pending = this.pending.get(message.id);
+    const pending = this.takePending(message.id);
     if (!pending) return;
-    this.pending.delete(message.id);
+    if (!message.ok) {
+      pending.reject(errorFromWorker(message.error));
+      return;
+    }
+    pending.resolve(message.value);
+    if (message.timing && this.options.onRequestTiming) {
+      const { startedAt, processingMs } = message.timing;
+      try {
+        this.options.onRequestTiming({
+          lane: this.readOnly ? "reader" : "writer",
+          type: pending.type,
+          requestBytes: pending.bytes,
+          admissionMs: pending.admittedAt - pending.requestStartedAt,
+          dispatchAndQueueMs: Math.max(0, startedAt - pending.admittedAt),
+          workerMs: processingMs,
+          responseMs: Math.max(0, performance.now() - startedAt - processingMs),
+        });
+      } catch {
+        // Measurement must not interfere with request completion.
+      }
+    }
+  }
+
+  private takePending(id: number): PendingRequest | undefined {
+    const pending = this.pending.get(id);
+    if (!pending) return;
+    this.pending.delete(id);
+    this.pendingBytes -= pending.bytes;
     clearTimeout(pending.timer);
-    if (message.ok) pending.resolve(message.value);
-    else pending.reject(errorFromWorker(message.error));
+    return pending;
   }
 
   private handleWorkerFailure(error: unknown): void {
@@ -417,6 +541,7 @@ export class SqliteStateStore {
       pending.reject(classified);
     }
     this.pending.clear();
+    this.pendingBytes = 0;
     // A failed migration can leave the worker holding the database on Windows.
     // Keep its exit promise so close() can wait before the caller removes it.
     if (worker) this.failedWorkerExit = worker.terminate();

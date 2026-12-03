@@ -10,6 +10,7 @@ import { EventEmitter } from "node:events";
 import { runtimeApprovalQueue } from "./approval-queue.js";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { SqliteAdmissionError } from "../../storage/sqlite/errors.js";
 import { bindBashExecutions } from "./bash-execution-handler.js";
 import {
   executionRepository,
@@ -552,6 +553,11 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (error instanceof ExecutionRequestError) return { code: error.code, error: message };
+      if (error instanceof SqliteAdmissionError)
+        return {
+          code: error.code === "SQLITE_OVERLOADED" ? "OVERLOADED" : "PAYLOAD_TOO_LARGE",
+          error: message,
+        };
       if (dispatched && (operation.action === "start" || operation.action === "finish")) {
         return { code: "OUTCOME_UNKNOWN", error: `${message}; outcome unknown` };
       }

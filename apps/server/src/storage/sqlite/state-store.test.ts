@@ -97,6 +97,94 @@ describe("SQLite state store", () => {
     expect(await state.get("SELECT value FROM read_route_fixture")).toEqual({ value: "committed" });
   });
 
+  it("bounds the writer FIFO without blocking readers or dropping accepted writes on close", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-count-limit-"));
+    directories.push(directory);
+    const state = new SqliteStateStore({
+      path: join(directory, "state.sqlite"),
+      separateReader: true,
+      admission: { maxPendingRequests: 2 },
+      workerPath: new URL("./test-fixtures/gated-worker.ts", import.meta.url),
+    });
+    stores.push(state);
+    await state.start();
+    await state.run("CREATE TABLE admission_fixture (value TEXT NOT NULL)");
+
+    const release = join(directory, "release");
+    const first = state.run("INSERT INTO admission_fixture VALUES (?) /* gate */", [
+      release,
+      "first",
+    ]);
+    const second = state.run("INSERT INTO admission_fixture VALUES (?)", ["second"]);
+    try {
+      await expect(
+        state.run("INSERT INTO admission_fixture VALUES ('rejected')"),
+      ).rejects.toMatchObject({
+        code: "SQLITE_OVERLOADED",
+        kind: "unavailable",
+      });
+      expect(state.diagnostics()).toMatchObject({
+        status: "ready",
+        writer: {
+          pending_requests: 2,
+          rejected_requests: 1,
+          oldest_request_ms: expect.any(Number),
+        },
+        reader: { pending_requests: 0, rejected_requests: 0 },
+      });
+      expect(await state.all("SELECT value FROM admission_fixture")).toEqual([]);
+    } finally {
+      const close = state.close();
+      await writeFile(release, "");
+      await Promise.all([first, second, close]);
+    }
+    expect(state.diagnostics().writer).toMatchObject({ pending_requests: 0, pending_bytes: 0 });
+    await state.start();
+    expect(await state.all("SELECT value FROM admission_fixture ORDER BY rowid")).toEqual([
+      { value: "first" },
+      { value: "second" },
+    ]);
+  }, 20_000);
+
+  it("bounds total pending bytes and the encoded size of one request, then frees capacity on ACK", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-byte-limit-"));
+    directories.push(directory);
+    const state = new SqliteStateStore({
+      path: join(directory, "state.sqlite"),
+      admission: { maxPendingBytes: 1_024, maxRequestBytes: 900 },
+      workerPath: new URL("./test-fixtures/gated-worker.ts", import.meta.url),
+    });
+    stores.push(state);
+    await state.start();
+    await state.run("CREATE TABLE binary_fixture (value BLOB NOT NULL)");
+
+    const release = join(directory, "release");
+    const insert = "INSERT INTO binary_fixture VALUES (?)";
+    const payload = new Uint8Array(600);
+    const accepted = state.run(`${insert} /* gate */`, [release, payload]);
+    try {
+      await expect(state.run(insert, [payload])).rejects.toMatchObject({
+        code: "SQLITE_OVERLOADED",
+      });
+      await expect(
+        state.batch([{ sql: insert, params: [new Uint8Array(1_000)] }]),
+      ).rejects.toMatchObject({
+        code: "SQLITE_REQUEST_TOO_LARGE",
+        kind: "invalid_input",
+      });
+      const writer = state.diagnostics().writer;
+      expect(writer).toMatchObject({ pending_requests: 1, rejected_requests: 2 });
+      expect(writer.pending_bytes).toBeGreaterThan(payload.byteLength);
+      expect(writer.pending_bytes).toBeLessThanOrEqual(900);
+    } finally {
+      await writeFile(release, "");
+      await accepted;
+    }
+    expect(state.diagnostics().writer).toMatchObject({ pending_bytes: 0, oldest_request_ms: null });
+    await state.run(insert, [payload]);
+    expect(await state.get("SELECT count(*) AS count FROM binary_fixture")).toEqual({ count: 2 });
+  }, 20_000);
+
   it("reads committed snapshots while the writer is gated and drains work on close", async () => {
     const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-isolation-"));
     directories.push(directory);
