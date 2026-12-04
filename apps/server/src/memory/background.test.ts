@@ -32,7 +32,10 @@ beforeEach(async () => {
     store,
     new WorkspaceRepository(store),
     {
-      findPath: vi.fn(async () => "transcript"),
+      findSession: vi.fn<MemoryService["sessions"]["findSession"]>(async () => ({
+        kind: "sqlite",
+        id: "transcript",
+      })),
       messages: vi.fn(async () => [{ id: "report", role: "assistant", content: [] }]),
     },
     { get: vi.fn(), list: vi.fn() },

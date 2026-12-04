@@ -1,3 +1,5 @@
+import { workspaceIdentity } from "../../support/workspace-identity.js";
+import type { CoreSessionMetadata } from "../../storage/sqlite/core-session-command.js";
 import { withWorkspaceAdmission } from "../workspace/workspace-lifecycle.js";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -5,6 +7,7 @@ import {
   BACKGROUND_CONTEXT,
   JsonlSessionRepo,
   NodeExecutionEnv,
+  uuidv7,
 } from "@earendil-works/pi-agent-core/node";
 import {
   metadataRoot,
@@ -13,7 +16,6 @@ import {
   writeJsonAtomic,
   workspaceFile,
 } from "../../storage/persistence.js";
-import { AgentSessionRegistry } from "./agent-session-registry.js";
 import type { AgentRuntimeManager } from "./agent-runtime-manager.js";
 import type { AgentRuntimeStartOptions } from "./worker/protocol.js";
 import type { AgentCoreRuntimeClient } from "./agent-runtime-client.js";
@@ -41,6 +43,22 @@ async function openHiddenTaskAdmitted(
   parent: string,
   purpose: "subagent" | "research" | "review",
 ): Promise<AgentCoreRuntimeClient> {
+  if (manager.coreStore) {
+    const cwd = workspaceIdentity(options.cwd);
+    const metadata = await manager.coreStore.core<CoreSessionMetadata>(cwd, {
+      action: "openHidden",
+      sessionId: uuidv7(),
+      taskKey: createHash("sha256").update(key).digest("hex"),
+      ownership: { purpose, parentSessionId: parent },
+    });
+    return manager.start(key, {
+      ...options,
+      cwd,
+      sessionId: metadata.id,
+      parentSessionId: parent,
+      deferActivation: true,
+    });
+  }
   const path = workspaceFile(
     options.cwd,
     `agent-task-links/${createHash("sha256").update(key).digest("hex")}.json`,
@@ -60,7 +78,7 @@ async function openHiddenTaskAdmitted(
       // directory here races with another parallel child's atomic .tmp rename.
       const target = session.metadata.path;
       if (!target) throw new Error("Hidden agent session has no transcript");
-      await new AgentSessionRegistry().register(options.cwd, id, target, {
+      await manager.registry.register(options.cwd, id, target, {
         purpose,
         parentSessionId: parent,
       });

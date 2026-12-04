@@ -22,7 +22,6 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { NodeSessionService } from "../../runtime/node/node-session-service.js";
 import type { AgentSessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import type { SessionTitleRepository } from "../../runtime/node/session-titles.js";
-import { sessionTitleRepository } from "../../runtime/node/session-titles.js";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
 import type { AiTitleService } from "../../runtime/title/ai-title-service.js";
 import { SessionCreateRepository } from "../../modules/sessions/session-create-repository.js";
@@ -69,17 +68,18 @@ export function registerNodeSessionRoutes(
   app: FastifyInstance,
   nodeSessionService: NodeSessionService,
   sessionRepository: AgentSessionRepository,
-  aiTitleService?: AiTitleService,
-  titles: SessionTitleRepository = sessionTitleRepository,
+  aiTitleService: AiTitleService | undefined,
+  titles: SessionTitleRepository,
   approvals?: { mcp: McpConnectorService; events: ConversationEventHub },
   useCases?: {
     promptSubmissions?: PromptSubmissionService;
     approvalInteractions?: ApprovalInteractionService;
+    sessionCreates?: SessionCreateRepository;
   },
 ): void {
   const hasSession = (workspace: string, sessionId: string) =>
     hasKnownSession(sessionRepository, nodeSessionService, workspace, sessionId);
-  const sessionCreates = new SessionCreateRepository();
+  const sessionCreates = useCases?.sessionCreates ?? new SessionCreateRepository();
   const promptSubmissions =
     useCases?.promptSubmissions ??
     new PromptSubmissionService(nodeSessionService, sessionRepository);
@@ -107,17 +107,35 @@ export function registerNodeSessionRoutes(
     if (!workspace) return reply;
     return sessionCreates.withKeyLock(workspace, idempotencyKey, async () => {
       const existing = await sessionCreates.find(workspace, idempotencyKey);
-      if (existing && (await hasSession(workspace, existing)))
+      if (existing?.complete && (await hasSession(workspace, existing.sessionId)))
         return reply
           .code(200)
-          .header("location", `/api/sessions/${existing}?cwd=${encodeURIComponent(workspace)}`)
-          .send({ id: existing, cwd: workspace });
-      const result = await nodeSessionService.create({ ...createRequest, cwd: workspace });
+          .header(
+            "location",
+            `/api/sessions/${existing.sessionId}?cwd=${encodeURIComponent(workspace)}`,
+          )
+          .send({ id: existing.sessionId, cwd: workspace });
+      if (existing && !existing.complete && !existing.initialization)
+        return reply.code(409).send({
+          ok: false,
+          code: "session_create_incomplete",
+          error:
+            "The prior session creation could not be verified. Use a new creation key to start a separate session.",
+        });
+      const keyHash = sessionCreates.creationKeyHash(idempotencyKey);
+      const resume =
+        existing && !existing.complete && existing.initialization
+          ? { sessionId: existing.sessionId, initialization: existing.initialization }
+          : undefined;
+      const result = await nodeSessionService.create(
+        { ...createRequest, cwd: workspace },
+        keyHash ? { keyHash, resume } : undefined,
+      );
       if ("error" in result)
         return reply.code(sessionRuntimeStatus(result.code)).send({ ok: false, ...result });
       await sessionCreates.remember(workspace, idempotencyKey, result.id);
       return reply
-        .code(201)
+        .code(resume ? 200 : 201)
         .header("location", `/api/sessions/${result.id}?cwd=${encodeURIComponent(result.cwd)}`)
         .send(result);
     });
@@ -199,7 +217,7 @@ export function registerNodeSessionRoutes(
         const sessionId = request.params.session_id;
         const workspace = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
         if (!workspace) return reply;
-        const exists = await sessionRepository.findPath(workspace, sessionId);
+        const exists = await sessionRepository.findSession(workspace, sessionId);
         if (!exists)
           return reply.code(404).send({ ok: false, code: "not_found", error: "session not found" });
         const manual = (request.body as { manual?: unknown } | undefined)?.manual === true;
@@ -227,7 +245,7 @@ export function registerNodeSessionRoutes(
           title,
           claim,
           expected,
-          async () => (await sessionRepository.findPath(workspace, sessionId)) !== null,
+          async () => (await sessionRepository.findSession(workspace, sessionId)) !== null,
         );
         if (applied.applied) return { ok: true, title, revision: applied.revision };
         return applied.reason === "gone"
@@ -262,9 +280,8 @@ export function registerNodeSessionRoutes(
         const initialize = body.mode === "initialize";
         const workspace = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
         if (!workspace) return reply;
-        // A brand-new session is live before its JSONL lands on disk (the file is
-        // written when the first message arrives), so accept the derived-name PUT
-        // for live sessions too; unknown sessions still 404, scoped per workspace.
+        // Title initialization accepts sessions already known to this workspace,
+        // including sessions that only have a live runtime at this point.
         const exists = await hasSession(workspace, sessionId);
         if (!exists)
           return reply.code(404).send({ ok: false, code: "not_found", error: "session not found" });
@@ -511,11 +528,9 @@ export function registerNodeSessionRoutes(
         const sessionId = request.params.session_id;
         const workspace = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
         if (!workspace) return reply;
-        const result = await nodeSessionService.delete(
-          request.params.session_id,
-          queryString(request.query, "cwd", "."),
+        const result = await titles.deleteSession(workspace, sessionId, () =>
+          nodeSessionService.delete(sessionId, queryString(request.query, "cwd", ".")),
         );
-        if (result.success) await titles.deleteTitle(workspace, sessionId);
         return result.success
           ? { ok: true }
           : sendFailure(reply, result as Record<string, unknown>);

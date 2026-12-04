@@ -1,3 +1,10 @@
+import { SqliteCoreSessionRepo } from "./sqlite-core-session-repo.js";
+import {
+  isCoreMutation,
+  type CoreSessionMetadata,
+} from "../../storage/sqlite/core-session-command.js";
+import type { SqliteStateStore } from "../../storage/sqlite/state-store.js";
+import { workspaceIdentity } from "../../support/workspace-identity.js";
 import { stat } from "node:fs/promises";
 import { listWorkspaceSessions, useCurrentSessionHeaders } from "./workspace-session-identity.js";
 import { boundedToolDetails } from "../node/message-details.js";
@@ -213,10 +220,45 @@ async function projectMessages(
   });
 }
 
+type HistoryMetadata = CoreSessionMetadata | JsonlSessionMetadata;
+type HistoryRepository = {
+  open(metadata: HistoryMetadata, ctx: typeof context): Promise<Session<HistoryMetadata>>;
+  list(): Promise<HistoryMetadata[]>;
+  metadata(sessionId: string): Promise<HistoryMetadata | null>;
+};
+
+export type SessionLocator = { kind: "sqlite"; id: string } | { kind: "file"; path: string };
+
+async function snapshotVersion(metadata: HistoryMetadata): Promise<string> {
+  if ("nextSeq" in metadata) return `${metadata.nextSeq}:${metadata.modifiedAt}`;
+  const file = await stat(metadata.path);
+  return `${file.size}:${file.mtimeMs}`;
+}
+
 /** Read-only projection of AgentHarness v4 sessions into the existing browser history protocol. */
 export class AgentSessionRepository {
-  private readonly registry = new AgentSessionRegistry();
-  private async withRepo<T>(cwd: string, read: (repo: JsonlSessionRepo) => Promise<T>): Promise<T> {
+  constructor(
+    private readonly registry = new AgentSessionRegistry(),
+    readonly coreStore?: SqliteStateStore,
+  ) {}
+
+  private async withRepo<T>(
+    cwd: string,
+    read: (repo: HistoryRepository) => Promise<T>,
+  ): Promise<T> {
+    const store = this.coreStore;
+    if (store) {
+      const workspace = workspaceIdentity(cwd);
+      const repo = new SqliteCoreSessionRepo(workspace, (command) => {
+        if (isCoreMutation(command)) return Promise.reject(new Error("Core history is read-only"));
+        return store.core(workspace, command);
+      });
+      try {
+        return await read(repo);
+      } finally {
+        await repo.close(context);
+      }
+    }
     const environment = new NodeExecutionEnv({ cwd });
     const readTextFile = environment.readTextFile.bind(environment);
     environment.readTextFile = async (path, ctx) => {
@@ -233,20 +275,44 @@ export class AgentSessionRepository {
     useCurrentSessionHeaders(environment, sessionsRoot);
     const repo = new JsonlSessionRepo({ fileSystem: environment, sessionsRoot });
     try {
-      return await read(repo);
+      const list = () => listWorkspaceSessions(repo, cwd);
+      return await read({
+        open: (metadata, ctx) => repo.open(metadata as JsonlSessionMetadata, ctx),
+        list,
+        metadata: async (id) => (await list()).find((item) => item.id === id) ?? null,
+      });
     } finally {
       await repo.close(context);
       await environment.cleanup(context);
     }
   }
 
+  async creationPending(cwd: string, sessionId: string): Promise<boolean> {
+    return Boolean(
+      await this.coreStore?.get(
+        "SELECT 1 FROM session_create_receipts WHERE workspace_path = ? AND session_id = ? AND initialization_json IS NOT NULL AND initialized_at IS NULL",
+        [workspaceIdentity(cwd), sessionId],
+      ),
+    );
+  }
+
+  async pendingCreationIds(cwd: string): Promise<Set<string>> {
+    const rows = await this.coreStore?.all<{ session_id: string }>(
+      "SELECT session_id FROM session_create_receipts WHERE workspace_path = ? AND initialization_json IS NOT NULL AND initialized_at IS NULL",
+      [workspaceIdentity(cwd)],
+    );
+    return new Set(rows?.map((row) => row.session_id));
+  }
+
   private async metadata(
-    repo: JsonlSessionRepo,
+    repo: HistoryRepository,
     cwd: string,
     sessionId: string,
-  ): Promise<JsonlSessionMetadata | undefined> {
+    includeInitializing = false,
+  ): Promise<HistoryMetadata | undefined> {
     if ((await this.registry.get(cwd, sessionId))?.state === "deleted") return undefined;
-    return (await listWorkspaceSessions(repo, cwd)).find((item) => item.id === sessionId);
+    if (!includeInitializing && (await this.creationPending(cwd, sessionId))) return undefined;
+    return (await repo.metadata(sessionId)) ?? undefined;
   }
 
   async configuration(cwd: string, sessionId: string): Promise<LaneConfiguration | null> {
@@ -262,11 +328,33 @@ export class AgentSessionRepository {
     });
   }
 
+  async findSession(
+    cwd: string,
+    sessionId: string,
+    options: { includeInitializing?: boolean } = {},
+  ): Promise<SessionLocator | null> {
+    if (this.coreStore) {
+      return this.withRepo(cwd, async (repo) =>
+        (await this.metadata(repo, cwd, sessionId, options.includeInitializing))
+          ? { kind: "sqlite", id: sessionId }
+          : null,
+      );
+    }
+    const path = await this.findPath(cwd, sessionId);
+    return path ? { kind: "file", path } : null;
+  }
+
+  /** Filesystem path for the legacy fixture and standalone repository. */
   async findPath(cwd: string, sessionId: string): Promise<string | null> {
-    return this.withRepo(
-      cwd,
-      async (repo) => (await this.metadata(repo, cwd, sessionId))?.path ?? null,
-    );
+    return this.withRepo(cwd, async (repo) => {
+      const row = await this.metadata(repo, cwd, sessionId);
+      return row && "path" in row ? row.path : null;
+    });
+  }
+
+  async deleteCore(cwd: string, sessionId: string): Promise<void> {
+    if (!this.coreStore) throw new Error("SQLite Core storage is unavailable");
+    await this.coreStore.core(workspaceIdentity(cwd), { action: "delete", sessionId });
   }
 
   async runtimeState(cwd: string, sessionId: string) {
@@ -295,7 +383,7 @@ export class AgentSessionRepository {
     const project = await readProject(cwd);
     const registered = await this.registry.all(cwd);
     return this.withRepo(cwd, async (repo) =>
-      (await listWorkspaceSessions(repo, cwd))
+      (await repo.list())
         .filter((item) => {
           const owner = Object.hasOwn(registered, item.id) ? registered[item.id] : undefined;
           return (
@@ -336,25 +424,33 @@ export class AgentSessionRepository {
     sessionId: string,
     clientMessageIds: ReadonlySet<string>,
   ): Promise<Map<string, SessionDeliveryEvidence[]>> {
-    return this.withRepo(cwd, async (repo) => {
-      const evidence = new Map<string, SessionDeliveryEvidence[]>();
-      const metadata = await this.metadata(repo, cwd, sessionId);
-      if (!metadata) return evidence;
-      const session = await repo.open(metadata, context);
-      try {
-        for (const entry of await session.findEntries({ type: "message" }, context)) {
-          if (entry.type !== "message" || entry.message.role !== "user") continue;
-          const { client_message_id: id, prompt_content_sha256: contentSha256 } = entry.message;
-          if (!id || !clientMessageIds.has(id)) continue;
-          const matches = evidence.get(id) ?? [];
-          matches.push({ durableMessageId: entry.id, contentSha256 });
-          evidence.set(id, matches);
-        }
-        return evidence;
-      } finally {
-        await session.close(context);
-      }
-    });
+    const evidence = new Map<string, SessionDeliveryEvidence[]>();
+    const workspace = workspaceIdentity(cwd);
+    const entries = this.coreStore
+      ? await this.coreStore.core<Entry[]>(workspace, {
+          action: "deliveries",
+          sessionId,
+          ids: [...clientMessageIds],
+        })
+      : await this.withRepo(cwd, async (repo) => {
+          const metadata = await this.metadata(repo, cwd, sessionId);
+          if (!metadata) return [];
+          const session = await repo.open(metadata, context);
+          try {
+            return await session.findEntries({ type: "message" }, context);
+          } finally {
+            await session.close(context);
+          }
+        });
+    for (const entry of entries) {
+      if (entry.type !== "message" || entry.message.role !== "user") continue;
+      const { client_message_id: id, prompt_content_sha256: contentSha256 } = entry.message;
+      if (!id || !clientMessageIds.has(id)) continue;
+      const matches = evidence.get(id) ?? [];
+      matches.push({ durableMessageId: entry.id, contentSha256 });
+      evidence.set(id, matches);
+    }
+    return evidence;
   }
 
   async stats(cwd: string, sessionId: string): Promise<SessionStats | null> {
@@ -425,7 +521,7 @@ export class AgentSessionRepository {
         return { messages: [], next_cursor: null, has_more: false, snapshot_version: "0:0" };
       const session = await repo.open(metadata, context);
       try {
-        const [entries, file] = await Promise.all([
+        const [entries, version] = await Promise.all([
           session.findEntries(
             {
               type: "message",
@@ -435,7 +531,7 @@ export class AgentSessionRepository {
             },
             context,
           ),
-          stat(metadata.path),
+          snapshotVersion(metadata),
         ]);
         const page = cursor ? entries.slice(0, limit) : firstPageWindow(entries, limit);
         const selected = page.reverse();
@@ -447,7 +543,7 @@ export class AgentSessionRepository {
               ? Buffer.from(JSON.stringify({ v: 4, s: oldest.seq })).toString("base64url")
               : null,
           has_more: entries.length > page.length,
-          snapshot_version: `${file.size}:${file.mtimeMs}`,
+          snapshot_version: version,
         };
       } finally {
         await session.close(context);
@@ -459,16 +555,14 @@ export class AgentSessionRepository {
     cwd: string,
     sessionId: string,
   ): Promise<{ messages: SessionUserMessageIndexEntry[]; snapshot_version: string }> {
-    const path = await this.findPath(cwd, sessionId);
-    if (!path) return { messages: [], snapshot_version: "0:0" };
     return this.withRepo(cwd, async (repo) => {
       const metadata = await this.metadata(repo, cwd, sessionId);
       if (!metadata) return { messages: [], snapshot_version: "0:0" };
       const session = await repo.open(metadata, context);
       try {
-        const [entries, file] = await Promise.all([
+        const [entries, version] = await Promise.all([
           session.findEntries({ type: "message", order: "asc" }, context),
-          stat(path),
+          snapshotVersion(metadata),
         ]);
         return {
           messages: entries.flatMap((entry) => {
@@ -491,7 +585,7 @@ export class AgentSessionRepository {
               },
             ];
           }),
-          snapshot_version: `${file.size}:${file.mtimeMs}`,
+          snapshot_version: version,
         };
       } finally {
         await session.close(context);

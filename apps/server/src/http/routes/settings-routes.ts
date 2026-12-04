@@ -94,6 +94,17 @@ export function registerSettingsRoutes(
     });
     return parsed.data;
   });
+  app.get("/api/settings/egress-audit", async () => ({
+    enabled: (await settingsStore.read()).egress_audit !== false,
+  }));
+  app.put("/api/settings/egress-audit", async (request, reply) => {
+    const parsed = z.object({ enabled: z.boolean() }).strict().safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid egress audit setting" });
+    await settingsStore.update((config) => {
+      config.egress_audit = parsed.data.enabled;
+    });
+    return { enabled: parsed.data.enabled === true };
+  });
   app.get("/api/settings/approval-metrics", async () => approvalMetrics.snapshot());
   const load = () => settingsStore.read();
   const mutate = <T>(operation: (config: Settings) => T | Promise<T>) =>

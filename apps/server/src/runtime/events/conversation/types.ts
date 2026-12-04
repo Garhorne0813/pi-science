@@ -1,5 +1,9 @@
+import type {
+  EventPublishResult,
+  TurnArtifactRecord,
+} from "../../../storage/sqlite/event-journal-command.js";
 import type { ProductInput } from "../product-input.js";
-import type { EventPublishGuard, SseEventRecord } from "../event-store.js";
+import type { SseEventRecord } from "../event-store.js";
 
 export type SubscriberAbandonReason = "delivery_failed" | "replay_backlog_overflow";
 
@@ -25,8 +29,23 @@ export type EventStore = {
     cwd: string,
     sessionId: string,
     event: SseEventRecord,
-    guard: EventPublishGuard,
+    guard: AbortSignal,
   ) => Promise<boolean>;
+  publishRecord?: (
+    cwd: string,
+    sessionId: string,
+    epoch: string,
+    event: SseEventRecord,
+    guard?: AbortSignal,
+    turn?: TurnArtifactRecord,
+  ) => Promise<EventPublishResult>;
+  serialize?: (
+    cwd: string,
+    sessionId: string,
+    payload: unknown,
+    operation: () => Promise<void>,
+  ) => Promise<void>;
+  latestCursor?: (cwd: string, sessionId: string) => Promise<string | null>;
   readAfter(
     cwd: string,
     sessionId: string,

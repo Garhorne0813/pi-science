@@ -1,11 +1,18 @@
+import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import {
   persistArtifactBytes,
   resolveArtifactContent,
 } from "../../runtime/artifacts/artifact-content-store.js";
 import { appendJsonLine, workspaceFile } from "../persistence.js";
+import { SessionQueueRepository } from "../../modules/session/session-queue-repository.js";
+import { AgentSessionRegistry } from "../../runtime/agent/agent-session-registry.js";
+import { PromptRequestRepository } from "../../runtime/node/prompt-request-repository.js";
+import { SteerRequestLedger } from "../../runtime/node/steer-request-ledger.js";
+import { SessionTitleRepository } from "../../runtime/node/session-titles.js";
 import { ExecutionRepository } from "../../runtime/executions/execution-repository.js";
-import { copyFile, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
+import { MemoryService } from "../../memory/service.js";
+import { copyFile, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -72,9 +79,332 @@ function runningJob(cwd: string): JobRecord {
 }
 
 describe("SQLite state store", () => {
+  it("preserves dev 0011 Memory history and project references when upgrading to 0020", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "pi-science-memory-upgrade-"));
+    directories.push(cwd);
+    const path = join(cwd, "state.sqlite");
+    await mkdir(join(cwd, ".pi-science"));
+    await writeFile(join(cwd, "evidence.txt"), "Reproducible result");
+    const migrations = await loadMigrations();
+    const original = new SqliteStateStore({
+      path,
+      migrations: migrations.filter(({ version }) => version <= 11),
+    });
+    const upgraded = new SqliteStateStore({ path, separateReader: true });
+    stores.push(original, upgraded);
+    const memory = (state: SqliteStateStore) =>
+      new MemoryService(
+        state,
+        new WorkspaceRepository(state),
+        { findSession: async () => null, messages: async () => [] },
+        new ExecutionRepository(state),
+      );
+    await original.start();
+    expect(original.diagnostics()).toMatchObject({ schema_version: 11 });
+    const oldMemory = memory(original);
+    const { context } = await oldMemory.context(cwd);
+    const content = await oldMemory.validateContent(cwd, context, {
+      scope: "project",
+      kind: "finding",
+      title: "Reproduction",
+      body: "The experiment reproduced the result.",
+      evidenceLevel: "observed",
+      sources: [{ kind: "file", locator: "evidence.txt" }],
+    });
+    const { record } = await oldMemory.command(context, "write", { content });
+    expect(record).toBeDefined();
+    const version = {
+      id: record!.id,
+      expectedRevision: record!.revision,
+      contentHash: record!.contentHash,
+    };
+    await oldMemory.command(context, "approve", version);
+    const approved = (await oldMemory.command(context, "read", { id: version.id })).record;
+    const { proposal } = await oldMemory.command(context, "write", {
+      ...version,
+      expectedRevision: approved.revision,
+      contentHash: approved.contentHash,
+      operation: "replace",
+      content: { ...content, body: "A second experiment reproduced the result." },
+    });
+    expect(proposal).toBeDefined();
+    await oldMemory.command(context, "approve", {
+      proposalId: proposal!.id,
+      expectedRevision: proposal!.expectedRevision,
+      contentHash: proposal!.contentHash,
+    });
+    const current = await oldMemory.command(context, "read", { id: version.id });
+    const history = await oldMemory.command(context, "history", { id: version.id });
+    expect(history.revisions).toHaveLength(2);
+    expect(history.reviews.length).toBeGreaterThan(0);
+    expect(history.revisions[0]).toMatchObject({ sources: content.sources });
+    const read = (state: SqliteStateStore) =>
+      state.all("SELECT version, name, checksum FROM schema_migrations ORDER BY version");
+    const originals = await read(original);
+    await original.close();
+
+    await upgraded.start();
+    expect(upgraded.diagnostics()).toMatchObject({ schema_version: 20, journal_mode: "wal" });
+    expect((await read(upgraded)).slice(0, 11)).toEqual(originals);
+    expect(await upgraded.all("PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
+    expect(await upgraded.all("PRAGMA foreign_key_check")).toEqual([]);
+    const newMemory = memory(upgraded);
+    const { context: reopened } = await newMemory.context(cwd);
+    expect(reopened.projectId).toBe(context.projectId);
+    expect(await newMemory.command(reopened, "read", { id: version.id })).toEqual(current);
+    expect(await newMemory.command(reopened, "history", { id: version.id })).toEqual(history);
+  }, 20_000);
+
+  it("routes disk queries to a read-only connection after migrations", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-readers-"));
+    directories.push(directory);
+    const state = new SqliteStateStore({
+      path: join(directory, "state.sqlite"),
+      separateReader: true,
+    });
+    stores.push(state);
+    await state.start();
+    expect(await state.get("PRAGMA query_only")).toEqual({ query_only: 1 });
+    await state.run("CREATE TABLE read_route_fixture (id INTEGER PRIMARY KEY, value TEXT)");
+    await state.run("INSERT INTO read_route_fixture VALUES (?, ?)", [1, "committed"]);
+    expect(await state.all("SELECT * FROM read_route_fixture")).toEqual([
+      { id: 1, value: "committed" },
+    ]);
+    await expect(
+      state.get("UPDATE read_route_fixture SET value = 'unexpected' RETURNING value"),
+    ).rejects.toThrow(/readonly/i);
+    const closing = state.close();
+    await closing;
+    await expect(state.get("SELECT 1")).rejects.toMatchObject({ code: "SQLITE_CLOSED" });
+    await state.start();
+    expect(await state.get("SELECT value FROM read_route_fixture")).toEqual({ value: "committed" });
+  });
+
+  it("bounds the writer FIFO without blocking readers or dropping accepted writes on close", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-count-limit-"));
+    directories.push(directory);
+    const state = new SqliteStateStore({
+      path: join(directory, "state.sqlite"),
+      separateReader: true,
+      admission: { maxPendingRequests: 2 },
+      workerPath: new URL("./test-fixtures/gated-worker.ts", import.meta.url),
+    });
+    stores.push(state);
+    await state.start();
+    await state.run("CREATE TABLE admission_fixture (value TEXT NOT NULL)");
+
+    const release = join(directory, "release");
+    const first = state.run("INSERT INTO admission_fixture VALUES (?) /* gate */", [
+      release,
+      "first",
+    ]);
+    const second = state.run("INSERT INTO admission_fixture VALUES (?)", ["second"]);
+    try {
+      await expect(
+        state.run("INSERT INTO admission_fixture VALUES ('rejected')"),
+      ).rejects.toMatchObject({
+        code: "SQLITE_OVERLOADED",
+        kind: "unavailable",
+      });
+      expect(state.diagnostics()).toMatchObject({
+        status: "ready",
+        writer: {
+          pending_requests: 2,
+          rejected_requests: 1,
+          oldest_request_ms: expect.any(Number),
+        },
+        reader: { pending_requests: 0, rejected_requests: 0 },
+      });
+      expect(await state.all("SELECT value FROM admission_fixture")).toEqual([]);
+    } finally {
+      const close = state.close();
+      await writeFile(release, "");
+      await Promise.all([first, second, close]);
+    }
+    expect(state.diagnostics().writer).toMatchObject({ pending_requests: 0, pending_bytes: 0 });
+    await state.start();
+    expect(await state.all("SELECT value FROM admission_fixture ORDER BY rowid")).toEqual([
+      { value: "first" },
+      { value: "second" },
+    ]);
+  }, 20_000);
+
+  it("bounds total pending bytes and the encoded size of one request, then frees capacity on ACK", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-byte-limit-"));
+    directories.push(directory);
+    const state = new SqliteStateStore({
+      path: join(directory, "state.sqlite"),
+      admission: { maxPendingBytes: 1_024, maxRequestBytes: 900 },
+      workerPath: new URL("./test-fixtures/gated-worker.ts", import.meta.url),
+    });
+    stores.push(state);
+    await state.start();
+    await state.run("CREATE TABLE binary_fixture (value BLOB NOT NULL)");
+
+    const release = join(directory, "release");
+    const insert = "INSERT INTO binary_fixture VALUES (?)";
+    const payload = new Uint8Array(600);
+    const accepted = state.run(`${insert} /* gate */`, [release, payload]);
+    try {
+      await expect(state.run(insert, [payload])).rejects.toMatchObject({
+        code: "SQLITE_OVERLOADED",
+      });
+      await expect(
+        state.batch([{ sql: insert, params: [new Uint8Array(1_000)] }]),
+      ).rejects.toMatchObject({
+        code: "SQLITE_REQUEST_TOO_LARGE",
+        kind: "invalid_input",
+      });
+      const writer = state.diagnostics().writer;
+      expect(writer).toMatchObject({ pending_requests: 1, rejected_requests: 2 });
+      expect(writer.pending_bytes).toBeGreaterThan(payload.byteLength);
+      expect(writer.pending_bytes).toBeLessThanOrEqual(900);
+    } finally {
+      await writeFile(release, "");
+      await accepted;
+    }
+    expect(state.diagnostics().writer).toMatchObject({ pending_bytes: 0, oldest_request_ms: null });
+    await state.run(insert, [payload]);
+    expect(await state.get("SELECT count(*) AS count FROM binary_fixture")).toEqual({ count: 2 });
+  }, 20_000);
+
+  it("reads committed snapshots while the writer is gated and drains work on close", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-isolation-"));
+    directories.push(directory);
+    const state = new SqliteStateStore({
+      path: join(directory, "state.sqlite"),
+      separateReader: true,
+      workerPath: new URL("./test-fixtures/gated-worker.ts", import.meta.url),
+    });
+    stores.push(state);
+    await state.start();
+    await state.run("CREATE TABLE snapshot_fixture (value TEXT NOT NULL)");
+    await state.run("INSERT INTO snapshot_fixture VALUES ('committed')");
+    await state.run("BEGIN IMMEDIATE");
+    await state.run("INSERT INTO snapshot_fixture VALUES ('uncommitted')");
+
+    const releaseRollback = join(directory, "release-rollback");
+    const rollback = state.run("ROLLBACK /* gate */", [releaseRollback]);
+    try {
+      expect(await state.all("SELECT value FROM snapshot_fixture")).toEqual([
+        { value: "committed" },
+      ]);
+      expect(state.diagnostics().pending_requests).toBe(1);
+    } finally {
+      await writeFile(releaseRollback, "");
+      await rollback;
+    }
+    expect(await state.all("SELECT value FROM snapshot_fixture")).toEqual([{ value: "committed" }]);
+
+    const releaseInsert = join(directory, "release-insert");
+    const insert = state.run("INSERT INTO snapshot_fixture VALUES ('drained') /* gate */", [
+      releaseInsert,
+    ]);
+    const read = state.get("SELECT value FROM snapshot_fixture");
+    const close = state.close();
+    try {
+      await expect(read).resolves.toEqual({ value: "committed" });
+      await expect(state.get("SELECT 1")).rejects.toMatchObject({ code: "SQLITE_CLOSED" });
+    } finally {
+      await writeFile(releaseInsert, "");
+      await Promise.all([insert, close]);
+    }
+    await state.start();
+    expect(await state.all("SELECT value FROM snapshot_fixture ORDER BY rowid")).toEqual([
+      { value: "committed" },
+      { value: "drained" },
+    ]);
+  }, 20_000);
+
+  it("drains a gated write past its query deadline once shutdown starts", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-drain-deadline-"));
+    directories.push(directory);
+    const state = new SqliteStateStore({
+      path: join(directory, "state.sqlite"),
+      queryTimeoutMs: 1_000,
+      workerPath: new URL("./test-fixtures/gated-worker.ts", import.meta.url),
+    });
+    stores.push(state);
+    await state.start();
+    await state.run("CREATE TABLE drain_fixture (value TEXT NOT NULL)");
+    const release = join(directory, "release");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const insert = state.run("INSERT INTO drain_fixture VALUES ('acknowledged') /* gate */", [
+      release,
+    ]);
+    const acknowledged = expect(insert).resolves.toMatchObject({ changes: 1 });
+    // Attach a handler now so a regression cannot leave a temporarily unhandled rejection.
+    void acknowledged.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(500);
+    const close = state.close();
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(state.diagnostics().pending_requests).toBe(2);
+    } finally {
+      try {
+        await writeFile(release, "");
+        await Promise.all([acknowledged, close]);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+    await state.start();
+    expect(await state.all("SELECT value FROM drain_fixture")).toEqual([{ value: "acknowledged" }]);
+  }, 20_000);
+
+  it("terminates a gated writer at the shutdown deadline and reports its outcome as unknown", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-shutdown-timeout-"));
+    directories.push(directory);
+    const state = new SqliteStateStore({
+      path: join(directory, "state.sqlite"),
+      queryTimeoutMs: 1_000,
+      workerPath: new URL("./test-fixtures/gated-worker.ts", import.meta.url),
+    });
+    stores.push(state);
+    await state.start();
+    await state.run("CREATE TABLE drain_fixture (value TEXT NOT NULL)");
+    const release = join(directory, "release");
+    const insert = state.run("INSERT INTO drain_fixture VALUES ('unacknowledged') /* gate */", [
+      release,
+    ]);
+    const close = state.close();
+    await expect(insert).rejects.toMatchObject({
+      code: "SQLITE_TIMEOUT",
+      message: expect.stringContaining("outcome unknown"),
+    });
+    await writeFile(release, "");
+    await close;
+    await state.start();
+    expect(await state.all("SELECT value FROM drain_fixture")).toEqual([]);
+  }, 20_000);
+
+  it("fails the disk store closed when its reader times out and recovers on restart", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-reader-timeout-"));
+    directories.push(directory);
+    const state = new SqliteStateStore({
+      path: join(directory, "state.sqlite"),
+      separateReader: true,
+      queryTimeoutMs: 1_000,
+      workerPath: new URL("./test-fixtures/gated-worker.ts", import.meta.url),
+    });
+    stores.push(state);
+    await state.start();
+    await expect(state.get("SELECT 1 /* stall */")).rejects.toMatchObject({
+      code: "SQLITE_TIMEOUT",
+    });
+    expect(state.diagnostics()).toMatchObject({ status: "failed", error_code: "SQLITE_TIMEOUT" });
+    await expect(state.run("CREATE TABLE unavailable (id INTEGER)")).rejects.toMatchObject({
+      code: "SQLITE_TIMEOUT",
+    });
+    await expect(state.start()).rejects.toMatchObject({ code: "SQLITE_TIMEOUT" });
+    await state.close();
+    await state.start();
+    expect(await state.get("SELECT 1 AS value")).toEqual({ value: 1 });
+  }, 20_000);
+
   it("starts the worker, applies migrations, and rolls back a failed batch", async () => {
     const state = await store();
-    expect(state.diagnostics()).toMatchObject({ status: "ready", schema_version: 11 });
+    expect(state.diagnostics()).toMatchObject({ status: "ready", schema_version: 20 });
     expect(
       await state.get("SELECT name FROM sqlite_master WHERE name = 'legacy_imports'"),
     ).toBeNull();
@@ -408,7 +738,7 @@ describe("SQLite state store", () => {
     }
   }, 15_000);
 
-  it("keeps job history attached to project identity after a workspace rename", async () => {
+  it("moves jobs and session state with a managed workspace rename", async () => {
     const root = await mkdtemp(join(tmpdir(), "pi-science-sqlite-rename-"));
     directories.push(root);
     const source = join(root, "source");
@@ -419,6 +749,23 @@ describe("SQLite state store", () => {
     const jobs = new JobRepository(state, workspaces);
 
     const saved = await jobs.save(completedJob(source));
+    const registry = new AgentSessionRegistry(state);
+    const prompts = new PromptRequestRepository(
+      { deliveryEvidence: async () => new Map() },
+      undefined,
+      state,
+    );
+    const steers = new SteerRequestLedger(state);
+    const titles = new SessionTitleRepository(state);
+    const queue = new SessionQueueRepository(state);
+    const session = "session-a";
+    const message = "8fd824aa-51d3-4f63-839c-09e021b7970b";
+    const target = join(source, ".pi-science", "agent-sessions", "session-a.jsonl");
+    await registry.markDeleted(source, session, target);
+    await prompts.prepare(source, session, message, "prompt");
+    await steers.claim(source, session, message, "steer");
+    await titles.setTitle(source, session, "old title");
+    await queue.enqueue(source, session, { id: message, text: "queued" });
     const sourceLocation = (await workspaces.getByPath(source))!;
     const projectId = sourceLocation.project_id;
     await rename(source, destination);
@@ -429,9 +776,26 @@ describe("SQLite state store", () => {
       expect.objectContaining({ job_id: saved.job_id, cwd: canonicalDestination }),
     ]);
 
+    expect(await registry.get(destination, session)).toMatchObject({
+      state: "deleted",
+      target: join(canonicalDestination, ".pi-science", "agent-sessions", "session-a.jsonl"),
+    });
+    expect(await prompts.getStatus(destination, session, message)).toMatchObject({
+      status: "pending",
+    });
+    expect(await steers.status(destination, session, message)).toMatchObject({ status: "pending" });
+    expect(await titles.getTitleEntry(destination, session)).toMatchObject({ title: "old title" });
+    expect((await queue.read(destination, session)).entries).toMatchObject([{ id: message }]);
+    expect(await state.all("PRAGMA foreign_key_check")).toEqual([]);
+
     await mkdir(source);
     await workspaces.rememberWorkspace(source);
     expect(await jobs.list(source, 10)).toEqual([]);
+    expect(await registry.get(source, session)).toBeUndefined();
+    expect(await prompts.getStatus(source, session, message)).toBeNull();
+    expect(await steers.status(source, session, message)).toBeNull();
+    expect(await titles.getTitleEntry(source, session)).toBeNull();
+    expect((await queue.read(source, session)).entries).toEqual([]);
   });
 
   it("keeps jobs isolated when a workspace is copied with the same project manifest", async () => {
@@ -458,3 +822,91 @@ describe("SQLite state store", () => {
     expect((await jobs.get(source, saved.job_id))?.status).toBe("running");
   });
 });
+
+it("reports native disk-full and lock errors without committing any failed work", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-write-faults-"));
+  directories.push(directory);
+  const path = join(directory, "state.sqlite");
+  const writer = new SqliteStateStore({ path, queryTimeoutMs: 10_000 });
+  stores.push(writer);
+  await writer.start();
+  await writer.run("INSERT INTO settings VALUES ('fixture', '{}', 1, 'test')");
+  const retention = {
+    maxBytes: 8_000_000,
+    targetBytes: 6_000_000,
+    maxRecords: 100,
+    maxRecordBytes: 2_100_000,
+  };
+  const event = { event: "fixture", id: null, data: "{}", created_at: new Date().toISOString() };
+  await writer.events(directory, "journal", {
+    action: "publish",
+    epoch: "epoch",
+    allocate: true,
+    event,
+    retention,
+  });
+  const [page] = await writer.readAfterWrites<{ page_count: number }>("PRAGMA page_count", []);
+  await writer.readAfterWrites(`PRAGMA max_page_count = ${page!.page_count}`, []);
+  await expect(
+    writer.batch([
+      { sql: "UPDATE settings SET revision = 2 WHERE key = 'fixture'" },
+      {
+        sql: "INSERT INTO settings VALUES ('large', ?, 1, 'test')",
+        params: [JSON.stringify({ text: "x".repeat(2_000_000) })],
+      },
+    ]),
+  ).rejects.toMatchObject({ code: "SQLITE_FULL" });
+  expect(await writer.get("SELECT revision FROM settings WHERE key = 'fixture'")).toEqual({
+    revision: 1,
+  });
+
+  const oversized = "x".repeat(1_000_000);
+  await expect(
+    writer.core(directory, {
+      action: "create",
+      sessionId: "uncommitted",
+      ownership: { purpose: "conversation" },
+      creationReceipt: {
+        keyHash: "a".repeat(64),
+        initialization: {
+          config: { skills: [oversized], extensions: [] },
+          approval: { mode: "auto" },
+        },
+      },
+    }),
+  ).rejects.toMatchObject({ code: "SQLITE_FULL" });
+  expect(
+    await writer.get("SELECT 1 FROM core_sessions WHERE session_id = 'uncommitted'"),
+  ).toBeNull();
+  expect(
+    await writer.get("SELECT 1 FROM session_registry WHERE session_id = 'uncommitted'"),
+  ).toBeNull();
+  expect(await writer.all("SELECT * FROM session_create_receipts")).toEqual([]);
+
+  await expect(
+    writer.events(directory, "journal", {
+      action: "publish",
+      epoch: "epoch",
+      allocate: true,
+      retention,
+      event: { ...event, data: JSON.stringify({ text: oversized }) },
+    }),
+  ).rejects.toMatchObject({ code: "SQLITE_FULL" });
+  expect(await writer.events(directory, "journal", { action: "latest" })).toBe("epoch:1");
+  expect(await writer.get("SELECT COUNT(*) AS count FROM session_events")).toEqual({ count: 1 });
+
+  const lock = new DatabaseSync(path);
+  try {
+    lock.exec("BEGIN IMMEDIATE");
+    await expect(writer.run("UPDATE settings SET revision = 3")).rejects.toMatchObject({
+      code: "SQLITE_BUSY",
+    });
+  } finally {
+    lock.close();
+  }
+  expect(await writer.get("SELECT revision FROM settings WHERE key = 'fixture'")).toEqual({
+    revision: 1,
+  });
+  expect(await writer.get("PRAGMA integrity_check")).toEqual({ integrity_check: "ok" });
+  expect(await writer.all("PRAGMA foreign_key_check")).toEqual([]);
+}, 20_000);

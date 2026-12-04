@@ -13,7 +13,7 @@ import {
   type ExecutionStatus,
   type ExecutionSurface,
 } from "@pi-science/contracts";
-import { configPath } from "../../storage/persistence.js";
+import { withStateStore } from "../../storage/sqlite/standalone-state.js";
 import { emitExecutionEvent } from "./execution-events.js";
 import { workspaceIdentity } from "../agent/workspace-session-identity.js";
 import { parseExecutionRecord } from "./execution-search.js";
@@ -28,6 +28,8 @@ const TERMINAL_STATUSES = new Set<ExecutionStatus>([
   "interrupted",
   "lost",
 ]);
+
+export class ExecutionAlreadyRecordedError extends Error {}
 
 export interface StartExecutionInput {
   execution_id?: string;
@@ -70,17 +72,18 @@ export interface ExecutionQuery {
 export class ExecutionRepository {
   constructor(private readonly store?: SqliteStateStore) {}
 
-  // App and Worker callers share their managed store. Standalone callers open
+  // Server callers share their managed store. Standalone callers open
   // the same durable database for the duration of the operation.
   private async withStore<T>(operation: (store: SqliteStateStore) => Promise<T>): Promise<T> {
-    if (this.store) return operation(this.store);
-    const store = new SqliteStateStore({ path: configPath("state.sqlite") });
-    try {
-      await store.start();
-      return await operation(store);
-    } finally {
-      await store.close();
+    if (this.store) {
+      try {
+        return await operation(this.store);
+      } catch (error) {
+        await this.store.waitForFailedWorkerExit();
+        throw error;
+      }
     }
+    return withStateStore(undefined, operation);
   }
 
   async list(cwd: string, options: ExecutionQuery = {}): Promise<ExecutionRecord[]> {
@@ -171,15 +174,26 @@ export class ExecutionRepository {
     return row ? parseExecutionRecord(row.record_json) : null;
   }
 
-  async start(cwd: string, input: StartExecutionInput): Promise<ExecutionRecord> {
+  async start(
+    cwd: string,
+    input: StartExecutionInput,
+    options?: { requireNew?: boolean },
+  ): Promise<ExecutionRecord> {
     const executionId = input.execution_id ?? `exec_${randomUUID().replaceAll("-", "")}`;
     return this.withStore(async (store) => {
       const record = executionRecordFromStart(cwd, executionId, input);
       const result = await store.run(...statementArgs(executionRecordInsert(record)));
+      if (Number(result.changes) > 0) {
+        // A committed insert must not depend on capacity for a subsequent read.
+        emitExecutionEvent(cwd, eventFromRecord(record, "execution.started"));
+        return record;
+      }
+      if (options?.requireNew)
+        throw new ExecutionAlreadyRecordedError(
+          "Bash invocation already recorded; inspect its result before issuing a new invocation",
+        );
       const saved = await this.readRecord(store, cwd, executionId);
       if (!saved) throw new Error(`Execution start was not persisted: ${executionId}`);
-      if (Number(result.changes) > 0)
-        emitExecutionEvent(cwd, eventFromRecord(record, "execution.started"));
       return saved;
     });
   }

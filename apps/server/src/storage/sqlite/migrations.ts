@@ -59,6 +59,51 @@ const migrationFiles = [
     name: "0011_proactive_memory.sql",
     url: new URL("./migrations/0011_proactive_memory.sql", import.meta.url),
   },
+  {
+    version: 12,
+    name: "0012_session_queue.sql",
+    url: new URL("./migrations/0012_session_queue.sql", import.meta.url),
+  },
+  {
+    version: 13,
+    name: "0013_session_titles.sql",
+    url: new URL("./migrations/0013_session_titles.sql", import.meta.url),
+  },
+  {
+    version: 14,
+    name: "0014_session_registry_delivery.sql",
+    url: new URL("./migrations/0014_session_registry_delivery.sql", import.meta.url),
+  },
+  {
+    version: 15,
+    name: "0015_core_sessions.sql",
+    url: new URL("./migrations/0015_core_sessions.sql", import.meta.url),
+  },
+  {
+    version: 16,
+    name: "0016_events_and_turn_artifacts.sql",
+    url: new URL("./migrations/0016_events_and_turn_artifacts.sql", import.meta.url),
+  },
+  {
+    version: 17,
+    name: "0017_application_state.sql",
+    url: new URL("./migrations/0017_application_state.sql", import.meta.url),
+  },
+  {
+    version: 18,
+    name: "0018_session_create_receipts.sql",
+    url: new URL("./migrations/0018_session_create_receipts.sql", import.meta.url),
+  },
+  {
+    version: 19,
+    name: "0019_session_creation_state.sql",
+    url: new URL("./migrations/0019_session_creation_state.sql", import.meta.url),
+  },
+  {
+    version: 20,
+    name: "0020_workspace_retirements.sql",
+    url: new URL("./migrations/0020_workspace_retirements.sql", import.meta.url),
+  },
 ] as const;
 
 export async function loadMigrations(): Promise<Migration[]> {

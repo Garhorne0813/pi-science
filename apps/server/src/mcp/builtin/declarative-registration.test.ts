@@ -46,12 +46,14 @@ type BaselineConnector = {
 type BaselineProtocol = {
   connector_id: string;
   server: { name: string; version: string } | undefined;
+  capabilities: unknown;
   tools: unknown[];
 };
 
 // Captured from the pre-refactor servers through the official MCP client
 // (connector projection + real tools/list). Never regenerate these from the
 // declarative registry: that would make the compatibility tests circular.
+// The initialize baseline was explicitly versioned for the SQLite audit channel.
 const fixture = (name: string): unknown =>
   JSON.parse(readFileSync(new URL(`./__fixtures__/${name}`, import.meta.url), "utf8"));
 const definitions = fixture("builtin-connectors.baseline.json") as BaselineConnector[];
@@ -294,9 +296,9 @@ describe("builtin MCP declarative registration", () => {
         expect(initializeResponse.result?.protocolVersion).toBe(
           initializeRequest.params?.protocolVersion,
         );
-        expect(initializeResponse.result?.capabilities).toEqual({ tools: { listChanged: true } });
+        expect(initializeResponse.result?.capabilities).toEqual(protocol[index]!.capabilities);
         expect(initializeResponse.result?.serverInfo).toEqual(protocol[index]!.server);
-        expect(client.getServerCapabilities()).toEqual({ tools: { listChanged: true } });
+        expect(client.getServerCapabilities()).toEqual(protocol[index]!.capabilities);
 
         const listing = await client.listTools();
         for (const tool of listing.tools) {
@@ -313,6 +315,7 @@ describe("builtin MCP declarative registration", () => {
         results.push({
           connector_id: connector.connector_id,
           server: client.getServerVersion(),
+          capabilities: client.getServerCapabilities(),
           tools: listing.tools,
         });
       } catch (error) {

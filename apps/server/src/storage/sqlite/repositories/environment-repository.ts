@@ -1,12 +1,57 @@
+import { workspaceIdentity } from "../../../support/workspace-identity.js";
 import type {
   EnvironmentRevision,
   EnvironmentStatus,
   EnvironmentLanguage,
+  ProjectEnvironmentBinding,
 } from "../../../runtime/workspace/workspace-environment.js";
 import type { SqliteStateStore } from "../state-store.js";
 
 export class EnvironmentRepository {
   constructor(private readonly store: SqliteStateStore) {}
+
+  async binding(cwd: string): Promise<ProjectEnvironmentBinding | null> {
+    const bound = await this.store.get<Omit<ProjectEnvironmentBinding, "schema_version">>(
+      `SELECT environment_id, revision_id, bound_at
+         FROM workspace_environment_bindings WHERE workspace_path = ?`,
+      [workspaceIdentity(cwd)],
+    );
+    return bound ? { schema_version: 1, ...bound } : null;
+  }
+
+  async bind(cwd: string, revision: EnvironmentRevision): Promise<void> {
+    const result = await this.store.run(
+      `INSERT INTO workspace_environment_bindings (workspace_path, environment_id, revision_id, bound_at)
+       SELECT ?, environment_id, revision_id, ?
+         FROM environment_revisions
+        WHERE revision_id = ? AND environment_id = ? AND prefix = ? AND status = 'ready'
+          AND NOT EXISTS (SELECT 1 FROM environment_revision_deletions WHERE revision_id = environment_revisions.revision_id)
+       ON CONFLICT(workspace_path) DO UPDATE SET
+         environment_id = excluded.environment_id, revision_id = excluded.revision_id,
+         bound_at = excluded.bound_at, revision = workspace_environment_bindings.revision + 1`,
+      [
+        workspaceIdentity(cwd),
+        new Date().toISOString(),
+        revision.revision_id,
+        revision.environment_id,
+        revision.prefix,
+      ],
+    );
+    if (!result.changes)
+      throw new Error(`Ready environment revision not found: ${revision.revision_id}`);
+  }
+
+  async reserveDeletion(revisionId: string, prefix: string): Promise<boolean> {
+    const result = await this.store.run(
+      `INSERT INTO environment_revision_deletions (revision_id)
+       SELECT revision_id FROM environment_revisions
+        WHERE revision_id = ? AND prefix = ? AND status IN ('archived', 'failed')
+          AND NOT EXISTS (SELECT 1 FROM workspace_environment_bindings WHERE revision_id = environment_revisions.revision_id)
+       ON CONFLICT(revision_id) DO UPDATE SET revision_id = excluded.revision_id`,
+      [revisionId, prefix],
+    );
+    return result.changes > 0;
+  }
 
   async list(): Promise<EnvironmentRevision[]> {
     const rows = await this.store.all<EnvironmentRow>(
@@ -33,10 +78,11 @@ export class EnvironmentRepository {
 
   async upsert(revision: EnvironmentRevision): Promise<EnvironmentRevision> {
     const now = Date.now();
-    await this.store.run(
+    const result = await this.store.run(
       `INSERT INTO environment_revisions
         (revision_id, environment_id, name, display_name, language, status, prefix, packages_json, platform, supersedes_revision_id, failure_json, created_at, updated_at, package_state_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM environment_revision_deletions WHERE revision_id = ?)
        ON CONFLICT(revision_id) DO UPDATE SET
         environment_id = excluded.environment_id,
         name = excluded.name,
@@ -71,8 +117,10 @@ export class EnvironmentRepository {
           pip_wheels: revision.pip_wheels,
           build_owner_pid: revision.build_owner_pid,
         }),
+        revision.revision_id,
       ],
     );
+    if (!result.changes) throw new Error("Environment revision is pending deletion");
     return (await this.get(revision.revision_id))!;
   }
 
@@ -82,17 +130,18 @@ export class EnvironmentRepository {
     failure?: EnvironmentRevision["failure"],
   ): Promise<EnvironmentRevision | null> {
     const result = await this.store.run(
-      "UPDATE environment_revisions SET status = ?, failure_json = ?, updated_at = ? WHERE revision_id = ?",
+      "UPDATE environment_revisions SET status = ?, failure_json = ?, updated_at = ? WHERE revision_id = ? AND revision_id NOT IN (SELECT revision_id FROM environment_revision_deletions)",
       [status, failure ? JSON.stringify(failure) : null, Date.now(), revisionId],
     );
     if (Number(result.changes) === 0) return null;
     return this.get(revisionId);
   }
 
-  async remove(revisionId: string): Promise<boolean> {
-    const result = await this.store.run("DELETE FROM environment_revisions WHERE revision_id = ?", [
-      revisionId,
-    ]);
+  async finishDeletion(revisionId: string): Promise<boolean> {
+    const result = await this.store.run(
+      "DELETE FROM environment_revisions WHERE revision_id = ? AND revision_id IN (SELECT revision_id FROM environment_revision_deletions)",
+      [revisionId],
+    );
     return Number(result.changes) > 0;
   }
 }

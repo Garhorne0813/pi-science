@@ -29,7 +29,7 @@ beforeEach(async () => {
   store = new SqliteStateStore({ path: join(root, "state.sqlite") });
   memory = new MemoryService(
     store,
-    new WorkspaceRepository(store),
+    new WorkspaceRepository(store, true),
     new AgentSessionRepository(),
     new ExecutionRepository(),
   );
@@ -105,7 +105,9 @@ it("includes matching unpinned Profile and Project records", async () => {
 });
 
 it("skips unavailable message evidence for this recall and recovers on the next", async () => {
-  const findPath = vi.spyOn(memory.sessions, "findPath").mockResolvedValue("transcript");
+  const findPath = vi
+    .spyOn(memory.sessions, "findSession")
+    .mockResolvedValue({ kind: "file", path: "transcript" });
   const messages = vi
     .spyOn(memory.sessions, "messages")
     .mockResolvedValue([{ id: "message", role: "user", content: [] }]);
@@ -342,7 +344,7 @@ it.each([false, true])("recovers a crash across restart; dispatched=%s", async (
   store = new SqliteStateStore({ path: join(root, "state.sqlite") });
   memory = new MemoryService(
     store,
-    new WorkspaceRepository(store),
+    new WorkspaceRepository(store, true),
     new AgentSessionRepository(),
     new ExecutionRepository(),
   );

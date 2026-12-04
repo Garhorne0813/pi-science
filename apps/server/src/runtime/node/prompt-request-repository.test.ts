@@ -1,14 +1,26 @@
 import { createHash } from "node:crypto";
 import { writeSessionFixture } from "../../support/session-test-fixture.js";
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   PromptRequestRepository,
   isPromptDeliveryIndeterminate,
 } from "./prompt-request-repository.js";
 import { AgentSessionRepository } from "../agent/agent-session-repository.js";
+
+import { AgentSessionRegistry } from "../agent/agent-session-registry.js";
+import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
+
+let store: InMemorySqliteStateStore;
+let history: AgentSessionRepository;
+
+beforeEach(async () => {
+  store = new InMemorySqliteStateStore();
+  await store.start();
+  history = new AgentSessionRepository(new AgentSessionRegistry(store));
+});
 
 const cleanup: string[] = [];
 const sessionId = "session-a";
@@ -24,13 +36,14 @@ async function makeWorkspace(): Promise<string> {
 }
 
 afterEach(async () => {
+  await store.close();
   await Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
 
 describe("PromptRequestRepository", () => {
   it("reconciles this ID's durable message before retrying a rejected request", async () => {
     const cwd = await makeWorkspace();
-    const repository = new PromptRequestRepository(new AgentSessionRepository(), "server-1");
+    const repository = new PromptRequestRepository(history, "server-1", store);
     await repository.prepare(cwd, sessionId, clientMessageId, "hello");
     await repository.update(cwd, sessionId, clientMessageId, "rejected", {
       error_code: "agent_runtime_error",
@@ -54,12 +67,12 @@ describe("PromptRequestRepository", () => {
 
   it("does not redispatch legacy ambiguous rejections when no message has arrived yet", async () => {
     const cwd = await makeWorkspace();
-    const repository = new PromptRequestRepository(new AgentSessionRepository(), "server-1");
+    const repository = new PromptRequestRepository(history, "server-1", store);
     await repository.prepare(cwd, sessionId, clientMessageId, "hello");
     await repository.update(cwd, sessionId, clientMessageId, "rejected", {
       error_code: "agent_runtime_error",
     });
-    const restarted = new PromptRequestRepository(new AgentSessionRepository(), "server-2");
+    const restarted = new PromptRequestRepository(history, "server-2", store);
     expect(await restarted.prepare(cwd, sessionId, clientMessageId, "hello")).toMatchObject({
       dispatch: false,
       status: { status: "indeterminate" },
@@ -83,7 +96,7 @@ describe("PromptRequestRepository", () => {
 
   it("allows retry after a definite rejection that never wrote a user message", async () => {
     const cwd = await makeWorkspace();
-    const repository = new PromptRequestRepository(new AgentSessionRepository(), "server-1");
+    const repository = new PromptRequestRepository(history, "server-1", store);
     await repository.prepare(cwd, sessionId, clientMessageId, "hello");
     await repository.update(cwd, sessionId, clientMessageId, "rejected", { error_code: "busy" });
     expect(await repository.prepare(cwd, sessionId, clientMessageId, "hello")).toMatchObject({
@@ -93,7 +106,7 @@ describe("PromptRequestRepository", () => {
 
   it("lets the same ID retry after a capacity rejection, because nothing was dispatched", async () => {
     const cwd = await makeWorkspace();
-    const repository = new PromptRequestRepository(new AgentSessionRepository(), "server-1");
+    const repository = new PromptRequestRepository(history, "server-1", store);
     await repository.prepare(cwd, sessionId, clientMessageId, "hello");
     await repository.update(cwd, sessionId, clientMessageId, "rejected", {
       error_code: "runtime_capacity_exceeded",
@@ -105,7 +118,7 @@ describe("PromptRequestRepository", () => {
   });
   it("persists intent metadata, deduplicates the same request, and conflicts on changed content", async () => {
     const cwd = await makeWorkspace();
-    const repository = new PromptRequestRepository(new AgentSessionRepository(), "server-1");
+    const repository = new PromptRequestRepository(history, "server-1", store);
 
     await expect(
       repository.prepare(cwd, sessionId, clientMessageId, "private prompt payload"),
@@ -117,13 +130,14 @@ describe("PromptRequestRepository", () => {
       { conflict: true },
     );
 
-    const ledger = await readFile(join(cwd, ".pi-science", "prompt-requests.jsonl"), "utf8");
-    expect(ledger).not.toContain("private prompt payload");
+    const receipt = await store.get("SELECT * FROM prompt_delivery_receipts");
+    expect(receipt).toMatchObject({ content_sha256: digest("private prompt payload") });
+    expect(JSON.stringify(receipt)).not.toContain("private prompt payload");
   });
 
   it("accepts same-text sends with different IDs as independent requests", async () => {
     const cwd = await makeWorkspace();
-    const repository = new PromptRequestRepository(new AgentSessionRepository(), "server-1");
+    const repository = new PromptRequestRepository(history, "server-1", store);
     const first = await repository.prepare(cwd, sessionId, clientMessageId, "status");
     await repository.update(cwd, sessionId, clientMessageId, "accepted");
     await writeSessionFixture(cwd, sessionId, [
@@ -143,9 +157,20 @@ describe("PromptRequestRepository", () => {
     expect(second).toMatchObject({ dispatch: true });
   });
 
+  it("admits only one request when concurrent callers race between read and write", async () => {
+    const cwd = await makeWorkspace();
+    const repository = new PromptRequestRepository(history, undefined, store);
+    const results = await Promise.all(
+      Array.from({ length: 24 }, (_, i) => repository.prepare(cwd, sessionId, `id-${i}`, "prompt")),
+    );
+    const admitted = results.filter((result) => "dispatch" in result && result.dispatch);
+    expect(admitted).toHaveLength(1);
+    expect(results.filter((result) => "busy" in result)).toHaveLength(23);
+  });
+
   it("blocks a different send while an earlier association is unresolved", async () => {
     const cwd = await makeWorkspace();
-    const repository = new PromptRequestRepository(new AgentSessionRepository(), "server-1");
+    const repository = new PromptRequestRepository(history, "server-1", store);
     await repository.prepare(cwd, sessionId, clientMessageId, "status");
 
     await expect(
@@ -157,7 +182,7 @@ describe("PromptRequestRepository", () => {
     "reconciles cross-mode delivery with %s payload evidence",
     async (evidence) => {
       const cwd = await makeWorkspace();
-      const first = new PromptRequestRepository(new AgentSessionRepository(), "before-crash");
+      const first = new PromptRequestRepository(history, "before-crash", store);
       await first.prepare(cwd, sessionId, clientMessageId, "/skill:review");
       await writeSessionFixture(cwd, sessionId, [
         {
@@ -178,7 +203,7 @@ describe("PromptRequestRepository", () => {
         },
       ]);
 
-      const restarted = new PromptRequestRepository(new AgentSessionRepository(), "after-crash");
+      const restarted = new PromptRequestRepository(history, "after-crash", store);
       // Reconciliation during admission of a different ID follows the same rule.
       const next = await restarted.prepare(cwd, sessionId, secondClientMessageId, "status");
       const restored = await restarted.getStatus(cwd, sessionId, clientMessageId);
@@ -206,7 +231,7 @@ describe("PromptRequestRepository", () => {
     const cwd = await makeWorkspace();
     const sessions = new AgentSessionRepository();
     const readEvidence = vi.spyOn(sessions, "deliveryEvidence");
-    const repository = new PromptRequestRepository(sessions);
+    const repository = new PromptRequestRepository(sessions, undefined, store);
     await repository.prepare(cwd, sessionId, clientMessageId, "first");
     await repository.update(cwd, sessionId, clientMessageId, "rejected");
     await repository.prepare(cwd, sessionId, secondClientMessageId, "second");
@@ -239,7 +264,7 @@ describe("PromptRequestRepository", () => {
     const cwd = await makeWorkspace();
     const otherSession = "session-b";
     const sessions = new AgentSessionRepository();
-    const repository = new PromptRequestRepository(sessions);
+    const repository = new PromptRequestRepository(sessions, undefined, store);
     const prepare = (session: string, id: string) =>
       repository.withSessionMutationLock(cwd, session, () =>
         repository.prepare(cwd, session, id, "status"),
@@ -266,7 +291,7 @@ describe("PromptRequestRepository", () => {
 
   it("recovers the durable Pi entry ID from the message metadata after a restart", async () => {
     const cwd = await makeWorkspace();
-    const first = new PromptRequestRepository(new AgentSessionRepository(), "server-before-crash");
+    const first = new PromptRequestRepository(history, "server-before-crash", store);
     await first.prepare(cwd, sessionId, clientMessageId, "private prompt payload");
     await first.update(cwd, sessionId, clientMessageId, "accepted");
     await writeSessionFixture(cwd, sessionId, [
@@ -281,16 +306,13 @@ describe("PromptRequestRepository", () => {
       },
     ]);
 
-    const restarted = new PromptRequestRepository(
-      new AgentSessionRepository(),
-      "server-after-crash",
-    );
+    const restarted = new PromptRequestRepository(history, "server-after-crash", store);
     await expect(restarted.getStatus(cwd, sessionId, clientMessageId)).resolves.toEqual({
       status: "persisted",
       client_message_id: clientMessageId,
       durable_message_id: "durable-user-1",
     });
-    await expect(new AgentSessionRepository().messagesPage(cwd, sessionId)).resolves.toMatchObject({
+    await expect(history.messagesPage(cwd, sessionId)).resolves.toMatchObject({
       messages: [
         expect.objectContaining({ id: "durable-user-1", client_message_id: clientMessageId }),
       ],
@@ -299,14 +321,11 @@ describe("PromptRequestRepository", () => {
 
   it("marks unresolved requests indeterminate after a server restart and never dispatches them twice", async () => {
     const cwd = await makeWorkspace();
-    const first = new PromptRequestRepository(new AgentSessionRepository(), "server-before-crash");
+    const first = new PromptRequestRepository(history, "server-before-crash", store);
     await first.prepare(cwd, sessionId, clientMessageId, "private prompt payload");
     await first.update(cwd, sessionId, clientMessageId, "accepted");
 
-    const restarted = new PromptRequestRepository(
-      new AgentSessionRepository(),
-      "server-after-crash",
-    );
+    const restarted = new PromptRequestRepository(history, "server-after-crash", store);
     await expect(restarted.getStatus(cwd, sessionId, clientMessageId)).resolves.toMatchObject({
       status: "indeterminate",
       client_message_id: clientMessageId,

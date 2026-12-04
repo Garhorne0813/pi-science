@@ -53,7 +53,7 @@ export class MemoryService {
   constructor(
     readonly store: SqliteStateStore,
     private readonly workspaces: WorkspaceRepository,
-    readonly sessions: Pick<AgentSessionRepository, "findPath" | "messages">,
+    readonly sessions: Pick<AgentSessionRepository, "findSession" | "messages">,
     readonly executions: Pick<ExecutionRepository, "get" | "list">,
     private readonly durableWrites = true,
   ) {}
@@ -72,7 +72,7 @@ export class MemoryService {
     const workspace = await this.workspaces.rememberWorkspace(cwd, {
       touch: false,
     });
-    if (sessionId && !(await this.sessions.findPath(cwd, sessionId)))
+    if (sessionId && !(await this.sessions.findSession(cwd, sessionId)))
       throw new MemoryError("not_found", "Session not found in this project");
     return {
       cwd,
@@ -242,7 +242,7 @@ export class MemoryService {
           const id = split >= 0 ? source.locator.slice(split + 1) : source.locator;
           if (
             !sid ||
-            !(await this.sessions.findPath(sourceCwd, sid)) ||
+            !(await this.sessions.findSession(sourceCwd, sid)) ||
             (["agent", "science_review"].includes(ctx.actor) && sid !== ctx.sessionId)
           )
             throw new MemoryError("invalid_input", "Message session outside authorized range");
@@ -257,7 +257,7 @@ export class MemoryService {
           break;
         }
         case "session":
-          if (!(await this.sessions.findPath(sourceCwd, source.locator)))
+          if (!(await this.sessions.findSession(sourceCwd, source.locator)))
             throw new MemoryError("invalid_input", "Session source not found");
           break;
         case "run":

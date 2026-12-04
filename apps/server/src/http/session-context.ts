@@ -9,22 +9,22 @@ import { queryString } from "./request-input.js";
 import type { AgentSessionRepository } from "../runtime/agent/agent-session-repository.js";
 import type { NodeSessionService } from "../runtime/node/node-session-service.js";
 
-export function hasLiveSession(
+export async function hasLiveSession(
   sessions: Pick<NodeSessionService, "liveSessions">,
   workspace: string,
   sessionId: string,
-): boolean {
-  return sessions.liveSessions(workspace).some((session) => session.id === sessionId);
+): Promise<boolean> {
+  return (await sessions.liveSessions(workspace)).some((session) => session.id === sessionId);
 }
 
 export async function hasKnownSession(
-  repository: Pick<AgentSessionRepository, "findPath">,
+  repository: Pick<AgentSessionRepository, "findSession">,
   sessions: Pick<NodeSessionService, "liveSessions">,
   workspace: string,
   sessionId: string,
 ): Promise<boolean> {
   return (
-    (await repository.findPath(workspace, sessionId)) !== null ||
+    (await repository.findSession(workspace, sessionId)) !== null ||
     hasLiveSession(sessions, workspace, sessionId)
   );
 }

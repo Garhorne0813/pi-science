@@ -1,5 +1,8 @@
+import { SessionTitleRepository } from "../../runtime/node/session-titles.js";
+import { SqliteAdmissionError } from "../../storage/sqlite/errors.js";
+import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
 import Fastify from "fastify";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +21,7 @@ const sessionId = "session-a";
 const first = "8fd824aa-51d3-4f63-839c-09e021b7970b";
 const second = "91d824aa-51d3-4f63-839c-09e021b7970b";
 let cwd: string;
+let store: InMemorySqliteStateStore;
 
 beforeEach(async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-session-message-routes-"));
@@ -26,6 +30,8 @@ beforeEach(async () => {
   const workspace = join(root, "workspace");
   await mkdir(join(workspace, ".pi-science"), { recursive: true });
   cwd = await realpath(workspace);
+  store = new InMemorySqliteStateStore();
+  await store.start();
 });
 
 afterEach(async () => {
@@ -33,6 +39,7 @@ afterEach(async () => {
   // A queued drain may still be writing when the test ends; let it settle
   // before the temporary workspace is removed.
   await Promise.all(dispatchers.splice(0).map((dispatcher) => dispatcher.stopAndDrain()));
+  await store.close();
   if (original === undefined) delete process.env.PI_SCIENCE_HOME;
   else process.env.PI_SCIENCE_HOME = original;
   await Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true })));
@@ -49,8 +56,8 @@ function harness(
     recoverOnStartup?: boolean;
   } = {},
 ) {
-  const queue = new SessionQueueRepository();
-  const steers = new SteerRequestLedger();
+  const queue = new SessionQueueRepository(store);
+  const steers = new SteerRequestLedger(store);
   const facts = {
     is_streaming: options.streaming ?? true,
     is_compacting: false,
@@ -62,7 +69,13 @@ function harness(
     if (type === "steer" && options.commandThrows) throw new Error("ipc down");
     return options.command ?? { success: true };
   });
-  const dispatcher = new SessionQueueDispatcher({ state: async () => facts, command }, queue, 1000);
+  const dispatcher = new SessionQueueDispatcher(
+    { state: async () => facts, command },
+    queue,
+    1000,
+    undefined,
+    steers,
+  );
   dispatchers.push(dispatcher);
   const sessions = {
     state: async () => {
@@ -73,7 +86,7 @@ function harness(
     liveSessions: () => [{ id: sessionId, cwd }],
   } as unknown as NodeSessionService;
   const repository = {
-    findPath: async () => "/tmp/session.jsonl",
+    findSession: async () => ({ kind: "file", path: "/tmp/session.jsonl" }),
   } as unknown as AgentSessionRepository;
   const app = Fastify({ logger: false });
   registerSessionMessageRoutes(app, sessions, repository, {
@@ -82,7 +95,14 @@ function harness(
     dispatcher,
     ...(options.recoverOnStartup ? { knownWorkspaces: async () => [cwd] } : {}),
   });
-  if (options.nodeRoutes) registerNodeSessionRoutes(app, sessions, repository);
+  if (options.nodeRoutes)
+    registerNodeSessionRoutes(
+      app,
+      sessions,
+      repository,
+      undefined,
+      new SessionTitleRepository(store),
+    );
   return { app, queue, command, dispatcher, steers };
 }
 
@@ -110,7 +130,7 @@ describe("steer route", () => {
       payload: { ...payload, message: "different" },
     });
     expect(conflict.statusCode).toBe(409);
-    const reopened = new SteerRequestLedger();
+    const reopened = new SteerRequestLedger(store);
     expect(await reopened.claim(cwd, sessionId, first, payload.message)).toMatchObject({
       dispatch: false,
       status: "accepted",
@@ -118,32 +138,45 @@ describe("steer route", () => {
     await app.close();
   });
 
-  it("reclaims an expired pre-command reservation and fences the former attempt", async () => {
-    const ledger = new SteerRequestLedger();
-    const attempt = await ledger.claim(cwd, sessionId, first, "reserved");
-    expect(attempt).toMatchObject({ dispatch: true });
-    if (!("attemptId" in attempt)) throw new Error("missing reservation");
-    const now = Date.now();
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 31_000);
+  it("preserves a successful Steer ACK when its receipt update is overloaded", async () => {
+    const { app, command, steers } = harness();
+    const url = `/api/sessions/${sessionId}/steer?cwd=${encodeURIComponent(cwd)}`;
+    const payload = { message: "focus", client_message_id: first };
+    vi.spyOn(steers, "settle").mockRejectedValueOnce(new SqliteAdmissionError("SQLITE_OVERLOADED"));
     try {
-      const reopened = new SteerRequestLedger();
-      expect(await reopened.status(cwd, sessionId, first)).toMatchObject({ status: "retryable" });
-      const next = await reopened.claim(cwd, sessionId, first, "reserved");
-      if (!("attemptId" in next)) throw new Error("expired reservation could not be reclaimed");
-      expect(await ledger.begin(cwd, sessionId, first, attempt.attemptId)).toBe(false);
-      expect(await reopened.begin(cwd, sessionId, first, next.attemptId)).toBe(true);
-      expect(await ledger.settle(cwd, sessionId, first, attempt.attemptId, "accepted")).toBe(false);
-      expect(await reopened.claim(cwd, sessionId, first, "reserved")).toMatchObject({
-        dispatch: false,
-        status: "indeterminate",
-      });
+      const initial = await app.inject({ method: "POST", url, payload });
+      expect(initial.statusCode).toBe(202);
+      expect(initial.json()).toMatchObject({ status: "accepted" });
+      await app.inject({ method: "POST", url, payload });
+      expect(command.mock.calls.filter((args) => args[2] === "steer")).toHaveLength(1);
+      expect(await steers.status(cwd, sessionId, first)).toMatchObject({ status: "indeterminate" });
     } finally {
-      clock.mockRestore();
+      await app.close();
     }
   });
 
+  it("reclaims an expired pre-command reservation and fences the former attempt", async () => {
+    const ledger = new SteerRequestLedger(store);
+    const attempt = await ledger.claim(cwd, sessionId, first, "reserved");
+    expect(attempt).toMatchObject({ dispatch: true });
+    if (!("attemptId" in attempt)) throw new Error("missing reservation");
+    await store.run("UPDATE steer_delivery_receipts SET reserved_until = 0");
+    const reopened = new SteerRequestLedger(store);
+    expect(await reopened.status(cwd, sessionId, first)).toMatchObject({ status: "retryable" });
+    expect(await ledger.begin(cwd, sessionId, first, attempt.attemptId)).toBe(false);
+    const next = await reopened.claim(cwd, sessionId, first, "reserved");
+    if (!("attemptId" in next)) throw new Error("expired reservation could not be reclaimed");
+    expect(await ledger.begin(cwd, sessionId, first, attempt.attemptId)).toBe(false);
+    expect(await reopened.begin(cwd, sessionId, first, next.attemptId)).toBe(true);
+    expect(await ledger.settle(cwd, sessionId, first, attempt.attemptId, "accepted")).toBe(false);
+    expect(await reopened.claim(cwd, sessionId, first, "reserved")).toMatchObject({
+      dispatch: false,
+      status: "indeterminate",
+    });
+  });
+
   it("rejects a late settlement after a definitive rejection starts a new attempt", async () => {
-    const ledger = new SteerRequestLedger();
+    const ledger = new SteerRequestLedger(store);
     const firstAttempt = await ledger.claim(cwd, sessionId, first, "steer", true);
     if (!("attemptId" in firstAttempt)) throw new Error("missing first attempt");
     await ledger.begin(cwd, sessionId, first, firstAttempt.attemptId);
@@ -366,8 +399,9 @@ describe("follow-up queue routes", () => {
   it("continues a manually paused queue only after an explicit resume", async () => {
     const { app, queue, command } = harness({ streaming: false });
     await queue.enqueue(cwd, sessionId, { id: first, text: "after the stop" });
-    const snapshot = await queue.read(cwd, sessionId);
-    await writeFile(queue.file(cwd, sessionId), JSON.stringify({ ...snapshot, paused: true }));
+    await store.run("UPDATE session_queue_state SET paused = 1, pending = 0 WHERE session_id = ?", [
+      sessionId,
+    ]);
     const params = `?cwd=${encodeURIComponent(cwd)}`;
     await app.inject({ method: "GET", url: `/api/sessions/${sessionId}/queue${params}` });
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -389,6 +423,29 @@ describe("follow-up queue routes", () => {
         expect.any(AbortSignal),
       ),
     );
+  });
+
+  it("returns the durable steer ACK when the writer rejects settlement and repairs without resending", async () => {
+    const { app, queue, command, steers } = harness({ streaming: true });
+    await queue.enqueue(cwd, sessionId, { id: first, text: "do this now" });
+    vi.spyOn(queue, "settle").mockRejectedValueOnce(new SqliteAdmissionError("SQLITE_OVERLOADED"));
+    try {
+      const dispatch = await app.inject({
+        method: "POST",
+        url: `/api/sessions/${sessionId}/queue/${first}/dispatch?cwd=${encodeURIComponent(cwd)}`,
+      });
+      expect(dispatch.statusCode).toBe(202);
+      expect(dispatch.json()).toMatchObject({ ok: true, status: "accepted" });
+      expect(await steers.lookup(cwd, sessionId, first, "do this now")).toMatchObject({
+        status: "accepted",
+      });
+      await vi.waitFor(async () =>
+        expect((await queue.read(cwd, sessionId)).entries[0]?.status).toBe("dispatched"),
+      );
+      expect(command).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.close();
+    }
   });
 
   it("delivers a queued entry immediately as a steer", async () => {
@@ -555,18 +612,10 @@ describe("follow-up queue routes", () => {
   it("returns a stale dispatching entry to the queue on the next read", async () => {
     const { queue, command, dispatcher } = harness({ streaming: false });
     await queue.enqueue(cwd, sessionId, { id: first, text: "recover me" });
-    const snapshot = await queue.read(cwd, sessionId);
     const stale = new Date(Date.now() - 6 * 60 * 1000).toISOString();
-    await writeFile(
-      queue.file(cwd, sessionId),
-      JSON.stringify({
-        ...snapshot,
-        entries: snapshot.entries.map((entry) => ({
-          ...entry,
-          status: "dispatching",
-          updated_at: stale,
-        })),
-      }),
+    await store.run(
+      "UPDATE session_queue_entries SET payload_json = json_set(payload_json, '$.status', 'dispatching', '$.updated_at', ?) WHERE session_id = ?",
+      [stale, sessionId],
     );
     const recovered = await queue.read(cwd, sessionId);
     expect(recovered.entries[0]).toMatchObject({
@@ -656,9 +705,11 @@ describe("follow-up queue routes", () => {
       command: vi.fn(),
       liveSessions: () => [],
     } as unknown as NodeSessionService;
-    const repository = { findPath: async () => null } as unknown as AgentSessionRepository;
+    const repository = { findSession: async () => null } as unknown as AgentSessionRepository;
     const isolated = Fastify({ logger: false });
-    registerSessionMessageRoutes(isolated, sessions, repository);
+    registerSessionMessageRoutes(isolated, sessions, repository, {
+      queue: new SessionQueueRepository(store),
+    });
     const response = await isolated.inject({
       method: "POST",
       url: `/api/sessions/missing/queue?cwd=${encodeURIComponent(cwd)}`,

@@ -1,3 +1,8 @@
+import { LoggingMessageNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  builtinEgressLogger,
+  egressAuditRecordSchema,
+} from "../../security/egress-audit-transport.js";
 import Fastify from "fastify";
 import { registerMcpRoutes } from "../../http/routes/mcp-routes.js";
 import { McpConnectorService } from "../../mcp/connector-service.js";
@@ -907,6 +912,10 @@ await import(${JSON.stringify(new URL(entry, "file:///").href)});
 `,
         );
         const client = new Client({ name: "dns-acceptance", version: "1" });
+        const audit: unknown[] = [];
+        client.setNotificationHandler(LoggingMessageNotificationSchema, ({ params }) => {
+          if (params.logger === builtinEgressLogger) audit.push(params.data);
+        });
         try {
           await client.connect(
             await localMcpTransport(cwd, definition.command!, [wrapper], cwd, {}),
@@ -914,6 +923,11 @@ await import(${JSON.stringify(new URL(entry, "file:///").href)});
           const result = await client.callTool({ name: tool, arguments: args });
           expect(result.isError, JSON.stringify(result)).not.toBe(true);
           expect(result.structuredContent).toMatchObject({ records: [], total: 0 });
+          await expect.poll(() => audit.length).toBe(1);
+          expect(egressAuditRecordSchema.parse(audit[0])).toMatchObject({
+            approved: true,
+            target_domain: tool === "search_arxiv" ? "export.arxiv.org" : "api.openalex.org",
+          });
         } catch (error) {
           throw new Error(
             await readFile(join(cwd, "fixture-error.txt"), "utf8").catch(() => String(error)),

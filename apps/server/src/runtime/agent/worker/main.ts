@@ -1,5 +1,7 @@
-import { configPath } from "../../../storage/persistence.js";
-import { SqliteStateStore } from "../../../storage/sqlite/state-store.js";
+import { withEgressAuditSink } from "../../../security/egress-audit-transport.js";
+import { withWorkerSettings, type SettingsData } from "../../../storage/settings-store.js";
+import { CoreStorageBridge } from "./core-storage-bridge.js";
+import { ExecutionBridge } from "./execution-bridge.js";
 import type { RuntimeResult } from "../agent-runtime-types.js";
 import { workerRequestSchema, type WorkerEvent } from "./protocol.js";
 import { SessionRuntime } from "./session-runtime.js";
@@ -7,10 +9,18 @@ import { EnvironmentBridge } from "./environment-bridge.js";
 import { ApprovalBridge } from "./approval-bridge.js";
 
 let runtime: SessionRuntime | undefined;
-let executionStore: SqliteStateStore | undefined;
 let shuttingDown = false;
+let settings: SettingsData | undefined;
 const approvals = new ApprovalBridge(send);
 const environments = new EnvironmentBridge(send);
+const coreStorage = new CoreStorageBridge((event) => {
+  if (!process.connected) throw new Error("Worker IPC is disconnected");
+  send(event);
+});
+const executions = new ExecutionBridge((event) => {
+  if (!process.connected) throw new Error("Worker IPC is disconnected");
+  send(event);
+});
 
 function send(message: WorkerEvent): void {
   if (process.connected) process.send?.(message);
@@ -39,6 +49,14 @@ async function handle(input: unknown): Promise<void> {
     return;
   }
   const message = decoded.data;
+  if (message.type === "core_storage_result") {
+    coreStorage.receive(message);
+    return;
+  }
+  if (message.type === "execution_result") {
+    executions.receive(message);
+    return;
+  }
   if (message.type === "environment_result") {
     environments.receive(message);
     return;
@@ -51,22 +69,43 @@ async function handle(input: unknown): Promise<void> {
     await shutdown();
     return;
   }
+  if (message.type === "initialize" && !runtime) settings = message.options.applicationSettings;
+  const run = () => dispatch(message);
+  await withWorkerSettings(settings, () =>
+    settings ? withEgressAuditSink(sendAudit, run) : run(),
+  );
+}
+
+function sendAudit(entry: Extract<WorkerEvent, { type: "egress_audit" }>["entry"]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!process.send || !process.connected) {
+      reject(new Error("Worker IPC is disconnected"));
+      return;
+    }
+    process.send({ type: "egress_audit", entry }, (error) => (error ? reject(error) : resolve()));
+  });
+}
+
+async function dispatch(
+  message: Extract<ReturnType<typeof workerRequestSchema.parse>, { requestId: string }>,
+): Promise<void> {
   try {
     if (message.type === "initialize") {
       if (runtime) throw new Error("worker is already initialized");
-      executionStore = new SqliteStateStore({
-        path: message.options.executionDatabasePath ?? configPath("state.sqlite"),
-      });
       runtime = await SessionRuntime.open(
         message.options,
         (event) => send({ type: "runtime_event", event }),
         (error) => {
-          send({ type: "fatal", error: error instanceof Error ? error.message : String(error) });
+          send({
+            type: "fatal",
+            error: error instanceof Error ? error.message : String(error),
+          });
           process.exit(1);
         },
         approvals.acquire,
-        executionStore,
+        executions.request,
         message.options.environmentOperations ? environments.request : undefined,
+        message.options.coreSessionId ? coreStorage.request : undefined,
       );
       send({ type: "ready", sessionId: runtime.sessionId });
       send({
@@ -100,7 +139,6 @@ async function shutdown(): Promise<void> {
   } catch (error) {
     send({ type: "fatal", error: String(error) });
   }
-  await executionStore?.close().catch((error) => send({ type: "fatal", error: String(error) }));
   process.exit(0);
 }
 
@@ -108,6 +146,8 @@ process.on("message", (message: unknown) => {
   void handle(message);
 });
 process.once("disconnect", () => {
+  executions.disconnect();
+  coreStorage.disconnect();
   void shutdown();
 });
 process.once("SIGTERM", () => {
