@@ -301,6 +301,7 @@ function read(db: DatabaseSync, workspace: string, command: CoreRead): unknown {
   }
   const key: Key = [workspace, command.sessionId];
   switch (command.action) {
+    case "metadataAfterWrites":
     case "metadata": {
       const row = session(db, key);
       return row ? sessionMetadata(workspace, row) : null;
