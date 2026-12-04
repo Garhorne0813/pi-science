@@ -317,6 +317,18 @@ async function closeWorkspaceRuntimes({ sessions }: WorkspaceCatalog, path: stri
   await closeIdleWorkspaceRuntimes(path);
 }
 
+async function renameManagedDirectory(source: string, destination: string): Promise<void> {
+  const managedRoot = await realpath(rootDir());
+  const prefix = managedRoot.endsWith(sep) ? managedRoot : managedRoot + sep;
+  const from = resolve(source);
+  const to = resolve(destination);
+  if (!from.startsWith(prefix) || dirname(from) !== managedRoot)
+    throw workspaceError("forbidden", "Source is outside the managed workspace root");
+  if (!to.startsWith(prefix) || dirname(to) !== managedRoot)
+    throw workspaceError("forbidden", "Destination is outside the managed workspace root");
+  await rename(from, to);
+}
+
 async function moveRegisteredWorkspace(
   repository: WorkspaceRepository,
   projectId: string,
@@ -328,7 +340,7 @@ async function moveRegisteredWorkspace(
   let metadataMoved = false;
   try {
     if (options.renameDirectory) {
-      await rename(source, destination);
+      await renameManagedDirectory(source, destination);
       directoryMoved = true;
     }
     await moveWorkspaceMetadata(source, destination);
@@ -349,7 +361,7 @@ async function moveRegisteredWorkspace(
     }
     try {
       if (metadataMoved) await moveWorkspaceMetadata(destination, source);
-      if (directoryMoved) await rename(destination, source);
+      if (directoryMoved) await renameManagedDirectory(destination, source);
     } catch {
       throw workspaceError(
         "unavailable",
