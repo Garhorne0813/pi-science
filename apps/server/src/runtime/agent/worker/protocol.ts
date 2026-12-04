@@ -1,4 +1,4 @@
-import { egressAuditRecordSchema } from "../../../security/egress-audit.js";
+import { egressAuditRecordSchema } from "../../../security/egress-audit-transport.js";
 import {
   coreStorageRequestSchema,
   coreStorageResponseSchema,

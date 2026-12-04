@@ -1,4 +1,4 @@
-import { withEgressAuditSink } from "../../../security/egress-audit.js";
+import { withEgressAuditSink } from "../../../security/egress-audit-transport.js";
 import { withWorkerSettings, type SettingsData } from "../../../storage/settings-store.js";
 import { CoreStorageBridge } from "./core-storage-bridge.js";
 import { ExecutionBridge } from "./execution-bridge.js";

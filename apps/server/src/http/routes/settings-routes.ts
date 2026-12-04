@@ -103,7 +103,7 @@ export function registerSettingsRoutes(
     await settingsStore.update((config) => {
       config.egress_audit = parsed.data.enabled;
     });
-    return parsed.data;
+    return { enabled: parsed.data.enabled === true };
   });
   app.get("/api/settings/approval-metrics", async () => approvalMetrics.snapshot());
   const load = () => settingsStore.read();

@@ -1,9 +1,9 @@
 import { LoggingMessageNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import {
   builtinEgressLogger,
-  recordSanitizedEgress,
+  emitSanitizedEgress,
   egressAuditRecordSchema,
-} from "../../../security/egress-audit.js";
+} from "../../../security/egress-audit-transport.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { McpExecutionClock } from "./mcp-execution-clock.js";
@@ -277,7 +277,7 @@ export class AgentMcpTools {
         if (params.logger !== builtinEgressLogger) return;
         const decoded = egressAuditRecordSchema.safeParse(params.data);
         if (!decoded.success) return;
-        await recordSanitizedEgress({
+        await emitSanitizedEgress({
           ...decoded.data,
           connector_id: server.__piScienceConnectorId ?? name,
           project_id: server.__piScienceProjectId,

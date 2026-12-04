@@ -1,3 +1,5 @@
+import { withEgressAuditSink } from "../security/egress-audit-transport.js";
+import { recordSanitizedEgress } from "../security/egress-audit.js";
 import { withApplicationState } from "../storage/application-state-scope.js";
 import { SessionTitleRepository } from "../runtime/node/session-titles.js";
 import { SessionQueueRepository } from "../modules/session/session-queue-repository.js";
@@ -72,8 +74,12 @@ export function buildApp(
   });
 
   const applicationStore = sqliteEnabled ? stateStore : undefined;
+  const withAppState = <T>(operation: () => T): T =>
+    withApplicationState(applicationStore, () =>
+      applicationStore ? withEgressAuditSink(recordSanitizedEgress, operation) : operation(),
+    );
   app.addHook("onRequest", (_request, _reply, done) => {
-    withApplicationState(applicationStore, done);
+    withAppState(done);
   });
 
   app.addHook("onListen", async () => {
@@ -275,7 +281,7 @@ export function buildApp(
   }
 
   app.addHook("onReady", async () =>
-    withApplicationState(applicationStore, async () => {
+    withAppState(async () => {
       await stateStore.start();
       if (sqliteEnabled) {
         try {

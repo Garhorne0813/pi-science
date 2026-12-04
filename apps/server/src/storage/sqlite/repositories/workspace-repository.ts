@@ -230,6 +230,7 @@ export class WorkspaceRepository {
     toValue: string,
     preservePath = false,
     retire = false,
+    name?: string,
   ): Promise<void> {
     const from = preservePath ? resolve(fromValue) : await canonicalPath(fromValue);
     const to = preservePath ? resolve(toValue) : await canonicalPath(toValue);
@@ -243,6 +244,7 @@ export class WorkspaceRepository {
       {
         sql: "UPDATE project_locations SET canonical_path = ?, missing_since = NULL WHERE canonical_path = ? AND project_id = ?",
         params: [to, from, projectId],
+        expectedChanges: 1,
       },
       {
         sql: `UPDATE jobs SET workspace_path = ?,
@@ -322,10 +324,32 @@ export class WorkspaceRepository {
           ]
         : []),
       {
-        sql: "UPDATE projects SET updated_at = ?, last_seen_at = ? WHERE project_id = ?",
-        params: [Date.now(), Date.now(), projectId],
+        sql: "UPDATE projects SET name = COALESCE(?, name), updated_at = ?, last_seen_at = ? WHERE project_id = ?",
+        params: [name ?? null, Date.now(), Date.now(), projectId],
       },
     ]);
+  }
+
+  async moveOutcome(
+    projectId: string,
+    source: string,
+    destination: string,
+  ): Promise<"source" | "destination"> {
+    const locations = await this.store.readAfterWrites<{
+      canonical_path: string;
+      project_id: string;
+    }>("SELECT canonical_path, project_id FROM project_locations WHERE canonical_path IN (?, ?)", [
+      source,
+      destination,
+    ]);
+    const atSource = locations.some(
+      (location) => location.project_id === projectId && location.canonical_path === source,
+    );
+    const atDestination = locations.some(
+      (location) => location.project_id === projectId && location.canonical_path === destination,
+    );
+    if (atSource !== atDestination) return atSource ? "source" : "destination";
+    throw new Error("Workspace move outcome cannot be established from the registered paths");
   }
 
   async retireLocation(projectId: string, path: string): Promise<void> {

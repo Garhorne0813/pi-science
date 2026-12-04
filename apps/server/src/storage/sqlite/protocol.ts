@@ -8,6 +8,7 @@ export type SqlValue = null | number | bigint | string | Uint8Array;
 export interface SqlStatement {
   sql: string;
   params?: SqlValue[];
+  expectedChanges?: number;
 }
 
 export interface SqlRunResult {

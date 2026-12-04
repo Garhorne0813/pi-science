@@ -1,3 +1,4 @@
+import { workspaceStateRoot } from "../storage/persistence.js";
 import { once } from "node:events";
 import { request as httpRequest } from "node:http";
 import { sessionFixturePath, writeSessionFixture } from "../support/session-test-fixture.js";
@@ -362,6 +363,99 @@ describe("Node control plane", () => {
       await rm(root, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it.each(["rename-ack-lost", "rebind-ack-lost", "rejected-rollback", "rejected-compensation"])(
+    "reconciles workspace moves with SQLite history (%s)",
+    async (fault) => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), "pi-science-move-recovery-")));
+      const source = join(root, "source");
+      const destination = join(root, "destination");
+      vi.stubEnv("PI_SCIENCE_HOME", join(root, "state"));
+      vi.stubEnv("PI_SCIENCE_WORKSPACES", root);
+      await mkdir(source);
+      const configuration = config("http://127.0.0.1:1", { nodeProject: false });
+      const modules = createServerModules(configuration, { sqliteEnabled: true });
+      const app = buildApp(configuration, modules);
+      try {
+        const opened = await app.inject({
+          method: "POST",
+          url: "/api/workspaces/open",
+          payload: { path: source },
+        });
+        expect(opened.statusCode, opened.body).toBe(200);
+        const projectId = opened.json().project_id as string;
+        const workspaceMetadata = workspaceStateRoot(source);
+        await mkdir(workspaceMetadata, { recursive: true });
+        await writeFile(join(workspaceMetadata, "fixture.txt"), "metadata");
+        await modules.stateStore.run(
+          "INSERT INTO core_sessions VALUES (?, 's', NULL, 1, 1, 1, 1, '{}')",
+          [source],
+        );
+        await modules.events.publish(source, "s", { type: "fixture", text: "before move" });
+        const ackLost = fault === "rename-ack-lost" || fault === "rebind-ack-lost";
+        const move = modules.workspaces.moveLocation.bind(modules.workspaces);
+        const injected = vi
+          .spyOn(modules.workspaces, "moveLocation")
+          .mockImplementationOnce(async (...args) => {
+            if (ackLost) await move(...args);
+            if (fault === "rejected-compensation") {
+              await mkdir(source);
+              await writeFile(join(source, "blocks-directory-rollback"), "other files");
+            }
+            throw new Error(
+              ackLost
+                ? "simulated missing commit acknowledgment"
+                : "simulated rejected database move",
+            );
+          });
+        if (fault === "rebind-ack-lost") await rename(source, destination);
+        const response = await app.inject(
+          fault === "rebind-ack-lost"
+            ? {
+                method: "POST",
+                url: "/api/workspaces/rebind",
+                payload: { project_id: projectId, source, destination },
+              }
+            : {
+                method: "POST",
+                url: "/api/workspaces/rename",
+                payload: { path: source, name: "destination" },
+              },
+        );
+        expect(injected).toHaveBeenCalledOnce();
+        if (ackLost) {
+          expect(response.statusCode, response.body).toBe(200);
+          expect(response.json()).toMatchObject({ project_id: projectId, path: destination });
+          expect(await readFile(join(workspaceStateRoot(destination), "fixture.txt"), "utf8")).toBe(
+            "metadata",
+          );
+        } else if (fault === "rejected-compensation") {
+          expect(response.statusCode, response.body).toBe(503);
+          expect(response.body).toContain("filesystem rollback failed");
+          expect((await stat(destination)).isDirectory()).toBe(true);
+        } else {
+          expect(response.statusCode, response.body).toBe(500);
+          await expect(stat(destination)).rejects.toMatchObject({ code: "ENOENT" });
+          expect(await readFile(join(workspaceMetadata, "fixture.txt"), "utf8")).toBe("metadata");
+        }
+        const registered = ackLost ? destination : source;
+        expect(await modules.workspaces.getByPath(registered)).toMatchObject({
+          project_id: projectId,
+        });
+        expect(await modules.stateStore.all("SELECT workspace_path FROM core_sessions")).toEqual([
+          { workspace_path: registered },
+        ]);
+        expect(await modules.stateStore.all("SELECT workspace_path FROM session_events")).toEqual([
+          { workspace_path: registered },
+        ]);
+        expect(await modules.stateStore.all("PRAGMA foreign_key_check")).toEqual([]);
+      } finally {
+        await app.close();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
 
   it("creates, clones, reopens, and deletes sessions through the SQLite Worker storage path", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "pi-science-core-sqlite-app-")));

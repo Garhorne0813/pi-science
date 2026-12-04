@@ -172,6 +172,19 @@ export class SqliteStateStore {
     return this.queryExecutor().request<T[]>({ type: "all", sql, params });
   }
 
+  /** Orders reconciliation behind accepted writes, or reads after the failed writer has exited. */
+  async readAfterWrites<T>(sql: string, params: SqlValue[]): Promise<T[]> {
+    if (this.state === "ready") return this.request<T[]>({ type: "all", sql, params });
+    if (this.state === "failed" && this.failedWorkerExit && this.reader) {
+      await this.failedWorkerExit;
+      return this.reader.all<T>(sql, params);
+    }
+    throw (
+      this.failure ??
+      new SqliteStateError("SQLite writer outcome is unavailable", "SQLITE_NOT_READY")
+    );
+  }
+
   async run(sql: string, params: SqlValue[] = []): Promise<SqlRunResult> {
     return this.request<SqlRunResult>({ type: "run", sql, params });
   }

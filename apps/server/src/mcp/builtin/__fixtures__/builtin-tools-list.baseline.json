@@ -3,8 +3,9 @@
     "connector_id": "mcp_builtin_paper_search",
     "server": {
       "name": "pi-science-paper-search",
-      "version": "1.2.0"
+      "version": "1.3.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "search_crossref",
@@ -390,8 +391,9 @@
     "connector_id": "mcp_builtin_literature_graph",
     "server": {
       "name": "pi-science-literature_graph",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "search_openalex_works",
@@ -620,8 +622,9 @@
     "connector_id": "mcp_builtin_clinical_trials",
     "server": {
       "name": "pi-science-clinical_trials",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "search_clinical_trials",
@@ -835,8 +838,9 @@
     "connector_id": "mcp_builtin_structures",
     "server": {
       "name": "pi-science-structures",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "search_pdb_entries",
@@ -1108,8 +1112,9 @@
     "connector_id": "mcp_builtin_genes_ontologies",
     "server": {
       "name": "pi-science-genes_ontologies",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "query_mygene",
@@ -1360,8 +1365,9 @@
     "connector_id": "mcp_builtin_genomes",
     "server": {
       "name": "pi-science-genomes",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "lookup_ensembl_id",
@@ -1584,8 +1590,9 @@
     "connector_id": "mcp_builtin_cellguide",
     "server": {
       "name": "pi-science-cellguide",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "search_cell_types",
@@ -1744,8 +1751,9 @@
     "connector_id": "mcp_builtin_protein_annotation",
     "server": {
       "name": "pi-science-protein_annotation",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "search_interpro_entries",
@@ -1928,8 +1936,9 @@
     "connector_id": "mcp_builtin_omics_archives",
     "server": {
       "name": "pi-science-omics_archives",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "search_geo_datasets",
@@ -2211,8 +2220,9 @@
     "connector_id": "mcp_builtin_chemistry",
     "server": {
       "name": "pi-science-chemistry",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "search_pubchem_compounds",
@@ -2479,8 +2489,9 @@
     "connector_id": "mcp_builtin_regulation",
     "server": {
       "name": "pi-science-regulation",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "search_encode_records",
@@ -2709,8 +2720,9 @@
     "connector_id": "mcp_builtin_biomart",
     "server": {
       "name": "pi-science-biomart",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "list_biomart_datasets",
@@ -2863,8 +2875,9 @@
     "connector_id": "mcp_builtin_drug_regulatory",
     "server": {
       "name": "pi-science-drug_regulatory",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "search_openfda_labels",
@@ -3022,8 +3035,9 @@
     "connector_id": "mcp_builtin_human_genetics",
     "server": {
       "name": "pi-science-human_genetics",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "search_gwas_studies",
@@ -3221,8 +3235,9 @@
     "connector_id": "mcp_builtin_protein_records",
     "server": {
       "name": "pi-science-protein_records",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "search_uniprot_proteins",
@@ -3361,8 +3376,9 @@
     "connector_id": "mcp_builtin_nucleotide_archives",
     "server": {
       "name": "pi-science-nucleotide_archives",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "search_genbank_sequences",
@@ -3520,8 +3536,9 @@
     "connector_id": "mcp_builtin_target_discovery",
     "server": {
       "name": "pi-science-target_discovery",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "search_open_targets_entities",
@@ -3677,8 +3694,9 @@
     "connector_id": "mcp_builtin_chembl",
     "server": {
       "name": "pi-science-chembl",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
+    "capabilities": { "logging": {}, "tools": { "listChanged": true } },
     "tools": [
       {
         "name": "search_chembl_molecules",

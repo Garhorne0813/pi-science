@@ -1,11 +1,14 @@
-import { builtinEgressLogger, setBuiltinEgressSink } from "../../security/egress-audit.js";
+import {
+  builtinEgressLogger,
+  setBuiltinEgressSink,
+} from "../../security/egress-audit-transport.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { getScientificDomain } from "./registry.js";
 
 const domain = getScientificDomain(process.argv[2] ?? "");
 const server = new McpServer(
-  { name: `pi-science-${domain.domain}`, version: "1.0.0" },
+  { name: `pi-science-${domain.domain}`, version: "1.1.0" },
   { capabilities: { logging: {} } },
 );
 

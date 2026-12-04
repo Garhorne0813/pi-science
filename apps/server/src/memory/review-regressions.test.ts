@@ -43,7 +43,7 @@ beforeEach(async () => {
   store = new SqliteStateStore({ path: join(root, "state.sqlite") });
   memory = new MemoryService(
     store,
-    new WorkspaceRepository(store),
+    new WorkspaceRepository(store, true),
     new AgentSessionRepository(),
     new ExecutionRepository(),
   );
@@ -577,7 +577,7 @@ it.each([false, true])("recovers a crash across restart; dispatched=%s", async (
   store = new SqliteStateStore({ path: join(root, "state.sqlite") });
   memory = new MemoryService(
     store,
-    new WorkspaceRepository(store),
+    new WorkspaceRepository(store, true),
     new AgentSessionRepository(),
     new ExecutionRepository(),
   );
