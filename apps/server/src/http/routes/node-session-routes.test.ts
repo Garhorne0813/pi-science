@@ -27,7 +27,7 @@ const cleanup: string[] = [];
 let nodeSessionService: NodeSessionService;
 let sessionRepository: AgentSessionRepository;
 let registry: AgentSessionRegistry;
-const environment = {
+const environmentFixture = {
   async environment(_cwd: string, inherited: NodeJS.ProcessEnv = process.env) {
     return { ...inherited };
   },
@@ -66,12 +66,7 @@ function registerSessionReadRoutes(
   registerReadRoutesWithTitles(app, repository, sessions, titleRepository);
 }
 
-beforeEach(async () => {
-  titleStore = new InMemorySqliteStateStore();
-  await titleStore.start();
-  titleRepository = new SessionTitleRepository(titleStore);
-  registry = new AgentSessionRegistry(titleStore);
-  sessionRepository = new AgentSessionRepository(registry);
+function makeSessionService(environment: typeof environmentFixture): NodeSessionService {
   const events = new ConversationEventHub();
   const agentCore = new AgentCoreSessionService(
     events,
@@ -83,14 +78,16 @@ beforeEach(async () => {
       turns: new DurableTurnLifecycle(events),
     },
   );
-  nodeSessionService = new NodeSessionService(
-    events,
-    sessionRepository,
-    environment,
-    undefined,
-    {},
-    agentCore,
-  );
+  return new NodeSessionService(events, sessionRepository, environment, undefined, {}, agentCore);
+}
+
+beforeEach(async () => {
+  titleStore = new InMemorySqliteStateStore();
+  await titleStore.start();
+  titleRepository = new SessionTitleRepository(titleStore);
+  registry = new AgentSessionRegistry(titleStore);
+  sessionRepository = new AgentSessionRepository(registry);
+  nodeSessionService = makeSessionService(environmentFixture);
   const root = join(
     tmpdir(),
     `pi-science-node-routes-${Date.now()}-${Math.random().toString(16).slice(2)}`,
@@ -221,7 +218,7 @@ describe("native Node conversation routes", () => {
     const environment = vi
       .fn()
       .mockRejectedValue(new Error("A metadata request must not start a worker"));
-    const service = new NodeSessionService(undefined, sessionRepository, { environment });
+    const service = makeSessionService({ environment });
     const beforeStart = vi.fn();
     service.configureBeforeRuntimeStart(beforeStart);
     const server = Fastify();
