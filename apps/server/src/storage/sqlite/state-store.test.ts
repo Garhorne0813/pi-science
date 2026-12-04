@@ -43,6 +43,7 @@ const stores: SqliteStateStore[] = [];
 const directories: string[] = [];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.allSettled(stores.splice(0).map((store) => store.close()));
   await Promise.all(
     directories.splice(0).map((path) => rm(path, { recursive: true, force: true })),
@@ -97,6 +98,9 @@ describe("SQLite state store", () => {
   it("preserves dev 0011 Memory history without replaying legacy transcripts into 0020", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "pi-science-memory-upgrade-"));
     directories.push(cwd);
+    // The legacy repository falls back to a standalone Store in the config home.
+    // Keep it inside the fixture so a running app's instance lock cannot block it.
+    vi.stubEnv("PI_SCIENCE_HOME", join(cwd, "state"));
     const path = join(cwd, "state.sqlite");
     await mkdir(join(cwd, ".pi-science"));
     await writeFile(join(cwd, "evidence.txt"), "Reproducible result");
