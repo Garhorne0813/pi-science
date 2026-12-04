@@ -81,7 +81,7 @@ export function createServerModules(
       path: sqliteEnabled ? configPath("state.sqlite") : ":memory:",
       separateReader: sqliteEnabled,
     });
-  const workspaces = new WorkspaceRepository(stateStore);
+  const workspaces = new WorkspaceRepository(stateStore, sqliteEnabled);
   const environmentRepository = new EnvironmentRepository(stateStore);
   const jobRepository = new JobRepository(stateStore, workspaces);
   const eventStore = new DurableEventStore({}, stateStore);
@@ -102,7 +102,7 @@ export function createServerModules(
     micromambaResolver: () => environments.ensureMicromambaExecutable(),
     environments,
   });
-  const settings = new SettingsStore();
+  const settings = new SettingsStore(sqliteEnabled ? stateStore : undefined);
   const sessionServer: SessionServerOptions &
     Required<
       Pick<
@@ -163,6 +163,7 @@ export function createServerModules(
     eventStore,
     sessionServer,
     agentCore,
+    coreStore,
   );
   const mcpRepository = new McpRepository(stateStore);
   const mcp = new McpConnectorService(

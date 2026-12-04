@@ -1,9 +1,21 @@
-import { createHash } from "node:crypto";
+import { applicationState, withApplicationState } from "../../application-state-scope.js";
+import { workspaceIdentity } from "../../../support/workspace-identity.js";
+import { createHash, randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { ensureProject } from "../../../project/project-registry.js";
-import { workspaceStateRoot } from "../../persistence.js";
+import { configPath, workspaceStateRoot } from "../../persistence.js";
 import type { SqliteStateStore } from "../state-store.js";
+import { assertWorkspaceNotRetiring, retirementPathMatch } from "./project-storage.js";
+import { assertNotWorkspaceRetirementPath } from "../../../support/workspace-retirement-path.js";
+
+interface WorkspaceRetirement {
+  workspace_path: string;
+  project_id: string;
+  token: string;
+  metadata_key: string;
+  retired: number;
+}
 
 export interface WorkspaceLocationInput {
   project_id: string;
@@ -34,12 +46,16 @@ export interface WorkspaceLocation {
 }
 
 export class WorkspaceRepository {
-  constructor(private readonly store: SqliteStateStore) {}
+  constructor(
+    private readonly store: SqliteStateStore,
+    private readonly sqliteProjects = false,
+  ) {}
 
   async remember(input: WorkspaceLocationInput): Promise<WorkspaceLocation> {
     const rawPath = input.canonical_path ?? input.path ?? "";
     const path = input.preserve_path ? resolve(rawPath) : await canonicalPath(rawPath);
     if (!path) throw new Error("Workspace path is required");
+    assertNotWorkspaceRetirementPath(rawPath, workspaceIdentity(path));
     const now = Date.now();
     const createdAt = timestamp(input.created_at) ?? now;
     const updatedAt = timestamp(input.updated_at) ?? now;
@@ -47,12 +63,15 @@ export class WorkspaceRepository {
     await this.store.batch([
       {
         sql: `INSERT INTO projects (project_id, name, manifest_version, created_at, updated_at, last_seen_at)
-              VALUES (?, ?, ?, ?, ?, ?)
+              SELECT ?, ?, ?, ?, ?, ?
+                WHERE NOT EXISTS (SELECT 1 FROM project_locations
+                  WHERE canonical_path = ? AND project_id <> ? AND project_id NOT GLOB 'project_missing_*')
               ON CONFLICT(project_id) DO UPDATE SET
                 name = excluded.name,
                 manifest_version = excluded.manifest_version,
                 updated_at = excluded.updated_at,
-                last_seen_at = excluded.last_seen_at`,
+                last_seen_at = excluded.last_seen_at
+              WHERE excluded.updated_at >= projects.updated_at`,
         params: [
           input.project_id,
           input.name || basename(path),
@@ -60,6 +79,8 @@ export class WorkspaceRepository {
           createdAt,
           updatedAt,
           now,
+          path,
+          input.project_id,
         ],
       },
       {
@@ -67,11 +88,13 @@ export class WorkspaceRepository {
               VALUES (?, ?, ?, ?, ?, ?, NULL)
               ON CONFLICT(canonical_path) DO UPDATE SET
                 project_id = excluded.project_id,
-                is_managed = excluded.is_managed,
+                is_managed = COALESCE(?, project_locations.is_managed),
                 is_pinned = CASE WHEN excluded.is_pinned = 1 THEN 1 ELSE project_locations.is_pinned END,
                 last_opened_at = excluded.last_opened_at,
                 last_seen_at = excluded.last_seen_at,
-                missing_since = NULL`,
+                missing_since = NULL
+              WHERE project_locations.project_id = excluded.project_id
+                OR project_locations.project_id GLOB 'project_missing_*'`,
         params: [
           path,
           input.project_id,
@@ -79,18 +102,25 @@ export class WorkspaceRepository {
           input.is_pinned ? 1 : 0,
           lastOpenedAt,
           now,
+          input.is_managed === undefined ? null : Number(input.is_managed),
         ],
       },
     ]);
-    return (await this.getByPath(path, true))!;
+    const location = await this.getByPath(path, true);
+    if (!location || location.project_id !== input.project_id)
+      throw new Error("Workspace location already belongs to a different project");
+    return location;
   }
 
   async rememberWorkspace(
     cwd: string,
     options: { managed?: boolean; pinned?: boolean; touch?: boolean; preservePath?: boolean } = {},
   ): Promise<WorkspaceLocation> {
-    const workspace = resolve(cwd);
-    const manifest = await ensureProject(workspace);
+    const appScoped = this.sqliteProjects || applicationState() === this.store;
+    const workspace = appScoped ? workspaceIdentity(cwd) : resolve(cwd);
+    const manifest = await withApplicationState(appScoped ? this.store : undefined, () =>
+      ensureProject(workspace),
+    );
     return this.remember({
       project_id: manifest.id,
       name: manifest.name,
@@ -98,7 +128,7 @@ export class WorkspaceRepository {
       created_at: manifest.created_at,
       updated_at: manifest.updated_at,
       canonical_path: workspace,
-      preserve_path: options.preservePath,
+      preserve_path: appScoped || options.preservePath,
       is_managed: options.managed,
       is_pinned: options.pinned,
       ...(options.touch === false ? { last_opened_at: undefined } : {}),
@@ -111,6 +141,12 @@ export class WorkspaceRepository {
     options: { pinned?: boolean; managed?: boolean; preservePath?: boolean } = {},
   ): Promise<WorkspaceLocation> {
     const path = options.preservePath ? resolve(cwd) : await canonicalPath(cwd);
+    const existing = await this.getByPath(path, true);
+    if (existing) {
+      if (options.pinned) await this.setPinnedPath(path, true, true);
+      await this.markMissing(path);
+      return (await this.getByPath(path, true))!;
+    }
     const manifest = missingWorkspaceManifest(path);
     const location = await this.remember({
       project_id: manifest.id,
@@ -131,7 +167,10 @@ export class WorkspaceRepository {
 
   async getByPath(pathValue: string, preservePath = false): Promise<WorkspaceLocation | null> {
     const path = preservePath ? resolve(pathValue) : await canonicalPath(pathValue);
-    if (!path) return null;
+    return path ? this.getByCanonicalPath(path) : null;
+  }
+
+  async getByCanonicalPath(path: string): Promise<WorkspaceLocation | null> {
     const row = await this.store.get<WorkspaceRow>(
       `SELECT p.project_id, p.name, p.manifest_version, l.canonical_path, l.is_managed, l.is_pinned,
               l.last_opened_at, l.last_seen_at, l.missing_since
@@ -158,7 +197,8 @@ export class WorkspaceRepository {
       `SELECT p.project_id, p.name, p.manifest_version, l.canonical_path, l.is_managed, l.is_pinned,
               l.last_opened_at, l.last_seen_at, l.missing_since
          FROM project_locations l JOIN projects p ON p.project_id = l.project_id
-        ${options.includeMissing === false ? "WHERE l.missing_since IS NULL" : ""}
+        WHERE NOT EXISTS (SELECT 1 FROM workspace_retirements r WHERE r.workspace_path = l.canonical_path)
+        ${options.includeMissing === false ? "AND l.missing_since IS NULL" : ""}
         ORDER BY l.is_pinned DESC, l.last_opened_at DESC NULLS LAST, l.canonical_path`,
     );
     return rows.map(toLocation);
@@ -169,7 +209,9 @@ export class WorkspaceRepository {
       `SELECT p.project_id, p.name, p.manifest_version, l.canonical_path, l.is_managed, l.is_pinned,
               l.last_opened_at, l.last_seen_at, l.missing_since
          FROM project_locations l JOIN projects p ON p.project_id = l.project_id
-        WHERE l.is_pinned = 1 ORDER BY l.last_opened_at DESC NULLS LAST, l.canonical_path`,
+        WHERE l.is_pinned = 1
+          AND NOT EXISTS (SELECT 1 FROM workspace_retirements r WHERE r.workspace_path = l.canonical_path)
+        ORDER BY l.last_opened_at DESC NULLS LAST, l.canonical_path`,
     );
     return rows.map(toLocation);
   }
@@ -186,7 +228,11 @@ export class WorkspaceRepository {
   }
 
   async setPinnedPath(pathValue: string, pinned: boolean, preservePath = false): Promise<void> {
-    const path = preservePath ? resolve(pathValue) : await canonicalPath(pathValue);
+    const path = this.sqliteProjects
+      ? workspaceIdentity(pathValue)
+      : preservePath
+        ? resolve(pathValue)
+        : await canonicalPath(pathValue);
     const result = await this.store.run(
       "UPDATE project_locations SET is_pinned = ? WHERE canonical_path = ?",
       [pinned ? 1 : 0, path],
@@ -207,12 +253,51 @@ export class WorkspaceRepository {
     // The source directory may already have been renamed by the caller.
     const source = join(await realpath(dirname(from)).catch(() => dirname(from)), basename(from));
     const destination = join(await realpath(dirname(to)).catch(() => dirname(to)), basename(to));
-    const sourceMetadata = workspaceStateRoot(source);
+    return this.moveStoredLocation({ projectId, from, to, source, destination });
+  }
+
+  async moveCanonicalLocation(
+    projectId: string,
+    source: string,
+    destination: string,
+    name?: string,
+  ): Promise<void> {
+    return this.moveStoredLocation({
+      projectId,
+      from: source,
+      to: destination,
+      source,
+      destination,
+      name,
+    });
+  }
+
+  private async moveStoredLocation({
+    projectId,
+    from,
+    to,
+    source,
+    destination,
+    retire,
+    retiredMetadata,
+    name,
+  }: {
+    projectId: string;
+    from: string;
+    to: string;
+    source: string;
+    destination: string;
+    retire?: boolean;
+    retiredMetadata?: string;
+    name?: string;
+  }): Promise<void> {
+    const sourceMetadata = retiredMetadata ?? workspaceStateRoot(source);
     const destinationMetadata = workspaceStateRoot(destination);
     await this.store.batch([
       {
-        sql: "UPDATE project_locations SET canonical_path = ? WHERE canonical_path = ? AND project_id = ?",
+        sql: "UPDATE project_locations SET canonical_path = ?, missing_since = NULL WHERE canonical_path = ? AND project_id = ?",
         params: [to, from, projectId],
+        expectedChanges: 1,
       },
       {
         sql: `UPDATE jobs SET workspace_path = ?,
@@ -241,6 +326,7 @@ export class WorkspaceRepository {
       { sql: "PRAGMA defer_foreign_keys = ON" },
       ...[
         "core_sessions",
+        "workspace_environment_bindings",
         "session_streams",
         "turn_artifacts",
         "turn_lifecycles",
@@ -278,11 +364,96 @@ export class WorkspaceRepository {
           source,
         ],
       },
+      ...(retire
+        ? [
+            {
+              sql: "DELETE FROM workspace_environment_bindings WHERE workspace_path = ?",
+              params: [destination],
+            },
+            {
+              sql: "DELETE FROM project_locations WHERE canonical_path = ? AND project_id = ?",
+              params: [to, projectId],
+            },
+          ]
+        : []),
       {
-        sql: "UPDATE projects SET updated_at = ?, last_seen_at = ? WHERE project_id = ?",
-        params: [Date.now(), Date.now(), projectId],
+        sql: "UPDATE projects SET name = COALESCE(?, name), updated_at = ?, last_seen_at = ? WHERE project_id = ?",
+        params: [name ?? null, Date.now(), Date.now(), projectId],
       },
     ]);
+  }
+
+  async moveOutcome(
+    projectId: string,
+    source: string,
+    destination: string,
+  ): Promise<"source" | "destination"> {
+    const locations = await this.store.readAfterWrites<{
+      canonical_path: string;
+      project_id: string;
+    }>("SELECT canonical_path, project_id FROM project_locations WHERE canonical_path IN (?, ?)", [
+      source,
+      destination,
+    ]);
+    const atSource = locations.some(
+      (location) => location.project_id === projectId && location.canonical_path === source,
+    );
+    const atDestination = locations.some(
+      (location) => location.project_id === projectId && location.canonical_path === destination,
+    );
+    if (atSource !== atDestination) return atSource ? "source" : "destination";
+    throw new Error("Workspace move outcome cannot be established from the registered paths");
+  }
+
+  assertNotRetiring(path: string): Promise<void> {
+    return assertWorkspaceNotRetiring(this.store, path);
+  }
+
+  async beginRetirement(projectId: string, path: string): Promise<void> {
+    await this.store.run(
+      `INSERT INTO workspace_retirements (workspace_path, project_id, token, metadata_key)
+       SELECT canonical_path, project_id, ?, ? FROM project_locations
+        WHERE canonical_path = ? AND project_id = ?
+       ON CONFLICT(workspace_path) DO NOTHING`,
+      [randomUUID(), basename(workspaceStateRoot(path)), path, projectId],
+    );
+  }
+
+  async getRetirement(path: string): Promise<WorkspaceRetirement | null> {
+    const [intent] = await this.store.readAfterWrites<WorkspaceRetirement>(
+      `SELECT r.workspace_path, r.project_id, r.token, r.metadata_key,
+              NOT EXISTS (SELECT 1 FROM project_locations l
+                          WHERE l.canonical_path = r.workspace_path AND l.project_id = r.project_id) AS retired
+       FROM workspace_retirements r WHERE ${retirementPathMatch}`,
+      [path],
+    );
+    return intent ?? null;
+  }
+
+  async retireLocation(intent: WorkspaceRetirement): Promise<void> {
+    const {
+      project_id: projectId,
+      workspace_path: path,
+      token,
+      metadata_key: metadataKey,
+    } = intent;
+    const destination = configPath(join("retired-workspaces", token));
+    await this.moveStoredLocation({
+      projectId,
+      from: path,
+      to: destination,
+      source: path,
+      destination,
+      retire: true,
+      retiredMetadata: configPath(join("workspaces", metadataKey)),
+    });
+  }
+
+  async finishRetirement(path: string, token: string): Promise<void> {
+    await this.store.run(
+      "DELETE FROM workspace_retirements WHERE workspace_path = ? AND token = ?",
+      [path, token],
+    );
   }
 
   async markMissing(pathValue: string, missingAt = Date.now()): Promise<void> {

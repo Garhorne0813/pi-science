@@ -1,3 +1,6 @@
+import { withEgressAuditSink } from "../security/egress-audit-transport.js";
+import { recordSanitizedEgress } from "../security/egress-audit.js";
+import { withApplicationState } from "../storage/application-state-scope.js";
 import { SessionTitleRepository } from "../runtime/node/session-titles.js";
 import { SessionQueueRepository } from "../modules/session/session-queue-repository.js";
 import { defaultErrorHandler } from "../http/error-handler.js";
@@ -68,6 +71,15 @@ export function buildApp(
     bodyLimit: config.maxBodyBytes,
     requestIdHeader: "x-request-id",
     genReqId: (request) => request.headers["x-request-id"]?.toString() || randomUUID(),
+  });
+
+  const applicationStore = sqliteEnabled ? stateStore : undefined;
+  const withAppState = <T>(operation: () => T): T =>
+    withApplicationState(applicationStore, () =>
+      applicationStore ? withEgressAuditSink(recordSanitizedEgress, operation) : operation(),
+    );
+  app.addHook("onRequest", (_request, _reply, done) => {
+    withAppState(done);
   });
 
   app.addHook("onListen", async () => {
@@ -268,33 +280,37 @@ export function buildApp(
     );
   }
 
-  app.addHook("onReady", async () => {
-    await stateStore.start();
-    if (sqliteEnabled) {
-      try {
-        await mcp.ensureBuiltins();
-        stateReady = true;
-      } catch (error) {
-        stateError = error;
-        app.log.error({ err: error }, "SQLite state initialization failed");
+  app.addHook("onReady", async () =>
+    withAppState(async () => {
+      await stateStore.start();
+      if (sqliteEnabled) {
+        try {
+          await settings.read();
+          await mcp.ensureBuiltins();
+          stateReady = true;
+        } catch (error) {
+          stateError = error;
+          app.log.error({ err: error }, "SQLite state initialization failed");
+        }
       }
-    }
-    if (!sqliteEnabled || stateReady) {
-      try {
-        const recovered = await environments.recoverInterruptedInstalls();
-        if (recovered) app.log.info({ recovered }, "Recovered interrupted Python package installs");
-      } catch (error) {
-        app.log.warn({ err: error }, "Python package install recovery failed");
-      }
+      if (!sqliteEnabled || stateReady) {
+        try {
+          const recovered = await environments.recoverInterruptedInstalls();
+          if (recovered)
+            app.log.info({ recovered }, "Recovered interrupted Python package installs");
+        } catch (error) {
+          app.log.warn({ err: error }, "Python package install recovery failed");
+        }
 
-      await jobs.startReconciliation(async () =>
-        sqliteEnabled
-          ? (await workspaces.listKnown()).map((workspace) => workspace.path)
-          : await knownWorkspacePaths(),
-      );
-      memoryBackground.start();
-    }
-  });
+        await jobs.startReconciliation(async () =>
+          sqliteEnabled
+            ? (await workspaces.listKnown()).map((workspace) => workspace.path)
+            : await knownWorkspacePaths(),
+        );
+        memoryBackground.start();
+      }
+    }),
+  );
   if (config.nodePiManager) {
     registerSessionMessageRoutes(app, nodeSessionService, sessionRepository, {
       queue: new SessionQueueRepository(stateStore),

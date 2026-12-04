@@ -1,3 +1,4 @@
+import { applicationState } from "../storage/application-state-scope.js";
 import type { OAuthCredential } from "@earendil-works/pi-ai";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { oauthCredential, readOAuthCredential } from "./oauth-credential.js";
@@ -334,6 +335,12 @@ export class ModelConfigService {
     const directory = configPath(join("model-config-backups", randomUUID()));
     await mkdir(directory, { recursive: true, mode: 0o700 });
     for (const name of ["models.json", "model-resources.json", "credentials.json", "config.json"]) {
+      if (name === "config.json" && applicationState()) {
+        await writeJsonAtomic(join(directory, name), await new SettingsStore().read(), {
+          mode: 0o600,
+        });
+        continue;
+      }
       const source = configPath(name);
       try {
         if (!lstatSync(source).isFile())

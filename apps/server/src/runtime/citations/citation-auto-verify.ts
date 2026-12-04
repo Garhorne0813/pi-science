@@ -1,3 +1,4 @@
+import { SettingsStore } from "../../storage/settings-store.js";
 /**
  * Server-side scheduling for automatic citation verification, modelled on the
  * automatic project review: a settled turn is the only trigger, the stored
@@ -10,7 +11,6 @@
  */
 import { createHash } from "node:crypto";
 import {
-  configPath,
   readJson,
   withFileWriteLock,
   workspaceFile,
@@ -41,7 +41,7 @@ export const MAX_VERIFY_ROUNDS = 10;
  *  yet, which reads as on; a stored boolean is the user's own answer and is
  *  honoured as stored, so an explicit false stays off. */
 export async function citationAutoVerifyEnabled(): Promise<boolean> {
-  const config = await readJson<Record<string, unknown>>(configPath("config.json"), {});
+  const config = await new SettingsStore().read();
   const stored = config[CITATION_AUTO_VERIFY_KEY];
   return typeof stored === "boolean" ? stored : true;
 }

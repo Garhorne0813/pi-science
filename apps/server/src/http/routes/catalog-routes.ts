@@ -6,6 +6,7 @@ import {
   expandUserPath,
   listWorkspaces,
   openWorkspace,
+  rebindWorkspace,
   renameWorkspace,
 } from "../../runtime/workspace/workspace-catalog.js";
 export { expandUserPath } from "../../runtime/workspace/workspace-catalog.js";
@@ -166,6 +167,19 @@ function registerRoutes(
     const body = (request.body ?? {}) as { path?: unknown; name?: unknown };
     return workspaceResponse(reply, renameWorkspace(catalog, body.path, body.name));
   });
+  if (workspaceRepository) {
+    app.post("/api/workspaces/rebind", (request, reply) => {
+      const body = (request.body ?? {}) as {
+        project_id?: unknown;
+        source?: unknown;
+        destination?: unknown;
+      };
+      const { project_id: id, source, destination } = body;
+      if (typeof id !== "string" || typeof source !== "string" || typeof destination !== "string")
+        return reply.code(400).send({ error: "Project ID and both paths are required" });
+      return workspaceResponse(reply, rebindWorkspace(catalog, id, source, destination));
+    });
+  }
   app.get("/api/workspaces/pinned", async () => ({
     paths: workspaceRepository
       ? (await workspaceRepository.listPinned()).map((location) => location.path)
@@ -175,12 +189,19 @@ function registerRoutes(
     const path = String(((request.body ?? {}) as { path?: unknown }).path ?? "");
     if (workspaceRepository) {
       const requested = resolve(path);
-      try {
+      const available = await stat(requested).then(
+        (entry) => entry.isDirectory(),
+        (error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+          return false;
+        },
+      );
+      if (available) {
         await workspaceRepository.rememberWorkspace(requested, {
           pinned: true,
           preservePath: true,
         });
-      } catch {
+      } else {
         await workspaceRepository.rememberMissing(requested, { pinned: true, preservePath: true });
       }
     } else {
@@ -192,8 +213,7 @@ function registerRoutes(
   });
   app.post("/api/workspaces/unpin", async (request) => {
     const path = String(((request.body ?? {}) as { path?: unknown }).path ?? "");
-    if (workspaceRepository)
-      await workspaceRepository.setPinnedPath(path, false, true).catch(() => undefined);
+    if (workspaceRepository) await workspaceRepository.setPinnedPath(path, false, true);
     else {
       const paths = (await readJson<string[]>(configPath("pinned.json"), [])).filter(
         (item) => item !== path,

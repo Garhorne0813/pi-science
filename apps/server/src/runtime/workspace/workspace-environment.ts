@@ -63,7 +63,7 @@ interface EnvironmentRegistry {
   schema_version: 1;
   revisions: EnvironmentRevision[];
 }
-interface ProjectEnvironmentBinding {
+export interface ProjectEnvironmentBinding {
   schema_version: 1;
   environment_id: string;
   revision_id: string;
@@ -606,8 +606,18 @@ export class WorkspaceEnvironmentService {
     const prefix = resolve(revision.prefix);
     if (!prefix.startsWith(`${root}${sep}`))
       throw new Error(`Environment prefix is outside the managed root: ${revision.prefix}`);
+    if (
+      this.environmentRepository &&
+      !(await this.environmentRepository.reserveDeletion(revisionId, revision.prefix))
+    )
+      throw Object.assign(
+        new Error(`Environment revision changed or is bound to a workspace: ${revisionId}`),
+        {
+          code: "environment_not_deletable",
+        },
+      );
     await rm(prefix, { recursive: true, force: true });
-    if (this.environmentRepository) await this.environmentRepository.remove(revisionId);
+    if (this.environmentRepository) await this.environmentRepository.finishDeletion(revisionId);
     else {
       const path = registryPath();
       await withFileWriteLock(path, async () => {
@@ -631,6 +641,7 @@ export class WorkspaceEnvironmentService {
   }
 
   async binding(cwdValue: string): Promise<ProjectEnvironmentBinding | null> {
+    if (this.environmentRepository) return this.environmentRepository.binding(cwdValue);
     const value = await readJson<unknown>(bindingPath(cwdValue), null);
     if (!value || typeof value !== "object") return null;
     const row = value as Record<string, unknown>;
@@ -648,8 +659,10 @@ export class WorkspaceEnvironmentService {
       (item) => item.revision_id === revisionId && item.status === "ready",
     );
     if (!revision) throw new Error(`Ready environment revision not found: ${revisionId}`);
-    await this.verifyRevisionIntegrity(revision);
-    return withWorkspaceWriteLock(cwd, () => this.bindUnlocked(cwd, revision));
+    return withWorkspaceWriteLock(cwd, async () => {
+      await this.verifyRevisionIntegrity(revision);
+      return this.bindUnlocked(cwd, revision);
+    });
   }
 
   async status(cwdValue: string): Promise<WorkspaceEnvironmentStatus> {
@@ -1318,6 +1331,10 @@ export class WorkspaceEnvironmentService {
     cwd: string,
     revision: EnvironmentRevision,
   ): Promise<WorkspaceEnvironmentStatus> {
+    if (this.environmentRepository) {
+      await this.environmentRepository.bind(cwd, revision);
+      return this.status(cwd);
+    }
     await mkdir(metadataRoot(cwd), { recursive: true });
     const path = bindingPath(cwd);
     await writeJsonAtomic(path, {

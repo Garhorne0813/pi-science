@@ -136,9 +136,15 @@ function handleRequest(request: SqliteRequest) {
 function runBatch(statements: SqlStatement[]) {
   database.exec("BEGIN IMMEDIATE");
   try {
-    const results = statements.map((statement) =>
-      database.prepare(statement.sql).run(...(statement.params ?? [])),
-    );
+    const results = statements.map((statement) => {
+      const result = database.prepare(statement.sql).run(...(statement.params ?? []));
+      if (
+        statement.expectedChanges !== undefined &&
+        Number(result.changes) !== statement.expectedChanges
+      )
+        throw new Error("SQLite batch row count did not match the expected state");
+      return result;
+    });
     database.exec("COMMIT");
     return results;
   } catch (error) {

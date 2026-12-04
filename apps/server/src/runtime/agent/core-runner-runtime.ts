@@ -2,11 +2,10 @@ import { canonicalRuntimeModelRef } from "./model-ref.js";
 import { CredentialStore } from "../../credentials/credential-store.js";
 import { projectedEnvironmentNames } from "../shared/extensions/pi-science-mcp.js";
 import { loadDefaultPiConfig, seedWorkspaceAssets } from "../agent/runtime-config.js";
-import { configPath, readJson } from "../../storage/persistence.js";
+import { SettingsStore } from "../../storage/settings-store.js";
 import { openHiddenTask, hiddenSessionsRoot, runHiddenPrompt } from "./hidden-agent-task.js";
 import type { AgentRuntimeManager } from "./agent-runtime-manager.js";
 import type { AgentCoreRuntimeClient } from "./agent-runtime-client.js";
-import type { RuntimeSkillPolicy } from "./agent-runtime-types.js";
 import type { WorkspaceEnvironmentService } from "../workspace/workspace-environment.js";
 import type { TaskRuntime, TaskPrompt } from "./runner-transport.js";
 
@@ -78,10 +77,7 @@ export async function openCoreRunner(
       ...projectedEnvironmentNames(cwd),
     ]),
   ];
-  const settings = await readJson<{ skill_policy?: RuntimeSkillPolicy }>(
-    configPath("config.json"),
-    {},
-  );
+  const settings = await new SettingsStore().read();
   const runtime = await openHiddenTask(
     manager,
     `${purpose}:${cwd}:${key}`,
