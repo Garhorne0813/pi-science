@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   BACKGROUND_CONTEXT,
   NodeExecutionEnv,
@@ -14,6 +14,7 @@ import { ConversationStreams } from "../../events/conversation/streams.js";
 
 const roots: string[] = [];
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
 const invocation: AgentHarnessToolInvocation = {
@@ -28,6 +29,9 @@ const progressLine = `<<pi-progress>> ${JSON.stringify({ version: 1, scopeId: "s
 it.skipIf(!["linux", "darwin"].includes(process.platform))(
   "carries real Bash progress into a tool.updated event with the sentinel removed",
   async () => {
+    const home = await mkdtemp(join(tmpdir(), "pi-progress-roundtrip-home-"));
+    roots.push(home);
+    vi.stubEnv("PI_SCIENCE_HOME", home);
     const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-progress-roundtrip-")));
     roots.push(cwd);
     await mkdir(join(cwd, ".pi-science"));
