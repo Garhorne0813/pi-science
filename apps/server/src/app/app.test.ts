@@ -402,7 +402,7 @@ describe("Node control plane", () => {
         const ackLost = fault === "rename-ack-lost" || fault === "rebind-ack-lost";
         const move = modules.workspaces.moveCanonicalLocation.bind(modules.workspaces);
         const injected = vi
-          .spyOn(modules.workspaces, "moveLocation")
+          .spyOn(modules.workspaces, "moveCanonicalLocation")
           .mockImplementationOnce(async (...args) => {
             if (ackLost) await move(...args);
             if (fault === "rejected-compensation") {
