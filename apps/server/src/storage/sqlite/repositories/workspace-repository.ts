@@ -77,7 +77,7 @@ export class WorkspaceRepository {
               VALUES (?, ?, ?, ?, ?, ?, NULL)
               ON CONFLICT(canonical_path) DO UPDATE SET
                 project_id = excluded.project_id,
-                is_managed = excluded.is_managed,
+                is_managed = COALESCE(?, project_locations.is_managed),
                 is_pinned = CASE WHEN excluded.is_pinned = 1 THEN 1 ELSE project_locations.is_pinned END,
                 last_opened_at = excluded.last_opened_at,
                 last_seen_at = excluded.last_seen_at,
@@ -91,6 +91,7 @@ export class WorkspaceRepository {
           input.is_pinned ? 1 : 0,
           lastOpenedAt,
           now,
+          input.is_managed === undefined ? null : Number(input.is_managed),
         ],
       },
     ]);

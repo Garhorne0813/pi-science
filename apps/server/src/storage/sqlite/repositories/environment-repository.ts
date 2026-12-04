@@ -24,7 +24,7 @@ export class EnvironmentRepository {
       `INSERT INTO workspace_environment_bindings (workspace_path, environment_id, revision_id, bound_at)
        SELECT ?, environment_id, revision_id, ?
          FROM environment_revisions
-        WHERE revision_id = ? AND environment_id = ? AND status = 'ready'
+        WHERE revision_id = ? AND environment_id = ? AND prefix = ? AND status = 'ready'
           AND NOT EXISTS (SELECT 1 FROM environment_revision_deletions WHERE revision_id = environment_revisions.revision_id)
        ON CONFLICT(workspace_path) DO UPDATE SET
          environment_id = excluded.environment_id, revision_id = excluded.revision_id,
@@ -34,6 +34,7 @@ export class EnvironmentRepository {
         new Date().toISOString(),
         revision.revision_id,
         revision.environment_id,
+        revision.prefix,
       ],
     );
     if (!result.changes)
