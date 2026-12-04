@@ -1,38 +1,12 @@
-import { readJsonLines, withFileWriteLock, workspaceFile } from "../../storage/persistence.js";
-import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
-import { dirname } from "node:path";
+import { ApplicationError } from "../../modules/application-error.js";
+import type { SqliteStateStore } from "../../storage/sqlite/state-store.js";
+import { workspaceIdentity } from "../../support/workspace-identity.js";
 
-const TITLE_RENAME_RETRIES = 5;
-const TITLE_RENAME_RETRY_MS = 20;
-
-/** Persisted session display titles. Kept in the workspace's private state
- *  root so the conversation list
- *  survives browser changes and cache clears (localStorage is only a
- *  transient fallback). A session id maps to at most one title (upsert). */
-
-export interface SessionTitleRecord {
+interface SessionTitleRecord {
   session_id: string;
   title: string;
-  updated_at: string;
   revision: number;
-}
-
-/** Records written before revisions existed count as 0 so an upgrade keeps
- *  compare-and-set working against titles the user already had. */
-function revisionOf(record: SessionTitleRecord | undefined): number {
-  return record && typeof record.revision === "number" && Number.isFinite(record.revision)
-    ? record.revision
-    : 0;
-}
-
-function latestRecord(
-  records: SessionTitleRecord[],
-  sessionId: string,
-): SessionTitleRecord | undefined {
-  let latest: SessionTitleRecord | undefined;
-  for (const record of records) if (record && record.session_id === sessionId) latest = record;
-  return latest;
+  deleted: number;
 }
 
 /** Who asked for a title. A manual request is the user asking for one, so it
@@ -52,7 +26,7 @@ function outranks(claim: TitleClaim, other: TitleClaim): boolean {
 }
 
 function titleKey(cwd: string, sessionId: string): string {
-  return `${cwd}\u0000${sessionId}`;
+  return `session-title:${JSON.stringify([cwd, sessionId])}`;
 }
 
 export class SessionTitleRepository {
@@ -61,88 +35,100 @@ export class SessionTitleRepository {
    *  asked last. */
   private nextSeq = new Map<string, number>();
   private newestStart = new Map<string, Record<TitleSource, number>>();
+  // A successful Core deletion can precede a rejected SQLite tombstone.
+  private readonly pendingDeletes = new Set<string>();
 
-  private file(cwd: string): string {
-    return workspaceFile(cwd, "session-titles.jsonl");
-  }
+  constructor(private readonly store: SqliteStateStore) {}
 
   async getTitles(cwd: string): Promise<Map<string, string>> {
-    const records = await readJsonLines<SessionTitleRecord>(this.file(cwd));
-    const titles = new Map<string, string>();
-    for (const record of records) {
-      if (
-        record &&
-        typeof record.session_id === "string" &&
-        typeof record.title === "string" &&
-        record.title
-      ) {
-        // Last write wins (records are appended in write order).
-        titles.set(record.session_id, record.title);
-      }
-    }
-    return titles;
+    const workspace = workspaceIdentity(cwd);
+    const rows = await this.store.all<SessionTitleRecord>(
+      "SELECT session_id, title FROM session_titles WHERE workspace_path = ? AND deleted = 0 AND title <> ''",
+      [workspace],
+    );
+    return new Map(
+      rows
+        .filter(({ session_id }) => !this.pendingDeletes.has(titleKey(workspace, session_id)))
+        .map(({ session_id, title }) => [session_id, title]),
+    );
   }
 
-  /** Current title and revision, or null when the session has no record.
-   *  A record whose title is unusable still reports its revision: a caller that
-   *  read 0 there could never win the compare-and-set and the session's title
-   *  would stop being regenerable. */
+  private read(workspace: string, sessionId: string) {
+    return this.store.get<SessionTitleRecord>(
+      "SELECT session_id, title, revision, deleted FROM session_titles WHERE workspace_path = ? AND session_id = ?",
+      [workspace, sessionId],
+    );
+  }
+
   async getTitleEntry(
     cwd: string,
     sessionId: string,
   ): Promise<{ title: string; revision: number } | null> {
-    const record = latestRecord(await readJsonLines<SessionTitleRecord>(this.file(cwd)), sessionId);
-    if (!record) return null;
-    return {
-      title: typeof record.title === "string" ? record.title : "",
-      revision: revisionOf(record),
-    };
-  }
-
-  /** Upsert a title for a session. Rewrites the file under a lock so a
-   *  concurrent rename cannot be lost to an interleaved append. */
-  async setTitle(cwd: string, sessionId: string, title: string): Promise<void> {
-    const file = this.file(cwd);
-    await withFileWriteLock(file, async () => {
-      const records = await readJsonLines<SessionTitleRecord>(file);
-      const next = records.filter((record) => record?.session_id !== sessionId);
-      next.push({
-        session_id: sessionId,
-        title,
-        updated_at: new Date().toISOString(),
-        revision: revisionOf(latestRecord(records, sessionId)) + 1,
-      });
-      await rewriteTitles(file, next);
+    const workspace = workspaceIdentity(cwd);
+    const key = titleKey(workspace, sessionId);
+    return this.store.serializedBounded(key, { workspace, sessionId }, async () => {
+      if (this.pendingDeletes.has(key)) return null;
+      const current = await this.read(workspace, sessionId);
+      return current && !current.deleted
+        ? { title: current.title, revision: current.revision }
+        : null;
     });
   }
 
-  /** Store a derived title only when the session has none, and report what is
-   *  stored afterwards. The caller's local name cache belongs to one browser, so
-   *  "no local name" cannot prove the session is unnamed: a second browser
-   *  backfilling history must not replace a title typed somewhere else. */
+  async setTitle(cwd: string, sessionId: string, title: string): Promise<void> {
+    const workspace = workspaceIdentity(cwd);
+    const key = titleKey(workspace, sessionId);
+    return this.store.serializedBounded(key, { workspace, sessionId, title }, async () => {
+      if (this.pendingDeletes.has(key))
+        throw new ApplicationError("not_found", "session_not_found", "Session was deleted");
+      const result = await this.store.run(
+        `
+        INSERT INTO session_titles (workspace_path, session_id, title, revision, updated_at)
+        VALUES (?, ?, ?, 1, ?)
+        ON CONFLICT (workspace_path, session_id) DO UPDATE SET
+          title = excluded.title, revision = session_titles.revision + 1, updated_at = excluded.updated_at
+        WHERE session_titles.deleted = 0
+      `,
+        [workspace, sessionId, title, new Date().toISOString()],
+      );
+      if (!result.changes)
+        throw new ApplicationError("not_found", "session_not_found", "Session was deleted");
+    });
+  }
+
+  /** Store a derived title only when the session has none. */
   async createTitle(
     cwd: string,
     sessionId: string,
     title: string,
   ): Promise<{ applied: boolean; title: string }> {
-    const file = this.file(cwd);
-    return withFileWriteLock(file, async () => {
-      const records = await readJsonLines<SessionTitleRecord>(file);
-      const current = latestRecord(records, sessionId);
-      if (current && typeof current.title === "string" && current.title)
-        return { applied: false, title: current.title };
-      const revision = revisionOf(current) + 1;
-      const next = records.filter((record) => record?.session_id !== sessionId);
-      next.push({ session_id: sessionId, title, updated_at: new Date().toISOString(), revision });
-      await rewriteTitles(file, next);
-      return { applied: true, title };
+    const workspace = workspaceIdentity(cwd);
+    const key = titleKey(workspace, sessionId);
+    return this.store.serializedBounded(key, { workspace, sessionId, title }, async () => {
+      if (this.pendingDeletes.has(key))
+        throw new ApplicationError("not_found", "session_not_found", "Session was deleted");
+      const result = await this.store.run(
+        `
+        INSERT INTO session_titles (workspace_path, session_id, title, revision, updated_at)
+        VALUES (?, ?, ?, 1, ?)
+        ON CONFLICT (workspace_path, session_id) DO UPDATE SET
+          title = excluded.title, revision = session_titles.revision + 1, updated_at = excluded.updated_at
+        WHERE session_titles.deleted = 0 AND session_titles.title = ''
+      `,
+        [workspace, sessionId, title, new Date().toISOString()],
+      );
+      if (result.changes) return { applied: true, title };
+      const current = await this.read(workspace, sessionId);
+      if (!current || current.deleted)
+        throw new ApplicationError("not_found", "session_not_found", "Session was deleted");
+      return { applied: false, title: current.title };
     });
   }
 
   /** Claim a place in the session's generation order before the model runs, so
    *  a manual request that starts second still wins when it finishes first. */
   beginGeneration(cwd: string, sessionId: string, source: TitleSource): TitleClaim {
-    const key = titleKey(cwd, sessionId);
+    const key = titleKey(workspaceIdentity(cwd), sessionId);
     const seq = (this.nextSeq.get(key) ?? 0) + 1;
     this.nextSeq.set(key, seq);
     const started = this.newestStart.get(key) ?? { automatic: 0, manual: 0 };
@@ -161,12 +147,6 @@ export class SessionTitleRepository {
     );
   }
 
-  /** Write a generated title. Arbitration, the compare-and-set and the write run
-   *  under one lock. A generation commits only while nothing that started later
-   *  outranks it and nobody wrote since it started, so the user's newest request
-   *  wins whichever finishes first and a title written by hand during the
-   *  generation stands. `guard` covers state `deleteTitle` also rewrites: a delete
-   *  that lands during generation wins, so the record cannot outlive its session. */
   async commitGeneratedTitle(
     cwd: string,
     sessionId: string,
@@ -175,67 +155,82 @@ export class SessionTitleRepository {
     expected: number,
     guard?: () => Promise<boolean>,
   ): Promise<{ applied: boolean; revision: number; reason?: "stale" | "gone" }> {
-    const key = titleKey(cwd, sessionId);
-    const file = this.file(cwd);
-    return withFileWriteLock(file, async () => {
-      const records = await readJsonLines<SessionTitleRecord>(file);
-      const current = revisionOf(latestRecord(records, sessionId));
-      // A request the session already outranks must not touch the file at all:
-      // its result is not the one the user asked for last.
-      if (this.outranked(key, claim))
-        return { applied: false, revision: current, reason: "stale" as const };
-      // Someone else wrote while this generation ran, so its input is stale.
-      if (current !== expected)
-        return { applied: false, revision: current, reason: "stale" as const };
-      if (guard && !(await guard()))
-        return { applied: false, revision: current, reason: "gone" as const };
-      const revision = current + 1;
-      const next = records.filter((record) => record?.session_id !== sessionId);
-      next.push({ session_id: sessionId, title, updated_at: new Date().toISOString(), revision });
-      await rewriteTitles(file, next);
-      return { applied: true, revision };
+    const workspace = workspaceIdentity(cwd);
+    const key = titleKey(workspace, sessionId);
+    return this.store.serializedBounded(
+      key,
+      { workspace, sessionId, title, claim, expected },
+      async () => {
+        const current = await this.read(workspace, sessionId);
+        const revision = current?.revision ?? 0;
+        if (current?.deleted || this.pendingDeletes.has(key))
+          return { applied: false, revision, reason: "gone" };
+        if (revision !== expected || this.outranked(key, claim))
+          return { applied: false, revision, reason: "stale" };
+        if (guard && !(await guard())) return { applied: false, revision, reason: "gone" };
+        // A new generation may start during the guard. A manual write or delete
+        // after the read is fenced by the SQL statement, even across repositories.
+        if (this.outranked(key, claim)) return { applied: false, revision, reason: "stale" };
+        const timestamp = new Date().toISOString();
+        const result =
+          expected === 0
+            ? await this.store.run(
+                `
+            INSERT INTO session_titles (workspace_path, session_id, title, revision, updated_at)
+            VALUES (?, ?, ?, 1, ?) ON CONFLICT (workspace_path, session_id) DO NOTHING
+          `,
+                [workspace, sessionId, title, timestamp],
+              )
+            : await this.store.run(
+                `
+            UPDATE session_titles SET title = ?, revision = revision + 1, updated_at = ?
+            WHERE workspace_path = ? AND session_id = ? AND revision = ? AND deleted = 0
+          `,
+                [title, timestamp, workspace, sessionId, expected],
+              );
+        if (result.changes) return { applied: true, revision: expected + 1 };
+        const latest = await this.read(workspace, sessionId);
+        return {
+          applied: false,
+          revision: latest?.revision ?? 0,
+          reason: latest?.deleted ? "gone" : "stale",
+        };
+      },
+    );
+  }
+
+  /** Fence title writes from Core deletion until the SQLite tombstone is acknowledged. */
+  async deleteSession<T extends { success: boolean }>(
+    cwd: string,
+    sessionId: string,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const workspace = workspaceIdentity(cwd);
+    const key = titleKey(workspace, sessionId);
+    return this.store.serializedBounded(key, { workspace, sessionId }, async () => {
+      if (this.pendingDeletes.has(key)) await this.deleteTitle(workspace, sessionId);
+      const result = await operation();
+      if (result.success) await this.deleteTitle(workspace, sessionId);
+      return result;
     });
   }
 
   async deleteTitle(cwd: string, sessionId: string): Promise<void> {
-    const file = this.file(cwd);
-    const key = titleKey(cwd, sessionId);
+    const workspace = workspaceIdentity(cwd);
+    const key = titleKey(workspace, sessionId);
+    this.pendingDeletes.add(key);
+    await this.store.run(
+      `
+      INSERT INTO session_titles (workspace_path, session_id, title, revision, updated_at, deleted)
+      VALUES (?, ?, '', 1, ?, 1)
+      ON CONFLICT (workspace_path, session_id) DO UPDATE SET
+        title = '', revision = session_titles.revision + 1, updated_at = excluded.updated_at, deleted = 1
+      WHERE session_titles.deleted = 0
+    `,
+      [workspace, sessionId, new Date().toISOString()],
+    );
+    this.pendingDeletes.delete(key);
     this.nextSeq.delete(key);
     this.newestStart.delete(key);
-    await withFileWriteLock(file, async () => {
-      const records = await readJsonLines<SessionTitleRecord>(file);
-      const next = records.filter((record) => record?.session_id !== sessionId);
-      if (next.length !== records.length) await rewriteTitles(file, next);
-    });
   }
 }
-
-async function rewriteTitles(file: string, records: SessionTitleRecord[]): Promise<void> {
-  const lines = records.map((record) => JSON.stringify(record)).join("\n");
-  const content = lines ? `${lines}\n` : "";
-  // Atomic replace: write a same-directory temp file, then rename over the
-  // target so a crash mid-write cannot truncate the whole title store.
-  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
-  await mkdir(dirname(file), { recursive: true });
-  try {
-    await writeFile(temporary, content, "utf8");
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        await rename(temporary, file);
-        return;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code !== "EPERM" && code !== "EBUSY" && code !== "EEXIST") throw error;
-        if (attempt >= TITLE_RENAME_RETRIES - 1) throw error;
-        await new Promise((resolveWait) =>
-          setTimeout(resolveWait, TITLE_RENAME_RETRY_MS * (attempt + 1)),
-        );
-      }
-    }
-  } catch (error) {
-    await unlink(temporary).catch(() => undefined);
-    throw error;
-  }
-}
-
-export const sessionTitleRepository = new SessionTitleRepository();

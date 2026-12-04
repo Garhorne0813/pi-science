@@ -75,7 +75,7 @@ function effectiveConfig(requested?: Partial<PiConfig>): PiConfig {
 /** Product session facade for Agent Core. */
 export class NodeSessionService {
   private readonly agentCore: AgentCoreSessionService;
-  private readonly citationsAutoVerify = new CitationAutoVerifyService();
+  private readonly citationsAutoVerify: CitationAutoVerifyService;
   private memoryHooks?: {
     settled: (cwd: string, sessionId: string, turnId: string, status: string) => Promise<void>;
     deleted: (cwd: string, sessionId: string) => Promise<void>;
@@ -97,6 +97,7 @@ export class NodeSessionService {
     agentCoreServer: SessionServerOptions = {},
     agentCore?: AgentCoreSessionService,
   ) {
+    this.citationsAutoVerify = new CitationAutoVerifyService(repository);
     this.agentCore =
       agentCore ?? new AgentCoreSessionService(eventHub, environments, agentCoreServer);
     this.agentCore.configureProductLifecycle({

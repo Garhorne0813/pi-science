@@ -1,3 +1,4 @@
+import { SqliteAdmissionError, SqliteStateError } from "../../storage/sqlite/errors.js";
 import type { ApplicationErrorKind } from "../../modules/application-error.js";
 import {
   promptSubmissionRequestSchema,
@@ -85,73 +86,91 @@ export class PromptSubmissionService {
         });
       }
 
-      return this.requests.withSessionMutationLock(workspace, sessionId, async () => {
-        const prepared = await this.requests.prepare(
-          workspace,
-          sessionId,
-          requestId,
-          promptMessage,
-        );
-        if ("conflict" in prepared) {
-          return failure({
-            ok: false,
-            code: "client_message_id_conflict",
-            error: "client_message_id was already used with different prompt content",
-          });
-        }
-        if ("busy" in prepared) {
-          return failure({
-            ok: false,
-            code: "prompt_request_in_flight",
-            error: "another prompt request for this session is still being reconciled",
-            blocking_client_message_id: prepared.blocking_client_message_id,
-          });
-        }
-        if (!prepared.dispatch) {
-          return response("accepted", { ok: true, id: sessionId, ...prepared.status });
-        }
-
-        let result: Awaited<ReturnType<NodeSessionService["command"]>>;
-        try {
-          result = await this.sessions.command(sessionId, workspace, "prompt", {
-            message: promptMessage,
-            client_message_id: requestId,
-          });
-        } catch (error) {
-          const delivery = await this.requests.update(
+      return this.requests.withSessionMutationLock(
+        workspace,
+        sessionId,
+        async () => {
+          const prepared = await this.requests.prepare(
             workspace,
             sessionId,
             requestId,
-            "indeterminate",
-            { error_code: "prompt_command_threw" },
+            promptMessage,
           );
-          return failure({
-            ok: false,
-            code: "prompt_command_threw",
-            error: String(error),
-            ...(delivery ?? {}),
+          if ("conflict" in prepared) {
+            return failure({
+              ok: false,
+              code: "client_message_id_conflict",
+              error: "client_message_id was already used with different prompt content",
+            });
+          }
+          if ("busy" in prepared) {
+            return failure({
+              ok: false,
+              code: "prompt_request_in_flight",
+              error: "another prompt request for this session is still being reconciled",
+              blocking_client_message_id: prepared.blocking_client_message_id,
+            });
+          }
+          if (!prepared.dispatch) {
+            return response("accepted", { ok: true, id: sessionId, ...prepared.status });
+          }
+
+          let result: Awaited<ReturnType<NodeSessionService["command"]>>;
+          try {
+            result = await this.sessions.command(sessionId, workspace, "prompt", {
+              message: promptMessage,
+              client_message_id: requestId,
+            });
+          } catch (error) {
+            const delivery = await this.requests.update(
+              workspace,
+              sessionId,
+              requestId,
+              "indeterminate",
+              { error_code: "prompt_command_threw" },
+            );
+            return failure({
+              ok: false,
+              code: "prompt_command_threw",
+              error: String(error),
+              ...(delivery ?? {}),
+            });
+          }
+          if (result.success) {
+            let confirmation: typeof prepared.status = { ...prepared.status, status: "accepted" };
+            try {
+              confirmation =
+                (await this.requests.update(workspace, sessionId, requestId, "accepted")) ??
+                confirmation;
+              confirmation =
+                (await this.requests.getStatus(workspace, sessionId, requestId)) ?? confirmation;
+            } catch (error) {
+              if (!(error instanceof SqliteAdmissionError || error instanceof SqliteStateError))
+                throw error;
+              // The Worker ACK is known. The committed intent still fences retries
+              // and can be reconciled with Core when storage becomes available.
+              console.warn("Accepted prompt receipt update deferred", error.code);
+            }
+            return response("accepted", {
+              ok: true,
+              id: sessionId,
+              ...confirmation,
+            });
+          }
+          // A transport failure can happen after Pi accepted the command. Preserve
+          // that ambiguity; only a definite HTTP/runtime rejection is retryable.
+          const errorCode =
+            typeof result.code === "string" ? result.code : "runtime_command_failed";
+          const state = isPromptDeliveryIndeterminate(errorCode)
+            ? ("indeterminate" as const)
+            : ("rejected" as const);
+          const delivery = await this.requests.update(workspace, sessionId, requestId, state, {
+            error_code: errorCode,
           });
-        }
-        if (result.success) {
-          const accepted = await this.requests.update(workspace, sessionId, requestId, "accepted");
-          const current = await this.requests.getStatus(workspace, sessionId, requestId);
-          return response("accepted", {
-            ok: true,
-            id: sessionId,
-            ...(current ?? accepted ?? prepared.status),
-          });
-        }
-        // A transport failure can happen after Pi accepted the command. Preserve
-        // that ambiguity; only a definite HTTP/runtime rejection is retryable.
-        const errorCode = typeof result.code === "string" ? result.code : "runtime_command_failed";
-        const state = isPromptDeliveryIndeterminate(errorCode)
-          ? ("indeterminate" as const)
-          : ("rejected" as const);
-        const delivery = await this.requests.update(workspace, sessionId, requestId, state, {
-          error_code: errorCode,
-        });
-        return failure({ ok: false, ...result, ...(delivery ?? {}) });
-      });
+          return failure({ ok: false, ...result, ...(delivery ?? {}) });
+        },
+        promptMessage,
+      );
     });
   }
 }

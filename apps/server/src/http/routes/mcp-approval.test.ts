@@ -1,3 +1,4 @@
+import { SessionTitleRepository } from "../../runtime/node/session-titles.js";
 import { saveSessionApproval } from "../../runtime/sandbox/session-approval.js";
 import { fingerprintMcpConnection } from "../../mcp/connection-identity.js";
 import { mcpApprovalKey } from "../../mcp/runtime-policy.js";
@@ -117,7 +118,7 @@ async function fixture(withServer = false) {
     { notify } as unknown as NodeSessionService,
     sessionRepository,
     undefined,
-    undefined,
+    new SessionTitleRepository(store),
     { mcp, events },
   );
   const origin = await app.listen({ host: "127.0.0.1", port: 0 });

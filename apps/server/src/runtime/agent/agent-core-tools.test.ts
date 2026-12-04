@@ -153,7 +153,13 @@ describe("agent-core product tools", () => {
       cleanup.push(() => store.close());
       await store.start();
       const executions = new ExecutionRepository(store);
-      const manager = new AgentRuntimeManager(undefined, executions);
+      const { AgentSessionRegistry } = await import("./agent-session-registry.js");
+      const manager = new AgentRuntimeManager(
+        undefined,
+        executions,
+        undefined,
+        new AgentSessionRegistry(store),
+      );
       cleanup.push(() => manager.shutdownAll());
       const runtime = await openHiddenTask(
         manager,

@@ -25,9 +25,10 @@ it("wires permission changes to independent kernel resource revocation", async (
   const { join } = await import("node:path");
   const root = await mkdtemp(join(tmpdir(), "pi-science-module-approval-"));
   vi.stubEnv("PI_SCIENCE_HOME", join(root, "private"));
+  const modules = createServerModules();
   try {
     await mkdir(join(root, ".pi-science"));
-    const modules = createServerModules();
+    await modules.stateStore.start();
     const { AgentSessionRepository } = await import("../runtime/agent/agent-session-repository.js");
     vi.spyOn(AgentSessionRepository.prototype, "findPath").mockResolvedValue(
       join(root, "session.jsonl"),
@@ -45,6 +46,8 @@ it("wires permission changes to independent kernel resource revocation", async (
     });
     expect(revoke).toHaveBeenCalledWith(expect.any(String), "session-a");
   } finally {
+    await modules.sessions.shutdownAll();
+    await modules.stateStore.close();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });

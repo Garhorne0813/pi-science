@@ -1,3 +1,5 @@
+import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
+import { SessionTitleRepository } from "../node/session-titles.js";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -75,7 +77,16 @@ describe("agent-core fault recovery", () => {
     });
     const app = Fastify();
     const repository = new AgentSessionRepository();
-    registerNodeSessionRoutes(app, instance, repository);
+    const titleStore = new InMemorySqliteStateStore();
+    await titleStore.start();
+    app.addHook("onClose", () => titleStore.close());
+    registerNodeSessionRoutes(
+      app,
+      instance,
+      repository,
+      undefined,
+      new SessionTitleRepository(titleStore),
+    );
     const requestId = "8d3e4e4d-0b7c-4f0d-b6b6-8791b098a164";
     const url = `/api/sessions/${created.id}/prompts?cwd=${encodeURIComponent(cwd)}`;
     try {
@@ -105,7 +116,16 @@ describe("agent-core fault recovery", () => {
 
     const restarted = service().instance;
     const secondApp = Fastify();
-    registerNodeSessionRoutes(secondApp, restarted, new AgentSessionRepository());
+    const reopenedTitleStore = new InMemorySqliteStateStore();
+    await reopenedTitleStore.start();
+    secondApp.addHook("onClose", () => reopenedTitleStore.close());
+    registerNodeSessionRoutes(
+      secondApp,
+      restarted,
+      new AgentSessionRepository(),
+      undefined,
+      new SessionTitleRepository(reopenedTitleStore),
+    );
     try {
       const retry = await secondApp.inject({
         method: "POST",

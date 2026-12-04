@@ -215,7 +215,8 @@ async function projectMessages(
 
 /** Read-only projection of AgentHarness v4 sessions into the existing browser history protocol. */
 export class AgentSessionRepository {
-  private readonly registry = new AgentSessionRegistry();
+  constructor(private readonly registry = new AgentSessionRegistry()) {}
+
   private async withRepo<T>(cwd: string, read: (repo: JsonlSessionRepo) => Promise<T>): Promise<T> {
     const environment = new NodeExecutionEnv({ cwd });
     const readTextFile = environment.readTextFile.bind(environment);

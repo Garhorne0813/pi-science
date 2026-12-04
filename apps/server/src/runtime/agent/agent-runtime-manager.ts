@@ -1,3 +1,4 @@
+import { AgentSessionRegistry } from "./agent-session-registry.js";
 import { workspaceIdentity } from "./workspace-session-identity.js";
 import { pathIsInside } from "../../support/platform-utils.js";
 import {
@@ -71,6 +72,7 @@ export class AgentRuntimeManager {
     private readonly onWorkerExit?: (cwd: string, sessionId: string) => Promise<void>,
     private readonly executions?: ExecutionRepository,
     private readonly handleEnvironment?: HandleEnvironmentOperation,
+    readonly registry = new AgentSessionRegistry(),
   ) {}
   private readonly retirements = new Map<
     string,

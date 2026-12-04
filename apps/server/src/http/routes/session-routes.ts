@@ -3,7 +3,6 @@ import { sessionRuntimeStatus } from "../session-runtime-status.js";
 import type { FastifyInstance } from "fastify";
 import type { AgentSessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import type { SessionTitleRepository } from "../../runtime/node/session-titles.js";
-import { sessionTitleRepository } from "../../runtime/node/session-titles.js";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
 import type { NodeSessionService } from "../../runtime/node/node-session-service.js";
 import { ensureProject } from "../../project/project-registry.js";
@@ -36,7 +35,7 @@ export function registerSessionReadRoutes(
   app: FastifyInstance,
   sessionRepository: AgentSessionRepository,
   nodeSessionService: NodeSessionService,
-  titles: SessionTitleRepository = sessionTitleRepository,
+  titles: SessionTitleRepository,
 ): void {
   app.get("/api/sessions", async (request, reply) => {
     try {

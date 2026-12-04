@@ -4,6 +4,11 @@ import {
   resolveArtifactContent,
 } from "../../runtime/artifacts/artifact-content-store.js";
 import { appendJsonLine, workspaceFile } from "../persistence.js";
+import { SessionQueueRepository } from "../../modules/session/session-queue-repository.js";
+import { AgentSessionRegistry } from "../../runtime/agent/agent-session-registry.js";
+import { PromptRequestRepository } from "../../runtime/node/prompt-request-repository.js";
+import { SteerRequestLedger } from "../../runtime/node/steer-request-ledger.js";
+import { SessionTitleRepository } from "../../runtime/node/session-titles.js";
 import { ExecutionRepository } from "../../runtime/executions/execution-repository.js";
 import { copyFile, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -321,7 +326,7 @@ describe("SQLite state store", () => {
 
   it("starts the worker, applies migrations, and rolls back a failed batch", async () => {
     const state = await store();
-    expect(state.diagnostics()).toMatchObject({ status: "ready", schema_version: 12 });
+    expect(state.diagnostics()).toMatchObject({ status: "ready", schema_version: 14 });
     expect(
       await state.get("SELECT name FROM sqlite_master WHERE name = 'legacy_imports'"),
     ).toBeNull();
@@ -655,7 +660,7 @@ describe("SQLite state store", () => {
     }
   }, 15_000);
 
-  it("keeps job history attached to project identity after a workspace rename", async () => {
+  it("moves jobs and session state with a managed workspace rename", async () => {
     const root = await mkdtemp(join(tmpdir(), "pi-science-sqlite-rename-"));
     directories.push(root);
     const source = join(root, "source");
@@ -666,6 +671,23 @@ describe("SQLite state store", () => {
     const jobs = new JobRepository(state, workspaces);
 
     const saved = await jobs.save(completedJob(source));
+    const registry = new AgentSessionRegistry(state);
+    const prompts = new PromptRequestRepository(
+      { deliveryEvidence: async () => new Map() },
+      undefined,
+      state,
+    );
+    const steers = new SteerRequestLedger(state);
+    const titles = new SessionTitleRepository(state);
+    const queue = new SessionQueueRepository(state);
+    const session = "session-a";
+    const message = "8fd824aa-51d3-4f63-839c-09e021b7970b";
+    const target = join(source, ".pi-science", "agent-sessions", "session-a.jsonl");
+    await registry.markDeleted(source, session, target);
+    await prompts.prepare(source, session, message, "prompt");
+    await steers.claim(source, session, message, "steer");
+    await titles.setTitle(source, session, "old title");
+    await queue.enqueue(source, session, { id: message, text: "queued" });
     const sourceLocation = (await workspaces.getByPath(source))!;
     const projectId = sourceLocation.project_id;
     await rename(source, destination);
@@ -676,9 +698,26 @@ describe("SQLite state store", () => {
       expect.objectContaining({ job_id: saved.job_id, cwd: canonicalDestination }),
     ]);
 
+    expect(await registry.get(destination, session)).toMatchObject({
+      state: "deleted",
+      target: join(canonicalDestination, ".pi-science", "agent-sessions", "session-a.jsonl"),
+    });
+    expect(await prompts.getStatus(destination, session, message)).toMatchObject({
+      status: "pending",
+    });
+    expect(await steers.status(destination, session, message)).toMatchObject({ status: "pending" });
+    expect(await titles.getTitleEntry(destination, session)).toMatchObject({ title: "old title" });
+    expect((await queue.read(destination, session)).entries).toMatchObject([{ id: message }]);
+    expect(await state.all("PRAGMA foreign_key_check")).toEqual([]);
+
     await mkdir(source);
     await workspaces.rememberWorkspace(source);
     expect(await jobs.list(source, 10)).toEqual([]);
+    expect(await registry.get(source, session)).toBeUndefined();
+    expect(await prompts.getStatus(source, session, message)).toBeNull();
+    expect(await steers.status(source, session, message)).toBeNull();
+    expect(await titles.getTitleEntry(source, session)).toBeNull();
+    expect((await queue.read(source, session)).entries).toEqual([]);
   });
 
   it("keeps jobs isolated when a workspace is copied with the same project manifest", async () => {

@@ -60,6 +60,16 @@ const migrationFiles = [
     name: "0012_session_queue.sql",
     url: new URL("./migrations/0012_session_queue.sql", import.meta.url),
   },
+  {
+    version: 13,
+    name: "0013_session_titles.sql",
+    url: new URL("./migrations/0013_session_titles.sql", import.meta.url),
+  },
+  {
+    version: 14,
+    name: "0014_session_registry_delivery.sql",
+    url: new URL("./migrations/0014_session_registry_delivery.sql", import.meta.url),
+  },
 ] as const;
 
 export async function loadMigrations(): Promise<Migration[]> {

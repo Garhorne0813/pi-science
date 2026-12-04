@@ -8,7 +8,7 @@ import { AgentSessionRepository } from "./agent-session-repository.js";
 import type { AgentCoreRuntimeClient } from "./agent-runtime-client.js";
 import type { RuntimeResult, RuntimeSkillPolicy } from "./agent-runtime-types.js";
 import type { WorkspaceEnvironmentService } from "../workspace/workspace-environment.js";
-import { AgentSessionRegistry } from "./agent-session-registry.js";
+import type { AgentSessionRegistry } from "./agent-session-registry.js";
 import { DurableTurnLifecycle } from "../artifacts/turn-lifecycle.js";
 import { createSessionContext, type SessionContext } from "./session/context.js";
 import type { Live, ProductHooks } from "./session/types.js";
@@ -52,7 +52,6 @@ import {
 export interface AgentCoreSessionDependencies {
   manager: AgentRuntimeManager;
   repository: AgentSessionRepository;
-  registry: AgentSessionRegistry;
   turns: DurableTurnLifecycle;
   executions?: ExecutionRepository;
 }
@@ -83,8 +82,8 @@ export class AgentCoreSessionService {
     dependencies?: AgentCoreSessionDependencies,
   ) {
     this.manager = dependencies?.manager ?? new AgentRuntimeManager(server.onWorkerExit);
-    this.repository = dependencies?.repository ?? new AgentSessionRepository();
-    this.registry = dependencies?.registry ?? new AgentSessionRegistry();
+    this.registry = this.manager.registry;
+    this.repository = dependencies?.repository ?? new AgentSessionRepository(this.registry);
     this.turns = dependencies?.turns ?? new DurableTurnLifecycle(events);
     this.context = createSessionContext(
       {

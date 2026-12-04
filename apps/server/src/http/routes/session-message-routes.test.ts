@@ -1,3 +1,4 @@
+import { SessionTitleRepository } from "../../runtime/node/session-titles.js";
 import { SqliteAdmissionError } from "../../storage/sqlite/errors.js";
 import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
 import Fastify from "fastify";
@@ -56,7 +57,7 @@ function harness(
   } = {},
 ) {
   const queue = new SessionQueueRepository(store);
-  const steers = new SteerRequestLedger();
+  const steers = new SteerRequestLedger(store);
   const facts = {
     is_streaming: options.streaming ?? true,
     is_compacting: false,
@@ -68,7 +69,13 @@ function harness(
     if (type === "steer" && options.commandThrows) throw new Error("ipc down");
     return options.command ?? { success: true };
   });
-  const dispatcher = new SessionQueueDispatcher({ state: async () => facts, command }, queue, 1000);
+  const dispatcher = new SessionQueueDispatcher(
+    { state: async () => facts, command },
+    queue,
+    1000,
+    undefined,
+    steers,
+  );
   dispatchers.push(dispatcher);
   const sessions = {
     state: async () => {
@@ -88,7 +95,14 @@ function harness(
     dispatcher,
     ...(options.recoverOnStartup ? { knownWorkspaces: async () => [cwd] } : {}),
   });
-  if (options.nodeRoutes) registerNodeSessionRoutes(app, sessions, repository);
+  if (options.nodeRoutes)
+    registerNodeSessionRoutes(
+      app,
+      sessions,
+      repository,
+      undefined,
+      new SessionTitleRepository(store),
+    );
   return { app, queue, command, dispatcher, steers };
 }
 
@@ -116,7 +130,7 @@ describe("steer route", () => {
       payload: { ...payload, message: "different" },
     });
     expect(conflict.statusCode).toBe(409);
-    const reopened = new SteerRequestLedger();
+    const reopened = new SteerRequestLedger(store);
     expect(await reopened.claim(cwd, sessionId, first, payload.message)).toMatchObject({
       dispatch: false,
       status: "accepted",
@@ -124,32 +138,45 @@ describe("steer route", () => {
     await app.close();
   });
 
-  it("reclaims an expired pre-command reservation and fences the former attempt", async () => {
-    const ledger = new SteerRequestLedger();
-    const attempt = await ledger.claim(cwd, sessionId, first, "reserved");
-    expect(attempt).toMatchObject({ dispatch: true });
-    if (!("attemptId" in attempt)) throw new Error("missing reservation");
-    const now = Date.now();
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 31_000);
+  it("preserves a successful Steer ACK when its receipt update is overloaded", async () => {
+    const { app, command, steers } = harness();
+    const url = `/api/sessions/${sessionId}/steer?cwd=${encodeURIComponent(cwd)}`;
+    const payload = { message: "focus", client_message_id: first };
+    vi.spyOn(steers, "settle").mockRejectedValueOnce(new SqliteAdmissionError("SQLITE_OVERLOADED"));
     try {
-      const reopened = new SteerRequestLedger();
-      expect(await reopened.status(cwd, sessionId, first)).toMatchObject({ status: "retryable" });
-      const next = await reopened.claim(cwd, sessionId, first, "reserved");
-      if (!("attemptId" in next)) throw new Error("expired reservation could not be reclaimed");
-      expect(await ledger.begin(cwd, sessionId, first, attempt.attemptId)).toBe(false);
-      expect(await reopened.begin(cwd, sessionId, first, next.attemptId)).toBe(true);
-      expect(await ledger.settle(cwd, sessionId, first, attempt.attemptId, "accepted")).toBe(false);
-      expect(await reopened.claim(cwd, sessionId, first, "reserved")).toMatchObject({
-        dispatch: false,
-        status: "indeterminate",
-      });
+      const initial = await app.inject({ method: "POST", url, payload });
+      expect(initial.statusCode).toBe(202);
+      expect(initial.json()).toMatchObject({ status: "accepted" });
+      await app.inject({ method: "POST", url, payload });
+      expect(command.mock.calls.filter((args) => args[2] === "steer")).toHaveLength(1);
+      expect(await steers.status(cwd, sessionId, first)).toMatchObject({ status: "indeterminate" });
     } finally {
-      clock.mockRestore();
+      await app.close();
     }
   });
 
+  it("reclaims an expired pre-command reservation and fences the former attempt", async () => {
+    const ledger = new SteerRequestLedger(store);
+    const attempt = await ledger.claim(cwd, sessionId, first, "reserved");
+    expect(attempt).toMatchObject({ dispatch: true });
+    if (!("attemptId" in attempt)) throw new Error("missing reservation");
+    await store.run("UPDATE steer_delivery_receipts SET reserved_until = 0");
+    const reopened = new SteerRequestLedger(store);
+    expect(await reopened.status(cwd, sessionId, first)).toMatchObject({ status: "retryable" });
+    expect(await ledger.begin(cwd, sessionId, first, attempt.attemptId)).toBe(false);
+    const next = await reopened.claim(cwd, sessionId, first, "reserved");
+    if (!("attemptId" in next)) throw new Error("expired reservation could not be reclaimed");
+    expect(await ledger.begin(cwd, sessionId, first, attempt.attemptId)).toBe(false);
+    expect(await reopened.begin(cwd, sessionId, first, next.attemptId)).toBe(true);
+    expect(await ledger.settle(cwd, sessionId, first, attempt.attemptId, "accepted")).toBe(false);
+    expect(await reopened.claim(cwd, sessionId, first, "reserved")).toMatchObject({
+      dispatch: false,
+      status: "indeterminate",
+    });
+  });
+
   it("rejects a late settlement after a definitive rejection starts a new attempt", async () => {
-    const ledger = new SteerRequestLedger();
+    const ledger = new SteerRequestLedger(store);
     const firstAttempt = await ledger.claim(cwd, sessionId, first, "steer", true);
     if (!("attemptId" in firstAttempt)) throw new Error("missing first attempt");
     await ledger.begin(cwd, sessionId, first, firstAttempt.attemptId);

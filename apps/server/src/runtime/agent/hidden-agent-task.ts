@@ -13,7 +13,6 @@ import {
   writeJsonAtomic,
   workspaceFile,
 } from "../../storage/persistence.js";
-import { AgentSessionRegistry } from "./agent-session-registry.js";
 import type { AgentRuntimeManager } from "./agent-runtime-manager.js";
 import type { AgentRuntimeStartOptions } from "./worker/protocol.js";
 import type { AgentCoreRuntimeClient } from "./agent-runtime-client.js";
@@ -60,7 +59,7 @@ async function openHiddenTaskAdmitted(
       // directory here races with another parallel child's atomic .tmp rename.
       const target = session.metadata.path;
       if (!target) throw new Error("Hidden agent session has no transcript");
-      await new AgentSessionRegistry().register(options.cwd, id, target, {
+      await manager.registry.register(options.cwd, id, target, {
         purpose,
         parentSessionId: parent,
       });

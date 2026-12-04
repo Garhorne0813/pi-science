@@ -1,6 +1,5 @@
 import { once } from "node:events";
 import { request as httpRequest } from "node:http";
-import { AgentSessionRegistry } from "../runtime/agent/agent-session-registry.js";
 import { sessionFixturePath, writeSessionFixture } from "../support/session-test-fixture.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -793,9 +792,12 @@ describe("Node control plane", () => {
     ]);
     const unsupported = sessionFixturePath(workspace, "wrong-format");
     await writeFile(unsupported, prior("wrong-format"));
-    await new AgentSessionRegistry().register(workspace, "wrong-format", unsupported);
-    const app = buildApp(config("http://127.0.0.1:1", { nodeSessions: true, nodePiManager: true }));
+    const settings = config("http://127.0.0.1:1", { nodeSessions: true, nodePiManager: true });
+    const modules = createServerModules(settings);
+    const app = buildApp(settings, modules);
     openApps.push(app);
+    await app.ready();
+    await modules.sessionRegistry.register(workspace, "wrong-format", unsupported);
     const query = `?cwd=${encodeURIComponent(workspace)}`;
     try {
       const listed = await app.inject({ method: "GET", url: "/api/sessions" + query });
