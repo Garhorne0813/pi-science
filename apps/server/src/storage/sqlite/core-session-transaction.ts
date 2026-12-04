@@ -1,3 +1,4 @@
+import { SESSION_CREATE_RECORD_TTL_MS } from "./core-session-command.js";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
@@ -293,7 +294,10 @@ function read(db: DatabaseSync, workspace: string, command: CoreRead): unknown {
   if (command.action === "list") {
     const rows = db
       .prepare(
-        `SELECT * FROM core_sessions WHERE workspace_path = ?
+        `SELECT c.* FROM core_sessions c WHERE c.workspace_path = ?
+          AND NOT EXISTS (SELECT 1 FROM session_create_receipts r
+            WHERE r.workspace_path = c.workspace_path AND r.session_id = c.session_id
+              AND r.initialization_json IS NOT NULL AND r.initialized_at IS NULL)
       ORDER BY modified_at DESC, session_id`,
       )
       .all(workspace) as SessionRow[];
@@ -488,9 +492,41 @@ function fork(
 function mutate(db: DatabaseSync, workspace: string, command: CoreMutation): unknown {
   const key: Key = [workspace, command.sessionId];
   switch (command.action) {
-    case "create":
-      insertSession(db, key, Date.now(), command.ownership);
+    case "create": {
+      const now = Date.now();
+      insertSession(db, key, now, command.ownership);
+      if (command.creationReceipt) {
+        const { keyHash, initialization } = command.creationReceipt;
+        const saved = db
+          .prepare(
+            `INSERT INTO session_create_receipts
+             (workspace_path, key_sha256, session_id, expires_at, initialization_json, initialized_at)
+           VALUES (?, ?, ?, ?, ?, NULL)
+           ON CONFLICT (workspace_path, key_sha256) DO UPDATE SET
+             session_id = excluded.session_id, expires_at = excluded.expires_at,
+             initialization_json = excluded.initialization_json, initialized_at = NULL
+           WHERE (session_create_receipts.initialized_at IS NOT NULL OR session_create_receipts.initialization_json IS NULL)
+             AND session_create_receipts.expires_at < ?`,
+          )
+          .run(
+            workspace,
+            keyHash,
+            key[1],
+            now + SESSION_CREATE_RECORD_TTL_MS,
+            json(initialization),
+            now,
+          );
+        if (!saved.changes) throw new Error("Session creation key already has a live receipt");
+        db.prepare(
+          `DELETE FROM session_create_receipts WHERE (workspace_path, key_sha256) IN (
+          SELECT workspace_path, key_sha256 FROM session_create_receipts
+          WHERE (initialized_at IS NOT NULL OR initialization_json IS NULL) AND expires_at < ?
+          ORDER BY expires_at LIMIT 128
+        )`,
+        ).run(now);
+      }
       return sessionMetadata(workspace, requireSession(db, key));
+    }
     case "openHidden": {
       const linked = db
         .prepare(
@@ -537,7 +573,12 @@ export function executeCore(db: DatabaseSync, workspace: string, command: CoreCo
     db.exec("COMMIT");
     return result;
   } catch (error) {
-    db.exec("ROLLBACK");
+    try {
+      // SQLITE_FULL and other native failures may have already ended the transaction.
+      if (db.isTransaction) db.exec("ROLLBACK");
+    } catch {
+      // Propagate the original transaction failure.
+    }
     throw error;
   }
 }

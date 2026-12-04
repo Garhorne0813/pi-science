@@ -32,6 +32,7 @@ export async function owns(
   sessionId: string,
 ): Promise<boolean> {
   if ((await context.registry.get(cwd, sessionId))?.state === "deleted") return false;
+  if (await context.repository.creationPending(cwd, sessionId)) return false;
   return (
     context.live.has(identity(cwd, sessionId)) ||
     (await context.repository.findSession(cwd, sessionId)) !== null

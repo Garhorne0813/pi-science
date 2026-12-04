@@ -74,11 +74,12 @@ export function registerNodeSessionRoutes(
   useCases?: {
     promptSubmissions?: PromptSubmissionService;
     approvalInteractions?: ApprovalInteractionService;
+    sessionCreates?: SessionCreateRepository;
   },
 ): void {
   const hasSession = (workspace: string, sessionId: string) =>
     hasKnownSession(sessionRepository, nodeSessionService, workspace, sessionId);
-  const sessionCreates = new SessionCreateRepository();
+  const sessionCreates = useCases?.sessionCreates ?? new SessionCreateRepository();
   const promptSubmissions =
     useCases?.promptSubmissions ??
     new PromptSubmissionService(nodeSessionService, sessionRepository);
@@ -106,17 +107,35 @@ export function registerNodeSessionRoutes(
     if (!workspace) return reply;
     return sessionCreates.withKeyLock(workspace, idempotencyKey, async () => {
       const existing = await sessionCreates.find(workspace, idempotencyKey);
-      if (existing && (await hasSession(workspace, existing)))
+      if (existing?.complete && (await hasSession(workspace, existing.sessionId)))
         return reply
           .code(200)
-          .header("location", `/api/sessions/${existing}?cwd=${encodeURIComponent(workspace)}`)
-          .send({ id: existing, cwd: workspace });
-      const result = await nodeSessionService.create({ ...createRequest, cwd: workspace });
+          .header(
+            "location",
+            `/api/sessions/${existing.sessionId}?cwd=${encodeURIComponent(workspace)}`,
+          )
+          .send({ id: existing.sessionId, cwd: workspace });
+      if (existing && !existing.complete && !existing.initialization)
+        return reply.code(409).send({
+          ok: false,
+          code: "session_create_incomplete",
+          error:
+            "The prior session creation could not be verified. Use a new creation key to start a separate session.",
+        });
+      const keyHash = sessionCreates.creationKeyHash(idempotencyKey);
+      const resume =
+        existing && !existing.complete && existing.initialization
+          ? { sessionId: existing.sessionId, initialization: existing.initialization }
+          : undefined;
+      const result = await nodeSessionService.create(
+        { ...createRequest, cwd: workspace },
+        keyHash ? { keyHash, resume } : undefined,
+      );
       if ("error" in result)
         return reply.code(sessionRuntimeStatus(result.code)).send({ ok: false, ...result });
       await sessionCreates.remember(workspace, idempotencyKey, result.id);
       return reply
-        .code(201)
+        .code(resume ? 200 : 201)
         .header("location", `/api/sessions/${result.id}?cwd=${encodeURIComponent(result.cwd)}`)
         .send(result);
     });

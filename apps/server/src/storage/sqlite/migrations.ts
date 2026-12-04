@@ -86,7 +86,16 @@ const migrationFiles = [
     url: new URL("./migrations/0017_application_state.sql", import.meta.url),
   },
   {
-    // 0018 and 0019 are reserved for session creation receipts in PR #319.
+    version: 18,
+    name: "0018_session_create_receipts.sql",
+    url: new URL("./migrations/0018_session_create_receipts.sql", import.meta.url),
+  },
+  {
+    version: 19,
+    name: "0019_session_creation_state.sql",
+    url: new URL("./migrations/0019_session_creation_state.sql", import.meta.url),
+  },
+  {
     version: 20,
     name: "0020_workspace_retirements.sql",
     url: new URL("./migrations/0020_workspace_retirements.sql", import.meta.url),

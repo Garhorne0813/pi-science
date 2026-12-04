@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import {
   persistArtifactBytes,
@@ -744,3 +745,91 @@ describe("SQLite state store", () => {
     expect((await jobs.get(source, saved.job_id))?.status).toBe("running");
   });
 });
+
+it("reports native disk-full and lock errors without committing any failed work", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-write-faults-"));
+  directories.push(directory);
+  const path = join(directory, "state.sqlite");
+  const writer = new SqliteStateStore({ path, queryTimeoutMs: 10_000 });
+  stores.push(writer);
+  await writer.start();
+  await writer.run("INSERT INTO settings VALUES ('fixture', '{}', 1, 'test')");
+  const retention = {
+    maxBytes: 8_000_000,
+    targetBytes: 6_000_000,
+    maxRecords: 100,
+    maxRecordBytes: 2_100_000,
+  };
+  const event = { event: "fixture", id: null, data: "{}", created_at: new Date().toISOString() };
+  await writer.events(directory, "journal", {
+    action: "publish",
+    epoch: "epoch",
+    allocate: true,
+    event,
+    retention,
+  });
+  const [page] = await writer.readAfterWrites<{ page_count: number }>("PRAGMA page_count", []);
+  await writer.readAfterWrites(`PRAGMA max_page_count = ${page!.page_count}`, []);
+  await expect(
+    writer.batch([
+      { sql: "UPDATE settings SET revision = 2 WHERE key = 'fixture'" },
+      {
+        sql: "INSERT INTO settings VALUES ('large', ?, 1, 'test')",
+        params: [JSON.stringify({ text: "x".repeat(2_000_000) })],
+      },
+    ]),
+  ).rejects.toMatchObject({ code: "SQLITE_FULL" });
+  expect(await writer.get("SELECT revision FROM settings WHERE key = 'fixture'")).toEqual({
+    revision: 1,
+  });
+
+  const oversized = "x".repeat(1_000_000);
+  await expect(
+    writer.core(directory, {
+      action: "create",
+      sessionId: "uncommitted",
+      ownership: { purpose: "conversation" },
+      creationReceipt: {
+        keyHash: "a".repeat(64),
+        initialization: {
+          config: { skills: [oversized], extensions: [] },
+          approval: { mode: "auto" },
+        },
+      },
+    }),
+  ).rejects.toMatchObject({ code: "SQLITE_FULL" });
+  expect(
+    await writer.get("SELECT 1 FROM core_sessions WHERE session_id = 'uncommitted'"),
+  ).toBeNull();
+  expect(
+    await writer.get("SELECT 1 FROM session_registry WHERE session_id = 'uncommitted'"),
+  ).toBeNull();
+  expect(await writer.all("SELECT * FROM session_create_receipts")).toEqual([]);
+
+  await expect(
+    writer.events(directory, "journal", {
+      action: "publish",
+      epoch: "epoch",
+      allocate: true,
+      retention,
+      event: { ...event, data: JSON.stringify({ text: oversized }) },
+    }),
+  ).rejects.toMatchObject({ code: "SQLITE_FULL" });
+  expect(await writer.events(directory, "journal", { action: "latest" })).toBe("epoch:1");
+  expect(await writer.get("SELECT COUNT(*) AS count FROM session_events")).toEqual({ count: 1 });
+
+  const lock = new DatabaseSync(path);
+  try {
+    lock.exec("BEGIN IMMEDIATE");
+    await expect(writer.run("UPDATE settings SET revision = 3")).rejects.toMatchObject({
+      code: "SQLITE_BUSY",
+    });
+  } finally {
+    lock.close();
+  }
+  expect(await writer.get("SELECT revision FROM settings WHERE key = 'fixture'")).toEqual({
+    revision: 1,
+  });
+  expect(await writer.get("PRAGMA integrity_check")).toEqual({ integrity_check: "ok" });
+  expect(await writer.all("PRAGMA foreign_key_check")).toEqual([]);
+}, 20_000);

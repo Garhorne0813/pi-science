@@ -1,3 +1,4 @@
+import { classifySqliteError } from "./errors.js";
 import { executeEventJournal } from "./event-journal-transaction.js";
 import { executeQueue } from "./session-queue-transaction.js";
 import { ApplicationError } from "../../modules/application-error.js";
@@ -237,6 +238,10 @@ function respondError(id: number, error: unknown, forcedCode?: string): void {
     code?: unknown;
     statusCode?: number;
   };
+  const workerCode = typeof value?.code === "string" ? value.code : undefined;
+  const sqliteCode = workerCode === "ERR_SQLITE_ERROR" ? classifySqliteError(error) : undefined;
+  const code =
+    forcedCode ?? (sqliteCode && sqliteCode !== "SQLITE_UNKNOWN" ? sqliteCode : workerCode);
   const message: SqliteErrorResponse = {
     type: "response",
     id,
@@ -249,9 +254,7 @@ function respondError(id: number, error: unknown, forcedCode?: string): void {
         : value.name === "ZodError"
           ? { kind: "invalid_input" as const }
           : {}),
-      ...(forcedCode || typeof value?.code === "string"
-        ? { code: forcedCode ?? String(value.code) }
-        : {}),
+      ...(code ? { code } : {}),
       ...(typeof value?.stack === "string" ? { stack: value.stack } : {}),
     },
   };

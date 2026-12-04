@@ -136,11 +136,11 @@ describe("agent-core main service integration", () => {
       config: { model: "openai/gpt-4.1-mini", thinking: "low", skills: [], extensions: [] },
     });
     if (!("id" in created)) throw new Error(String(created.error));
-    expect(instance.liveSession(cwd)).toMatchObject({ id: created.id });
+    expect(await instance.liveSession(cwd)).toMatchObject({ id: created.id });
     expect(await instance.reloadConfiguration()).toEqual([]);
-    expect(instance.liveSession(cwd)).toBeNull();
+    expect(await instance.liveSession(cwd)).toBeNull();
     expect(await instance.resume(created.id, cwd)).toMatchObject({ success: true });
-    expect(instance.liveSession(cwd)).toMatchObject({ id: created.id });
+    expect(await instance.liveSession(cwd)).toMatchObject({ id: created.id });
     expect(await instance.state(created.id, cwd)).toMatchObject({ id: created.id });
   }, 20_000);
 

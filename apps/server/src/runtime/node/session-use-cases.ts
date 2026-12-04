@@ -77,7 +77,7 @@ export class PromptSubmissionService {
       }
       if (
         !(await this.repository.findSession(workspace, sessionId)) &&
-        !this.sessions.liveSessions(workspace).some((session) => session.id === sessionId)
+        !(await this.sessions.liveSessions(workspace)).some((session) => session.id === sessionId)
       ) {
         return failure({
           ok: false,

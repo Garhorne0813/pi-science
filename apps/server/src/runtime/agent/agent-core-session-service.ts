@@ -1,3 +1,4 @@
+import type { CoreCreationReceipt } from "../../storage/sqlite/core-session-command.js";
 import type { SessionServerOptions } from "./session/types.js";
 import type { ApprovalMode, CreateSessionRequest } from "@pi-science/contracts";
 import { withWorkspaceAdmission } from "../workspace/workspace-lifecycle.js";
@@ -195,8 +196,9 @@ export class AgentCoreSessionService {
     cwd: string,
     config: PiConfig,
     initialApproval?: CreateSessionRequest["initialApproval"],
+    creationReceipt?: CoreCreationReceipt,
   ): Promise<{ id: string } | { error: string; code: string }> {
-    return create(this.context, cwd, config, initialApproval);
+    return create(this.context, cwd, config, initialApproval, creationReceipt);
   }
   private attach(
     key: string,

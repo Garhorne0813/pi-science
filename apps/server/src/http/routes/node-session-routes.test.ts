@@ -248,7 +248,7 @@ describe("native Node conversation routes", () => {
       expect(invalid.statusCode).not.toBe(200);
       expect(environment).not.toHaveBeenCalled();
       expect(beforeStart).not.toHaveBeenCalled();
-      expect(service.liveSessions(cwd)).toEqual([]);
+      expect(await service.liveSessions(cwd)).toEqual([]);
       expect(await service.command("catalogue-session", cwd, "get_state")).toMatchObject({
         success: false,
         code: "runtime_command_failed",
@@ -854,9 +854,9 @@ describe("native Node conversation routes", () => {
     const created = await server.inject({ method: "POST", url: "/api/sessions", payload: { cwd } });
     expect(created.statusCode).toBe(201);
     const sessionId = created.json().id as string;
-    expect(nodeSessionService.liveSessions(cwd).some((session) => session.id === sessionId)).toBe(
-      true,
-    );
+    expect(
+      (await nodeSessionService.liveSessions(cwd)).some((session) => session.id === sessionId),
+    ).toBe(true);
     const put = await server.inject({
       method: "PUT",
       url: `/api/sessions/${sessionId}/title?cwd=${encodeURIComponent(cwd)}`,
@@ -1071,7 +1071,9 @@ describe("native Node conversation routes", () => {
       url: `/api/sessions/${sessionId}/resume?cwd=${encodeURIComponent(cwd)}`,
     });
     expect(resumed.statusCode).toBe(200);
-    expect(nodeSessionService.liveSessions(cwd).map((session) => session.id)).toContain(sessionId);
+    expect((await nodeSessionService.liveSessions(cwd)).map((session) => session.id)).toContain(
+      sessionId,
+    );
 
     const listed = await server.inject({
       method: "GET",
@@ -1586,14 +1588,14 @@ describe("session create idempotency", () => {
       const replay = await create(server, { cwd, idempotencyKey: "retry-key-1" });
       expect(replay.statusCode).toBe(200);
       expect(replay.json()).toEqual({ id: first.json().id, cwd });
-      expect(nodeSessionService.liveSessions(cwd).map((session) => session.id)).toEqual([
+      expect((await nodeSessionService.liveSessions(cwd)).map((session) => session.id)).toEqual([
         first.json().id,
       ]);
 
       const different = await create(server, { cwd, idempotencyKey: "retry-key-2" });
       expect(different.statusCode).toBe(201);
       expect(different.json().id).not.toBe(first.json().id);
-      expect(nodeSessionService.liveSessions(cwd)).toHaveLength(2);
+      expect(await nodeSessionService.liveSessions(cwd)).toHaveLength(2);
     } finally {
       await server.close();
     }
@@ -1609,7 +1611,7 @@ describe("session create idempotency", () => {
       ]);
       expect([left.statusCode, right.statusCode].sort()).toEqual([200, 201]);
       expect(left.json().id).toBe(right.json().id);
-      expect(nodeSessionService.liveSessions(cwd).map((session) => session.id)).toEqual([
+      expect((await nodeSessionService.liveSessions(cwd)).map((session) => session.id)).toEqual([
         left.json().id,
       ]);
     } finally {

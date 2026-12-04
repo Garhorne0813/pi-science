@@ -1,3 +1,4 @@
+import type { CoreCreationReceipt } from "../../storage/sqlite/core-session-command.js";
 import type { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { AgentSessionRegistry } from "./agent-session-registry.js";
 import { workspaceIdentity } from "./workspace-session-identity.js";
@@ -87,13 +88,20 @@ export class AgentRuntimeManager {
   private readonly idleTimers = new Map<string, NodeJS.Timeout>();
   private readonly dispatchDrains = new Map<AgentCoreRuntimeClient, () => Promise<void>>();
 
-  async start(key: string, options: AgentRuntimeStartOptions): Promise<AgentCoreRuntimeClient> {
-    return withWorkspaceAdmission(options.cwd, () => this.startAdmitted(key, options));
+  async start(
+    key: string,
+    options: AgentRuntimeStartOptions,
+    creationReceipt?: CoreCreationReceipt,
+  ): Promise<AgentCoreRuntimeClient> {
+    return withWorkspaceAdmission(options.cwd, () =>
+      this.startAdmitted(key, options, creationReceipt),
+    );
   }
 
   private async startAdmitted(
     key: string,
     options: AgentRuntimeStartOptions,
+    creationReceipt?: CoreCreationReceipt,
   ): Promise<AgentCoreRuntimeClient> {
     const cwd = await validateWorkspaceCwd(options.cwd);
     if (
@@ -124,6 +132,7 @@ export class AgentRuntimeManager {
       key,
       { ...options, cwd, sessionsRoot: join(metadataRoot(cwd), "agent-sessions") },
       ownerKey,
+      creationReceipt,
     );
     this.pendingStarts.set(ownerKey, started);
     try {
@@ -189,6 +198,7 @@ export class AgentRuntimeManager {
     key: string,
     options: AgentRuntimeStartOptions,
     ownerKey: string,
+    creationReceipt?: CoreCreationReceipt,
   ): Promise<AgentCoreRuntimeClient> {
     // Typed so the caller can tell a definite pre-dispatch rejection from an
     // ambiguous transport failure. The two need opposite retry treatment.
@@ -215,6 +225,7 @@ export class AgentRuntimeManager {
         this.handleEnvironment,
         this.executions,
         this.coreStore,
+        creationReceipt,
       );
     } catch (error) {
       capacity.delete(slot);
