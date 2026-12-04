@@ -317,6 +317,18 @@ async function closeWorkspaceRuntimes({ sessions }: WorkspaceCatalog, path: stri
   await closeIdleWorkspaceRuntimes(path);
 }
 
+async function renameManagedDirectory(source: string, destination: string): Promise<void> {
+  const managedRoot = await realpath(rootDir());
+  const prefix = managedRoot.endsWith(sep) ? managedRoot : managedRoot + sep;
+  const from = resolve(source);
+  const to = resolve(destination);
+  if (!from.startsWith(prefix) || dirname(from) !== managedRoot)
+    throw workspaceError("forbidden", "Source is outside the managed workspace root");
+  if (!to.startsWith(prefix) || dirname(to) !== managedRoot)
+    throw workspaceError("forbidden", "Destination is outside the managed workspace root");
+  await rename(from, to);
+}
+
 async function moveRegisteredWorkspace(
   repository: WorkspaceRepository,
   projectId: string,
@@ -328,7 +340,7 @@ async function moveRegisteredWorkspace(
   let metadataMoved = false;
   try {
     if (options.renameDirectory) {
-      await rename(source, destination);
+      await renameManagedDirectory(source, destination);
       directoryMoved = true;
     }
     await moveWorkspaceMetadata(source, destination);
@@ -349,7 +361,7 @@ async function moveRegisteredWorkspace(
     }
     try {
       if (metadataMoved) await moveWorkspaceMetadata(destination, source);
-      if (directoryMoved) await rename(destination, source);
+      if (directoryMoved) await renameManagedDirectory(destination, source);
     } catch {
       throw workspaceError(
         "unavailable",
@@ -423,6 +435,26 @@ export async function renameWorkspace(catalog: WorkspaceCatalog, input: unknown,
   });
 }
 
+async function resolveRebindDestination(source: string, destinationPath: string): Promise<string> {
+  const requested = expandUserPath(destinationPath);
+  const roots = [userHome(), rootDir(), dirname(source)];
+  const prefix = (path: string) => (path.endsWith(sep) ? path : path + sep);
+  const allowedRoot = roots.find((root) => requested.startsWith(prefix(resolve(root))));
+  if (!allowedRoot || !requested.startsWith(prefix(resolve(allowedRoot))))
+    throw workspaceError(
+      "forbidden",
+      "Destination is outside the authorized workspace directories",
+    );
+  const canonicalRoot = await realpath(allowedRoot);
+  const destination = await resolveWorkspaceDirectory(requested);
+  if (!destination.startsWith(prefix(canonicalRoot)))
+    throw workspaceError(
+      "forbidden",
+      "Destination resolves outside the authorized workspace directory",
+    );
+  return destination;
+}
+
 export async function rebindWorkspace(
   catalog: WorkspaceCatalog,
   projectId: string,
@@ -434,12 +466,15 @@ export async function rebindWorkspace(
     throw workspaceError("unavailable", "Workspace rebinding requires SQLite state");
   if (!projectId || !sourcePath.trim() || !destinationPath.trim())
     throw workspaceError("invalid_input", "Project ID and both paths are required");
-  const source = expandUserPath(sourcePath);
-  const destination = await resolveWorkspaceDirectory(destinationPath);
+  const location = await workspaceRepository.getByPath(expandUserPath(sourcePath), true);
+  if (!location || location.project_id !== projectId)
+    throw workspaceError("not_found", "Project does not own the source location");
+  const source = location.canonical_path;
+  const destination = await resolveRebindDestination(source, destinationPath);
   return mutateWorkspace([source, destination], async () => {
-    const location = await workspaceRepository.getByPath(source, true);
-    if (!location || location.project_id !== projectId)
-      throw workspaceError("not_found", "Project does not own the source location");
+    const current = await workspaceRepository.getByPath(source, true);
+    if (current?.project_id !== projectId)
+      throw workspaceError("conflict", "Workspace location changed during rebinding");
     const sourceExists = await lstat(location.canonical_path).then(
       () => true,
       (error: NodeJS.ErrnoException) => {
@@ -461,7 +496,10 @@ export async function rebindWorkspace(
     await moveRegisteredWorkspace(workspaceRepository, projectId, source, destination, {
       renameDirectory: false,
     });
-    return workspaceInfo(destination, workspaceRepository, activity, repository);
+    const rebound = await workspaceRepository.getByPath(destination, true);
+    if (rebound?.project_id !== projectId)
+      throw workspaceError("unavailable", "Rebound workspace registration is unavailable");
+    return workspaceInfo(rebound.canonical_path, workspaceRepository, activity, repository);
   });
 }
 
