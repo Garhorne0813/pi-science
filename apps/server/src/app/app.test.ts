@@ -1,9 +1,15 @@
+import {
+  backupState,
+  restoreStateBackup,
+  verifyStateBackup,
+} from "../storage/sqlite/state-backup.js";
 import { workspaceStateRoot } from "../storage/persistence.js";
 import { once } from "node:events";
 import { request as httpRequest } from "node:http";
 import { sessionFixturePath, writeSessionFixture } from "../support/session-test-fixture.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  copyFile,
   mkdir,
   mkdtemp,
   readFile,
@@ -457,11 +463,14 @@ describe("Node control plane", () => {
     30_000,
   );
 
-  it("creates, clones, reopens, and deletes sessions through the SQLite Worker storage path", async () => {
+  it("recovers real HTTP sessions, SSE replay, and Worker inbox from an online SQLite backup", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "pi-science-core-sqlite-app-")));
     const cwd = join(root, "workspace");
     await mkdir(join(cwd, ".pi-science"), { recursive: true });
-    vi.stubEnv("PI_SCIENCE_HOME", join(root, "state"));
+    const sourceHome = join(root, "state");
+    const restoredHome = join(root, "restored");
+    const bundle = join(root, "backup");
+    vi.stubEnv("PI_SCIENCE_HOME", sourceHome);
     vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "trusted-host");
     const settings = config("http://127.0.0.1:1", {
       nodeSessions: true,
@@ -469,26 +478,57 @@ describe("Node control plane", () => {
       nodeProject: false,
       nodeCatalog: false,
     });
-    const path = join(root, "state.sqlite");
-    const start = () => {
+    const start = (home: string) => {
       const modules = createServerModules(settings, {
         sqliteEnabled: true,
-        stateStore: new SqliteStateStore({ path, separateReader: true }),
+        stateStore: new SqliteStateStore({
+          path: join(home, "state.sqlite"),
+          separateReader: true,
+        }),
       });
       const app = buildApp(settings, modules);
       openApps.push(app);
       return { app, modules };
     };
-    const first = start();
+    const first = start(sourceHome);
     const query = `?cwd=${encodeURIComponent(cwd)}`;
     try {
-      const created = await first.app.inject({
-        method: "POST",
-        url: "/api/sessions",
-        payload: { cwd, config: { model: "openai/gpt-4.1-mini", skills: [], extensions: [] } },
+      const origin = await first.app.listen({ port: 0, host: "127.0.0.1" });
+      const savedWeb = await first.app.inject({
+        method: "PUT",
+        url: "/api/settings/web-access",
+        payload: { api_keys: { exa: "synthetic-recovery-credential" } },
       });
-      expect(created.statusCode, created.body).toBe(201);
-      const id = created.json().id as string;
+      expect(savedWeb.statusCode, savedWeb.body).toBe(200);
+      const createSession = (server: string) =>
+        fetch(server + "/api/sessions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            cwd,
+            idempotencyKey: "acceptance-create-key",
+            config: { model: "openai/gpt-4.1-mini", skills: [], extensions: [] },
+          }),
+        });
+      const created = (await Promise.all([createSession(origin), createSession(origin)])).sort(
+        (left, right) => left.status - right.status,
+      );
+      const [createReplay, createFirst] = await Promise.all(
+        created.map(async (response) => ({
+          status: response.status,
+          body: (await response.json()) as { id: string },
+        })),
+      );
+      expect(createReplay?.status, JSON.stringify(createReplay?.body)).toBe(200);
+      expect(createFirst?.status, JSON.stringify(createFirst?.body)).toBe(201);
+      const { id } = createFirst!.body;
+      expect(createReplay?.body.id).toBe(id);
+      expect(
+        await first.modules.stateStore.all("SELECT session_id FROM session_create_receipts"),
+      ).toEqual([{ session_id: id }]);
+      await expect(stat(join(cwd, ".pi-science", "session-creates.jsonl"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
       expect(await first.modules.sessionRepository.findSession(cwd, id)).toEqual({
         kind: "sqlite",
         id,
@@ -515,9 +555,63 @@ describe("Node control plane", () => {
         ...receipt,
       });
       expect(steered, JSON.stringify(steered)).toMatchObject({ success: true });
+      await first.modules.events.publish(cwd, id, { type: "fixture", text: "recovery-anchor" });
+      const cursor = await first.modules.events.latestCursor(cwd, id);
+      expect(cursor).toEqual(expect.any(String));
+      await first.modules.events.publish(cwd, id, {
+        type: "fixture",
+        text: "replayed-from-backup",
+      });
+      const backupStarted = performance.now();
+      const manifest = await backupState(sourceHome, bundle);
+      const backupMs = Math.round(performance.now() - backupStarted);
+      expect(await verifyStateBackup(bundle)).toEqual(manifest);
+      await first.modules.events.publish(cwd, id, { type: "fixture", text: "after-backup" });
       await first.app.close();
 
-      const second = start();
+      const restoreStarted = performance.now();
+      await restoreStateBackup(bundle, restoredHome);
+      // App state contains the reference. The independent credentials file is restored separately.
+      await expect(stat(join(bundle, "credentials.json"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      await copyFile(join(sourceHome, "credentials.json"), join(restoredHome, "credentials.json"));
+      vi.stubEnv("PI_SCIENCE_HOME", restoredHome);
+      const second = start(restoredHome);
+      const restoredOrigin = await second.app.listen({ port: 0, host: "127.0.0.1" });
+      const readiness = await fetch(restoredOrigin + "/internal/ready");
+      expect(readiness.status).toBe(200);
+      await readiness.json();
+      const adopted = await createSession(restoredOrigin);
+      expect(adopted.status).toBe(200);
+      expect(await adopted.json()).toMatchObject({ id, cwd });
+      expect((await second.app.inject("/api/settings/web-access")).json()).toMatchObject({
+        web_access: { api_keys: { exa: true } },
+      });
+      const sse = await fetch(restoredOrigin + `/api/sessions/${id}/events${query}`, {
+        headers: { "Last-Event-ID": cursor! },
+        signal: AbortSignal.timeout(7_000),
+      });
+      expect(sse.headers.get("content-type")).toContain("text/event-stream");
+      const stream = sse.body!.getReader();
+      const decoder = new TextDecoder();
+      let replay = "";
+      try {
+        while (!replay.includes("replayed-from-backup")) {
+          const { done, value } = await stream.read();
+          if (done) break;
+          replay += decoder.decode(value, { stream: true });
+        }
+      } finally {
+        await stream.cancel();
+      }
+      expect(replay).toContain("replayed-from-backup");
+      expect(replay).not.toContain("recovery-anchor");
+      expect(
+        await second.modules.stateStore.get(
+          "SELECT 1 FROM session_events WHERE data LIKE '%after-backup%'",
+        ),
+      ).toBeNull();
       expect(
         (await second.app.inject({ method: "GET", url: "/api/sessions" + query })).json(),
       ).toEqual(
@@ -540,6 +634,16 @@ describe("Node control plane", () => {
           delivery_attempt_id: "wrong-attempt",
         }),
       ).toMatchObject({ success: true, data: { accepted: false } });
+      if (process.env.PI_SCIENCE_ACCEPTANCE_REPORT === "1") {
+        console.info(
+          JSON.stringify({
+            backupMs,
+            snapshotBytes: manifest.bytes,
+            restoreToRecoveredWorkerMs: Math.round(performance.now() - restoreStarted),
+          }),
+        );
+      }
+      expect(await second.modules.stateStore.all("PRAGMA foreign_key_check")).toEqual([]);
       const deleted = await second.app.inject({
         method: "DELETE",
         url: `/api/sessions/${id}${query}`,
@@ -556,7 +660,7 @@ describe("Node control plane", () => {
       await Promise.all(openApps.splice(0).map((app) => app.close()));
       await rm(root, { recursive: true, force: true });
     }
-  }, 30_000);
+  }, 45_000);
 
   it("owns health without a Python scientific worker", async () => {
     const settings = config("http://127.0.0.1:1");

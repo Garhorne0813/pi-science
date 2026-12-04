@@ -195,8 +195,9 @@ export class AgentCoreSessionService {
     cwd: string,
     config: PiConfig,
     initialApproval?: CreateSessionRequest["initialApproval"],
+    creationKeyHash?: string,
   ): Promise<{ id: string } | { error: string; code: string }> {
-    return create(this.context, cwd, config, initialApproval);
+    return create(this.context, cwd, config, initialApproval, creationKeyHash);
   }
   private attach(
     key: string,

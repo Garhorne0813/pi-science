@@ -37,3 +37,21 @@ Migration `0017` makes the existing projects and locations tables authoritative 
 An app-managed rename preserves the project ID and workspace history. If you move a directory manually within the same application home, use `POST /api/workspaces/rebind` with the original `project_id`, `source` and `destination` before opening the destination. The source directory must be absent and the destination must be unregistered. Opening a copied folder registers a new ID even if it contains a copy of an old project manifest. Moving historical state across application homes requires a separate export and import procedure.
 
 Keep credentials in the independent credential store, and back that up separately with its original access restrictions. Settings store credential references. Egress events store the destination hostname, connector, workspace project when known, decision, timestamp and an optional operation label. Use `PUT /api/settings/egress-audit` with `{"enabled":false}` to turn off recording. Audit access is through the local database and its backups, with the same filesystem permissions. Entries older than 30 days are pruned in bounded batches on audit writes. Audit write failures are logged and requests may continue.
+
+## Back up and restore SQLite state
+
+The backup CLI takes a consistent SQLite snapshot while the source Server is running. The source connection is read-only. The output holds a standalone `state.sqlite` and a manifest with the schema version, file size, SHA-256 and snapshot completion time. The parent of each output directory must exist. Choose new paths for the bundle and restored home.
+
+```sh
+node apps/server/dist/cli/state-backup.js backup --source-home /path/to/current-home --bundle /backups/pi-science-snapshot
+node apps/server/dist/cli/state-backup.js verify --bundle /backups/pi-science-snapshot
+node apps/server/dist/cli/state-backup.js restore --bundle /backups/pi-science-snapshot --target-home /path/to/restored-home
+```
+
+The CLI verifies schema migration checksums, database integrity and foreign keys before accepting the snapshot. The manifest marks a completed bundle. If backup fails before the manifest is written, keep the partial output for diagnosis and run backup again with a new directory. Use the matching application revision for verification and restore.
+
+The database uses canonical workspace paths. For whole-home recovery, restore workspaces and managed prefixes to the paths recorded in the snapshot, then restore independent credentials and filesystem state with their original permissions. Archive them separately. The CLI writes only the database to the restored home. Record the snapshot completion time and the time at which a recovered Worker can reopen a session and replay its SSE cursor.
+
+For a coordinated recovery point across database and files, quiesce external file writes and job activity before taking both backups. To roll back after cutover, stop new writers and take a separate snapshot of the new state first. Start the old release from its matching backup set and record which writes occurred after that backup. Keep both sets of files until recovery is verified.
+
+Migration `0018` records HTTP session creation idempotency keys as hashes in the same transaction that creates the Core session. Within the existing 24-hour window, a retried request can recover the session ID after a restart. Keep any old `session-creates.jsonl` with the cutover backup.

@@ -56,10 +56,11 @@ export async function create(
   cwd: string,
   config: PiConfig,
   initialApproval?: CreateSessionRequest["initialApproval"],
+  creationKeyHash?: string,
 ): Promise<{ id: string } | { error: string; code: string }> {
   try {
     return await withWorkspaceAdmission(cwd, () =>
-      createAdmitted(context, cwd, config, initialApproval),
+      createAdmitted(context, cwd, config, initialApproval, creationKeyHash),
     );
   } catch (error) {
     if (error instanceof WorkspaceLifecycleBusyError) return { error: error.message, code: "busy" };
@@ -72,6 +73,7 @@ export async function createAdmitted(
   cwd: string,
   config: PiConfig,
   initialApproval?: CreateSessionRequest["initialApproval"],
+  creationKeyHash?: string,
 ): Promise<{ id: string } | { error: string; code: string }> {
   const model = splitModel(config.model);
   if (!model)
@@ -83,20 +85,24 @@ export async function createAdmitted(
     await context.beforeStart?.(cwd);
     seedWorkspaceAssets(cwd);
     const key = randomUUID();
-    const runtime = await context.manager.start(key, {
-      cwd,
-      sessionsRoot: join(metadataRoot(cwd), "agent-sessions"),
-      initialApproval,
-      model,
-      thinking: thinking(config.thinking),
-      settings: config,
-      prompt: { mode: "interactive" },
-      skillPaths: config.skills,
-      skillPolicy: await globalSkillPolicy(),
-      env: await context.workerEnvironment(cwd),
-      credentialEnvNames: await context.credentialEnvNames(cwd),
-      deferActivation: true,
-    });
+    const runtime = await context.manager.start(
+      key,
+      {
+        cwd,
+        sessionsRoot: join(metadataRoot(cwd), "agent-sessions"),
+        initialApproval,
+        model,
+        thinking: thinking(config.thinking),
+        settings: config,
+        prompt: { mode: "interactive" },
+        skillPaths: config.skills,
+        skillPolicy: await globalSkillPolicy(),
+        env: await context.workerEnvironment(cwd),
+        credentialEnvNames: await context.credentialEnvNames(cwd),
+        deferActivation: true,
+      },
+      creationKeyHash,
+    );
     try {
       await writeJsonAtomic(configPath(cwd, runtime.sessionId), {
         skills: config.skills,

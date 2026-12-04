@@ -1,3 +1,4 @@
+import { SESSION_CREATE_RECORD_TTL_MS } from "./core-session-command.js";
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
@@ -487,9 +488,29 @@ function fork(
 function mutate(db: DatabaseSync, workspace: string, command: CoreMutation): unknown {
   const key: Key = [workspace, command.sessionId];
   switch (command.action) {
-    case "create":
-      insertSession(db, key, Date.now(), command.ownership);
+    case "create": {
+      const now = Date.now();
+      insertSession(db, key, now, command.ownership);
+      if (command.creationKeyHash) {
+        const saved = db
+          .prepare(
+            `INSERT INTO session_create_receipts (workspace_path, key_sha256, session_id, expires_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT (workspace_path, key_sha256) DO UPDATE SET
+             session_id = excluded.session_id, expires_at = excluded.expires_at
+           WHERE session_create_receipts.expires_at < ?`,
+          )
+          .run(workspace, command.creationKeyHash, key[1], now + SESSION_CREATE_RECORD_TTL_MS, now);
+        if (!saved.changes) throw new Error("Session creation key already has a live receipt");
+        db.prepare(
+          `DELETE FROM session_create_receipts WHERE (workspace_path, key_sha256) IN (
+          SELECT workspace_path, key_sha256 FROM session_create_receipts
+          WHERE expires_at < ? ORDER BY expires_at LIMIT 128
+        )`,
+        ).run(now);
+      }
       return sessionMetadata(workspace, requireSession(db, key));
+    }
     case "openHidden": {
       const linked = db
         .prepare(

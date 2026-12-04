@@ -14,6 +14,8 @@ export interface CoreSessionMetadata extends SessionMetadata {
   nextSeq: number;
 }
 
+export const SESSION_CREATE_RECORD_TTL_MS = 24 * 60 * 60 * 1000;
+
 export interface CoreOwnership {
   purpose: "conversation" | "subagent" | "research" | "review";
   parentSessionId?: string;
@@ -32,7 +34,7 @@ export type CoreRead =
   | { action: "usage"; sessionId: string; query: UsageScan };
 
 export type CoreMutation =
-  | { action: "create"; sessionId: string; ownership: CoreOwnership }
+  | { action: "create"; sessionId: string; ownership: CoreOwnership; creationKeyHash?: string }
   | { action: "openHidden"; sessionId: string; taskKey: string; ownership: CoreOwnership }
   | { action: "delete"; sessionId: string }
   | { action: "fork"; sessionId: string; options: ForkOptions & { id: string } }

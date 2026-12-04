@@ -230,6 +230,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       sessionId: string;
       existing: boolean;
       parentSessionId?: string;
+      creationKeyHash?: string;
     },
   ) {
     super();
@@ -252,6 +253,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     handleEnvironment?: HandleEnvironmentOperation,
     executions: ExecutionRepository = executionRepository,
     coreStore?: SqliteStateStore,
+    creationKeyHash?: string,
   ): Promise<AgentCoreRuntimeClient> {
     // Bind all Worker callers (sessions, titles, research and subagents) at one
     // trusted boundary. Parent tasks may retain their already validated revision.
@@ -319,6 +321,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
             sessionId: coreSessionId,
             existing: !!options.sessionId,
             parentSessionId: options.parentSessionId,
+            creationKeyHash,
           }
         : undefined,
     );
@@ -627,8 +630,10 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       if (command.action === "create" || command.action === "delete") {
         if (core.existing || this.currentSessionId)
           throw new Error("Worker cannot create or delete an established session");
-        if (command.action === "create")
+        if (command.action === "create") {
           command.ownership = { purpose: "conversation", parentSessionId: core.parentSessionId };
+          command.creationKeyHash = core.creationKeyHash;
+        }
       }
       if (command.action === "fork" && (!this.currentSessionId || core.parentSessionId))
         throw new Error("Worker cannot fork this session");

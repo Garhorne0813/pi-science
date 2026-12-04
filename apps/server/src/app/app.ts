@@ -1,3 +1,4 @@
+import { SessionCreateRepository } from "../modules/sessions/session-create-repository.js";
 import { withEgressAuditSink } from "../security/egress-audit-transport.js";
 import { recordSanitizedEgress } from "../security/egress-audit.js";
 import { withApplicationState } from "../storage/application-state-scope.js";
@@ -234,7 +235,10 @@ export function buildApp(
       new AiTitleService(undefined, undefined, undefined, sessionRepository),
       titles,
       sqliteEnabled ? { mcp, events } : undefined,
-      modules,
+      {
+        ...modules,
+        sessionCreates: sqliteEnabled ? new SessionCreateRepository(stateStore) : undefined,
+      },
     );
   if (config.nodeJobs !== false) {
     // Keep command execution rate-limited without throttling read-only control

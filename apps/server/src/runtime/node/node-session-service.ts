@@ -140,15 +140,17 @@ export class NodeSessionService {
 
   async create(
     body: CreateSessionRequest,
+    creationKeyHash?: string,
   ): Promise<{ id: string; cwd: string; project_id: string } | RuntimeFailure> {
     return this.admitted(
       body.cwd,
-      () => this.createAdmitted(body),
+      () => this.createAdmitted(body, creationKeyHash),
       (error) => ({ error: error.message, code: "busy" }),
     );
   }
   private async createAdmitted(
     body: CreateSessionRequest,
+    creationKeyHash?: string,
   ): Promise<{ id: string; cwd: string; project_id: string } | RuntimeFailure> {
     let cwd: string;
     try {
@@ -163,6 +165,7 @@ export class NodeSessionService {
       cwd,
       effectiveConfig(body.config),
       body.initialApproval ?? (await defaultSessionApproval()),
+      creationKeyHash,
     );
     return "error" in created ? created : { id: created.id, cwd, project_id: project.id };
   }

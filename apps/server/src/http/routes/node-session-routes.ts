@@ -74,11 +74,12 @@ export function registerNodeSessionRoutes(
   useCases?: {
     promptSubmissions?: PromptSubmissionService;
     approvalInteractions?: ApprovalInteractionService;
+    sessionCreates?: SessionCreateRepository;
   },
 ): void {
   const hasSession = (workspace: string, sessionId: string) =>
     hasKnownSession(sessionRepository, nodeSessionService, workspace, sessionId);
-  const sessionCreates = new SessionCreateRepository();
+  const sessionCreates = useCases?.sessionCreates ?? new SessionCreateRepository();
   const promptSubmissions =
     useCases?.promptSubmissions ??
     new PromptSubmissionService(nodeSessionService, sessionRepository);
@@ -111,7 +112,10 @@ export function registerNodeSessionRoutes(
           .code(200)
           .header("location", `/api/sessions/${existing}?cwd=${encodeURIComponent(workspace)}`)
           .send({ id: existing, cwd: workspace });
-      const result = await nodeSessionService.create({ ...createRequest, cwd: workspace });
+      const result = await nodeSessionService.create(
+        { ...createRequest, cwd: workspace },
+        sessionCreates.creationKeyHash(idempotencyKey),
+      );
       if ("error" in result)
         return reply.code(sessionRuntimeStatus(result.code)).send({ ok: false, ...result });
       await sessionCreates.remember(workspace, idempotencyKey, result.id);

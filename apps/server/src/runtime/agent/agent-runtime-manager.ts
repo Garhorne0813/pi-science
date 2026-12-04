@@ -87,13 +87,20 @@ export class AgentRuntimeManager {
   private readonly idleTimers = new Map<string, NodeJS.Timeout>();
   private readonly dispatchDrains = new Map<AgentCoreRuntimeClient, () => Promise<void>>();
 
-  async start(key: string, options: AgentRuntimeStartOptions): Promise<AgentCoreRuntimeClient> {
-    return withWorkspaceAdmission(options.cwd, () => this.startAdmitted(key, options));
+  async start(
+    key: string,
+    options: AgentRuntimeStartOptions,
+    creationKeyHash?: string,
+  ): Promise<AgentCoreRuntimeClient> {
+    return withWorkspaceAdmission(options.cwd, () =>
+      this.startAdmitted(key, options, creationKeyHash),
+    );
   }
 
   private async startAdmitted(
     key: string,
     options: AgentRuntimeStartOptions,
+    creationKeyHash?: string,
   ): Promise<AgentCoreRuntimeClient> {
     const cwd = await validateWorkspaceCwd(options.cwd);
     if (
@@ -124,6 +131,7 @@ export class AgentRuntimeManager {
       key,
       { ...options, cwd, sessionsRoot: join(metadataRoot(cwd), "agent-sessions") },
       ownerKey,
+      creationKeyHash,
     );
     this.pendingStarts.set(ownerKey, started);
     try {
@@ -189,6 +197,7 @@ export class AgentRuntimeManager {
     key: string,
     options: AgentRuntimeStartOptions,
     ownerKey: string,
+    creationKeyHash?: string,
   ): Promise<AgentCoreRuntimeClient> {
     // Typed so the caller can tell a definite pre-dispatch rejection from an
     // ambiguous transport failure. The two need opposite retry treatment.
@@ -215,6 +224,7 @@ export class AgentRuntimeManager {
         this.handleEnvironment,
         this.executions,
         this.coreStore,
+        creationKeyHash,
       );
     } catch (error) {
       capacity.delete(slot);

@@ -1,8 +1,5 @@
-/** Durable map from a caller's create idempotency key to the session that the
- *  first attempt created. A per-key file lock serializes the lookup-create-
- *  remember window across requests and server processes, so a page that
- *  replays `POST /api/sessions` adopts the first session instead of starting a
- *  second runtime and worker. */
+/** Lets a client replay session creation using the original session. SQLite
+ * records the receipt in the same transaction as the Core session. */
 import { createHash } from "node:crypto";
 import {
   appendJsonLineUnlocked,
@@ -11,7 +8,9 @@ import {
   workspaceFile,
 } from "../../storage/persistence.js";
 
-export const SESSION_CREATE_RECORD_TTL_MS = 24 * 60 * 60 * 1000;
+import { workspaceIdentity } from "../../support/workspace-identity.js";
+import type { SqliteStateStore } from "../../storage/sqlite/state-store.js";
+import { SESSION_CREATE_RECORD_TTL_MS } from "../../storage/sqlite/core-session-command.js";
 const RECORDS_FILE = "session-creates.jsonl";
 
 interface SessionCreateRecord {
@@ -27,17 +26,39 @@ function keyLockFile(cwd: string, key: string): string {
 
 export class SessionCreateRepository {
   constructor(
+    private readonly store?: SqliteStateStore,
     private readonly now: () => number = Date.now,
     private readonly ttlMs: number = SESSION_CREATE_RECORD_TTL_MS,
   ) {}
 
+  creationKeyHash(key: string): string | undefined {
+    return this.store ? createHash("sha256").update(key, "utf8").digest("hex") : undefined;
+  }
+
   /** Serialize one key's lookup-create-remember window; different keys do not block each other. */
   async withKeyLock<T>(cwd: string, key: string, operation: () => Promise<T>): Promise<T> {
+    const hash = this.creationKeyHash(key);
+    if (this.store && hash) {
+      const workspace = workspaceIdentity(cwd);
+      return this.store.serializedBounded(
+        `session-create:${JSON.stringify([workspace, hash])}`,
+        { workspace, hash },
+        operation,
+      );
+    }
     return withFileWriteLock(keyLockFile(cwd, key), operation);
   }
 
   /** Latest unique session for a live key, or null once the key expired. */
   async find(cwd: string, key: string): Promise<string | null> {
+    const hash = this.creationKeyHash(key);
+    if (this.store && hash) {
+      const row = await this.store.get<{ session_id: string }>(
+        "SELECT session_id FROM session_create_receipts WHERE workspace_path = ? AND key_sha256 = ? AND expires_at >= ?",
+        [workspaceIdentity(cwd), hash, this.now()],
+      );
+      return row?.session_id ?? null;
+    }
     const records = await readJsonLines<SessionCreateRecord>(workspaceFile(cwd, RECORDS_FILE));
     const cutoff = this.now() - this.ttlMs;
     for (let index = records.length - 1; index >= 0; index -= 1) {
@@ -49,6 +70,11 @@ export class SessionCreateRepository {
   }
 
   async remember(cwd: string, key: string, sessionId: string): Promise<void> {
+    if (this.store) {
+      if ((await this.find(cwd, key)) !== sessionId)
+        throw new Error("Core session creation did not record its receipt");
+      return;
+    }
     await appendJsonLineUnlocked(workspaceFile(cwd, RECORDS_FILE), {
       idempotency_key: key,
       session_id: sessionId,
