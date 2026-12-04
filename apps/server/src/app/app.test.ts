@@ -221,6 +221,7 @@ describe("Node control plane", () => {
     );
     vi.stubEnv("PI_SCIENCE_HOME", home);
     vi.stubEnv("PI_SCIENCE_WORKSPACES", workspaces);
+    vi.stubEnv("HOME", root);
     const configuration = config("http://127.0.0.1:1", { nodeProject: false });
     const start = () => {
       const modules = createServerModules(configuration, { sqliteEnabled: true });
