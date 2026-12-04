@@ -11,14 +11,6 @@ import type {
 import { workspaceIdentity } from "../../support/workspace-identity.js";
 
 export type SseEventRecord = JournalEvent;
-export type EventPublishGuard = (() => boolean) & { readonly signal?: AbortSignal };
-
-/** Cancellation can race SQLite on a different thread. The signal updates the
- * writer's decision flag synchronously, while the callback guards delivery. */
-export function eventPublishGuard(signal: AbortSignal): EventPublishGuard {
-  return Object.assign(() => !signal.aborted, { signal });
-}
-
 export const MAX_EVENT_FILE_BYTES = 20 * 1024 * 1024;
 export const TARGET_EVENT_FILE_BYTES = 16 * 1024 * 1024;
 export const MAX_EVENT_RECORDS = 5_000;
@@ -115,7 +107,7 @@ export class DurableEventStore {
     cwd: string,
     sessionId: string,
     event: SseEventRecord,
-    guard: EventPublishGuard,
+    guard: AbortSignal,
   ): Promise<boolean> {
     const result = await this.write(
       cwd,
@@ -133,7 +125,7 @@ export class DurableEventStore {
     sessionId: string,
     epoch: string,
     event: SseEventRecord,
-    guard?: EventPublishGuard,
+    guard?: AbortSignal,
     turn?: TurnArtifactRecord,
   ): Promise<EventPublishResult> {
     return this.write(cwd, sessionId, epoch, event, true, guard, turn);
@@ -201,7 +193,7 @@ export class DurableEventStore {
     epoch: string | null,
     event: SseEventRecord,
     allocate: boolean,
-    guard?: EventPublishGuard,
+    guard?: AbortSignal,
     turn?: TurnArtifactRecord,
   ): Promise<EventPublishResult> {
     const workspace = workspaceIdentity(cwd);
@@ -219,28 +211,28 @@ export class DurableEventStore {
       return withStateStore(this.stateStore, (store) =>
         store.events(workspace, sessionId, publish),
       );
-    if (!guard() || guard.signal?.aborted) return { outcome: "cancelled" };
+    if (!(guard instanceof AbortSignal))
+      throw new TypeError("Conditional event publication requires an AbortSignal");
+    if (guard.aborted) return { outcome: "cancelled" };
     const decision = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
     const cancel = () => {
       Atomics.compareExchange(decision, 0, 0, 1);
     };
-    const signal = guard.signal;
-    signal?.addEventListener("abort", cancel, { once: true });
+    guard.addEventListener("abort", cancel, { once: true });
     try {
       return await withStateStore(this.stateStore, async (store) => {
-        // Guard callbacks are checked after the writer reaches this fence.
-        // Signal-backed guards also cover cancellation until the commit decision.
+        // The epoch fence and the shared abort flag both apply until commit.
         const expectedEpoch = await store.events<string | null>(workspace, sessionId, {
           action: "fence",
         });
-        if (!guard() || signal?.aborted) return { outcome: "cancelled" };
+        if (guard.aborted) return { outcome: "cancelled" };
         return store.events(workspace, sessionId, {
           ...publish,
           guard: { expectedEpoch, decision },
         });
       });
     } finally {
-      signal?.removeEventListener("abort", cancel);
+      guard.removeEventListener("abort", cancel);
     }
   }
 }
