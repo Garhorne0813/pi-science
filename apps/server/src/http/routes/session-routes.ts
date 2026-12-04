@@ -53,7 +53,7 @@ export function registerSessionReadRoutes(
       const cwd = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
       const project = await ensureProject(cwd);
       const sessions = await sessionRepository.list(cwd);
-      const live = nodeSessionService.liveSessions(cwd);
+      const live = await nodeSessionService.liveSessions(cwd);
       for (const runtime of live.reverse()) {
         if (!sessions.some((session) => session.id === runtime.id)) {
           // A persisted session that is absent from the repository's

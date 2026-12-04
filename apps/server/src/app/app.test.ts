@@ -480,6 +480,7 @@ describe("Node control plane", () => {
     vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "trusted-host");
     const settings = config("http://127.0.0.1:1", {
       nodeSessions: true,
+      nodeSse: true,
       nodePiManager: true,
       nodeProject: false,
       nodeCatalog: false,
@@ -638,22 +639,63 @@ describe("Node control plane", () => {
           },
         });
       const run = second.modules.stateStore.run.bind(second.modules.stateStore);
+      let notifyPublishing!: () => void;
+      let rejectPublication!: () => void;
+      const publishing = new Promise<void>((resolve) => (notifyPublishing = resolve));
+      const publicationGate = new Promise<void>((resolve) => (rejectPublication = resolve));
       const completion = vi
         .spyOn(second.modules.stateStore, "run")
         .mockImplementation(async (sql, ...args) => {
-          if (sql.startsWith("UPDATE session_create_receipts SET initialized_at"))
+          if (sql.startsWith("UPDATE session_create_receipts SET initialized_at")) {
+            notifyPublishing();
+            await publicationGate;
             throw new Error("injected publication failure");
+          }
           return run(sql, ...args);
         });
+      const listSessions = () => second.app.inject(`/api/sessions${query}`);
+      const setTitle = () =>
+        second.app.inject({
+          method: "PUT",
+          url: `/api/sessions/${reservedId}/title${query}`,
+          payload: { title: "Recovered title" },
+        });
+      const readCursor = () =>
+        second.app.inject(`/api/sessions/${reservedId}/events/cursor${query}`);
+      const expectHidden = async () => {
+        const listed = await listSessions();
+        expect(listed.statusCode, listed.body).toBe(200);
+        expect(listed.json()).not.toContainEqual(expect.objectContaining({ id: reservedId }));
+        const title = await setTitle();
+        expect(title.statusCode, title.body).toBe(404);
+        expect((await readCursor()).statusCode).toBe(404);
+      };
+      const initializing = resumePending();
       try {
-        expect((await resumePending()).statusCode).toBe(500);
+        await Promise.race([
+          publishing,
+          initializing.then((response) => {
+            throw new Error(`Session initialization returned before publication: ${response.body}`);
+          }),
+        ]);
+        await expectHidden();
+        rejectPublication();
+        expect((await initializing).statusCode).toBe(500);
         expect(await second.modules.sessionRepository.findSession(cwd, reservedId)).toBeNull();
+        await expectHidden();
       } finally {
+        rejectPublication();
+        await initializing;
         completion.mockRestore();
       }
       const recoveredPending = await resumePending();
       expect(recoveredPending.statusCode, recoveredPending.body).toBe(200);
       expect(recoveredPending.json()).toMatchObject({ id: reservedId });
+      expect((await setTitle()).statusCode).toBe(200);
+      expect((await readCursor()).statusCode).toBe(200);
+      expect((await listSessions()).json()).toContainEqual(
+        expect.objectContaining({ id: reservedId, name: "Recovered title" }),
+      );
       expect(await readSessionApproval(cwd, reservedId)).toMatchObject({ mode: "auto" });
       expect(await second.modules.sessionRepository.configuration(cwd, reservedId)).toMatchObject({
         model: { provider: "openai", modelId: "gpt-4.1-mini" },

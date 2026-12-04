@@ -462,9 +462,15 @@ export class NodeSessionService {
     );
   }
 
-  liveSessions(cwdValue: string): Array<{ id: string; cwd: string }> {
+  async liveSessions(cwdValue: string): Promise<Array<{ id: string; cwd: string }>> {
+    const cwd = resolve(cwdValue);
     try {
-      return this.agentCore.liveSessions(resolve(cwdValue));
+      const live = this.agentCore.liveSessions(cwd);
+      if (!live.length) return live;
+      // Internal ownership starts when the Worker attaches. Public fallbacks
+      // must wait for the durable creation receipt, including after a lost ACK.
+      const pending = await this.repository.pendingCreationIds(cwd);
+      return live.filter((session) => !pending.has(session.id));
     } catch {
       return [];
     }
@@ -476,11 +482,11 @@ export class NodeSessionService {
       return false;
     }
   }
-  liveSession(cwdValue: string): { id: string; cwd: string } | null {
-    return this.liveSessions(cwdValue)[0] ?? null;
+  async liveSession(cwdValue: string): Promise<{ id: string; cwd: string } | null> {
+    return (await this.liveSessions(cwdValue))[0] ?? null;
   }
-  activeSessionId(cwdValue: string): string | null {
-    return this.liveSession(cwdValue)?.id ?? null;
+  async activeSessionId(cwdValue: string): Promise<string | null> {
+    return (await this.liveSession(cwdValue))?.id ?? null;
   }
 
   async availableModels(cwdValue: string): Promise<RuntimeResult> {

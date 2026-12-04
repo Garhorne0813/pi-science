@@ -296,6 +296,14 @@ export class AgentSessionRepository {
     );
   }
 
+  async pendingCreationIds(cwd: string): Promise<Set<string>> {
+    const rows = await this.coreStore?.all<{ session_id: string }>(
+      "SELECT session_id FROM session_create_receipts WHERE workspace_path = ? AND initialization_json IS NOT NULL AND initialized_at IS NULL",
+      [workspaceIdentity(cwd)],
+    );
+    return new Set(rows?.map((row) => row.session_id));
+  }
+
   private async metadata(
     repo: HistoryRepository,
     cwd: string,
