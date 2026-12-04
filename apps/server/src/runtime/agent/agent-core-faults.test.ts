@@ -66,7 +66,7 @@ function service(store?: SqliteStateStore) {
     {
       manager: new AgentRuntimeManager(undefined, executions, undefined, registry, store),
       repository,
-      turns: new DurableTurnLifecycle(hub),
+      turns: new DurableTurnLifecycle(hub, store),
       executions,
     },
   );

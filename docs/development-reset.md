@@ -4,7 +4,7 @@ Pi-Science uses the current development data format. To start with fresh applica
 
 Session titles are stored in `state.sqlite`. Legacy `session-titles.jsonl` files stay in the workspace as backups. A fresh home starts without imported titles.
 
-Migration `0011` is reserved for proactive Memory, `0012` is Session Queue, `0013` is Session Titles, `0014` is Session Registry and delivery receipts, and `0015` is Agent Core session storage. If a disposable development home applied the earlier draft Queue `0011` or Titles `0012`, keep that home as a backup and use a fresh one with the final sequence. Keep migration history intact.
+Migration `0011` is reserved for proactive Memory, `0012` is Session Queue, `0013` is Session Titles, `0014` is Session Registry and delivery receipts, `0015` is Agent Core session storage, and `0016` is the conversation event journal and turn artifacts. If a disposable development home applied the earlier draft Queue `0011` or Titles `0012`, keep that home as a backup and use a fresh one with the final sequence. Keep migration history intact.
 
 Before removing or reusing old directories, make a backup of the old `PI_SCIENCE_HOME` and the relevant workspaces. Include hidden workspace metadata. Removing those directories or their metadata can delete sessions, queues, artifact snapshots, environments, settings and credential references. Keep original research files and any separate credential store in the backup.
 
@@ -23,3 +23,9 @@ Agent Core writes its entries, branches, values and Worker inbox through the Ser
 An expired Steer reservation means no Worker handoff began. The browser may retry with the same delivery ID. After the handoff begins, an interrupted Server can no longer prove whether IPC was sent. Steer uses at-most-once handoff in this case. The Worker can confirm acceptance from its durable inbox or transcript. Missing evidence leaves the request indeterminate. Use **Check delivery** to query the saved request. If the result permits a retry, re-enter the original message and choose **Retry Steer** for that request. A regular send creates a new request, even when its text matches.
 
 An IPC abort stops the Server's local wait. A command already sent to a Worker can still be accepted. Queue recovery retries a pinned prompt with the same ID and delivery mode. Automatic Steer checks have a bounded retry budget and run only against active Workers. Use **Check delivery** on an unconfirmed queue entry to query its receipt manually. A dismissed steer receipt keeps its delivery state for future checks.
+
+## Event and artifact history
+
+The event journal, turn ordinals and previews live in `state.sqlite`. Keep the old workspace event and turn files, including any config-root event fallback, in the backup. A browser with an old event cursor receives a stream gap and reloads the conversation snapshot.
+
+A turn preview and its SSE event are committed together. Workspace file contents remain on disk. A failed write leaves the turn available for reconciliation. Keep the workspace and its database backup together to recover both the preview metadata and the files it references.

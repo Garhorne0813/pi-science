@@ -1,3 +1,8 @@
+import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
+import { DurableEventStore } from "../events/event-store.js";
+import { DurableTurnLifecycle } from "../artifacts/turn-lifecycle.js";
+import { AgentRuntimeManager } from "./agent-runtime-manager.js";
+import { AgentSessionRegistry } from "./agent-session-registry.js";
 import { createServer, type ServerResponse } from "node:http";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,9 +12,9 @@ import { ModelConfigService } from "../../model-config/model-config-service.js";
 import { ConversationEventHub } from "../events/conversation-event-hub.js";
 import { NodeSessionService } from "../node/node-session-service.js";
 import { AgentSessionRepository } from "./agent-session-repository.js";
-import type { AgentCoreSessionService } from "./agent-core-session-service.js";
+import { AgentCoreSessionService } from "./agent-core-session-service.js";
 import { ExecutionBudgetLedger } from "../executions/execution-budget.js";
-import { turnArtifactRepository } from "../artifacts/turn-artifact-repository.js";
+import { TurnArtifactRepository } from "../artifacts/turn-artifact-repository.js";
 
 const cleanup: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
@@ -120,19 +125,31 @@ async function fixture(
     { source: "managed", secret: "local-test-key" },
   );
   const events: Record<string, unknown>[] = [];
-  const hub = new ConversationEventHub({
-    append: async () => undefined,
-    readAfter: async () => [],
-  });
+  const store = new InMemorySqliteStateStore();
+  await store.start();
+  cleanup.push(() => store.close());
+  const hub = new ConversationEventHub(new DurableEventStore({}, store));
+  const turnArtifacts = new TurnArtifactRepository(store);
   const publish = hub.publish.bind(hub);
   vi.spyOn(hub, "publish").mockImplementation(async (...args) => {
     events.push(args[2]);
     await publish(...args);
   });
   const review = { run: vi.fn().mockResolvedValue({}) };
-  const service = new NodeSessionService(hub, new AgentSessionRepository(), {
-    environment: async () => ({}),
-  });
+  const registry = new AgentSessionRegistry(store);
+  const repository = new AgentSessionRepository(registry);
+  const environment = { environment: async () => ({}) };
+  const core = new AgentCoreSessionService(
+    hub,
+    environment,
+    {},
+    {
+      manager: new AgentRuntimeManager(undefined, undefined, undefined, registry),
+      repository,
+      turns: new DurableTurnLifecycle(hub, store),
+    },
+  );
+  const service = new NodeSessionService(hub, repository, environment, undefined, {}, core);
   service.configureMemory({ settled: review.run, deleted: async () => undefined });
   cleanup.push(() => service.shutdownAll());
   const created = await service.create({
@@ -140,8 +157,17 @@ async function fixture(
     config: { model: `${provider.id}/lab`, thinking: "off", skills: [], extensions: [] },
   });
   if (!("id" in created)) throw new Error(created.error);
-  const core = (service as unknown as { agentCore: AgentCoreSessionService }).agentCore;
+  await hub.subscribe(
+    cwd,
+    created.id,
+    undefined,
+    (record) => {
+      if (record.event === "turn.artifacts") events.push(JSON.parse(record.data));
+    },
+    false,
+  );
   return {
+    turnArtifacts,
     cwd,
     id: created.id,
     service,
@@ -295,7 +321,10 @@ describe("agent-core product turns", () => {
       { timeout: 25000 },
     );
     expect(requests.length).toBeGreaterThan(0);
-    expect(events.some((event) => event.type === "runtime.paused")).toBe(true);
+    // The durable terminal and paused records are delivered separately.
+    await vi.waitFor(() =>
+      expect(events.some((event) => event.type === "runtime.paused")).toBe(true),
+    );
     expect(events.filter((event) => event.type === "operation.settled")).toHaveLength(0);
     expect(core.processCount).toBe(0);
     expect(core.liveRuntime(cwd)).toBeNull();
@@ -392,7 +421,7 @@ describe("agent-core product turns", () => {
   }, 45000);
 
   it("captures a fast tool write and publishes final stats and one Memory extraction check", async () => {
-    const { cwd, id, service, core, events, review } = await fixture();
+    const { cwd, id, service, core, events, review, turnArtifacts } = await fixture();
     expect(
       await service.command(id, cwd, "prompt", {
         message: "write a result",
@@ -404,7 +433,7 @@ describe("agent-core product turns", () => {
       { timeout: 15000 },
     );
     expect(await readFile(join(cwd, "result.txt"), "utf8")).toBe("instant result\n");
-    const records = await turnArtifactRepository.forSession(cwd, id);
+    const records = await turnArtifacts.forSession(cwd, id);
     expect(records).toHaveLength(1);
     expect(records[0]?.artifacts).toEqual([expect.objectContaining({ path: "result.txt" })]);
     await vi.waitFor(() => expect(review.run).toHaveBeenCalledOnce(), { timeout: 15000 });
@@ -426,7 +455,7 @@ describe("agent-core product turns", () => {
     await vi.waitFor(() =>
       expect(events.filter((event) => event.type === "session.stats").length).toBeGreaterThan(4),
     );
-    expect(await turnArtifactRepository.forSession(cwd, id)).toHaveLength(1);
+    expect(await turnArtifacts.forSession(cwd, id)).toHaveLength(1);
     expect(events.filter((event) => event.type === "turn.artifacts")).toHaveLength(1);
     await vi.waitFor(() => expect(review.run).toHaveBeenCalledOnce(), { timeout: 15000 });
   }, 45000);
@@ -507,7 +536,7 @@ describe("agent-core product turns", () => {
   }, 90000);
 
   it("reconciles a lost settled event and completes the persisted product lifecycle once", async () => {
-    const { cwd, id, service, core, events, review } = await fixture();
+    const { cwd, id, service, core, events, review, turnArtifacts } = await fixture();
     const original = core.liveRuntime(cwd)!;
     const emit = original.emit.bind(original);
     let droppedSettled = false;
@@ -550,7 +579,7 @@ describe("agent-core product turns", () => {
     );
     expect(droppedSettled).toBe(true);
     expect(events.filter((event) => event.type === "turn.artifacts")).toHaveLength(1);
-    expect(await turnArtifactRepository.forSession(cwd, id)).toHaveLength(1);
+    expect(await turnArtifacts.forSession(cwd, id)).toHaveLength(1);
     await vi.waitFor(() => expect(review.run).toHaveBeenCalledOnce(), { timeout: 15000 });
     expect(
       (await new AgentSessionRepository().messages(cwd, id)).filter(

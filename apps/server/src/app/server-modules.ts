@@ -1,3 +1,4 @@
+import { TurnArtifactRepository } from "../runtime/artifacts/turn-artifact-repository.js";
 import { AgentCoreSessionService } from "../runtime/agent/agent-core-session-service.js";
 import { withWorkspaceAdmission } from "../runtime/workspace/workspace-lifecycle.js";
 import { AgentRuntimeManager } from "../runtime/agent/agent-runtime-manager.js";
@@ -41,6 +42,7 @@ export interface ServerModules {
   readonly sessions: NodeSessionService;
   readonly events: ConversationEventHub;
   readonly sessionRepository: AgentSessionRepository;
+  readonly turnArtifacts: TurnArtifactRepository;
   readonly sessionRegistry: AgentSessionRegistry;
   readonly steerRequests: SteerRequestLedger;
   readonly runtimeCatalog: Pick<RuntimeCatalogService, "getCatalog">;
@@ -82,7 +84,8 @@ export function createServerModules(
   const workspaces = new WorkspaceRepository(stateStore);
   const environmentRepository = new EnvironmentRepository(stateStore);
   const jobRepository = new JobRepository(stateStore, workspaces);
-  const eventStore = new DurableEventStore();
+  const eventStore = new DurableEventStore({}, stateStore);
+  const turnArtifacts = new TurnArtifactRepository(stateStore);
   const events = new ConversationEventHub(eventStore);
   const executions = new ExecutionRepository(stateStore);
   const sessionRegistry = new AgentSessionRegistry(stateStore);
@@ -150,7 +153,7 @@ export function createServerModules(
       coreStore,
     ),
     repository: sessionRepository,
-    turns: new DurableTurnLifecycle(events),
+    turns: new DurableTurnLifecycle(events, stateStore),
     executions,
   });
   const sessions = new NodeSessionService(
@@ -202,6 +205,7 @@ export function createServerModules(
     sessions,
     events,
     sessionRepository,
+    turnArtifacts,
     sessionRegistry,
     steerRequests,
     runtimeCatalog,

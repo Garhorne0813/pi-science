@@ -241,6 +241,10 @@ export class WorkspaceRepository {
       { sql: "PRAGMA defer_foreign_keys = ON" },
       ...[
         "core_sessions",
+        "session_streams",
+        "turn_artifacts",
+        "turn_lifecycles",
+        "session_turn_counters",
         "session_queue_state",
         "session_queue_entries",
         "session_titles",

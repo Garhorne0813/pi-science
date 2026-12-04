@@ -1,3 +1,4 @@
+import { executeEventJournal } from "./event-journal-transaction.js";
 import { executeQueue } from "./session-queue-transaction.js";
 import { ApplicationError } from "../../modules/application-error.js";
 import { executeMemory } from "../../memory/repository.js";
@@ -83,6 +84,9 @@ function handleRequest(request: SqliteRequest) {
   const reply = (value: unknown) => respond(request.id, value, startedAt);
   try {
     switch (request.type) {
+      case "events":
+        reply(executeEventJournal(database, request.workspace, request.sessionId, request.command));
+        break;
       case "core":
         if (!coreExecutor) throw new Error("Core storage executor is unavailable");
         reply(coreExecutor(database, request.workspace, request.command));

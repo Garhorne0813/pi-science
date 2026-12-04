@@ -1,3 +1,4 @@
+import { readsEventJournal, type EventCommand } from "./event-journal-command.js";
 import { isCoreMutation, type CoreCommand } from "./core-session-command.js";
 import type { QueueCommand } from "../../modules/session/session-queue-command.js";
 import { parseMemoryCommand } from "../../modules/memory/commands.js";
@@ -177,6 +178,11 @@ export class SqliteStateStore {
 
   async batch(statements: SqlStatement[]): Promise<SqlRunResult[]> {
     return this.request<SqlRunResult[]>({ type: "batch", statements });
+  }
+
+  async events<T>(workspace: string, sessionId: string, command: EventCommand): Promise<T> {
+    const executor = readsEventJournal(command) ? this.queryExecutor() : this;
+    return executor.request<T>({ type: "events", workspace, sessionId, command });
   }
 
   async core<T>(workspace: string, command: CoreCommand): Promise<T> {
@@ -457,6 +463,7 @@ export class SqliteStateStore {
             pending.type === "memory" ||
             pending.type === "queue" ||
             pending.type === "core" ||
+            pending.type === "events" ||
             pending.type === "backup";
           pending.reject(
             new SqliteStateError(
