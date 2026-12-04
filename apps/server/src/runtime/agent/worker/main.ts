@@ -1,3 +1,5 @@
+import { withEgressAuditSink } from "../../../security/egress-audit.js";
+import { withWorkerSettings, type SettingsData } from "../../../storage/settings-store.js";
 import { CoreStorageBridge } from "./core-storage-bridge.js";
 import { ExecutionBridge } from "./execution-bridge.js";
 import type { RuntimeResult } from "../agent-runtime-types.js";
@@ -8,6 +10,7 @@ import { ApprovalBridge } from "./approval-bridge.js";
 
 let runtime: SessionRuntime | undefined;
 let shuttingDown = false;
+let settings: SettingsData | undefined;
 const approvals = new ApprovalBridge(send);
 const environments = new EnvironmentBridge(send);
 const coreStorage = new CoreStorageBridge((event) => {
@@ -66,6 +69,26 @@ async function handle(input: unknown): Promise<void> {
     await shutdown();
     return;
   }
+  if (message.type === "initialize" && !runtime) settings = message.options.applicationSettings;
+  const run = () => dispatch(message);
+  await withWorkerSettings(settings, () =>
+    settings ? withEgressAuditSink(sendAudit, run) : run(),
+  );
+}
+
+function sendAudit(entry: Extract<WorkerEvent, { type: "egress_audit" }>["entry"]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!process.send || !process.connected) {
+      reject(new Error("Worker IPC is disconnected"));
+      return;
+    }
+    process.send({ type: "egress_audit", entry }, (error) => (error ? reject(error) : resolve()));
+  });
+}
+
+async function dispatch(
+  message: Extract<ReturnType<typeof workerRequestSchema.parse>, { requestId: string }>,
+): Promise<void> {
   try {
     if (message.type === "initialize") {
       if (runtime) throw new Error("worker is already initialized");
@@ -73,7 +96,10 @@ async function handle(input: unknown): Promise<void> {
         message.options,
         (event) => send({ type: "runtime_event", event }),
         (error) => {
-          send({ type: "fatal", error: error instanceof Error ? error.message : String(error) });
+          send({
+            type: "fatal",
+            error: error instanceof Error ? error.message : String(error),
+          });
           process.exit(1);
         },
         approvals.acquire,

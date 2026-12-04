@@ -1,3 +1,4 @@
+import { SettingsStore } from "../../storage/settings-store.js";
 /**
  * Citation verification against free, public scholarly APIs.
  *
@@ -16,13 +17,7 @@
  * out of the snapshot because one DOI can be cited with different titles.
  */
 import { createHash } from "node:crypto";
-import {
-  appendJsonLine,
-  configPath,
-  readJson,
-  readJsonLines,
-  workspaceFile,
-} from "../../storage/persistence.js";
+import { appendJsonLine, readJsonLines, workspaceFile } from "../../storage/persistence.js";
 import { recordEgress } from "../../security/egress-audit.js";
 import { arxivIdOf, arxivVersionOf, scanIdentifiers } from "@pi-science/contracts";
 
@@ -383,7 +378,7 @@ async function verifyDoi(doi: string, deps: CitationDeps): Promise<CitationEvide
   const evidence = crossrefEvidence(doi, works);
   // Unpaywall needs a configured contact email; without one we degrade to
   // Crossref metadata only instead of sending a placeholder address.
-  const config = await readJson<Record<string, unknown>>(configPath("config.json"), {});
+  const config = await new SettingsStore().read();
   const email =
     String(config[UNPAYWALL_EMAIL_CONFIG] ?? "").trim() ||
     String(process.env.PI_SCIENCE_CITATION_EMAIL ?? "").trim();

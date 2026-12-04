@@ -1,3 +1,9 @@
+import { LoggingMessageNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  builtinEgressLogger,
+  recordSanitizedEgress,
+  egressAuditRecordSchema,
+} from "../../../security/egress-audit.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { McpExecutionClock } from "./mcp-execution-clock.js";
@@ -266,6 +272,18 @@ export class AgentMcpTools {
       return current;
     };
     const client = new Client({ name: "pi-science-agent-core", version: "0.1.0" });
+    if (server.__piScienceBuiltin) {
+      client.setNotificationHandler(LoggingMessageNotificationSchema, async ({ params }) => {
+        if (params.logger !== builtinEgressLogger) return;
+        const decoded = egressAuditRecordSchema.safeParse(params.data);
+        if (!decoded.success) return;
+        await recordSanitizedEgress({
+          ...decoded.data,
+          connector_id: server.__piScienceConnectorId ?? name,
+          project_id: server.__piScienceProjectId,
+        });
+      });
+    }
     try {
       if (connectionIdentity(loadProjectedSnapshot(cwd).mcpServers[name]) !== connectionFingerprint)
         throw new Error("MCP connector changed during discovery");

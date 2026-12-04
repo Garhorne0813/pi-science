@@ -2,7 +2,17 @@ import { once } from "node:events";
 import { request as httpRequest } from "node:http";
 import { sessionFixturePath, writeSessionFixture } from "../support/session-test-fixture.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./app.js";
@@ -192,6 +202,149 @@ describe("Node control plane", () => {
     }
   });
 
+  it("uses only SQLite for projects, application settings, and environment bindings", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "pi-science-application-state-")));
+    const home = join(root, "home");
+    const workspaces = join(root, "workspaces");
+    const cwd = join(workspaces, "original");
+    const oldProject = join(cwd, ".pi-science", "project.json");
+    const oldBinding = join(cwd, ".pi-science", "environment.json");
+    const oldConfig = join(home, "config.json");
+    await mkdir(join(cwd, ".pi-science"), { recursive: true });
+    await mkdir(home);
+    await writeFile(oldProject, '{"id":"legacy-project"}');
+    await writeFile(oldBinding, '{"revision_id":"obsolete"}');
+    await writeFile(
+      oldConfig,
+      '{"approval_preferences":{"defaultMode":"auto"},"web_access":{"provider":"exa"}}',
+    );
+    vi.stubEnv("PI_SCIENCE_HOME", home);
+    vi.stubEnv("PI_SCIENCE_WORKSPACES", workspaces);
+    const configuration = config("http://127.0.0.1:1", { nodeProject: false });
+    const start = () => {
+      const modules = createServerModules(configuration, { sqliteEnabled: true });
+      return { app: buildApp(configuration, modules), modules };
+    };
+    let { app, modules } = start();
+    try {
+      const settingsUrl = "/api/settings/approval";
+      expect((await app.inject(settingsUrl)).json()).toEqual({ defaultMode: "ask" });
+      const webUrl = "/api/settings/web-access";
+      const credential = "synthetic-web-credential";
+      const updates = await Promise.all([
+        app.inject({ method: "PUT", url: settingsUrl, payload: { defaultMode: "auto" } }),
+        app.inject({
+          method: "PUT",
+          url: webUrl,
+          payload: { fetch_enabled: false, api_keys: { exa: credential } },
+        }),
+      ]);
+      for (const update of updates) expect(update.statusCode, update.body).toBe(200);
+      const saved = await modules.stateStore.get<{ payload_json: string }>(
+        "SELECT payload_json FROM settings WHERE key = 'application'",
+      );
+      expect(saved?.payload_json).not.toContain(credential);
+      expect(JSON.parse(saved!.payload_json)).toMatchObject({
+        approval_preferences: { defaultMode: "auto" },
+        web_access: { fetch_enabled: false, credential_refs: { exa: expect.any(String) } },
+      });
+      const opened = await app.inject({
+        method: "POST",
+        url: "/api/workspaces/open",
+        payload: { path: cwd },
+      });
+      expect(opened.statusCode, opened.body).toBe(200);
+      const projectId = opened.json().project_id as string;
+      expect(projectId).toMatch(/^project_/);
+      expect(await readFile(oldProject, "utf8")).toBe('{"id":"legacy-project"}');
+      expect(await modules.environments.binding(cwd)).toBeNull();
+
+      const revision = await modules.environmentRepository.upsert({
+        revision_id: "revision-production",
+        environment_id: "env-production",
+        name: "production",
+        display_name: "Production",
+        language: "python",
+        status: "ready",
+        prefix: join(home, "micromamba", "envs", "revision-production"),
+        packages: [],
+        platform: "linux-64",
+        created_at: new Date().toISOString(),
+      });
+      await modules.environmentRepository.bind(cwd, revision);
+      expect(await readFile(oldBinding, "utf8")).toBe('{"revision_id":"obsolete"}');
+      await modules.environmentRepository.updateStatus(revision.revision_id, "archived");
+      await expect(modules.environments.deleteRevision(revision.revision_id)).rejects.toMatchObject(
+        {
+          code: "environment_not_deletable",
+        },
+      );
+
+      const renamed = join(workspaces, "managed-rename");
+      const renameResponse = await app.inject({
+        method: "POST",
+        url: "/api/workspaces/rename",
+        payload: { path: cwd, name: "managed-rename" },
+      });
+      expect(renameResponse.statusCode, renameResponse.body).toBe(200);
+      expect(renameResponse.json()).toMatchObject({
+        project_id: projectId,
+        name: "managed-rename",
+      });
+      expect(await modules.environments.binding(renamed)).toMatchObject({
+        revision_id: revision.revision_id,
+      });
+
+      const moved = join(root, "external-move");
+      await rename(renamed, moved);
+      const rebind = await app.inject({
+        method: "POST",
+        url: "/api/workspaces/rebind",
+        payload: { project_id: projectId, source: renamed, destination: moved },
+      });
+      expect(rebind.statusCode, rebind.body).toBe(200);
+      expect(rebind.json()).toMatchObject({ project_id: projectId });
+      expect(await modules.environments.binding(renamed)).toBeNull();
+      expect(await modules.environments.binding(moved)).toMatchObject({
+        revision_id: revision.revision_id,
+      });
+
+      const copied = join(root, "elsewhere", "external-move");
+      await mkdir(join(copied, ".pi-science"), { recursive: true });
+      await writeFile(join(copied, ".pi-science", "project.json"), '{"id":"legacy-project"}');
+      const openedCopy = await app.inject({
+        method: "POST",
+        url: "/api/workspaces/open",
+        payload: { path: copied },
+      });
+      expect(openedCopy.statusCode).toBe(200);
+      expect(openedCopy.json().project_id).not.toBe(projectId);
+
+      await app.close();
+      ({ app, modules } = start());
+      expect((await app.inject(settingsUrl)).json()).toEqual({ defaultMode: "auto" });
+      expect((await app.inject(webUrl)).json()).toMatchObject({
+        web_access: { fetch_enabled: false, api_keys: { exa: true } },
+      });
+      expect(await modules.environments.binding(moved)).toMatchObject({
+        revision_id: revision.revision_id,
+      });
+      expect(await modules.stateStore.all("PRAGMA foreign_key_check")).toEqual([]);
+      expect(await readFile(oldConfig, "utf8")).toBe(
+        '{"approval_preferences":{"defaultMode":"auto"},"web_access":{"provider":"exa"}}',
+      );
+      await expect(readFile(join(home, "registered-workspaces.json"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      expect(await readFile(join(moved, ".pi-science", "project.json"), "utf8")).toBe(
+        '{"id":"legacy-project"}',
+      );
+    } finally {
+      await app.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it("creates, clones, reopens, and deletes sessions through the SQLite Worker storage path", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "pi-science-core-sqlite-app-")));
     const cwd = join(root, "workspace");
@@ -245,12 +398,11 @@ describe("Node control plane", () => {
       });
       await expect(stat(sessionFixturePath(cwd, id))).rejects.toMatchObject({ code: "ENOENT" });
       const receipt = { client_message_id: "sqlite-steer", delivery_attempt_id: "sqlite-attempt" };
-      expect(
-        await first.modules.sessions.command(id, cwd, "steer", {
-          message: "save for later",
-          ...receipt,
-        }),
-      ).toMatchObject({ success: true });
+      const steered = await first.modules.sessions.command(id, cwd, "steer", {
+        message: "save for later",
+        ...receipt,
+      });
+      expect(steered, JSON.stringify(steered)).toMatchObject({ success: true });
       await first.app.close();
 
       const second = start();
@@ -262,8 +414,10 @@ describe("Node control plane", () => {
           expect.objectContaining({ id: cloneId }),
         ]),
       );
-      expect(await second.modules.sessions.resume(cloneId, cwd)).toMatchObject({ success: true });
-      expect(await second.modules.sessions.resume(id, cwd)).toMatchObject({ success: true });
+      for (const resumeId of [cloneId, id]) {
+        const resumed = await second.modules.sessions.resume(resumeId, cwd);
+        expect(resumed, JSON.stringify(resumed)).toMatchObject({ success: true });
+      }
       expect(
         await second.modules.sessions.checkLiveDelivery(id, cwd, { mode: "steer", ...receipt }),
       ).toMatchObject({ success: true, data: { accepted: true } });

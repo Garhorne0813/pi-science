@@ -4,7 +4,7 @@ Pi-Science uses the current development data format. To start with fresh applica
 
 Session titles are stored in `state.sqlite`. Legacy `session-titles.jsonl` files stay in the workspace as backups. A fresh home starts without imported titles.
 
-Migration `0011` is reserved for proactive Memory, `0012` is Session Queue, `0013` is Session Titles, `0014` is Session Registry and delivery receipts, `0015` is Agent Core session storage, and `0016` is the conversation event journal and turn artifacts. If a disposable development home applied the earlier draft Queue `0011` or Titles `0012`, keep that home as a backup and use a fresh one with the final sequence. Keep migration history intact.
+Migration `0011` is reserved for proactive Memory, `0012` is Session Queue, `0013` is Session Titles, `0014` is Session Registry and delivery receipts, `0015` is Agent Core session storage, `0016` is the conversation event journal and turn artifacts, and `0017` covers application state. If a disposable development home applied the earlier draft Queue `0011` or Titles `0012`, keep that home as a backup and use a fresh one with the final sequence. Keep migration history intact.
 
 Before removing or reusing old directories, make a backup of the old `PI_SCIENCE_HOME` and the relevant workspaces. Include hidden workspace metadata. Removing those directories or their metadata can delete sessions, queues, artifact snapshots, environments, settings and credential references. Keep original research files and any separate credential store in the backup.
 
@@ -29,3 +29,11 @@ An IPC abort stops the Server's local wait. A command already sent to a Worker c
 The event journal, turn ordinals and previews live in `state.sqlite`. Keep the old workspace event and turn files, including any config-root event fallback, in the backup. A browser with an old event cursor receives a stream gap and reloads the conversation snapshot.
 
 A turn preview and its SSE event are committed together. Workspace file contents remain on disk. A failed write leaves the turn available for reconciliation. Keep the workspace and its database backup together to recover both the preview metadata and the files it references.
+
+## Projects, environments, settings and egress audit
+
+Migration `0017` makes the existing projects and locations tables authoritative and adds workspace environment bindings, application settings and egress audit records. Keep old `project.json`, `environment.json`, `environments/registry.json`, `config.json` and `egress-audit.jsonl` files with the cutover backup. Startup leaves those files untouched. Settings begin with the application defaults. Recreate environment bindings against ready revisions. Keep managed environment directories and their database together in backups.
+
+An app-managed rename preserves the project ID and workspace history. If you move a directory manually within the same application home, use `POST /api/workspaces/rebind` with the original `project_id`, `source` and `destination` before opening the destination. The source directory must be absent and the destination must be unregistered. Opening a copied folder registers a new ID even if it contains a copy of an old project manifest. Moving historical state across application homes requires a separate export and import procedure.
+
+Keep credentials in the independent credential store, and back that up separately with its original access restrictions. Settings store credential references. Egress events store the destination hostname, connector, workspace project when known, decision, timestamp and an optional operation label. Audit access is through the local database and its backups, with the same filesystem permissions. Entries older than 30 days are pruned in bounded batches on audit writes. Audit write failures are logged and requests may continue.

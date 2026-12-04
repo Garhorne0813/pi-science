@@ -1,3 +1,5 @@
+import { withApplicationState } from "../../storage/application-state-scope.js";
+import type { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import type { SessionServerOptions } from "../agent/session/types.js";
 import { defaultSessionApproval } from "../sandbox/approval-preferences.js";
 import type { ApprovalMode } from "@pi-science/contracts";
@@ -96,6 +98,7 @@ export class NodeSessionService {
     private readonly statsEventStore: StatsEventStore = new DurableEventStore(),
     agentCoreServer: SessionServerOptions = {},
     agentCore?: AgentCoreSessionService,
+    private readonly applicationStore?: SqliteStateStore,
   ) {
     this.citationsAutoVerify = new CitationAutoVerifyService(repository);
     this.agentCore =
@@ -170,7 +173,9 @@ export class NodeSessionService {
     reject: (error: WorkspaceLifecycleBusyError) => T,
   ): Promise<T> {
     try {
-      return await withWorkspaceAdmission(cwd, operation);
+      return await withApplicationState(this.applicationStore, () =>
+        withWorkspaceAdmission(cwd, operation),
+      );
     } catch (error) {
       if (error instanceof WorkspaceLifecycleBusyError) return reject(error);
       throw error;

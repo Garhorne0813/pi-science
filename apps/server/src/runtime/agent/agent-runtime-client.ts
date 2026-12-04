@@ -1,3 +1,8 @@
+import { workspaceIdentity } from "../../support/workspace-identity.js";
+import { applicationState, withApplicationState } from "../../storage/application-state-scope.js";
+import { SettingsStore } from "../../storage/settings-store.js";
+import { recordSanitizedEgress } from "../../security/egress-audit.js";
+import { readRegisteredProject } from "../../storage/sqlite/repositories/project-storage.js";
 import { uuidv7 } from "@earendil-works/pi-agent-core";
 import type { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import {
@@ -210,13 +215,16 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     string,
     { controller: AbortController; release?: () => void }
   >();
+  private auditQueueWarning = false;
+  private readonly auditWrites = new Set<Promise<void>>();
   private startupMsValue: number | null = null;
 
   private constructor(
     readonly child: ChildProcess,
     readonly cwd: string,
     timeoutMs: number,
-    private readonly handleEnvironment?: HandleEnvironmentOperation,
+    private readonly handleEnvironment: HandleEnvironmentOperation | undefined,
+    private readonly appStore: SqliteStateStore | undefined,
     private readonly core?: {
       store: SqliteStateStore;
       sessionId: string;
@@ -226,7 +234,9 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   ) {
     super();
     this.timeoutMs = timeoutMs;
-    child.on("message", (message: unknown) => this.handleMessage(message));
+    child.on("message", (message: unknown) =>
+      withApplicationState(this.appStore, () => this.handleMessage(message)),
+    );
     child.stderr?.on("data", (chunk: Buffer) => {
       const text = chunk.toString("utf8");
       this.stderrTail = `${this.stderrTail}${text}`.slice(-4_000);
@@ -266,8 +276,14 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       !options.budgetNodeId;
     const environmentOperations = workspaceOwner ? handleEnvironment : undefined;
     const coreSessionId = coreStore ? (options.sessionId ?? uuidv7()) : undefined;
+    const appStore = applicationState();
+    const appSettings = appStore ? await new SettingsStore(appStore).read() : undefined;
     const launch = {
       ...options,
+      applicationSettings: appSettings && {
+        web_access: appSettings.web_access,
+        allow_private_providers: appSettings.allow_private_providers,
+      },
       coreSessionId,
       environmentOperations: !!environmentOperations,
       settings: {
@@ -296,6 +312,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       options.cwd,
       timeoutMs,
       environmentOperations,
+      appStore,
       coreStore && coreSessionId
         ? {
             store: coreStore,
@@ -416,7 +433,11 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
 
   /** After exit no new requests are admitted, but accepted repository work may still commit. */
   async drainExecutionRequests(): Promise<void> {
-    await Promise.allSettled([...this.executionRequests.values(), ...this.coreRequests.values()]);
+    await Promise.allSettled([
+      ...this.executionRequests.values(),
+      ...this.coreRequests.values(),
+      ...this.auditWrites,
+    ]);
   }
 
   private request(
@@ -482,6 +503,23 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       return;
     }
     const value = decoded.data;
+    if (value.type === "egress_audit") {
+      if (!this.appStore || this.closed) return;
+      if (this.auditWrites.size >= 16) {
+        if (!this.auditQueueWarning) console.warn("[pi-science] egress audit queue is full");
+        this.auditQueueWarning = true;
+        return;
+      }
+      this.auditQueueWarning = false;
+      const write = readRegisteredProject(this.appStore, workspaceIdentity(this.cwd))
+        .then((project) =>
+          recordSanitizedEgress({ ...value.entry, project_id: project?.id ?? null }),
+        )
+        .catch(() => console.warn("[pi-science] egress audit project lookup failed"))
+        .finally(() => this.auditWrites.delete(write));
+      this.auditWrites.add(write);
+      return;
+    }
     if (value.type === "core_storage_request") {
       void this.handleCoreRequest(value);
       return;

@@ -6,13 +6,14 @@ import {
 import { withWorkspaceMutation, WorkspaceLifecycleBusyError } from "./workspace-lifecycle.js";
 import type { JobCoordinator } from "../jobs/job-coordinator.js";
 import type { NodeSessionService } from "../node/node-session-service.js";
-import { access, lstat, mkdir, readdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import {
   configPath,
   legacyMetadataRoot,
   moveWorkspaceMetadata,
   removeWorkspaceMetadata,
+  workspaceStateRoot,
   readJson,
   withFileWriteLock,
   writeJsonAtomic,
@@ -28,25 +29,10 @@ export function rootDir(): string {
 }
 const REGISTERED_WORKSPACES_FILE = "registered-workspaces.json";
 
-async function rememberExternalWorkspace(
-  path: string,
-  workspaceRepository?: WorkspaceRepository,
-): Promise<void> {
+async function rememberExternalWorkspace(path: string): Promise<void> {
   const canonicalPath = await realpath(path);
   const managedRoot = await realpath(rootDir()).catch(() => rootDir());
   if (pathIsInside(managedRoot, canonicalPath, true)) return;
-  if (workspaceRepository) {
-    await workspaceRepository.rememberWorkspace(canonicalPath);
-    // Keep a one-time compatibility snapshot for pre-SQLite installations.
-    // SQLite remains the canonical writer after this bootstrap snapshot.
-    const registryPath = configPath(REGISTERED_WORKSPACES_FILE);
-    try {
-      await access(registryPath);
-    } catch {
-      await writeJsonAtomic(registryPath, [canonicalPath]);
-    }
-    return;
-  }
   const registryPath = configPath(REGISTERED_WORKSPACES_FILE);
   await withFileWriteLock(registryPath, async () => {
     const registered = await readJson<string[]>(registryPath, []);
@@ -257,9 +243,11 @@ export async function createWorkspace(
   input: unknown,
 ) {
   const path = join(rootDir(), workspaceName(input));
-  await ensureWorkspaceAvailable(path);
-  await mkdir(path, { recursive: true });
-  return workspaceInfo(path, workspaceRepository, activity, repository);
+  return mutateWorkspace([path], async () => {
+    await ensureWorkspaceAvailable(path);
+    await mkdir(path, { recursive: true });
+    return workspaceInfo(path, workspaceRepository, activity, repository);
+  });
 }
 
 export async function openWorkspace(
@@ -276,8 +264,10 @@ export async function openWorkspace(
     if (error instanceof ApplicationError) throw error;
     throw workspaceError("not_found", "Folder not found");
   }
-  await rememberExternalWorkspace(path, workspaceRepository);
-  return workspaceInfo(path, workspaceRepository, activity, repository);
+  return mutateWorkspace([path], async () => {
+    if (!workspaceRepository) await rememberExternalWorkspace(path);
+    return workspaceInfo(path, workspaceRepository, activity, repository);
+  });
 }
 
 async function mutableWorkspacePath(
@@ -343,9 +333,9 @@ export async function renameWorkspace(catalog: WorkspaceCatalog, input: unknown,
       workspaceMoved = true;
       await moveWorkspaceMetadata(source, destination);
       stateMoved = true;
-      await updateProject(destination, { name });
       await updateWorkspaceLocation(source, destination, workspaceRepository, sourceProject.id);
       registryMoved = true;
+      await updateProject(destination, { name });
       return await workspaceInfo(destination, workspaceRepository, activity, repository);
     } catch (error) {
       if (registryMoved)
@@ -367,6 +357,54 @@ export async function renameWorkspace(catalog: WorkspaceCatalog, input: unknown,
   });
 }
 
+export async function rebindWorkspace(
+  catalog: WorkspaceCatalog,
+  projectId: string,
+  sourcePath: string,
+  destinationPath: string,
+) {
+  const { workspaceRepository, activity, repository } = catalog;
+  if (!workspaceRepository)
+    throw workspaceError("unavailable", "Workspace rebinding requires SQLite state");
+  if (!projectId || !sourcePath.trim() || !destinationPath.trim())
+    throw workspaceError("invalid_input", "Project ID and both paths are required");
+  const source = expandUserPath(sourcePath);
+  const destination = await realpath(expandUserPath(destinationPath)).catch(() => null);
+  if (!destination || !(await stat(destination)).isDirectory())
+    throw workspaceError("not_found", "Destination folder not found");
+  return mutateWorkspace([source, destination], async () => {
+    const location = await workspaceRepository.getByPath(source, true);
+    if (!location || location.project_id !== projectId)
+      throw workspaceError("not_found", "Project does not own the source location");
+    const sourceExists = await lstat(source).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+        return false;
+      },
+    );
+    if (sourceExists) throw workspaceError("conflict", "Source location still exists");
+    if (await workspaceRepository.getByPath(destination, true))
+      throw workspaceError("conflict", "Destination already has a workspace registration");
+    await ensureWorkspaceAvailable(workspaceStateRoot(destination));
+    if (
+      (await catalog.jobs?.hasActive(source)) ||
+      (await catalog.sessions?.hasActiveOperations(source)) ||
+      (await hasActiveWorkspaceRuntimes(source))
+    )
+      throw workspaceError("conflict", "Stop active conversations and jobs before rebinding");
+    await closeWorkspaceRuntimes(catalog, source);
+    await moveWorkspaceMetadata(source, destination);
+    try {
+      await workspaceRepository.moveLocation(projectId, source, destination, true);
+    } catch (error) {
+      await moveWorkspaceMetadata(destination, source);
+      throw error;
+    }
+    return workspaceInfo(destination, workspaceRepository, activity, repository);
+  });
+}
+
 export async function deleteWorkspace(catalog: WorkspaceCatalog, input: unknown) {
   const requested = String(input ?? "");
   return mutateWorkspace([requested], async () => {
@@ -374,10 +412,12 @@ export async function deleteWorkspace(catalog: WorkspaceCatalog, input: unknown)
     await closeWorkspaceRuntimes(catalog, path);
     try {
       await rm(path, { recursive: true });
-      await removeWorkspaceMetadata(path);
-      return { ok: true };
     } catch {
       throw workspaceError("not_found", "Workspace not found");
     }
+    const location = await catalog.workspaceRepository?.getByPath(path, true);
+    if (location) await catalog.workspaceRepository?.retireLocation(location.project_id, path);
+    await removeWorkspaceMetadata(path);
+    return { ok: true };
   });
 }

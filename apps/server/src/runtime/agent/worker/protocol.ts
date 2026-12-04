@@ -1,3 +1,4 @@
+import { egressAuditRecordSchema } from "../../../security/egress-audit.js";
 import {
   coreStorageRequestSchema,
   coreStorageResponseSchema,
@@ -52,6 +53,7 @@ export interface AgentRuntimeStartOptions {
   model: { provider: string; modelId: string };
   thinking?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   settings?: RuntimeSettings;
+  applicationSettings?: { web_access?: unknown; allow_private_providers?: boolean };
   /** Interactive roles share application rules; isolated background tasks replace them. */
   prompt?: PromptConfiguration;
   skillPaths?: string[];
@@ -105,6 +107,7 @@ export type WorkerCommand =
   | { type: "shutdown" };
 
 export type WorkerEvent =
+  | { type: "egress_audit"; entry: z.infer<typeof egressAuditRecordSchema> }
   | CoreStorageRequest
   | ExecutionRequest
   | { type: "environment_request"; id: string; operation: EnvironmentOperation }
@@ -139,6 +142,13 @@ const startOptionsSchema = z
     delegatedAgent: z.string().min(1).optional(),
     model: z.object({ provider: z.string().min(1), modelId: z.string().min(1) }).strict(),
     thinking: z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]).optional(),
+    applicationSettings: z
+      .object({
+        web_access: z.unknown().optional(),
+        allow_private_providers: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
     settings: z
       .object({
         compaction_enabled: z.boolean().optional(),
@@ -195,6 +205,7 @@ export const workerRequestSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("shutdown") }).strict(),
 ]);
 export const workerEventSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("egress_audit"), entry: egressAuditRecordSchema }).strict(),
   coreStorageRequestSchema,
   executionRequestSchema,
   z

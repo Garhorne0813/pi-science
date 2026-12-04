@@ -176,11 +176,12 @@ it.each(["always", "once", "save-failed"])(
   async (choice) => {
     const f = await fixture(true);
     const requested: Array<Array<Record<string, unknown>>> = [[], []];
+    const published: Array<Promise<unknown>> = [];
     const bridges = requested.map(
-      (events) =>
+      (events, index) =>
         new InteractionBridge((event) => {
           events.push(event);
-          void f.events.publish(f.cwd, "session", {
+          published[index] = f.events.publish(f.cwd, "session", {
             ...event,
             requestId: event.id,
             sessionId: "session",
@@ -211,6 +212,7 @@ it.each(["always", "once", "save-failed"])(
         ),
       );
       await vi.waitFor(() => expect(requested[0]).toHaveLength(1));
+      await published[0];
       expect(requested[0]![0]).toMatchObject({
         type: "interaction.requested",
         presentation: {
@@ -247,7 +249,12 @@ it.each(["always", "once", "save-failed"])(
         alwaysAllow: choice !== "once",
       });
       if (choice !== "once") {
-        await commitEntered.promise;
+        await Promise.race([
+          commitEntered.promise,
+          approve.then((response) => {
+            throw new Error(`Approval completed before committing: ${response.body}`);
+          }),
+        ]);
         expect(requested[1]).toHaveLength(0);
         finishCommit.resolve();
       }
@@ -274,7 +281,7 @@ it.each(["always", "once", "save-failed"])(
     } finally {
       finishCommit.resolve();
       bridges.forEach((bridge) => bridge.close());
-      await Promise.allSettled(calls);
+      await Promise.allSettled([...calls, ...published]);
       await Promise.all(workers.map((worker) => worker.close()));
     }
   },
