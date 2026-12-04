@@ -1,18 +1,33 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import {
+  BACKGROUND_CONTEXT,
+  JsonlSessionRepo,
+  NodeExecutionEnv,
+} from "@earendil-works/pi-agent-core/node";
+import {
   persistArtifactBytes,
   resolveArtifactContent,
 } from "../../runtime/artifacts/artifact-content-store.js";
-import { appendJsonLine, workspaceFile } from "../persistence.js";
+import { appendJsonLine, metadataRoot, workspaceFile } from "../persistence.js";
 import { SessionQueueRepository } from "../../modules/session/session-queue-repository.js";
 import { AgentSessionRegistry } from "../../runtime/agent/agent-session-registry.js";
+import { AgentSessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import { PromptRequestRepository } from "../../runtime/node/prompt-request-repository.js";
 import { SteerRequestLedger } from "../../runtime/node/steer-request-ledger.js";
 import { SessionTitleRepository } from "../../runtime/node/session-titles.js";
 import { ExecutionRepository } from "../../runtime/executions/execution-repository.js";
 import { MemoryService } from "../../memory/service.js";
-import { copyFile, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -79,7 +94,7 @@ function runningJob(cwd: string): JobRecord {
 }
 
 describe("SQLite state store", () => {
-  it("preserves dev 0011 Memory history and project references when upgrading to 0020", async () => {
+  it("preserves dev 0011 Memory history without replaying legacy transcripts into 0020", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "pi-science-memory-upgrade-"));
     directories.push(cwd);
     const path = join(cwd, "state.sqlite");
@@ -92,16 +107,17 @@ describe("SQLite state store", () => {
     });
     const upgraded = new SqliteStateStore({ path, separateReader: true });
     stores.push(original, upgraded);
-    const memory = (state: SqliteStateStore) =>
+    const memory = (state: SqliteStateStore, sessions: AgentSessionRepository) =>
       new MemoryService(
         state,
         new WorkspaceRepository(state),
-        { findSession: async () => null, messages: async () => [] },
+        sessions,
         new ExecutionRepository(state),
       );
     await original.start();
     expect(original.diagnostics()).toMatchObject({ schema_version: 11 });
-    const oldMemory = memory(original);
+    const legacySessions = new AgentSessionRepository();
+    const oldMemory = memory(original, legacySessions);
     const { context } = await oldMemory.context(cwd);
     const content = await oldMemory.validateContent(cwd, context, {
       scope: "project",
@@ -138,6 +154,63 @@ describe("SQLite state store", () => {
     expect(history.revisions).toHaveLength(2);
     expect(history.reviews.length).toBeGreaterThan(0);
     expect(history.revisions[0]).toMatchObject({ sources: content.sources });
+
+    const env = new NodeExecutionEnv({ cwd });
+    const legacyRepo = new JsonlSessionRepo({
+      fileSystem: env,
+      sessionsRoot: join(metadataRoot(cwd), "agent-sessions"),
+    });
+    const [sessionId, messageId] = await (async () => {
+      const ctx = BACKGROUND_CONTEXT;
+      try {
+        const session = await legacyRepo.create({ cwd }, ctx);
+        try {
+          const branch = await session.createBranch("main", null, ctx);
+          const messageId = await branch.appendMessage(
+            { role: "user", content: "The calibration curve was linear.", timestamp: 1000 },
+            ctx,
+          );
+          return [session.metadata.id, messageId] as const;
+        } finally {
+          await session.close(ctx);
+        }
+      } finally {
+        await legacyRepo.close(ctx);
+        await env.cleanup(ctx);
+      }
+    })();
+    const transcript = await legacySessions.findSession(cwd, sessionId);
+    expect(transcript?.kind).toBe("file");
+    if (transcript?.kind !== "file") throw new Error("Missing legacy transcript");
+    const bytes = await readFile(transcript.path);
+    const transcriptMemories = [];
+    for (const { kind, locator, query } of [
+      { kind: "message", locator: `${sessionId}@${messageId}`, query: "calibration" },
+      { kind: "session", locator: sessionId, query: "interpolation" },
+    ] as const) {
+      const verified = await oldMemory.validateContent(cwd, context, {
+        ...content,
+        title: query,
+        body: `The ${query} check passed.`,
+        sources: [...content.sources, { kind, locator }],
+      });
+      const { record } = await oldMemory.command(context, "write", { content: verified });
+      if (!record) throw new Error(`Missing ${kind} Memory record`);
+      const { id, revision, contentHash } = record;
+      await oldMemory.command(context, "approve", { id, expectedRevision: revision, contentHash });
+      const saved = await oldMemory.command(context, "read", { id });
+      expect(saved.record.status).toBe("active");
+      expect((await oldMemory.recall(cwd, context, { q: query })).records).toEqual([
+        expect.objectContaining({ id }),
+      ]);
+      transcriptMemories.push({
+        id,
+        query,
+        saved,
+        history: await oldMemory.command(context, "history", { id }),
+      });
+    }
+
     const read = (state: SqliteStateStore) =>
       state.all("SELECT version, name, checksum FROM schema_migrations ORDER BY version");
     const originals = await read(original);
@@ -148,11 +221,25 @@ describe("SQLite state store", () => {
     expect((await read(upgraded)).slice(0, 11)).toEqual(originals);
     expect(await upgraded.all("PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
     expect(await upgraded.all("PRAGMA foreign_key_check")).toEqual([]);
-    const newMemory = memory(upgraded);
+    const sqliteSessions = new AgentSessionRepository(new AgentSessionRegistry(upgraded), upgraded);
+    const newMemory = memory(upgraded, sqliteSessions);
     const { context: reopened } = await newMemory.context(cwd);
     expect(reopened.projectId).toBe(context.projectId);
     expect(await newMemory.command(reopened, "read", { id: version.id })).toEqual(current);
     expect(await newMemory.command(reopened, "history", { id: version.id })).toEqual(history);
+    expect((await newMemory.recall(cwd, reopened, { q: "reproduction" })).records).toEqual([
+      expect.objectContaining({ id: version.id }),
+    ]);
+    for (const { id, query, saved, history } of transcriptMemories) {
+      expect((await newMemory.recall(cwd, reopened, { q: query })).records).toEqual([]);
+      expect(await newMemory.command(reopened, "read", { id })).toEqual(saved);
+      expect(await newMemory.command(reopened, "history", { id })).toEqual(history);
+    }
+    expect(await sqliteSessions.findSession(cwd, sessionId)).toBeNull();
+    expect(await sqliteSessions.messages(cwd, sessionId)).toEqual([]);
+    expect(await upgraded.get("SELECT count(*) AS count FROM core_sessions")).toEqual({ count: 0 });
+    expect(await upgraded.get("SELECT count(*) AS count FROM core_entries")).toEqual({ count: 0 });
+    expect(await readFile(transcript.path)).toEqual(bytes);
   }, 20_000);
 
   it("routes disk queries to a read-only connection after migrations", async () => {
