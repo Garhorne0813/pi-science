@@ -125,7 +125,7 @@ export class MemoryBackground {
     private memory: MemoryService,
     private sessions: Pick<NodeSessionService, "hasActiveOperations">,
     private jobs: Pick<JobCoordinator, "list">,
-    private readonly transcripts: Pick<AgentSessionRepository, "findPath" | "messages">,
+    private readonly transcripts: Pick<AgentSessionRepository, "findSession" | "messages">,
     private model: BackgroundModel = runModel,
   ) {}
   start() {
@@ -453,7 +453,7 @@ export class MemoryBackground {
           // Reconcile deletion after a crash between the durable session tombstone and Memory cleanup.
           const frames = await this.memory.command(context, "frames");
           for (const sessionId of frames)
-            if (!(await this.transcripts.findPath(entry.cwd, sessionId)))
+            if (!(await this.transcripts.findSession(entry.cwd, sessionId)))
               await this.memory.command(context, "frame.delete", { sessionId });
           stage = "settings";
           const s = await this.memory.command(context, "settings");

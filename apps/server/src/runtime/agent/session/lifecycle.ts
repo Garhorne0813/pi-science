@@ -64,7 +64,7 @@ export async function state(
     return { error: "session was deleted", code: "not_found" };
   const current = context.live.get(identity(cwd, sessionId));
   if (!current || current.runtime.isClosed) {
-    if (!(await context.repository.findPath(cwd, sessionId)))
+    if (!(await context.repository.findSession(cwd, sessionId)))
       return { error: "session not found in this workspace", code: "not_found" };
     const saved = await context.repository.configuration(cwd, sessionId);
     const facts = await context.repository.runtimeState(cwd, sessionId);
@@ -148,8 +148,9 @@ export async function forkAdmitted(
       model_context_window_override:
         saved?.model_context_window_override ?? config.model_context_window_override,
     });
-    const path = await context.repository.findPath(cwd, result.sessionId);
-    if (path) await context.registry.register(cwd, result.sessionId, path);
+    const locator = await context.repository.findSession(cwd, result.sessionId);
+    if (locator?.kind === "file")
+      await context.registry.register(cwd, result.sessionId, locator.path);
   }
   return result;
 }
@@ -203,15 +204,17 @@ export async function deleteOnce(
       };
   }
   const registered = await context.registry.get(cwd, sessionId);
-  const path =
+  const locator =
     registered?.state === "deleted"
-      ? registered.target
-      : await context.repository.findPath(cwd, sessionId);
-  if (!path)
+      ? context.repository.coreStore
+        ? { kind: "sqlite" as const, id: sessionId }
+        : { kind: "file" as const, path: registered.target }
+      : await context.repository.findSession(cwd, sessionId);
+  if (!locator)
     return { success: false, code: "not_found", error: "session not found in this workspace" };
   try {
     // Commit deletion before cleanup so a restart cannot rediscover the transcript.
-    await context.registry.markDeleted(cwd, sessionId, path);
+    if (locator.kind === "file") await context.registry.markDeleted(cwd, sessionId, locator.path);
     if (live) {
       live.suppressRecovery = true;
       context.events.expectExit(live.runtime);
@@ -223,7 +226,8 @@ export async function deleteOnce(
         if (error.code !== "ENOENT") throw error;
       });
     };
-    await remove(path);
+    if (locator.kind === "sqlite") await context.repository.deleteCore(cwd, sessionId);
+    else await remove(locator.path);
     await remove(configPath(cwd, sessionId));
     return { success: true };
   } catch (error) {

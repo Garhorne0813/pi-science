@@ -389,7 +389,8 @@ export class NodeSessionService {
   async exists(sessionId: string, cwdValue: string): Promise<boolean> {
     try {
       return (
-        (await this.repository.findPath(await validateWorkspaceCwd(cwdValue), sessionId)) !== null
+        (await this.repository.findSession(await validateWorkspaceCwd(cwdValue), sessionId)) !==
+        null
       );
     } catch {
       return false;

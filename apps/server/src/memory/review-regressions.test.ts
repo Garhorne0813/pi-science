@@ -290,7 +290,9 @@ it("keeps the task recall slot when higher-ranked Profile records are present", 
 });
 
 it("skips unavailable message evidence for this recall and recovers on the next", async () => {
-  const findPath = vi.spyOn(memory.sessions, "findPath").mockResolvedValue("transcript");
+  const findPath = vi
+    .spyOn(memory.sessions, "findSession")
+    .mockResolvedValue({ kind: "file", path: "transcript" });
   const messages = vi
     .spyOn(memory.sessions, "messages")
     .mockResolvedValue([{ id: "message", role: "user", content: [] }]);

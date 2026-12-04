@@ -42,7 +42,7 @@ export class MemoryService {
   constructor(
     readonly store: SqliteStateStore,
     private readonly workspaces: WorkspaceRepository,
-    readonly sessions: Pick<AgentSessionRepository, "findPath" | "messages">,
+    readonly sessions: Pick<AgentSessionRepository, "findSession" | "messages">,
     readonly executions: Pick<ExecutionRepository, "get" | "list">,
     private readonly durableWrites = true,
   ) {}
@@ -61,7 +61,7 @@ export class MemoryService {
     const workspace = await this.workspaces.rememberWorkspace(cwd, {
       touch: false,
     });
-    if (sessionId && !(await this.sessions.findPath(cwd, sessionId)))
+    if (sessionId && !(await this.sessions.findSession(cwd, sessionId)))
       throw new MemoryError("not_found", "Session not found in this project");
     // Register project scheduling independently of the global settings screen.
     // Read/poll requests must not reset the user's idle timer.
@@ -136,7 +136,7 @@ export class MemoryService {
     // Use the same canonical root as resolveWorkspaceFile, including Windows
     // short temp paths and junctions, before checking source visibility.
     const projectCwd = await validateWorkspaceCwd(cwd);
-    if (c.subjectFrameId && !(await this.sessions.findPath(projectCwd, c.subjectFrameId)))
+    if (c.subjectFrameId && !(await this.sessions.findSession(projectCwd, c.subjectFrameId)))
       throw new MemoryError("invalid_input", "Frame session does not exist");
     if (c.scope === "artifact") {
       const artifacts = await readArtifactCatalog(projectCwd, requirePinned);
@@ -167,7 +167,7 @@ export class MemoryService {
           const id = split >= 0 ? source.locator.slice(split + 1) : source.locator;
           if (
             !sid ||
-            !(await this.sessions.findPath(sourceCwd, sid)) ||
+            !(await this.sessions.findSession(sourceCwd, sid)) ||
             (["agent", "extractor"].includes(ctx.actor) && sid !== ctx.sessionId)
           )
             throw new MemoryError("invalid_input", "Message session outside authorized range");
@@ -182,7 +182,7 @@ export class MemoryService {
           break;
         }
         case "session":
-          if (!(await this.sessions.findPath(sourceCwd, source.locator)))
+          if (!(await this.sessions.findSession(sourceCwd, source.locator)))
             throw new MemoryError("invalid_input", "Session source not found");
           break;
         case "run":

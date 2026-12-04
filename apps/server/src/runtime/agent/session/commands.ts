@@ -58,7 +58,7 @@ export async function commandOnce(
   if (type === "get_commands" && !context.live.has(key) && !context.opening.has(key)) {
     if (
       (await context.registry.get(cwd, sessionId))?.state === "deleted" ||
-      !(await context.repository.findPath(cwd, sessionId))
+      !(await context.repository.findSession(cwd, sessionId))
     ) {
       return { success: false, code: "not_found", error: "session not found in this workspace" };
     }

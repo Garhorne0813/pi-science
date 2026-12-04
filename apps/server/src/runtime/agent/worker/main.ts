@@ -1,3 +1,4 @@
+import { CoreStorageBridge } from "./core-storage-bridge.js";
 import { ExecutionBridge } from "./execution-bridge.js";
 import type { RuntimeResult } from "../agent-runtime-types.js";
 import { workerRequestSchema, type WorkerEvent } from "./protocol.js";
@@ -9,6 +10,10 @@ let runtime: SessionRuntime | undefined;
 let shuttingDown = false;
 const approvals = new ApprovalBridge(send);
 const environments = new EnvironmentBridge(send);
+const coreStorage = new CoreStorageBridge((event) => {
+  if (!process.connected) throw new Error("Worker IPC is disconnected");
+  send(event);
+});
 const executions = new ExecutionBridge((event) => {
   if (!process.connected) throw new Error("Worker IPC is disconnected");
   send(event);
@@ -41,6 +46,10 @@ async function handle(input: unknown): Promise<void> {
     return;
   }
   const message = decoded.data;
+  if (message.type === "core_storage_result") {
+    coreStorage.receive(message);
+    return;
+  }
   if (message.type === "execution_result") {
     executions.receive(message);
     return;
@@ -70,6 +79,7 @@ async function handle(input: unknown): Promise<void> {
         approvals.acquire,
         executions.request,
         message.options.environmentOperations ? environments.request : undefined,
+        message.options.coreSessionId ? coreStorage.request : undefined,
       );
       send({ type: "ready", sessionId: runtime.sessionId });
       send({
@@ -111,6 +121,7 @@ process.on("message", (message: unknown) => {
 });
 process.once("disconnect", () => {
   executions.disconnect();
+  coreStorage.disconnect();
   void shutdown();
 });
 process.once("SIGTERM", () => {

@@ -186,9 +186,15 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
     });
     const executionRepository = new ExecutionRepository(stateStore);
     const registry = new AgentSessionRegistry(stateStore);
-    const history = new AgentSessionRepository(registry);
+    const history = new AgentSessionRepository(registry, stateStore);
     const promptReceipts = new PromptRequestRepository(history, undefined, stateStore);
-    const manager = new AgentRuntimeManager(undefined, executionRepository, undefined, registry);
+    const manager = new AgentRuntimeManager(
+      undefined,
+      executionRepository,
+      undefined,
+      registry,
+      stateStore,
+    );
     const requests: RequestEvidence[] = [];
     let gateway: Awaited<ReturnType<typeof officialGateway>> | undefined;
     let passed = false;
@@ -278,8 +284,7 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
         success: true,
         data: { thinkingLevel: "high" },
       });
-      const command =
-        'set -e; test -z "$DEEPSEEK_API_KEY"; test ! -r .pi-science/protected; printf main-isolated > main.txt; echo main-isolated';
+      const command = `set -e; test -z "$DEEPSEEK_API_KEY"; test ! -r .pi-science/protected; test ! -r "${stateStore.databasePath}"; test ! -r "${stateStore.databasePath}-wal"; printf main-isolated > main.txt; echo main-isolated`;
       const childCommand = command.replaceAll("main", "child");
       const ledger = new ExecutionBudgetLedger(
         cwd,
@@ -330,6 +335,13 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
       ).toMatchObject({
         dispatch: false,
         status: { status: "persisted" },
+      });
+      expect(await history.findSession(cwd, runtime.sessionId)).toMatchObject({ kind: "sqlite" });
+      expect(await stateStore.get("SELECT COUNT(*) AS total FROM core_sessions")).toEqual({
+        total: 2,
+      });
+      expect(await stateStore.get("SELECT COUNT(*) AS total FROM core_task_links")).toEqual({
+        total: 2,
       });
       expect(output.trim()).not.toBe("");
       expect(await readFile(join(cwd, "main.txt"), "utf8")).toBe("main-isolated");

@@ -28,7 +28,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 async function workspace() {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-science-core-tools-"));
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-science-core-tools-")));
   cleanup.push(() => rm(cwd, { recursive: true, force: true }));
   await mkdir(join(cwd, ".pi-science"));
   const settings = await mkdtemp(join(tmpdir(), "pi-science-core-settings-"));
@@ -147,7 +147,7 @@ describe("agent-core product tools", () => {
       );
       const { SqliteStateStore } = await import("../../storage/sqlite/state-store.js");
       const { ExecutionRepository } = await import("../executions/execution-repository.js");
-      const { configPath } = await import("../../storage/persistence.js");
+      const { configPath, metadataRoot } = await import("../../storage/persistence.js");
       const databasePath = join(fixture.cwd, "server-state.sqlite");
       const store = new SqliteStateStore({ path: databasePath, separateReader: true });
       cleanup.push(() => store.close());
@@ -159,6 +159,7 @@ describe("agent-core product tools", () => {
         executions,
         undefined,
         new AgentSessionRegistry(store),
+        store,
       );
       cleanup.push(() => manager.shutdownAll());
       const runtime = await openHiddenTask(
@@ -166,7 +167,7 @@ describe("agent-core product tools", () => {
         "execution-ipc",
         {
           cwd: fixture.cwd,
-          sessionsRoot: join(fixture.cwd, ".pi-science/agent-sessions"),
+          sessionsRoot: join(metadataRoot(fixture.cwd), "agent-sessions"),
           model: fixture.model,
           allowedTools: ["bash"],
         },

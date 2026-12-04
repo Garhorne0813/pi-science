@@ -63,7 +63,7 @@ export async function setApprovalMode(
         error: "Stop the current task before changing approval mode",
       };
     }
-    if (!live && !(await context.repository.findPath(cwd, sessionId)))
+    if (!live && !(await context.repository.findSession(cwd, sessionId)))
       return { success: false, code: "not_found", error: "Session not found" };
     try {
       const current = await readSessionApproval(cwd, sessionId);

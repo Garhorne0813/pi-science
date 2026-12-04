@@ -1,3 +1,4 @@
+import { isCoreMutation, type CoreCommand } from "./core-session-command.js";
 import type { QueueCommand } from "../../modules/session/session-queue-command.js";
 import { parseMemoryCommand } from "../../modules/memory/commands.js";
 import { existsSync } from "node:fs";
@@ -176,6 +177,15 @@ export class SqliteStateStore {
 
   async batch(statements: SqlStatement[]): Promise<SqlRunResult[]> {
     return this.request<SqlRunResult[]>({ type: "batch", statements });
+  }
+
+  async core<T>(workspace: string, command: CoreCommand): Promise<T> {
+    // A fenced mutable handle must observe every write already sent to the writer.
+    const executor =
+      command.action === "metadataAfterWrites" || isCoreMutation(command)
+        ? this
+        : this.queryExecutor();
+    return executor.request<T>({ type: "core", workspace, command });
   }
 
   async queue<T>(command: QueueCommand): Promise<T> {
@@ -446,6 +456,7 @@ export class SqliteStateStore {
             pending.type === "batch" ||
             pending.type === "memory" ||
             pending.type === "queue" ||
+            pending.type === "core" ||
             pending.type === "backup";
           pending.reject(
             new SqliteStateError(

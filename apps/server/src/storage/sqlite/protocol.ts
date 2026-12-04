@@ -1,3 +1,4 @@
+import type { CoreCommand } from "./core-session-command.js";
 import type { QueueCommand } from "../../modules/session/session-queue-command.js";
 import type { ApplicationErrorKind } from "../../modules/application-error.js";
 import type { MemoryCommand } from "../../modules/memory/commands.js";
@@ -22,6 +23,7 @@ export interface Migration {
 }
 
 export type SqliteRequest = { measureTiming?: true } & (
+  | { id: number; type: "core"; workspace: string; command: CoreCommand }
   | { id: number; type: "queue"; command: QueueCommand }
   | { id: number; type: "memory"; command: MemoryCommand }
   | { id: number; type: "get"; sql: string; params: SqlValue[] }
@@ -35,6 +37,7 @@ export type SqliteRequest = { measureTiming?: true } & (
 );
 
 export type SqliteRequestInput =
+  | Omit<Extract<SqliteRequest, { type: "core" }>, "id">
   | Omit<Extract<SqliteRequest, { type: "queue" }>, "id">
   | Omit<Extract<SqliteRequest, { type: "memory" }>, "id">
   | Omit<Extract<SqliteRequest, { type: "get" }>, "id">

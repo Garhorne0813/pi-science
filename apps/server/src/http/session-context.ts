@@ -18,13 +18,13 @@ export function hasLiveSession(
 }
 
 export async function hasKnownSession(
-  repository: Pick<AgentSessionRepository, "findPath">,
+  repository: Pick<AgentSessionRepository, "findSession">,
   sessions: Pick<NodeSessionService, "liveSessions">,
   workspace: string,
   sessionId: string,
 ): Promise<boolean> {
   return (
-    (await repository.findPath(workspace, sessionId)) !== null ||
+    (await repository.findSession(workspace, sessionId)) !== null ||
     hasLiveSession(sessions, workspace, sessionId)
   );
 }

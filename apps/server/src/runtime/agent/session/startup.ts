@@ -102,18 +102,20 @@ export async function createAdmitted(
         skills: config.skills,
         model_context_window_override: config.model_context_window_override,
       });
-      const path = await context.repository.findPath(cwd, runtime.sessionId);
-      if (!path) throw new Error("created agent session has no durable transcript");
-      await context.registry.register(cwd, runtime.sessionId, path);
+      const locator = await context.repository.findSession(cwd, runtime.sessionId);
+      if (!locator) throw new Error("created agent session has no durable transcript");
+      if (locator.kind === "file")
+        await context.registry.register(cwd, runtime.sessionId, locator.path);
       await context.attach(key, runtime, config.model!, config.thinking ?? null, config);
       return { id: runtime.sessionId };
     } catch (error) {
       await context.manager.stop(key);
       context.live.delete(identity(cwd, runtime.sessionId));
-      const path = await context.repository.findPath(cwd, runtime.sessionId);
-      if (path) {
-        await context.registry.markDeleted(cwd, runtime.sessionId, path);
-        await unlink(path);
+      const locator = await context.repository.findSession(cwd, runtime.sessionId);
+      if (locator?.kind === "sqlite") await context.repository.deleteCore(cwd, runtime.sessionId);
+      if (locator?.kind === "file") {
+        await context.registry.markDeleted(cwd, runtime.sessionId, locator.path);
+        await unlink(locator.path);
       }
       await unlink(configPath(cwd, runtime.sessionId)).catch((failure: NodeJS.ErrnoException) => {
         if (failure.code !== "ENOENT") throw failure;
@@ -329,8 +331,8 @@ export async function openOnce(
   config: PiConfig,
 ): Promise<Live | RuntimeResult> {
   const key = identity(cwd, sessionId);
-  const path = await context.repository.findPath(cwd, sessionId);
-  if (!path)
+  const locator = await context.repository.findSession(cwd, sessionId);
+  if (!locator)
     return { success: false, code: "not_found", error: "session not found in this workspace" };
   const saved = await readJson<Pick<PiConfig, "skills" | "model_context_window_override"> | null>(
     configPath(cwd, sessionId),
@@ -351,7 +353,7 @@ export async function openOnce(
   try {
     await context.beforeStart?.(cwd);
     seedWorkspaceAssets(cwd);
-    await context.registry.register(cwd, sessionId, path);
+    if (locator.kind === "file") await context.registry.register(cwd, sessionId, locator.path);
     const runtime = await context.manager.start(key, {
       cwd,
       sessionId,

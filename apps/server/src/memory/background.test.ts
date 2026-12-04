@@ -1,3 +1,4 @@
+import { AgentSessionRegistry } from "../runtime/agent/agent-session-registry.js";
 import assert from "node:assert/strict";
 import { AgentSessionRepository } from "../runtime/agent/agent-session-repository.js";
 import { ExecutionRepository } from "../runtime/executions/execution-repository.js";
@@ -45,8 +46,8 @@ beforeEach(async () => {
   memory = new MemoryService(
     store,
     new WorkspaceRepository(store),
-    new AgentSessionRepository(),
-    new ExecutionRepository(),
+    new AgentSessionRepository(new AgentSessionRegistry(store)),
+    new ExecutionRepository(store),
   );
   ctx = (await memory.context(root)).context;
   busy = false;
@@ -292,7 +293,9 @@ it("bounds extraction input and advances only the portion of the transcript actu
 
 it("queues science review with its own deduplication and leaves extraction cursor intact", async () => {
   const sessionRepository = memory.sessions;
-  const path = vi.spyOn(sessionRepository, "findPath").mockResolvedValue("/fixture/session.jsonl");
+  const path = vi
+    .spyOn(sessionRepository, "findSession")
+    .mockResolvedValue({ kind: "file", path: "/fixture/session.jsonl" });
   const messages = vi.spyOn(sessionRepository, "messages").mockResolvedValue([
     {
       id: "report",
@@ -377,7 +380,9 @@ it("queues science review with its own deduplication and leaves extraction curso
 
 it("rejects a science review result that fabricates its message source", async () => {
   const sessionRepository = memory.sessions;
-  const path = vi.spyOn(sessionRepository, "findPath").mockResolvedValue("/fixture/session.jsonl");
+  const path = vi
+    .spyOn(sessionRepository, "findSession")
+    .mockResolvedValue({ kind: "file", path: "/fixture/session.jsonl" });
   const messages = vi.spyOn(sessionRepository, "messages").mockResolvedValue([
     {
       id: "report",
@@ -424,7 +429,9 @@ it("rejects a science review result that fabricates its message source", async (
 
 it("queues a busy science review and discards output after cancellation", async () => {
   const sessionRepository = memory.sessions;
-  const path = vi.spyOn(sessionRepository, "findPath").mockResolvedValue("/fixture/session.jsonl");
+  const path = vi
+    .spyOn(sessionRepository, "findSession")
+    .mockResolvedValue({ kind: "file", path: "/fixture/session.jsonl" });
   const messages = vi.spyOn(sessionRepository, "messages").mockResolvedValue([
     {
       id: "report",
@@ -484,7 +491,9 @@ it("queues a busy science review and discards output after cancellation", async 
 
 it("requests an automatic science review on a settled turn without a frontend", async () => {
   const sessionRepository = memory.sessions;
-  const path = vi.spyOn(sessionRepository, "findPath").mockResolvedValue("/fixture/session.jsonl");
+  const path = vi
+    .spyOn(sessionRepository, "findSession")
+    .mockResolvedValue({ kind: "file", path: "/fixture/session.jsonl" });
   const messages = vi.spyOn(sessionRepository, "messages").mockResolvedValue([
     {
       id: "report",
@@ -513,7 +522,9 @@ it("requests an automatic science review on a settled turn without a frontend", 
 
 it("does not review an old report for failed, aborted or answerless turns", async () => {
   const sessionRepository = memory.sessions;
-  const path = vi.spyOn(sessionRepository, "findPath").mockResolvedValue("/fixture/session.jsonl");
+  const path = vi
+    .spyOn(sessionRepository, "findSession")
+    .mockResolvedValue({ kind: "file", path: "/fixture/session.jsonl" });
   const messages = vi.spyOn(sessionRepository, "messages").mockResolvedValue([
     {
       id: "report",
@@ -582,7 +593,9 @@ it("queues an automatic review through the HTTP route for the specified turn", a
   const { default: Fastify } = await import("fastify");
   const { registerProjectRoutes } = await import("../http/routes/project-routes.js");
   const sessionRepository = memory.sessions;
-  const path = vi.spyOn(sessionRepository, "findPath").mockResolvedValue("/fixture/session.jsonl");
+  const path = vi
+    .spyOn(sessionRepository, "findSession")
+    .mockResolvedValue({ kind: "file", path: "/fixture/session.jsonl" });
   const messages = vi.spyOn(sessionRepository, "messages").mockResolvedValue([
     {
       id: "report",
@@ -655,7 +668,9 @@ it("records known spend for failed model output and carries it into the same-run
 
 it("Dream can review collected historical-message evidence but cannot widen its source range", async () => {
   const sessionRepository = memory.sessions;
-  const path = vi.spyOn(sessionRepository, "findPath").mockResolvedValue("/fixture/session.jsonl");
+  const path = vi
+    .spyOn(sessionRepository, "findSession")
+    .mockResolvedValue({ kind: "file", path: "/fixture/session.jsonl" });
   const messages = vi.spyOn(sessionRepository, "messages").mockResolvedValue([
     {
       id: "known",

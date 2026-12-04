@@ -61,7 +61,7 @@ export function registerSessionReadRoutes(
           // example an internal title session). Directly resuming such a file
           // can make it live, but must not bypass that visibility decision.
           // A genuinely new live session has no file yet and is still added.
-          if (await sessionRepository.findPath(cwd, runtime.id)) continue;
+          if (await sessionRepository.findSession(cwd, runtime.id)) continue;
           sessions.unshift({
             id: runtime.id,
             cwd,

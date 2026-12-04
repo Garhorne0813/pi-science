@@ -240,6 +240,7 @@ export class WorkspaceRepository {
       },
       { sql: "PRAGMA defer_foreign_keys = ON" },
       ...[
+        "core_sessions",
         "session_queue_state",
         "session_queue_entries",
         "session_titles",
