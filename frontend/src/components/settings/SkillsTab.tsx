@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { AlertDialog } from "@astryxdesign/core/AlertDialog";
+import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { AlertTriangle, ChevronDown, Loader2, Package, Pencil, Plus, RotateCcw, ShieldCheck, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { apiRequest } from "../../lib/client/api";
@@ -95,7 +96,7 @@ function SkillTable({
                               <span className="truncate">{skill.name}</span>
                               {skill.source && <span className={`text-ui-caption font-normal ${sourceTone[skill.source]}`}>{skill.source}</span>}
                             </div>
-                            {!!skill.requirements?.length && <p className="mt-1 text-[10px] text-muted">{t("skills.requirements")}: {skill.requirements.map((item) => `${item.name}${item.version ? ` ${item.version}` : ""}`).join(", ")}</p>}
+                            {!!skill.requirements?.length && <p className="mt-1 text-[13px] text-settings-secondary">{t("skills.requirements")}: {skill.requirements.map((item) => `${item.name}${item.version ? ` ${item.version}` : ""}`).join(", ")}</p>}
                           </div>
                         </div>
                       </td>
@@ -253,7 +254,7 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 max-w-2xl">
           <p className="text-ui-body text-muted">{t("skills.settingsDescription")}</p>
-          <p className="mt-1 text-ui-caption text-muted">{t("skills.selectionHint")}</p>
+          <p className="mt-1 text-[13px] text-settings-secondary">{t("skills.selectionHint")}</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {configured && (
@@ -263,31 +264,28 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
             </button>
           )}
           {workspaceCwd && (
-            <DropdownMenu.Root>
-              <DropdownMenu.Trigger asChild>
-                <button type="button" disabled={saving !== null} className="flex min-h-10 items-center gap-1.5 rounded-input bg-accent px-3 text-ui-caption text-white hover:opacity-90 disabled:opacity-50">
+            <DropdownMenu
+              placement="below"
+              alignment="end"
+              menuWidth={240}
+              renderTrigger={(triggerProps) => (
+                <button
+                  {...triggerProps}
+                  type="button"
+                  disabled={saving !== null}
+                  className="flex min-h-10 items-center gap-1.5 rounded-input bg-accent px-3 text-ui-caption text-white hover:opacity-90 disabled:opacity-50"
+                >
                   <Plus size={12} />
                   {t("skills.add")}
                   <ChevronDown size={12} />
                 </button>
-              </DropdownMenu.Trigger>
-              <DropdownMenu.Portal>
-                <DropdownMenu.Content align="end" sideOffset={6} collisionPadding={8} className="ui-popover z-[110] min-w-[15rem] rounded-card p-1.5 text-ui-label text-text outline-none">
-                  <DropdownMenu.Item onSelect={() => { setEditing(null); setEditorOpen(true); }} className="flex min-h-10 cursor-default select-none items-center gap-2 rounded-input px-2.5 py-2 outline-none data-[highlighted]:bg-surface-hover">
-                    {t("skills.writeFromScratch")}
-                  </DropdownMenu.Item>
-                  <DropdownMenu.Item onSelect={() => setUploadOpen(true)} className="flex min-h-10 cursor-default select-none items-center gap-2 rounded-input px-2.5 py-2 outline-none data-[highlighted]:bg-surface-hover">
-                    {t("skills.uploadSkill")}
-                  </DropdownMenu.Item>
-                  <DropdownMenu.Item onSelect={() => setGithubOpen(true)} className="flex min-h-10 cursor-default select-none items-center gap-2 rounded-input px-2.5 py-2 outline-none data-[highlighted]:bg-surface-hover">
-                    {t("skills.githubImport")}
-                  </DropdownMenu.Item>
-                  <DropdownMenu.Item onSelect={() => setChatOpen(true)} className="flex min-h-10 cursor-default select-none items-center gap-2 rounded-input px-2.5 py-2 outline-none data-[highlighted]:bg-surface-hover">
-                    {t("skills.chatWithClaude")}
-                  </DropdownMenu.Item>
-                </DropdownMenu.Content>
-              </DropdownMenu.Portal>
-            </DropdownMenu.Root>
+              )}
+            >
+              <DropdownMenuItem label={t("skills.writeFromScratch")} onClick={() => { setEditing(null); setEditorOpen(true); }} />
+              <DropdownMenuItem label={t("skills.uploadSkill")} onClick={() => setUploadOpen(true)} />
+              <DropdownMenuItem label={t("skills.githubImport")} onClick={() => setGithubOpen(true)} />
+              <DropdownMenuItem label={t("skills.chatWithClaude")} onClick={() => setChatOpen(true)} />
+            </DropdownMenu>
           )}
         </div>
       </div>
@@ -318,16 +316,17 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
       </div>
 
       {deleteConfirm && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/40 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setDeleteConfirm(null); }}>
-          <div role="alertdialog" aria-modal="true" aria-label={t("skills.deleteTitle", { name: deleteConfirm.name })} className="ui-dialog w-[min(420px,calc(100vw-32px))] rounded-large border border-border bg-surface-raised p-5 shadow-pop">
-            <h2 className="text-ui-title font-medium text-text">{t("skills.deleteTitle", { name: deleteConfirm.name })}</h2>
-            <p className="mt-2 text-ui-body text-muted">{t("skills.deleteMessage", { name: deleteConfirm.name })}</p>
-            <div className="mt-4 flex justify-end gap-2">
-              <button type="button" className="min-h-10 rounded-input border border-border px-3 text-ui-caption text-muted hover:bg-surface-2" onClick={() => setDeleteConfirm(null)}>{t("common.cancel")}</button>
-              <button type="button" onClick={() => void confirmDelete(deleteConfirm)} className="min-h-10 rounded-input bg-error px-3 text-ui-caption text-white">{t("skills.deleteConfirm")}</button>
-            </div>
-          </div>
-        </div>
+        <AlertDialog
+          isOpen
+          onOpenChange={(open) => { if (!open) setDeleteConfirm(null); }}
+          title={t("skills.deleteTitle", { name: deleteConfirm.name })}
+          description={t("skills.deleteMessage", { name: deleteConfirm.name })}
+          cancelLabel={t("common.cancel")}
+          actionLabel={t("skills.deleteConfirm")}
+          actionVariant="destructive"
+          onAction={() => void confirmDelete(deleteConfirm)}
+          className="ui-dialog"
+        />
       )}
 
       <SkillEditorDialog open={editorOpen} cwd={workspaceCwd ?? ""} initial={editing} onClose={() => { setEditorOpen(false); void reload(); }} />

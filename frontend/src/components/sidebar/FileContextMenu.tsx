@@ -1,6 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
+import { DropdownMenuDivider, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { Copy, Download, ExternalLink, FilePlus, FolderPlus, Link2, Pencil, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { AnchoredDropdownMenu } from "../ui/overlays/AnchoredDropdownMenu";
 
 export interface FileListEntry {
   path: string;
@@ -17,7 +19,7 @@ export function FileContextMenu({ entry, referenced, point, onClose, onToggleRef
   referenced: boolean;
   point: ContextPoint;
   onClose: () => void;
-  onToggleReference: () => void;
+  onToggleReference?: () => void;
   onCopy: (text: string) => void;
   /** Copy the absolute path instead of the workspace-relative one. Omitted by
    *  callers that have no workspace cwd to resolve against. */
@@ -35,52 +37,73 @@ export function FileContextMenu({ entry, referenced, point, onClose, onToggleRef
   onDelete: () => void;
 }) {
   const { t } = useTranslation();
-  const ref = useRef<HTMLDivElement>(null);
-  const [direction, setDirection] = useState({ left: false, up: false });
+  const cursorAnchorRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const hasCreateActions = Boolean(onCreateFile || onCreateFolder);
 
-  useLayoutEffect(() => {
-    const rect = ref.current?.getBoundingClientRect();
-    if (!rect) return;
-    setDirection({ left: point.x + rect.width > window.innerWidth - 8, up: point.y + rect.height > window.innerHeight - 8 });
-  }, [point.x, point.y]);
-
+  // A cursor-anchored context menu sits at fixed viewport coordinates rather
+  // than following a scrolling file row, so external scroll or resize must
+  // dismiss it before another row slides underneath the open menu.
   useEffect(() => {
-    const close = () => onClose();
-    const keydown = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
-    document.addEventListener("click", close);
-    window.addEventListener("resize", close);
-    window.addEventListener("scroll", close, true);
-    document.addEventListener("keydown", keydown);
-    return () => {
-      document.removeEventListener("click", close);
-      window.removeEventListener("resize", close);
-      window.removeEventListener("scroll", close, true);
-      document.removeEventListener("keydown", keydown);
+    const handleScroll = (event: Event) => {
+      const menuId = cursorAnchorRef.current?.getAttribute("aria-controls");
+      const menuEl = menuId ? document.getElementById(menuId) : null;
+      const surface = menuEl?.closest("[popover]") ?? menuEl;
+      if (event.target instanceof Node && surface?.contains(event.target)) {
+        return;
+      }
+      onCloseRef.current();
     };
-  }, [onClose]);
+    const handleResize = () => onCloseRef.current();
+    window.addEventListener("scroll", handleScroll, true);
+    window.addEventListener("resize", handleResize);
+    return () => {
+      window.removeEventListener("scroll", handleScroll, true);
+      window.removeEventListener("resize", handleResize);
+    };
+  }, []);
 
   return (
-    <div ref={ref} role="menu" className="ui-popover fixed z-50 w-[180px] max-w-[calc(100vw-16px)] rounded-card p-1" style={{ left: point.x, top: point.y, transform: `translate(${direction.left ? "-100%" : "0"}, ${direction.up ? "-100%" : "0"})` }} onClick={(event) => event.stopPropagation()}>
-      {onCreateFile && <MenuButton icon={<FilePlus size={12} />} label={t("files.newFile")} onClick={onCreateFile} />}
-      {onCreateFolder && <MenuButton icon={<FolderPlus size={12} />} label={t("files.newFolder")} onClick={onCreateFolder} />}
-      <MenuDivider />
-      <MenuButton icon={<Link2 size={12} />} label={referenced ? (entry.isDir ? t("files.removeFolderReference") : t("files.removeFileReference")) : (entry.isDir ? t("files.referenceFolder") : t("files.referenceFile"))} onClick={onToggleReference} />
-      <MenuButton icon={<Copy size={12} />} label={t("files.copyPath")} onClick={() => onCopy(entry.path)} />
-      {onCopyAbsolutePath && <MenuButton icon={<Copy size={12} />} label={t("files.copyAbsolutePath")} onClick={onCopyAbsolutePath} />}
-      <MenuButton icon={<Copy size={12} />} label={t("files.copyName")} onClick={() => onCopy(entry.name)} />
-      {onDownload && !entry.isDir && <MenuButton icon={<Download size={12} />} label={t("files.download")} onClick={onDownload} />}
-      {onReveal && <MenuButton icon={<ExternalLink size={12} />} label={t("files.revealInFileManager")} onClick={onReveal} />}
-      <MenuDivider />
-      {onRename && <MenuButton icon={<Pencil size={12} />} label={t("files.rename")} onClick={onRename} />}
-      <MenuButton danger icon={<Trash2 size={12} />} label={t("common.delete")} onClick={onDelete} />
-    </div>
+    <>
+      <div
+        ref={cursorAnchorRef}
+        aria-hidden="true"
+        className="pointer-events-none fixed h-px w-px"
+        style={{ left: point.x, top: point.y }}
+      />
+      <AnchoredDropdownMenu
+        anchorRef={cursorAnchorRef}
+        focusMode="container"
+        ariaLabel={entry.name}
+        placement="below"
+        alignment="start"
+        menuWidth={200}
+        menuMaxHeight={480}
+        onClose={() => onClose()}
+      >
+        {onCreateFile && <DropdownMenuItem icon={<FilePlus size={14} />} label={t("files.newFile")} onClick={onCreateFile} />}
+        {onCreateFolder && <DropdownMenuItem icon={<FolderPlus size={14} />} label={t("files.newFolder")} onClick={onCreateFolder} />}
+        {hasCreateActions && <DropdownMenuDivider />}
+        <DropdownMenuItem
+          icon={<Link2 size={14} />}
+          label={onToggleReference
+            ? t(entry.isDir
+              ? (referenced ? "files.removeFolderReference" : "files.referenceFolder")
+              : (referenced ? "files.removeFileReference" : "files.referenceFile"))
+            : t("files.referenceRequiresConversation")}
+          isDisabled={!onToggleReference}
+          onClick={onToggleReference}
+        />
+        <DropdownMenuItem icon={<Copy size={14} />} label={t("files.copyPath")} onClick={() => onCopy(entry.path)} />
+        {onCopyAbsolutePath && <DropdownMenuItem icon={<Copy size={14} />} label={t("files.copyAbsolutePath")} onClick={onCopyAbsolutePath} />}
+        <DropdownMenuItem icon={<Copy size={14} />} label={t("files.copyName")} onClick={() => onCopy(entry.name)} />
+        {onDownload && !entry.isDir && <DropdownMenuItem icon={<Download size={14} />} label={t("files.download")} onClick={onDownload} />}
+        {onReveal && <DropdownMenuItem icon={<ExternalLink size={14} />} label={t("files.revealInFileManager")} onClick={onReveal} />}
+        <DropdownMenuDivider />
+        {onRename && <DropdownMenuItem icon={<Pencil size={14} />} label={t("files.rename")} onClick={onRename} />}
+        <DropdownMenuItem variant="destructive" icon={<Trash2 size={14} />} label={t("common.delete")} onClick={onDelete} />
+      </AnchoredDropdownMenu>
+    </>
   );
-}
-
-function MenuDivider() {
-  return <div role="separator" className="my-1 h-px bg-faint" />;
-}
-
-function MenuButton({ icon, label, onClick, danger = false }: { icon: React.ReactNode; label: string; onClick: () => void; danger?: boolean }) {
-  return <button type="button" role="menuitem" onClick={onClick} className={`flex w-full items-center gap-2 rounded-input px-3 py-1.5 text-left text-[12px] ${danger ? "text-error-text hover:bg-error/10" : "text-text hover:bg-surface-hover"}`}><span className={danger ? "" : "text-muted"}>{icon}</span>{label}</button>;
 }

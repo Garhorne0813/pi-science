@@ -131,7 +131,6 @@ function applySkillPolicy(skills: Skill[], policy: RuntimeSkillPolicy): Skill[] 
 
 export class SessionRuntime {
   readonly sessionId: string;
-  private memoryClient?: AgentMemoryClient;
   private initializeMcp?: (signal: AbortSignal) => Promise<void>;
   private mcpStartup?: Promise<void>;
   private mcpController?: AbortController;
@@ -520,6 +519,7 @@ export class SessionRuntime {
             if (!configuration) throw new Error("Current lane configuration is unavailable");
             return [
               prompt.base,
+              await memoryClient?.instructions(prompt.memory),
               runtimeContext(
                 { ...configuration, executionScope: sandboxIdentity.executionScope ?? "workspace" },
                 prompt.version,
@@ -583,22 +583,6 @@ export class SessionRuntime {
       runtime.promptTemplates = templates.promptTemplates;
       runtime.subagents = subagents;
       runtime.models = models;
-      runtime.memoryClient = memoryClient;
-      if (memoryClient) {
-        const latest = (await session.findEntries(undefined, context)).findLast(
-          (entry) => entry.type === "message" && entry.message.role === "user",
-        );
-        if (latest?.type === "message" && latest.message.role === "user") {
-          const content = latest.message.content;
-          memoryClient.query =
-            typeof content === "string"
-              ? content
-              : content
-                  .filter((part) => part.type === "text")
-                  .map((part) => (part.type === "text" ? part.text : ""))
-                  .join("\n");
-        }
-      }
       runtime.runtimeEpoch = runtimeEpoch;
       runtime.eventSequence = () => eventSequence;
       const snapshot = await runtime.resnapshot();
@@ -1006,7 +990,6 @@ export class SessionRuntime {
           const prepared = this.prepareMessage(rawMessage);
           if (!prepared.ok) return { success: false, code: prepared.code, error: prepared.error };
           const message = prepared.message;
-          if (this.memoryClient) this.memoryClient.query = message;
           const admitted = await this.lane.accept(
             {
               kind: "prompt",

@@ -1,15 +1,27 @@
+import { blankComposerDraftKey } from "../../lib/client/session-key";
 import { Outlet, useLocation, useMatch } from "react-router-dom";
 import { lazy, Suspense, useState, useEffect, useRef, useCallback } from "react";
 import { useUiStore } from "../../lib/ui";
 import { RightPane } from "../../components/inspector/RightPane";
 import { PreviewPaneControls } from "../../components/inspector/PreviewPaneControls";
 import { ErrorBoundary } from "../../components/ErrorBoundary";
-import { WorkspaceProjectSwitcher } from "../../components/sidebar/WorkspaceProjectSwitcher";
-import { useWorkspaceCwd } from "../../lib/workspace";
+import { useWorkspaceCwd, workspacePathLeaf } from "../../lib/workspace";
 import { cn } from "../../lib/ui";
-import { ChevronsLeft, PanelLeftOpen } from "lucide-react";
+import { ChevronDown, ChevronsLeft, FolderOpen, PanelLeftOpen, Search } from "lucide-react";
 import { IconButton } from "../../components/ui/Icon";
 import { NARROW_MEDIA_QUERY, isNarrowViewport } from "../../lib/ui/viewport";
+import {
+  formatCommandPaletteShortcutHint,
+  preloadCommandPalette,
+  useCommandPaletteShortcut,
+} from "../../components/command-palette/useCommandPaletteShortcut";
+
+const WorkspaceProjectSwitcher = lazy(() =>
+  import("../../components/sidebar/WorkspaceProjectSwitcher").then((module) => ({ default: module.WorkspaceProjectSwitcher })),
+);
+const WorkspaceCommandPalette = lazy(() =>
+  import("../../components/command-palette/WorkspaceCommandPalette").then((module) => ({ default: module.WorkspaceCommandPalette })),
+);
 
 // Load workspace-only tabs and menus without adding them to the initial page graph.
 const SidebarMainArea = lazy(() => import("../../components/sidebar/SidebarMainArea").then(module => ({ default: module.SidebarMainArea })));
@@ -17,16 +29,22 @@ const SidebarMainArea = lazy(() => import("../../components/sidebar/SidebarMainA
 // The settings bundle (dialog + tabs) only loads on first open.
 const SettingsDialog = lazy(() => import("../../components/settings/SettingsDialog").then((m) => ({ default: m.SettingsDialog })));
 
-type InspectorTabsModule = { default: typeof import("../../components/inspector/InspectorTabs").InspectorTabs };
+type InspectorTabsComponent = typeof import("../../components/inspector/InspectorTabs").InspectorTabs;
+type InspectorTabsProps = React.ComponentProps<InspectorTabsComponent>;
+type InspectorTabsModule = { default: InspectorTabsComponent };
 type FileTreePaneComponent = typeof import("../../components/inspector/PreviewFileTreePane").PreviewFileTreePane;
 
 const INSPECTOR_LOAD_TIMEOUT_MS = 15_000;
 let inspectorTabsModule: Promise<InspectorTabsModule> | null = null;
+let resolvedInspectorTabs: InspectorTabsComponent | null = null;
 
 function loadInspectorTabs(): Promise<InspectorTabsModule> {
   if (!inspectorTabsModule) {
     const moduleRequest = import("../../components/inspector/InspectorTabs")
-      .then((module) => ({ default: module.InspectorTabs }));
+      .then((module) => {
+        resolvedInspectorTabs = module.InspectorTabs;
+        return { default: module.InspectorTabs };
+      });
     inspectorTabsModule = new Promise<InspectorTabsModule>((resolve, reject) => {
       const timeoutId = window.setTimeout(
         () => reject(new Error("Preview module load timed out")),
@@ -47,6 +65,7 @@ function loadInspectorTabs(): Promise<InspectorTabsModule> {
         // Do not permanently cache a rejected chunk request. A fresh lazy
         // component can retry it from the preview's local error state.
         inspectorTabsModule = null;
+        resolvedInspectorTabs = null;
         throw error;
       });
   }
@@ -54,6 +73,32 @@ function loadInspectorTabs(): Promise<InspectorTabsModule> {
 }
 
 const InitialInspectorTabs = lazy(loadInspectorTabs);
+
+/**
+ * Lock the InspectorTabs component type for the lifetime of one mounted preview
+ * instance inside a stable `<Suspense>` tree. When preload finished before the
+ * preview opened, `TabsComponent` starts as the concrete module (zero Suspense
+ * throttle); when opening raced ahead of preload, `TabsComponent` stays the
+ * lazy wrapper across subsequent parent re-renders so open tabs, drafts, and
+ * focus are never remounted.
+ */
+function InspectorTabsHost({
+  lazyTabs,
+  fallback,
+  ...props
+}: InspectorTabsProps & {
+  lazyTabs: React.LazyExoticComponent<InspectorTabsComponent>;
+  fallback: React.ReactNode;
+}) {
+  const [TabsComponent] = useState<React.ComponentType<InspectorTabsProps>>(
+    () => resolvedInspectorTabs ?? lazyTabs,
+  );
+  return (
+    <Suspense fallback={fallback}>
+      <TabsComponent {...props} />
+    </Suspense>
+  );
+}
 import { useTranslation } from "react-i18next";
 import { conversationSessionId } from "../../lib/conversation/session-route";
 import { rememberLastConversation } from "../../lib/conversation/last-conversation";
@@ -77,6 +122,12 @@ export function ProjectsLayout() {
   const setInspectorMaximized = useUiStore((s) => s.setInspectorMaximized);
   const setSidebarWidth = useUiStore((s) => s.setSidebarWidth);
   const settingsOpen = useUiStore((s) => s.settingsOpen);
+  const {
+    open: commandPaletteOpen,
+    hasOpened: commandPaletteLoaded,
+    openPalette: openCommandPalette,
+    setPaletteOpen: setCommandPaletteOpen,
+  } = useCommandPaletteShortcut();
   const [LazyInspectorTabs, setLazyInspectorTabs] = useState(() => InitialInspectorTabs);
   const [inspectorLoadAttempt, setInspectorLoadAttempt] = useState(0);
   const [FileTreePane, setFileTreePane] = useState<FileTreePaneComponent | null>();
@@ -101,9 +152,13 @@ export function ProjectsLayout() {
   useEffect(() => {
     if (activeCwd && activeConversationSessionId) rememberLastConversation(activeCwd, activeConversationSessionId);
   }, [activeConversationSessionId, activeCwd]);
-  const isConversationRoute = isWorkspace && (
-    location.pathname === workspaceRoot || location.pathname === `${workspaceRoot}/new` || location.pathname.startsWith(`${workspaceRoot}/session/`)
+  const isBlankConversationRoute = isWorkspace && (
+    location.pathname === workspaceRoot || location.pathname === `${workspaceRoot}/new`
   );
+  const isConversationRoute = isBlankConversationRoute
+    || (isWorkspace && location.pathname.startsWith(`${workspaceRoot}/session/`));
+  const fileReferenceScope = activeConversationSessionId
+    ?? (activeCwd && isBlankConversationRoute ? blankComposerDraftKey(activeCwd, location.key) : undefined);
   const supportsFileTree = isWorkspace && !isFilesPage;
   const previewOnLeft = supportsFileTree && previewPaneSide === "left";
   const hasActivePreview = !!activeInspectorTabId && inspectorTabs.length > 0;
@@ -242,7 +297,34 @@ export function ProjectsLayout() {
         <aside ref={panelRef} tabIndex={-1} id="workspace-context-panel" aria-label={t("sidebar.workspaceContent")} hidden={contextPanelCollapsed} className={cn(contextPanelCollapsed && "!hidden", "app-sidebar sidebar-enter absolute inset-y-0 left-0 z-[60] flex h-full shrink-0 flex-col overflow-hidden border-r border-faint md:relative md:z-auto")} style={{ width: sidebarDragWidth ?? sidebarWidth, maxWidth: "min(88vw, 420px)" }}>
           <div className="flex h-full min-h-0 flex-col px-3 py-3">
             <header className="mb-2.5 flex shrink-0 items-center gap-1.5">
-              <div ref={headerLinkRef} tabIndex={-1} className="flex min-w-0 flex-1"><WorkspaceProjectSwitcher cwd={activeCwd} /></div>
+              <div ref={headerLinkRef} tabIndex={-1} className="flex min-w-0 flex-1">
+                <Suspense
+                  fallback={
+                    <button
+                      type="button"
+                      className="flex min-w-0 flex-1 items-center gap-2 rounded-input px-2 py-1.5 text-left text-text transition-colors hover:bg-surface-hover"
+                      aria-label={t("projects.switchProject")}
+                    >
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-input bg-accent-soft text-accent"><FolderOpen size={15} /></span>
+                      <span className="min-w-0 flex-1 truncate text-ui-body font-semibold tracking-[-0.015em]">{workspacePathLeaf(activeCwd)}</span>
+                      <ChevronDown size={15} className="shrink-0 text-muted" />
+                    </button>
+                  }
+                >
+                  <WorkspaceProjectSwitcher cwd={activeCwd} />
+                </Suspense>
+              </div>
+              <button
+                type="button"
+                aria-label={t("commandPalette.open")}
+                title={`${t("commandPalette.open")} (${formatCommandPaletteShortcutHint()})`}
+                onClick={openCommandPalette}
+                onPointerEnter={preloadCommandPalette}
+                onFocus={preloadCommandPalette}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-input border border-faint bg-surface-2 p-0 text-muted transition-colors hover:bg-surface-hover hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <Search size={13} aria-hidden="true" />
+              </button>
               <IconButton icon={ChevronsLeft} label={t("shell.collapseContextPanel")} title={t("shell.collapseContextPanel")} aria-controls="workspace-context-panel" aria-expanded={!contextPanelCollapsed} onClick={closeContextPanel} className="hover:bg-surface-hover" />
             </header>
             <Suspense fallback={<div role="status" className="min-h-0 flex-1 p-2 text-ui-label text-muted">{t("inspector.loading")}</div>}><SidebarMainArea key={activeCwd} cwd={activeCwd} /></Suspense>
@@ -295,7 +377,7 @@ export function ProjectsLayout() {
         >
           <div className="relative flex h-full min-w-0 overflow-hidden">
             {showFileTree && activeCwd && (
-              FileTreePane ? <FileTreePane cwd={activeCwd} conversationKey={activeConversationSessionId} split={hasActivePreview} />
+              FileTreePane ? <FileTreePane cwd={activeCwd} conversationKey={fileReferenceScope} split={hasActivePreview} />
                 : (
                   <div className="flex h-full flex-1 items-center justify-center gap-2 text-sm text-muted">
                     {FileTreePane === null ? (
@@ -328,6 +410,7 @@ export function ProjectsLayout() {
                         className="rounded-input bg-surface-2 px-3 py-1.5 text-xs text-text hover:bg-surface"
                         onClick={() => {
                           inspectorTabsModule = null;
+                          resolvedInspectorTabs = null;
                           setLazyInspectorTabs(() => lazy(loadInspectorTabs));
                           setInspectorLoadAttempt((attempt) => attempt + 1);
                         }}
@@ -337,16 +420,16 @@ export function ProjectsLayout() {
                     </div>
                   )}
                 >
-                  <Suspense fallback={<div className="flex h-full items-center justify-center text-sm text-muted">{t("inspector.loading")}</div>}>
-                    <LazyInspectorTabs
-                      tabs={inspectorTabs}
-                      activeTabId={activeInspectorTabId}
-                      cwd={activeCwd || undefined}
-                      sessionId={activeConversationSessionId}
-                      reserveControls={showPreviewControls}
-                      showFileTreeToggle={supportsFileTree}
-                    />
-                  </Suspense>
+                  <InspectorTabsHost
+                    lazyTabs={LazyInspectorTabs}
+                    fallback={<div className="flex h-full items-center justify-center text-sm text-muted">{t("inspector.loading")}</div>}
+                    tabs={inspectorTabs}
+                    activeTabId={activeInspectorTabId}
+                    cwd={activeCwd || undefined}
+                    sessionId={activeConversationSessionId}
+                    reserveControls={showPreviewControls}
+                    showFileTreeToggle={supportsFileTree}
+                  />
                 </ErrorBoundary>
               </div>
             )}
@@ -358,6 +441,15 @@ export function ProjectsLayout() {
       {settingsOpen && (
         <Suspense fallback={null}>
           <SettingsDialog />
+        </Suspense>
+      )}
+      {commandPaletteLoaded && (
+        <Suspense fallback={null}>
+          <WorkspaceCommandPalette
+            isOpen={commandPaletteOpen}
+            onOpenChange={setCommandPaletteOpen}
+            cwd={activeCwd || null}
+          />
         </Suspense>
       )}
     </div>

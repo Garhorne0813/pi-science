@@ -6,18 +6,8 @@ import { collectCodeRanges, containerContinuationPrefix, markdownCodeRanges, typ
 
 export type MarkdownRenderMode = "streaming" | "final";
 
-/** Streaming frames re-parse the whole buffer, and that cost grows with it:
- *  measurable single-frame spikes reach ~190 ms at 500 lines and ~274 ms at
- *  1000 lines, so the main thread never catches up while a long message
- *  streams. Past this budget the view shows the same characters as plain
- *  monospace text and renders Markdown once the message settles (`final`
- *  bypasses the budget entirely), so what the reader ends up with is
- *  unchanged.
- *
- *  The two limits are the first of "long enough that formatting still helps"
- *  (16 KB) and "long enough that the reader scrolls instead of reading
- *  structure" (200 lines). Constants are exported so the behavior is testable
- *  without hard-coding 16 * 1024 / 200 in the view. */
+/** Above either limit, batch Markdown updates over a longer interval so a
+ * growing answer does not trigger a full parse on every animation frame. */
 export const STREAMING_PLAIN_TEXT_MAX_BYTES = 16 * 1024;
 export const STREAMING_PLAIN_TEXT_MAX_LINES = 200;
 

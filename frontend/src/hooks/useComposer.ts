@@ -1,8 +1,9 @@
 import { pendingSteerRequests, promptContentDigest } from "../lib/client/prompt-request-cache";
 import { v4 as uuidv4 } from "uuid";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { blankComposerDraftKey, sessionKey } from "../lib/client/session-key";
 import { useRuntimeStore } from "../lib/agent-runtime";
 import { useUiStore } from "../lib/ui";
 import { apiRequest } from "../lib/client/api";
@@ -10,9 +11,37 @@ import { injectWorkspaceReferences, readWorkspaceReferenceDrag, WORKSPACE_REFERE
 import { useFeedback } from "../components/feedback/feedback-context";
 import type { ResearchStarter } from "../components/conversation/ResearchModePicker";
 import { injectSubagentMentions } from "../lib/conversation";
-import { inlineWorkspaceReferences, validComposerEntities, type ComposerEntity } from "../lib/conversation/composer-document";
+import { EMPTY_COMPOSER_DRAFT, inlineWorkspaceReferences, validComposerEntities, type ComposerEntity } from "../lib/conversation/composer-document";
 import { useActiveMessageQuote, useMessageQuoteStore } from "../lib/conversation/message-quote";
 import { composeQuotedPrompt } from "../lib/conversation/quoted-message";
+
+/** Keep both drafts reachable if the new session already has a draft. */
+function adoptComposerDraft(cwd: string, blankKey: string, sessionId: string): boolean {
+  const drafts = useRuntimeStore.getState().composerDrafts;
+  const { workspaceReferences, moveWorkspaceReferences } = useUiStore.getState();
+  const hasReferences = (key: string) => workspaceReferences.some(
+    (item) => item.cwd === cwd && item.conversationKey === key,
+  );
+  const blank = drafts[blankKey];
+  if (!blank && !hasReferences(blankKey)) return true;
+  const targetKey = sessionKey(cwd, sessionId);
+  if (drafts[targetKey] || hasReferences(sessionId)) return false;
+
+  if (blank) {
+    const next = { ...drafts, [targetKey]: blank };
+    delete next[blankKey];
+    useRuntimeStore.setState({ composerDrafts: next });
+  }
+  moveWorkspaceReferences(cwd, blankKey, sessionId);
+  return true;
+}
+
+function uploadDraftKey(originalKey: string, upload: symbol): string | undefined {
+  const drafts = useRuntimeStore.getState().composerDrafts;
+  if (drafts[originalKey]?.uploads?.includes(upload)) return originalKey;
+  // A first send can move the draft while its upload request is still pending.
+  return Object.keys(drafts).find((key) => drafts[key]?.uploads?.includes(upload));
+}
 
 /**
  * Composer state and send pipeline: attachments, drag-and-drop, IME guards,
@@ -23,8 +52,6 @@ export function useComposer(params: {
   conversationKey?: string | null;
   selectedModel: string;
   configuringModel?: boolean;
-  reviewingProject: boolean;
-  setReviewNotice: (notice: string) => void;
   research: {
     mode: ResearchStarter | null;
     setMode: (mode: ResearchStarter | null) => void;
@@ -32,7 +59,7 @@ export function useComposer(params: {
   /** Fired right before a real message is dispatched. */
   onSend?: () => void;
 }) {
-  const { cwd, conversationKey = null, selectedModel, configuringModel = false, reviewingProject, setReviewNotice, research, onSend } = params;
+  const { cwd, conversationKey = null, selectedModel, configuringModel = false, research, onSend } = params;
   const { t } = useTranslation();
   const { toast } = useFeedback();
   const navigate = useNavigate();
@@ -42,21 +69,41 @@ export function useComposer(params: {
   const sendSteer = useRuntimeStore((s) => s.sendSteer);
   const enqueueMessage = useRuntimeStore((s) => s.enqueueMessage);
   const activeSessionId = useRuntimeStore((s) => s.activeSessionId);
-  const referenceScope = conversationKey;
-  const input = useRuntimeStore((s) => s.draft);
+  const draftKey = conversationKey ? sessionKey(cwd, conversationKey) : blankComposerDraftKey(cwd, location.key);
+  const referenceScope = conversationKey ?? draftKey;
+  const { value: input, files, entities } = useRuntimeStore(
+    (s) => s.composerDrafts[draftKey] ?? EMPTY_COMPOSER_DRAFT,
+  );
   const setDraft = useRuntimeStore((s) => s.setDraft);
+  const updateComposerDraft = useRuntimeStore((s) => s.updateComposerDraft);
   const quote = useActiveMessageQuote();
   const composerRevisionRef = useRef(0);
-  const setInput = useCallback((value: string) => { composerRevisionRef.current += 1; setDraft(value); }, [setDraft]);
-  const [files, updateFiles] = useState<File[]>([]);
-  const [entities, updateEntities] = useState<ComposerEntity[]>([]);
-  const setFiles = useCallback<React.Dispatch<React.SetStateAction<File[]>>>((value) => { composerRevisionRef.current += 1; updateFiles(value); }, []);
-  const setEntities = useCallback<React.Dispatch<React.SetStateAction<ComposerEntity[]>>>((value) => { composerRevisionRef.current += 1; updateEntities(value); }, []);
+  const setInput = useCallback((value: SetStateAction<string>) => {
+    composerRevisionRef.current += 1;
+    setDraft(value, draftKey);
+  }, [draftKey, setDraft]);
+  const setFiles = useCallback((value: SetStateAction<File[]>) => {
+    composerRevisionRef.current += 1;
+    updateComposerDraft(draftKey, (draft) => ({
+      ...draft, files: typeof value === "function" ? value(draft.files) : value,
+    }));
+  }, [draftKey, updateComposerDraft]);
+  const setEntities = useCallback((value: SetStateAction<ComposerEntity[]>) => {
+    composerRevisionRef.current += 1;
+    updateComposerDraft(draftKey, (draft) => ({
+      ...draft, entities: typeof value === "function" ? value(draft.entities) : value,
+    }));
+  }, [draftKey, updateComposerDraft]);
+  const clearDraft = () => {
+    composerRevisionRef.current += 1;
+    updateComposerDraft(draftKey, () => EMPTY_COMPOSER_DRAFT);
+  };
   const validEntities = useMemo(() => validComposerEntities(input, entities), [input, entities]);
   const mentions = useMemo(() => validEntities.flatMap((entity) => entity.kind === "mention"
     ? [{ id: entity.id, name: entity.name, start: entity.start, end: entity.end }] : []), [validEntities]);
   const inlineReferences = useMemo(() => inlineWorkspaceReferences(validEntities), [validEntities]);
   const [dragOver, setDragOver] = useState(false);
+  const [commandNotice, setCommandNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // Track IME composition state ourselves because some browsers fire
@@ -65,65 +112,82 @@ export function useComposer(params: {
   const composingRef = useRef(false);
   const allWorkspaceReferences = useUiStore((state) => state.workspaceReferences);
   const workspaceReferences = useMemo(
-    () => allWorkspaceReferences.filter((item) => item.cwd === cwd && (item.conversationKey === undefined || item.conversationKey === referenceScope)),
+    () => allWorkspaceReferences.filter((item) => item.cwd === cwd && item.conversationKey === referenceScope),
     [allWorkspaceReferences, cwd, referenceScope],
   );
   const clearWorkspaceReferences = useUiStore((state) => state.clearWorkspaceReferences);
   const addWorkspaceReference = useUiStore((state) => state.addWorkspaceReference);
-  const composerContextRef = useRef<{ cwd: string; conversationKey: string | null; sessionId: string | null } | null>(null);
+  const composerContextRef = useRef<{ cwd: string; draftKey: string; conversationKey: string | null; sessionId: string | null } | null>(null);
 
   useEffect(() => {
     const unsubscribeRuntime = useRuntimeStore.subscribe((state, previous) => {
-      if (state.draft !== previous.draft || (previous.activeSessionId !== null && state.activeSessionId !== previous.activeSessionId)) composerRevisionRef.current += 1;
+      const currentDraft = state.composerDrafts[draftKey];
+      const previousDraft = previous.composerDrafts[draftKey];
+      if (currentDraft !== previousDraft || (previous.activeSessionId !== null && state.activeSessionId !== previous.activeSessionId)) composerRevisionRef.current += 1;
     });
     const unsubscribeUi = useUiStore.subscribe((state, previous) => {
-      const current = state.workspaceReferences.filter((reference) => reference.cwd === cwd && (reference.conversationKey === undefined || reference.conversationKey === referenceScope));
-      const before = previous.workspaceReferences.filter((reference) => reference.cwd === cwd && (reference.conversationKey === undefined || reference.conversationKey === referenceScope));
+      const current = state.workspaceReferences.filter((reference) => reference.cwd === cwd && reference.conversationKey === referenceScope);
+      const before = previous.workspaceReferences.filter((reference) => reference.cwd === cwd && reference.conversationKey === referenceScope);
       if (current.length !== before.length || current.some((reference, index) => reference !== before[index])) composerRevisionRef.current += 1;
     });
     return () => { unsubscribeRuntime(); unsubscribeUi(); composerRevisionRef.current += 1; };
-  }, [cwd, referenceScope]);
+  }, [cwd, draftKey, referenceScope]);
 
   useEffect(() => {
-    const composerContext = { cwd, conversationKey, sessionId: activeSessionId };
+    const composerContext = { cwd, draftKey, conversationKey, sessionId: activeSessionId };
     const previousContext = composerContextRef.current;
     composerContextRef.current = composerContext;
-    const sameDraft = previousContext?.cwd === cwd && previousContext.conversationKey === conversationKey;
-    // Attaching a runtime to the current blank draft is not switching conversations.
-    // Keep text, mentions, references and attachments while slash discovery initializes it.
-    const adoptedDraft = sameDraft && previousContext?.sessionId === null && activeSessionId !== null;
+    if (previousContext && previousContext.draftKey !== draftKey) {
+      setCommandNotice(null);
+      setDragOver(false);
+    }
+
     const adoptedRegionQuestionSession = Boolean((location.state as { preserveRegionQuestionDraft?: boolean } | null)?.preserveRegionQuestionDraft)
       && previousContext?.cwd === cwd && previousContext.conversationKey === null
       && conversationKey !== null && conversationKey === activeSessionId;
-    if (previousContext && (!sameDraft || previousContext.sessionId !== activeSessionId) && !adoptedDraft && !adoptedRegionQuestionSession) {
-      setInput("");
-      setEntities([]);
-      setFiles([]);
+    if (adoptedRegionQuestionSession) {
+      adoptComposerDraft(cwd, previousContext.draftKey, conversationKey);
     }
-    // Support opening a fresh conversation with a pre-filled prompt from
-    // another surface (e.g. the Skills "let the assistant write it" dialog).
+    const referenceSource = (location.state as { workspaceReferenceSource?: string } | null)?.workspaceReferenceSource;
+    if (conversationKey === null && typeof referenceSource === "string" && referenceSource !== draftKey) {
+      useUiStore.getState().moveWorkspaceReferences(cwd, referenceSource, draftKey);
+    }
+    // Other surfaces can supply an initial prompt, but never overwrite a draft.
     const initialDraft = (location.state as { initialDraft?: string } | null)?.initialDraft;
-    if (initialDraft && !useRuntimeStore.getState().draft) {
+    if (initialDraft && !useRuntimeStore.getState().composerDrafts[draftKey]) {
       setInput(initialDraft);
     }
-  }, [activeSessionId, conversationKey, cwd, location.state, setEntities, setFiles, setInput]);
+  }, [activeSessionId, conversationKey, cwd, draftKey, location.state, setInput]);
 
   const uploadFiles = useCallback(async (fileList: FileList | File[]) => {
-    const arr = Array.from(fileList);
-    for (const f of arr) {
-      const form = new FormData();
-      form.append("file", f);
-      try {
-        await apiRequest(`/api/files/upload?cwd=${encodeURIComponent(cwd)}`, {
-          method: "POST",
-          body: form,
-        });
-        setFiles((prev) => [...prev, f]);
-      } catch (err) {
-        toast(err instanceof Error ? err.message : t("conversation.uploadError"), "error");
+    const upload = Symbol();
+    updateComposerDraft(draftKey, (draft) => ({
+      ...draft, uploads: [...(draft.uploads ?? []), upload],
+    }));
+    try {
+      for (const file of Array.from(fileList)) {
+        if (!uploadDraftKey(draftKey, upload)) break;
+        const form = new FormData();
+        form.append("file", file);
+        try {
+          await apiRequest(`/api/files/upload?cwd=${encodeURIComponent(cwd)}`, {
+            method: "POST",
+            body: form,
+          });
+          const owner = uploadDraftKey(draftKey, upload);
+          if (owner) updateComposerDraft(owner, (draft) => ({ ...draft, files: [...draft.files, file] }));
+        } catch (err) {
+          if (uploadDraftKey(draftKey, upload))
+            toast(err instanceof Error ? err.message : t("conversation.uploadError"), "error");
+        }
       }
+    } finally {
+      const owner = uploadDraftKey(draftKey, upload);
+      if (owner) updateComposerDraft(owner, (draft) => ({
+        ...draft, uploads: draft.uploads?.filter((pending) => pending !== upload),
+      }));
     }
-  }, [t, toast, cwd, setFiles]);
+  }, [cwd, draftKey, t, toast, updateComposerDraft]);
 
   const runSlashCommand = async (value: string): Promise<"handled" | "requires-session" | false> => {
     const match = value.match(/^\/(\S+)(?:\s+([\s\S]*))?$/);
@@ -136,7 +200,10 @@ export function useComposer(params: {
         return "requires-session";
       }
       await apiRequest(`/api/sessions/${encodeURIComponent(activeSessionId)}/compact?${new URLSearchParams({ cwd })}`, { method: "POST" });
-      setReviewNotice("Session compacted");
+      const current = composerContextRef.current;
+      if (current?.draftKey === draftKey && current.sessionId === activeSessionId) {
+        setCommandNotice(t("conversation.sessionCompacted"));
+      }
       return "handled";
     }
     if (name === "export") {
@@ -157,7 +224,7 @@ export function useComposer(params: {
     const text = input.trim();
     const references = [...inlineReferences, ...workspaceReferences].filter((reference, index, all) =>
       all.findIndex((other) => other.cwd === reference.cwd && other.path === reference.path) === index);
-    if (!selectedModel || (!text && files.length === 0 && references.length === 0 && !quote) || reviewingProject || configuringModel) return;
+    if (!selectedModel || (!text && files.length === 0 && references.length === 0 && !quote) || configuringModel) return;
 
     const composeMessage = (body: string): string => {
       let message = body;
@@ -206,10 +273,8 @@ export function useComposer(params: {
         return;
       }
       if (composerRevisionRef.current !== sendRevision) return;
-      setInput("");
-      setEntities([]);
-      setFiles([]);
-      clearWorkspaceReferences(cwd);
+      clearDraft();
+      clearWorkspaceReferences(cwd, referenceScope);
       if (quote) useMessageQuoteStore.getState().clearQuote(quote.source);
       onSend?.();
       return;
@@ -218,10 +283,13 @@ export function useComposer(params: {
     // A quote turns the message into a real prompt, so a slash command cannot
     // swallow it. The quote would otherwise be dropped without a trace.
     if (!quote && text.startsWith("/") && mentions.length === 0 && files.length === 0 && references.length === 0) {
+      const commandRevision = composerRevisionRef.current;
       const slashResult = await runSlashCommand(text);
       if (slashResult === "requires-session") return;
       if (slashResult === "handled") {
-        setInput("");
+        if (composerContextRef.current?.draftKey === draftKey && composerRevisionRef.current === commandRevision) {
+          clearDraft();
+        }
         return;
       }
     }
@@ -233,17 +301,14 @@ export function useComposer(params: {
     const sentReferences = workspaceReferences;
     const sentEntities = entities;
     const sentQuote = quote;
-    setInput("");
+    clearDraft();
     research.setMode(null);
-    setEntities([]);
-    setFiles([]);
     clearWorkspaceReferences(cwd, referenceScope);
     if (sentQuote) useMessageQuoteStore.getState().clearQuote(sentQuote.source);
     const sentRevision = composerRevisionRef.current;
     onSend?.();
     // A late result belongs to the conversation that sent the prompt. The composer records
     // that context, so a user who opened another conversation meanwhile is left alone.
-    const sentFrom = conversationKey;
     void sendPrompt(message)
       .then((sentSessionId) => {
         // A first prompt on a workspace landing route (no :sessionId segment)
@@ -251,19 +316,19 @@ export function useComposer(params: {
         // otherwise the route stays on the bare
         // workspace path and a later connect() without a sessionId clears the
         // thread back to the blank composer.
-        if (!sentSessionId || composerContextRef.current?.conversationKey !== sentFrom) return;
+        if (!sentSessionId || conversationKey !== null || composerContextRef.current?.draftKey !== draftKey) return;
         if (!window.location.pathname.match(/\/session\/[^/]+$/)) {
-          navigate(`/workspace/${encodeURIComponent(cwd)}/session/${sentSessionId}`, { replace: true });
+          const replace = adoptComposerDraft(cwd, draftKey, sentSessionId);
+          navigate(`/workspace/${encodeURIComponent(cwd)}/session/${encodeURIComponent(sentSessionId)}`, { replace });
         }
       })
       .catch(() => {
         // The thread keeps the failed message and its retry action when a newer draft owns the composer.
         const composer = composerContextRef.current;
-        if (composer?.cwd !== cwd || composer.conversationKey !== sentFrom || composerRevisionRef.current !== sentRevision || useRuntimeStore.getState().draft) return;
-        setInput(originalDraft);
+        const state = useRuntimeStore.getState();
+        if (composer?.draftKey !== draftKey || composerRevisionRef.current !== sentRevision || state.composerDrafts[draftKey]) return;
+        updateComposerDraft(draftKey, () => ({ value: originalDraft, files: sentFiles, entities: sentEntities }));
         research.setMode(sentResearchMode);
-        setEntities(sentEntities);
-        setFiles(sentFiles);
         sentReferences.forEach((reference) => useUiStore.getState().addWorkspaceReference(reference));
         // The quote is restored with the draft it was sent with, and only then:
         // a user who already typed something new owns the composer again.
@@ -310,7 +375,7 @@ export function useComposer(params: {
 
   return {
     input, setInput, entities, setEntities, mentions, files, setFiles, dragOver, setDragOver,
-    fileInputRef, inputRef, composingRef, workspaceReferences, quote,
+    fileInputRef, inputRef, composingRef, workspaceReferences, quote, commandNotice,
     handleSend, handleKeyDown, handleDrop, handleDragOver, handleFilePick,
   };
 }

@@ -133,7 +133,7 @@ async function fixture(
   const service = new NodeSessionService(hub, new AgentSessionRepository(), {
     environment: async () => ({}),
   });
-  service.configureMemory({ settled: review.run, deleted: async () => undefined });
+  service.configureScienceReview(review.run);
   cleanup.push(() => service.shutdownAll());
   const created = await service.create({
     cwd,
@@ -391,7 +391,7 @@ describe("agent-core product turns", () => {
     );
   }, 45000);
 
-  it("captures a fast tool write and publishes final stats and one Memory extraction check", async () => {
+  it("captures a fast tool write and publishes final stats and one Science Review notification", async () => {
     const { cwd, id, service, core, events, review } = await fixture();
     expect(
       await service.command(id, cwd, "prompt", {
@@ -433,6 +433,10 @@ describe("agent-core product turns", () => {
 
   it("automatically reopens a killed worker and resumes one durable prompt", async () => {
     const { cwd, id, service, core, events, requests } = await fixture("hold-first");
+    // Exercise exit-triggered recovery here. The fixture's 100ms watchdog can
+    // otherwise replace the worker before this test kills it on slower hosts.
+    // Stalled-stream tests above cover watchdog-triggered recovery separately.
+    vi.stubEnv("PI_SCIENCE_EVENT_WATCHDOG_MS", "0");
     const original = core.liveRuntime(cwd)!;
     expect(
       await service.command(id, cwd, "prompt", {
@@ -441,8 +445,14 @@ describe("agent-core product turns", () => {
       }),
     ).toMatchObject({ success: true });
     await vi.waitFor(() => expect(requests).toHaveLength(1), { timeout: 15000 });
+    expect(core.liveRuntime(cwd)).toBe(original);
+    expect(await original.sendCommand("get_state")).toMatchObject({
+      success: true,
+      data: { busy: true },
+    });
+    expect(events.some((event) => event.code === "worker_recovering")).toBe(false);
     const killedAt = Date.now();
-    original.child.kill("SIGKILL");
+    expect(original.child.kill("SIGKILL")).toBe(true);
     // A reopen has to fork, boot and initialize a second worker before the durable prompt can be
     // driven again. That second boot can legitimately outlast the old wall-clock budget, so wait
     // for each observable step instead of for the final request count alone. The failure message

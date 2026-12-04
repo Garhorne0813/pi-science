@@ -9,7 +9,13 @@ import { relative } from "node:path";
 import { isArtifactSurfaceablePath } from "../runtime/artifacts/artifact-surface-policy.js";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
-import { contentSchema, MemoryError, type MemoryContext } from "./schema.js";
+import {
+  contentSchema,
+  memoryReference,
+  MemoryError,
+  type MemoryContext,
+  type MemoryRecord,
+} from "./schema.js";
 import type { SqliteStateStore } from "../storage/sqlite/state-store.js";
 import type { WorkspaceRepository } from "../storage/sqlite/repositories/workspace-repository.js";
 import { resolveWorkspaceFile, validateWorkspaceCwd } from "../security/workspace-security.js";
@@ -39,6 +45,11 @@ async function readArtifactCatalog(cwd: string, strict: boolean): Promise<Artifa
 
 export const LOCAL_OWNER = "local-owner";
 export class MemoryService {
+  private recallCache = new Map<
+    string,
+    { key: string; candidates: MemoryOutput<"recall">["records"] }
+  >();
+  private recallRevision = 0;
   constructor(
     readonly store: SqliteStateStore,
     private readonly workspaces: WorkspaceRepository,
@@ -63,12 +74,6 @@ export class MemoryService {
     });
     if (sessionId && !(await this.sessions.findPath(cwd, sessionId)))
       throw new MemoryError("not_found", "Session not found in this project");
-    // Register project scheduling independently of the global settings screen.
-    // Read/poll requests must not reset the user's idle timer.
-    await this.store.run(
-      "INSERT INTO memory_dream_schedules(owner_id,project_id,cwd,last_interaction) VALUES(?,?,?,?) ON CONFLICT(owner_id,project_id) DO UPDATE SET cwd=excluded.cwd",
-      [LOCAL_OWNER, workspace.project_id, cwd, Date.now()],
-    );
     return {
       cwd,
       context: {
@@ -91,21 +96,79 @@ export class MemoryService {
       ((input as Record<string, unknown>).settings as { enabled?: boolean } | undefined)?.enabled
     )
       throw new MemoryError("conflict", "Memory requires persistent SQLite state");
-    return this.store.memory<MemoryOutput<K>>({ context: ctx, action, input } as MemoryCommand);
+    const result = await this.store.memory<MemoryOutput<K>>({
+      context: ctx,
+      action,
+      input,
+    } as MemoryCommand);
+    if (
+      [
+        "write",
+        "delete",
+        "restore",
+        "archive.batch",
+        "pin",
+        "approve",
+        "reject",
+        "settings.update",
+        "mark.stale",
+        "run.finish",
+        "run.apply",
+      ].includes(action)
+    ) {
+      this.recallRevision++;
+      this.recallCache.clear();
+    }
+    return result;
   }
   async recall(cwd: string, ctx: MemoryContext, input: Record<string, unknown>) {
-    const result = await this.command(ctx, "recall", input);
-    const records: import("./schema.js").MemoryRecord[] = [];
-    for (const record of result.records) {
+    const session = ctx.sessionId;
+    const key =
+      typeof input.turnKey === "string"
+        ? JSON.stringify([ctx.ownerId, ctx.projectId, input.q, input.turnKey, input.scope])
+        : undefined;
+    const cached = session && key ? this.recallCache.get(session) : undefined;
+    if (cached && cached.key === key) return this.collectRecall(cwd, ctx, cached.candidates);
+    const revision = this.recallRevision;
+    const { records } = await this.command(ctx, "recall", input);
+    if (session && key && revision === this.recallRevision) {
+      this.recallCache.delete(session);
+      this.recallCache.set(session, { key, candidates: records });
+      if (this.recallCache.size > 64)
+        this.recallCache.delete(this.recallCache.keys().next().value!);
+    }
+    return this.collectRecall(cwd, ctx, records);
+  }
+
+  private async collectRecall(
+    cwd: string,
+    ctx: MemoryContext,
+    candidates: MemoryOutput<"recall">["records"],
+  ) {
+    const records: ReturnType<typeof memoryReference>[] = [];
+    let coreBudget = 500;
+    let relevantBudget = 1500;
+    let relevantCount = 0;
+    const { pickContent } = await import("./repository.js");
+    for (const record of candidates) {
+      if (!record.pinned && relevantCount >= 6) break;
+      const reference = memoryReference(record);
+      const serialized = JSON.stringify(reference).replace(/[<>&]/g, "\\u0000");
+      const size = Math.ceil(Buffer.byteLength(serialized, "utf8") / 3);
+      if (size > (record.pinned ? coreBudget : relevantBudget)) continue;
       try {
-        const { pickContent } = await import("./repository.js");
         await this.validateContent(cwd, { ...ctx, actor: "user" }, pickContent(record), {
           requirePinnedMemory: true,
         });
-        records.push(record);
+        records.push(reference);
+        if (record.pinned) coreBudget -= size;
+        else {
+          relevantBudget -= size;
+          relevantCount++;
+        }
       } catch (error) {
         if (!(error instanceof StaleMemoryEvidenceError)) continue;
-        await this.command(ctx, "mark.stale", {
+        await this.command({ ...ctx, actor: "user" }, "mark.stale", {
           id: record.id,
           expectedRevision: record.revision,
           contentHash: record.contentHash,
@@ -114,6 +177,31 @@ export class MemoryService {
     }
     return { records };
   }
+  async validateAdoption(cwd: string, ctx: MemoryContext, record: MemoryRecord) {
+    if (record.status === "archived") return;
+    const { pickContent } = await import("./repository.js");
+    await this.validateContent(cwd, ctx, pickContent(record), { requirePinnedMemory: true });
+  }
+
+  async applyRun(cwd: string, ctx: MemoryContext, id: string) {
+    const run = await this.command(ctx, "run.get", { id });
+    if (run.kind !== "dream" || run.status !== "completed")
+      throw new MemoryError("conflict", "Only completed organization runs can be applied");
+    const verifiedProposals: MemoryInput<"run.apply">["verifiedProposals"] = [];
+    for (const { proposal } of run.results ?? []) {
+      if (!proposal) continue;
+      try {
+        await this.validateAdoption(cwd, ctx, proposal.candidate);
+      } catch (error) {
+        if (!(error instanceof MemoryError)) throw error;
+        continue;
+      }
+      const { id, expectedRevision, contentHash } = proposal;
+      verifiedProposals.push({ id, expectedRevision, contentHash });
+    }
+    return this.command(ctx, "run.apply", { id, verifiedProposals });
+  }
+
   async validateContent(
     cwd: string,
     ctx: MemoryContext,
@@ -136,19 +224,6 @@ export class MemoryService {
     // Use the same canonical root as resolveWorkspaceFile, including Windows
     // short temp paths and junctions, before checking source visibility.
     const projectCwd = await validateWorkspaceCwd(cwd);
-    if (c.subjectFrameId && !(await this.sessions.findPath(projectCwd, c.subjectFrameId)))
-      throw new MemoryError("invalid_input", "Frame session does not exist");
-    if (c.scope === "artifact") {
-      const artifacts = await readArtifactCatalog(projectCwd, requirePinned);
-      if (
-        !artifacts.some(
-          (a) =>
-            a.artifact_id === c.artifactId &&
-            (!c.artifactVersionId || String(a.version) === c.artifactVersionId),
-        )
-      )
-        throw new StaleMemoryEvidenceError("invalid_input", "Artifact/version not found");
-    }
     for (const source of c.sources) {
       let sourceCwd = projectCwd;
       if (source.projectId && source.projectId !== ctx.projectId) {
@@ -168,7 +243,7 @@ export class MemoryService {
           if (
             !sid ||
             !(await this.sessions.findPath(sourceCwd, sid)) ||
-            (["agent", "extractor"].includes(ctx.actor) && sid !== ctx.sessionId)
+            (["agent", "science_review"].includes(ctx.actor) && sid !== ctx.sessionId)
           )
             throw new MemoryError("invalid_input", "Message session outside authorized range");
           const message = (await this.sessions.messages(sourceCwd, sid)).find((m) => m.id === id);
@@ -198,6 +273,11 @@ export class MemoryService {
             throw new StaleMemoryEvidenceError(
               "invalid_input",
               "Artifact source requires an existing version",
+            );
+          if (requirePinned && !source.digest)
+            throw new StaleMemoryEvidenceError(
+              "conflict",
+              "Artifact source requires a recorded digest",
             );
           if (requirePinned && !a.sha256)
             throw new MemoryError("unavailable", "Artifact source digest could not be verified");

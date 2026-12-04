@@ -11,6 +11,7 @@ import {
 import { ExecutionRepository } from "../runtime/executions/execution-repository.js";
 import type { SessionServerOptions } from "../runtime/agent/session/types.js";
 import { MemoryService } from "../memory/service.js";
+import { queueScienceReview, scienceReviewEnabled } from "../project-review/science-review.js";
 import { MemoryBackground } from "../memory/background.js";
 import { ConversationEventHub } from "../runtime/events/conversation-event-hub.js";
 import { NodeSessionService } from "../runtime/node/node-session-service.js";
@@ -171,14 +172,10 @@ export function createServerModules(
     executions,
     sqliteEnabled ? jobRepository : undefined,
   );
-  const memoryBackground = new MemoryBackground(memory, sessions, jobs, sessionRepository);
-  sessions.configureMemory({
-    settled: (cwd, sessionId, turnId, status) =>
-      memoryBackground.turnCompleted(cwd, sessionId, turnId, status),
-    deleted: async (cwd, sessionId) => {
-      const { context } = await memory.context(cwd);
-      await memory.command(context, "frame.delete", { sessionId });
-    },
+  const memoryBackground = new MemoryBackground(memory, sessions, jobs);
+  sessions.configureScienceReview(async (cwd, sessionId, turnId, status) => {
+    if (status === "completed" && scienceReviewEnabled())
+      await queueScienceReview(memory, memoryBackground, cwd, sessionId, turnId);
   });
   return {
     promptSubmissions,

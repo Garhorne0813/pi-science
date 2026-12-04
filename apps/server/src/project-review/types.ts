@@ -93,7 +93,7 @@ function extractJson(value: string): unknown {
   try {
     return JSON.parse(trimmed);
   } catch {
-    /* use bounded extraction */
+    /* use a bounded excerpt */
   }
   for (const [open, close] of [
     ["[", "]"],

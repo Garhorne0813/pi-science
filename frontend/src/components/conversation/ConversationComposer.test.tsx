@@ -1,10 +1,45 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { useRef, useState } from "react";
 import type { ComponentProps } from "react";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { i18nReady } from "../../i18n";
 import { FeedbackContext } from "../feedback/feedback-context";
+import type { ComposerEntity } from "../../lib/conversation/composer-document";
+
+class MockSpeechRecognition {
+  continuous = false;
+  interimResults = false;
+  lang = "";
+  onstart: (() => void) | null = null;
+  onend: (() => void) | null = null;
+  onresult: ((event: unknown) => void) | null = null;
+  onerror: ((event: unknown) => void) | null = null;
+
+  static instances: MockSpeechRecognition[] = [];
+
+  constructor() {
+    MockSpeechRecognition.instances.push(this);
+  }
+
+  start = () => {
+    this.onstart?.();
+  };
+  stop = () => {
+    this.onend?.();
+  };
+  abort = () => {
+    this.onend?.();
+  };
+}
+
+const emitTranscript = (transcript: string) => {
+  const instance = MockSpeechRecognition.instances.at(-1);
+  instance?.onresult?.({
+    resultIndex: 0,
+    results: [{ isFinal: true, length: 1, 0: { transcript } }],
+  });
+};
 
 const runtime = vi.hoisted(() => ({ state: {} as Record<string, unknown> }));
 
@@ -51,9 +86,13 @@ interface HarnessProps {
   onDismissPrompt?: (id: string) => Promise<unknown>;
   cancel?: (entryId: string) => Promise<void>;
   toast?: (message: string, tone?: string) => void;
+  sessionId?: string;
+  files?: File[];
+  entities?: ComposerEntity[];
+  setEntities?: (next: ComposerEntity[]) => void;
 }
 
-function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbort = noop, onDismissPrompt, cancel = noop, toast = vi.fn() }: HarnessProps) {
+function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbort = noop, onDismissPrompt, cancel = noop, toast = vi.fn(), sessionId = "session-1", files = [], entities = [], setEntities }: HarnessProps) {
   const [input, setInput] = useState(initialInput);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   runtime.state = {
@@ -75,10 +114,10 @@ function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbo
   const composer = {
     input,
     setInput,
-    entities: [],
-    setEntities: vi.fn(),
+    entities,
+    setEntities: setEntities ?? vi.fn(),
     mentions: [],
-    files: [],
+    files,
     setFiles: vi.fn(),
     workspaceReferences: [],
     quote: null,
@@ -110,7 +149,7 @@ function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbo
         <ConversationComposer
           workspaceCwd="/tmp/pr244"
           status="ready"
-          activeSessionId="session-1"
+          activeSessionId={sessionId}
           sessionStats={null}
           contextTokens={null}
           contextWindow={null}
@@ -120,9 +159,6 @@ function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbo
           working={working}
           promptDeliveryNotice={onDismissPrompt ? "pending" : null}
           interactionPending={false}
-          reviewingProject={false}
-          reviewNotice={null}
-          autoReviewOn={false}
           modelControlsDisabled={false}
           showWelcome={false}
           showScrollDown={false}
@@ -130,7 +166,6 @@ function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbo
           model={model}
           research={{ prompt: "Ask anything" } as unknown as ResearchState}
           onScrollToBottom={vi.fn()}
-          onReview={vi.fn()}
           onAbort={onAbort}
           onRemoveWorkspaceReference={vi.fn()}
         />
@@ -154,9 +189,7 @@ describe("ConversationComposer primary action", () => {
     render(<Harness working onSend={onSend} />);
     const textarea = screen.getByRole("textbox");
     fireEvent.change(textarea, { target: { value: "follow up" } });
-    const secondaryStop = screen.getByRole("button", { name: "Stop generation" });
-    expect(secondaryStop.className).toContain("h-6");
-    expect(secondaryStop.className).not.toContain("bg-accent-fill");
+    expect(screen.queryByRole("button", { name: "Stop generation" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add to the follow-up queue" }).className).toContain("bg-accent-fill");
     fireEvent.click(screen.getByRole("button", { name: "Add to the follow-up queue" }));
     expect(onSend).toHaveBeenCalledTimes(1);
@@ -173,6 +206,47 @@ it("lets the user end an unconfirmed prompt wait without changing the draft", as
   await waitFor(() => expect(dismiss).toHaveBeenCalledWith(queuedMessage().id));
   await waitFor(() => expect(toast).toHaveBeenCalledWith("Wait ended. The original message may still have been delivered.", "info"));
   expect(screen.getByRole("textbox")).toHaveValue("next question");
+});
+
+describe("dictation transcript wiring", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    MockSpeechRecognition.instances = [];
+  });
+
+  it("appends multiple transcripts to the latest draft instead of overwriting it", async () => {
+    vi.stubGlobal("SpeechRecognition", MockSpeechRecognition);
+    render(<Harness working={false} initialInput="manual" />);
+
+    const button = await screen.findByRole("button", { name: /voice input|dictation|microphone/i });
+    fireEvent.click(button);
+
+    act(() => {
+      emitTranscript("first");
+      emitTranscript("second");
+    });
+
+    await waitFor(() => {
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("manual first second");
+    });
+  });
+
+  it("drops a transcript that arrives after the active session changed", async () => {
+    vi.stubGlobal("SpeechRecognition", MockSpeechRecognition);
+    const view = render(<Harness working={false} sessionId="session-1" />);
+
+    const button = await screen.findByRole("button", { name: /voice input|dictation|microphone/i });
+    fireEvent.click(button);
+
+    view.rerender(<Harness working={false} sessionId="session-2" />);
+    act(() => {
+      emitTranscript("wrong session");
+    });
+
+    await waitFor(() => {
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    });
+  });
 });
 
 describe("editing a queued message in the composer", () => {
@@ -204,5 +278,53 @@ describe("editing a queued message in the composer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit queued message" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Could not update the queue", "error"));
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+  });
+});
+
+describe("uploaded file chips insert at the caret", () => {
+  const file = (name: string) => new File(["x"], name, { type: "text/csv" });
+
+  const placeCaret = (input: string, caret: number) => {
+    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+    expect(textarea.value).toBe(input);
+    textarea.setSelectionRange(caret, caret);
+    return textarea;
+  };
+
+  it("inserts the file name where the caret is instead of appending it", () => {
+    render(<Harness working={false} initialInput="Read  and summarize" files={[file("shikimate.csv")]} />);
+    const textarea = placeCaret("Read  and summarize", 5);
+    fireEvent.click(screen.getByRole("button", { name: "Insert file name shikimate.csv" }));
+    expect(textarea.value).toBe("Read shikimate.csv and summarize");
+    expect(textarea.selectionStart).toBe(18);
+    expect(document.activeElement).toBe(textarea);
+  });
+
+  it("inserts at the end when the caret sits at the end", () => {
+    render(<Harness working={false} initialInput="Compare with " files={[file("results.csv")]} />);
+    const textarea = placeCaret("Compare with ", "Compare with ".length);
+    fireEvent.click(screen.getByRole("button", { name: "Insert file name results.csv" }));
+    expect(textarea.value).toBe("Compare with results.csv");
+    expect(textarea.selectionStart).toBe("Compare with results.csv".length);
+  });
+
+  it("drops a reference token the insertion cuts through", () => {
+    const setEntities = vi.fn();
+    const report = { cwd: "/tmp/pr244", path: "report.md", name: "report.md", isDir: false };
+    const entity: ComposerEntity = { id: "ref-report", kind: "reference", start: 10, end: 20, reference: report };
+    render(<Harness working={false} initialInput="Summarize @report.md now" entities={[entity]} setEntities={setEntities} files={[file("data.csv")]} />);
+    const textarea = placeCaret("Summarize @report.md now", 12);
+    fireEvent.click(screen.getByRole("button", { name: "Insert file name data.csv" }));
+    expect(textarea.value).toBe("Summarize data.csv now");
+    expect(setEntities).toHaveBeenCalledWith([]);
+    expect(textarea.selectionStart).toBe(18);
+  });
+
+  it("keeps UTF-16 offsets for a file name with spaces and Chinese", () => {
+    render(<Harness working={false} initialInput="报告：" files={[file("实验 数据.csv")]} />);
+    const textarea = placeCaret("报告：", 3);
+    fireEvent.click(screen.getByRole("button", { name: "Insert file name 实验 数据.csv" }));
+    expect(textarea.value).toBe("报告：实验 数据.csv");
+    expect(textarea.selectionStart).toBe(12);
   });
 });

@@ -57,6 +57,32 @@ describe("InspectorTabs", () => {
     expect(useUiStore.getState().activeInspectorTabId).toBe(inspectorTabId(second));
   });
 
+  it("renders a dedicated close button per tab and truncates long filenames without overlapping", () => {
+    const first = file("differential_expression_deseq2_results_cohort_a_normalized_counts.csv");
+    const second = file("single_cell_trajectory_analysis_umap_clusters_annotated_v2.tsv");
+    useUiStore.getState().openInspector(first);
+    useUiStore.getState().openInspector(second);
+    render(<Harness />);
+
+    const firstTab = screen.getByRole("tab", { name: first.filename });
+    const secondTab = screen.getByRole("tab", { name: second.filename });
+    expect(firstTab).toHaveClass("min-w-0", "flex-1", "truncate");
+    expect(secondTab).toHaveClass("min-w-0", "flex-1", "truncate");
+    expect(firstTab.querySelector("button")).toBeNull();
+    expect(secondTab.querySelector("button")).toBeNull();
+
+    // Closing an inactive tab via its own close button keeps the active tab active.
+    const closeFirst = screen.getByRole("button", { name: `Close ${first.filename}` });
+    const closeSecond = screen.getByRole("button", { name: `Close ${second.filename}` });
+    expect(closeFirst).toBeInTheDocument();
+    expect(closeSecond).toBeInTheDocument();
+
+    fireEvent.click(closeFirst);
+    expect(screen.queryByRole("tab", { name: first.filename })).toBeNull();
+    expect(screen.getByRole("tab", { name: second.filename })).toHaveAttribute("aria-selected", "true");
+    expect(useUiStore.getState().activeInspectorTabId).toBe(inspectorTabId(second));
+  });
+
   it("does not mount an inactive preview until its tab is selected", () => {
     const first = file("one.txt");
     const second = file("two.txt");
@@ -95,19 +121,17 @@ describe("InspectorTabs", () => {
     render(<InspectorTabs tabs={tabs} activeTabId={inspectorTabId(second)} cwd="project" reserveControls />);
 
     const tablist = screen.getByRole("tablist", { name: "Open file previews" });
-    expect(tablist.parentElement).toHaveClass("h-11", "border-b", "border-border", "bg-surface");
-    expect(tablist.parentElement).not.toHaveClass("mr-14");
-    expect(tablist).toHaveClass("h-11", "overflow-x-auto", "overflow-y-hidden", "border-b", "border-border", "[scrollbar-width:none]", "mr-20");
-    expect(tablist.firstElementChild).toHaveClass("h-11", "w-max", "min-w-full");
-    expect(tablist.firstElementChild).not.toHaveClass("pr-20");
-    expect(tablist.firstElementChild).not.toHaveClass("border-b");
+    const reservedStrip = tablist.closest("div.flex.h-11.min-w-0") as HTMLElement | null;
+    expect(reservedStrip).not.toBeNull();
+    expect(reservedStrip).toHaveClass("h-11", "border-b", "border-border", "mr-20");
+    expect(reservedStrip?.parentElement).toHaveClass("h-11", "border-b", "border-border", "bg-surface");
     const controls = screen.getByRole("button", { name: "Expand workspace" }).parentElement!;
     expect(controls).toHaveClass("absolute", "right-card");
-    expect(controls.parentElement).toBe(tablist.parentElement);
-    const activeTabContainer = screen.getByRole("tab", { name: "two.txt" }).parentElement;
-    expect(activeTabContainer).toHaveClass("h-full");
-    expect(screen.getByRole("tab", { name: "two.txt" })).toHaveClass("text-ui-label");
-    expect(activeTabContainer).not.toHaveClass("focus-within:ring-2", "focus-within:ring-accent");
+    expect(controls.parentElement).toBe(reservedStrip?.parentElement);
+    const activeTab = screen.getByRole("tab", { name: "two.txt" });
+    expect(activeTab).toHaveAttribute("aria-selected", "true");
+    expect(activeTab).toHaveClass("text-ui-label");
+    expect(activeTab.querySelector("button")).toBeNull();
   });
 
   it("uses a regular vertical mouse wheel to scroll overflowing tabs horizontally", () => {

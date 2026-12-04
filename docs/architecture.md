@@ -212,86 +212,24 @@ projections and historical imports are not additional canonical stores.
 Core sessions use `JsonlSessionRepo`. The registry records ownership and
 tombstones keep deleted sessions out of the index. See [session persistence](agent-core-session-conversion.md).
 
-Memory records, sources, revisions, review events, proposals, FTS indexes,
-extraction cursors and durable background state belong to this same SQLite
-StateStore. Migration `0005_unified_memory.sql` initializes an empty Memory
-domain; old `memory/ledger.json` and `project-state.json` files are not imported,
-overwritten or deleted. They are no longer canonical Memory stores. Optional
-workspace `AGENTS.md` belongs to the user and is not rewritten by approval.
-Application system rules and project guidance have separate ownership; see
-[Agent prompts](agent-prompts.md). Memory JSON export
-is for interchange/audit; use `SqliteStateStore.backup(path)` for a consistent
-whole-StateStore snapshot and restore only while the service is stopped.
-Migration 0006 adds a per-lease UTC-day usage journal. Migration 0007 tracks provider
-dispatch, releases unused holds after interruption/expiry, records unknown spend
-as estimates, and persists safe scheduler diagnostics with retry backoff. A read-only
-`pnpm export:legacy-memory` command preserves old data for reviewed manual transfer;
-legacy approvals are never imported.
-
 ## Unified Memory
 
-The authenticated control plane exposes `/api/memory/*`. Main Agent tools
-`search_memory`, `read_memory` and `write_memory` use a signed, session-bound
-grant; delegated/confined runtimes receive no Memory capability. Models cannot
-approve or hard-delete records. `MemoryService` validates sources and authorized
-workspace context; `MemoryRepository` mutations run in the existing SQLite worker
-thread. This is independent of the Agent Core child process and its session log.
+Memory records, version history, source references, review decisions, and FTS5
+indexes live in the shared SQLite StateStore. The main Agent uses signed
+session-bound grants for `search_memory`, `read_memory` and `write_memory`.
+The service validates scopes and evidence, and the worker applies mutations
+transactionally. Settings govern Agent access and proactive writing.
 
-| Scope | Ownership and automatic recall |
-| --- | --- |
-| Profile | Local owner; available across authorized projects with source provenance |
-| Project | Stable project identity |
-| Artifact | Project plus explicit matching Artifact/version context |
-| Frame | Session; persists across compaction/reopening and is cleaned up on Session deletion |
+Profile records apply across projects and project records use stable project
+identity. Scientific content is adopted through version-bound human review.
+Pinned and relevant accepted records are injected as temporary reference data
+through the Harness context transform. SQLite FTS5, BM25, Jaccard and
+reciprocal-rank fusion select the relevant records.
 
-```mermaid
-flowchart LR
-    U["User / main Agent / Extraction"] --> V["Validate scope and sources"]
-    V --> R{"Review required?"}
-    R -->|Yes| P["Pending record or change proposal"]
-    P -->|Human approves exact revision and hash| A["Active approved content"]
-    R -->|No| A
-    A --> C["Source revalidation and scoped recall"]
-    A --> D["Dream consolidation suggestions"]
-    D --> V
-```
-
-Smart review admits only conservatively validated low-risk preferences/workflows;
-ambiguous or scientific content requires human review. All-manual queues every
-Agent/background change. Agent/background changes to protected records create proposals while the
-current version remains effective. Approval compares the displayed revision and
-content hash atomically; competing proposals become stale. Approval is adoption,
-not scientific proof. Pending or stale evidence is excluded from automatic recall.
-
-Recall adds ephemeral lower-priority reference messages before the conversation
-through a Harness context transform; raw Memory content never enters the system
-prompt or durable transcript.
-Chinese unigrams/bigrams and ASCII/code identifiers feed FTS5/BM25 and Jaccard
-ranking with reciprocal-rank fusion; no embedding model or LLM call is needed.
-Owner/project/session/Artifact and recall switches restrict candidates. Defaults
-cap task results at six, Profile at twelve and total context at approximately
-2,500 tokens, using a conservative character estimate. Revalidation checks file/
-Artifact evidence; missing or changed sources flag records for review.
-
-`MemoryBackground` uses separate, tool-free model calls through configured model
-routes. Extraction incrementally reads completed conversation turns and commits
-results plus cursor atomically; Dream consolidates stored memories independently.
-Dream defaults to suggestion-only; automatic low-risk handling is limited to
-archiving exact duplicate, unprotected non-scientific preferences/workflows.
-Both share the local owner's UTC-day token/USD budget and one concurrent
-background model call. Durable logical keys, leases, cancellation and commit-time
-policy checks prevent stale workers from committing. Trigger windows, idle gates,
-cooldowns and maximum runtimes bound admission; active main work defers or
-interrupts background work. The in-process scheduler requires a running server.
-
-Settings → Memory owns the global enablement, review, model, schedule and budget
-policy and is available without a project. Memory and automatic recall start
-enabled with smart review. Extraction and Dream start disabled. The project
-Memory page owns record management, pending review, run
-history and project/category recall controls. Its browser API filters and sorts
-all authorized matches before returning a bounded page and exact matching total;
-automatic recall retains its independent limits. See [Unified Memory](unified-memory.md)
-for UI behavior, source rules, retention, recovery and verification details.
+The project Memory page handles edits, review, archives, export and background
+history. Manual organization uses the application default model. Independent
+Science Review checks completed reports and publishes findings for human
+adoption. See [Unified Memory](unified-memory.md).
 
 ## Models, credentials and MCP
 

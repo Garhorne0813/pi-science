@@ -352,7 +352,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run == 'true'
     name: production install (${{ matrix.os }})
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
+    # Use the macOS 15 ARM64 runner for fresh installs. Launcher smoke still covers macos-latest.
+    runs-on: ${{ matrix.os == 'macos-latest' && 'macos-15' || matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false

@@ -2,10 +2,10 @@ import { getClient } from "../../lib/client/pi-science-client";
 import { previewUrl } from "../../lib/files";
 import { McpDiagnosticsNotice } from "./McpDiagnosticsNotice";
 import { ApprovalModeMenu } from "./ApprovalModeMenu";
-import { lazy, Suspense, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLocation, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { ArrowDown, ArrowUp, File, FolderOpen, Loader2, Plus, Sparkles, Square, X } from "lucide-react";
+import { ArrowDown, ArrowUp, File, FolderOpen, Plus, Square, X } from "lucide-react";
 import type { QueuedMessage, SessionStats } from "../../lib/client/pi-science-client";
 import type { useComposer } from "../../hooks/useComposer";
 import type { useModelConfig } from "../../hooks/useModelConfig";
@@ -20,6 +20,7 @@ import { ModelControlMenu } from "./ModelControlMenu";
 import { useFeedback } from "../feedback/feedback-context";
 import { useMessageQuoteStore } from "../../lib/conversation/message-quote";
 import { composeQuotedPrompt } from "../../lib/conversation/quoted-message";
+import { insertComposerText } from "../../lib/conversation/composer-document";
 import { cn, useUiStore } from "../../lib/ui";
 
 
@@ -27,6 +28,9 @@ import { cn, useUiStore } from "../../lib/ui";
 const NO_QUEUED_MESSAGES: QueuedMessage[] = [];
 
 const ComposerTodo = lazy(() => import("../todo/ComposerTodo").then((module) => ({ default: module.ComposerTodo })));
+const LazyComposerDictationControl = lazy(() =>
+  import("./ComposerDictationControl").then((module) => ({ default: module.ComposerDictationControl })),
+);
 
 type ComposerState = ReturnType<typeof useComposer>;
 type ModelState = ReturnType<typeof useModelConfig>;
@@ -45,9 +49,6 @@ export interface ConversationComposerProps {
   working: boolean;
   promptDeliveryNotice: "pending" | "indeterminate" | "storage_unavailable" | null;
   interactionPending: boolean;
-  reviewingProject: boolean;
-  reviewNotice: string | null;
-  autoReviewOn: boolean;
   modelControlsDisabled: boolean;
   showWelcome: boolean;
   showScrollDown: boolean;
@@ -55,16 +56,20 @@ export interface ConversationComposerProps {
   model: ModelState;
   research: ResearchState;
   onScrollToBottom: () => void;
-  onReview: () => void;
   onAbort: () => Promise<unknown>;
   onRemoveWorkspaceReference: (cwd: string, path: string, conversationKey?: string | null) => void;
 }
 
 /** The composer seat is kept separate from the route so streamed transcript
  * updates do not make the page's orchestration code own every control detail. */
-export function ConversationComposer({ workspaceCwd, status, activeSessionId, sessionStats, contextTokens, contextWindow, contextPercent, compactionEnabled, compactionThresholdPercent, working, promptDeliveryNotice, interactionPending, reviewingProject, reviewNotice, autoReviewOn, modelControlsDisabled, showWelcome, showScrollDown, composer, model, research, onScrollToBottom, onReview, onAbort, onRemoveWorkspaceReference }: ConversationComposerProps) {
-  const { t } = useTranslation();
-  const navigate = useNavigate();
+export function ConversationComposer({ workspaceCwd, status, activeSessionId, sessionStats, contextTokens, contextWindow, contextPercent, compactionEnabled, compactionThresholdPercent, working, promptDeliveryNotice, interactionPending, modelControlsDisabled, showWelcome, showScrollDown, composer, model, research, onScrollToBottom, onAbort, onRemoveWorkspaceReference }: ConversationComposerProps) {
+  const { i18n, t } = useTranslation();
+  const supportsSpeechRecognition = typeof window !== "undefined" && ("SpeechRecognition" in window || "webkitSpeechRecognition" in window);
+  const { key: locationKey } = useLocation();
+  const { sessionId: routeSessionId } = useParams();
+  const dictationDraftKey = JSON.stringify(
+    routeSessionId === undefined ? ["blank", locationKey] : ["session", routeSessionId],
+  );
   const { toast } = useFeedback();
   const openSettings = useUiStore((s) => s.openSettings);
   const { input, setInput, files, setFiles, workspaceReferences } = composer;
@@ -169,6 +174,31 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
     const timer = setInterval(() => { void loadQueue(); }, 3000);
     return () => clearInterval(timer);
   }, [activeSessionId, hasUnconfirmedQueueEntries, pendingQueueCount, queuePaused, loadQueue]);
+
+  /** The caret can only be restored after React commits the new value, so the
+   *  requested position is parked here and applied in the layout phase. */
+  const pendingCaretRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const caret = pendingCaretRef.current;
+    if (caret === null) return;
+    const textarea = composer.inputRef.current;
+    if (!textarea || textarea.value !== input) return;
+    pendingCaretRef.current = null;
+    textarea.focus();
+    textarea.setSelectionRange(caret, caret);
+  }, [input, composer.inputRef]);
+
+  /** A file chip inserts its name at the caret as plain text. A `@` reference
+   *  token is a bound range, so the document helper drops a binding the
+   *  insertion cuts through instead of leaving offsets that no longer match. */
+  const insertAtCaret = (text: string) => {
+    if (!text) return;
+    const textarea = composer.inputRef.current;
+    const next = insertComposerText({ value: input, entities: composer.entities }, text, textarea?.selectionStart ?? input.length, textarea?.selectionEnd ?? input.length);
+    composer.setEntities(next.entities);
+    setInput(next.value);
+    pendingCaretRef.current = next.caret;
+  };
 
   /** Editing means moving the message back into the composer: cancel first, so a
    *  failed cancel leaves the queue and the draft untouched, and never overwrite
@@ -287,8 +317,8 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
           {files.length > 0 && (
             <div className="flex flex-wrap gap-1.5 px-3 pt-2">
               {files.map((file, index) => (
-                <span key={index} className="flex items-center gap-1 rounded-input bg-surface-2 px-2 py-1 font-mono text-[11px] text-text ring-1 ring-border">
-                  {file.name}
+                <span key={index} className="flex min-w-0 items-center gap-1 rounded-input bg-surface-2 px-2 py-1 font-mono text-[11px] text-text ring-1 ring-border">
+                  <button type="button" onClick={() => insertAtCaret(file.name)} title={`${t("conversation.insertFileName")} ${file.name}`} aria-label={`${t("conversation.insertFileName")} ${file.name}`} className="min-w-0 truncate text-left transition-colors hover:text-accent">{file.name}</button>
                   <button type="button" aria-label={t("conversation.removeAttachment", { name: file.name })} onClick={() => setFiles((current) => current.filter((_, fileIndex) => fileIndex !== index))} className="text-muted hover:text-error-text">
                     <X size={11} />
                   </button>
@@ -298,7 +328,8 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
           )}
           {quote && <MessageQuoteCard quote={quote} onRemove={() => clearQuote(quote.source)} />}
           {model.modelError && <p role="alert" className="mx-3 my-2 break-words rounded-input border border-error/30 bg-error/5 px-3 py-2 text-ui-body text-error-text">{model.modelError}<button type="button" className="ml-3 underline" onClick={() => openSettings(workspaceCwd, "models")}>{t("settings.models.title")}</button></p>}
-          {reviewNotice && <p role="status" className="mx-3 my-2 break-words text-ui-label text-muted">{reviewNotice}</p>}
+
+          {composer.commandNotice && <p role="status" className="mx-3 my-2 break-words text-ui-label text-muted">{composer.commandNotice}</p>}
 
           <MentionComposer
             cwd={workspaceCwd}
@@ -324,37 +355,13 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
               >
                 <Plus size={15} />
               </button>
-              <ApprovalModeMenu cwd={workspaceCwd} sessionId={activeSessionId} disabled={working || interactionPending || reviewingProject} />
-              {autoReviewOn ? (
-                <button
-                  type="button"
-                  onClick={() => navigate(`/workspace/${encodeURIComponent(workspaceCwd)}/memory`)}
-                  className="flex min-h-7 items-center gap-1 rounded-input border border-ok/40 bg-ok/10 px-2 py-1 text-xs text-ok-text hover:bg-ok/15"
-                >
-                  <Sparkles size={13} />
-                  {t("conversation.autoReviewOn")}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  aria-label={t("conversation.review")}
-                  onClick={onReview}
-                  disabled={working || interactionPending || reviewingProject}
-                  className="flex min-h-7 items-center gap-1 rounded-input px-2 py-1 text-xs text-muted hover:bg-surface-2 hover:text-text disabled:cursor-wait disabled:opacity-50"
-                  title={t("conversation.reviewTitle")}
-                >
-                  {reviewingProject ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-                  <span className="composer-review-label">{t("conversation.review")}</span>
-                </button>
-              )}
+              <ApprovalModeMenu cwd={workspaceCwd} sessionId={activeSessionId} disabled={working || interactionPending} />
             </div>
             <input ref={composer.fileInputRef} type="file" multiple className="hidden" onChange={composer.handleFilePick} />
             {/* The trailing controls give up horizontal space before they leave the
                 card: the send/stop buttons hold their size, the model menu truncates
-                to a readable floor, and below the sm breakpoint the approval chip and
-                the thinking level give up their labels. The row breaks between the
-                two clusters, never inside the trailing one, so Stop shares a line
-                with the send control instead of dangling on a line of its own. */}
+                to a readable floor. The row breaks between the two clusters,
+                never inside the trailing one. */}
             <div className="ml-auto flex min-w-0 items-center justify-end gap-1.5">
               {model.models.length > 0 && (
                 <ModelControlMenu
@@ -373,30 +380,35 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
                   onThinkingChange={model.handleThinkingChange}
                 />
               )}
-              {/* One accent slot per state: while a turn is running, a draft
-                  turns the slot into queue-send and an empty input keeps it as
-                  Stop. The draft keeps a muted 24px stop to its left so the
-                  interrupt stays reachable without a second accent. */}
+              {supportsSpeechRecognition && !working && !interactionPending && (
+                <Suspense fallback={null}>
+                  <LazyComposerDictationControl
+                    disabled={model.configuringModel}
+                    lang={i18n.language}
+                    workspaceCwd={workspaceCwd}
+                    sessionId={activeSessionId}
+                    draftKey={dictationDraftKey}
+                    onTranscript={(text) => setInput((previous) => (previous ? `${previous} ${text}` : text))}
+                  />
+                </Suspense>
+              )}
+              {/* While a turn is running, a draft turns the action into
+                  queue-send; clearing the draft restores Stop. */}
               {working ? (
                 canSend ? (
-                  <div className="flex shrink-0 items-center gap-2">
-                    <button type="button" aria-label={t("conversation.stopGeneration")} title={t("conversation.stopGeneration")} onClick={() => void onAbort().catch(() => undefined)} className="flex h-6 w-6 items-center justify-center rounded-full text-muted transition-colors hover:bg-error/10 hover:text-error-text">
-                      <Square size={14} fill="currentColor" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={t("conversation.sendToQueue")}
-                      title={t("conversation.queueSendHint")}
-                      onClick={() => { void composer.handleSend().catch(() => undefined); }}
-                      disabled={model.configuringModel || interactionPending || reviewingProject || !model.selectedModel}
-                      className={cn(
-                        "flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform,opacity] duration-fast ease-standard",
-                        (model.selectedModel && !model.configuringModel && !interactionPending && !reviewingProject) ? "bg-accent-fill text-accent-fg shadow-sm hover:opacity-90 active:scale-95" : "cursor-default bg-surface-2 text-muted",
-                      )}
-                    >
-                      <ArrowUp size={16} />
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    aria-label={t("conversation.sendToQueue")}
+                    title={t("conversation.queueSendHint")}
+                    onClick={() => { void composer.handleSend().catch(() => undefined); }}
+                    disabled={model.configuringModel || interactionPending || !model.selectedModel}
+                    className={cn(
+                      "flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform,opacity] duration-fast ease-standard",
+                      (model.selectedModel && !model.configuringModel && !interactionPending) ? "bg-accent-fill text-accent-fg shadow-sm hover:opacity-90 active:scale-95" : "cursor-default bg-surface-2 text-muted",
+                    )}
+                  >
+                    <ArrowUp size={16} />
+                  </button>
                 ) : (
                   <button type="button" aria-label={t("conversation.stopGeneration")} title={t("conversation.stopGeneration")} onClick={() => void onAbort().catch(() => undefined)} className="flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full bg-accent-fill text-accent-fg shadow-sm transition-[background-color,transform] duration-fast ease-standard hover:bg-error-fill active:scale-95">
                     <Square size={14} fill="currentColor" />
@@ -407,10 +419,10 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
                   type="button"
                   aria-label={t("conversation.sendMessage")}
                   onClick={() => { void composer.handleSend().catch(() => undefined); }}
-                  disabled={working || model.configuringModel || interactionPending || !model.selectedModel || reviewingProject || (!activeSessionId && status === "connecting") || !canSend}
+                  disabled={working || model.configuringModel || interactionPending || !model.selectedModel || (!activeSessionId && status === "connecting") || !canSend}
                   className={cn(
                     "flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform,opacity] duration-fast ease-standard",
-                    (model.selectedModel && !model.configuringModel && !interactionPending && !reviewingProject && (activeSessionId || status !== "connecting") && canSend) ? "bg-accent-fill text-accent-fg shadow-sm hover:opacity-90 active:scale-95" : "cursor-default bg-surface-2 text-muted",
+                    (model.selectedModel && !model.configuringModel && !interactionPending && (activeSessionId || status !== "connecting") && canSend) ? "bg-accent-fill text-accent-fg shadow-sm hover:opacity-90 active:scale-95" : "cursor-default bg-surface-2 text-muted",
                   )}
                 >
                   <ArrowUp size={16} />

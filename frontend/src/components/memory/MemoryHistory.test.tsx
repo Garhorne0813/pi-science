@@ -34,7 +34,6 @@ it("shows the adopted version, review timeline and selected version comparison",
   render(
     <MemoryHistory
       cwd="project"
-      categories={[]}
       current={current}
       data={{
         revisions: [current, old],

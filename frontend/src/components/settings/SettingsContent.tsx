@@ -2,7 +2,8 @@ import type { SettingsSection } from "../../lib/settings/settings-sections";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Activity, Blocks, BookOpen, Boxes, BrainCircuit, ChevronLeft, ChevronRight, ServerCog, Settings2, ShieldCheck, FolderOpen, Globe2, Laptop, Unplug, UserRound, WandSparkles, X, type LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { cn } from "../../lib/ui";
+import { cn, useUiStore } from "../../lib/ui";
+import { useSettingsDraft } from "./settings-draft";
 import { settingsApi } from "../../lib/settings";
 import type { SettingsConfig } from "../../lib/settings";
 import { GeneralTab } from "./GeneralTab";
@@ -45,15 +46,16 @@ const TABS: { id: Tab; labelKey: string; titleKey: string; icon: LucideIcon; sco
 /** Settings page content: vertical navigation on the left, active tab on the
  *  right. `scope` is the workspace cwd snapshot taken when the dialog opened
  *  (`null` = global settings); it must never read the live route context. */
-export function SettingsContent({ scope, onClose, initialTab="general" }: { scope: string | null; onClose?: () => void; initialTab?: SettingsSection }) {
+export function SettingsContent({ scope, onClose }: { scope: string | null; onClose?: () => void }) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<Tab>(initialTab);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(initialTab === "general");
+  const tab = useUiStore((state) => state.settingsSection);
+  const changeTab = useUiStore((state) => state.setSettingsSection);
+  const mobileMenuOpen = useUiStore((state) => state.settingsMobileMenuOpen);
+  const setMobileMenuOpen = useUiStore((state) => state.setSettingsMobileMenuOpen);
+  const { apiKeyInput, setApiKeyInput, showKey, setShowKey } = useSettingsDraft();
   const [config, setConfig] = useState<SettingsConfig | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
-  const [apiKeyInput, setApiKeyInput] = useState<Record<string, string>>({});
-  const [showKey, setShowKey] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const needsModelConfig = tab === "agent";
@@ -64,17 +66,15 @@ export function SettingsContent({ scope, onClose, initialTab="general" }: { scop
   const scopeIcon = effectiveScope === "device" ? Laptop : effectiveScope === "workspace" || effectiveScope === "mixed" ? FolderOpen : Globe2;
   const scopeLabel = effectiveScope === "device" ? t("settings.scope.device") : effectiveScope === "workspace" ? t("settings.scope.currentProject") : effectiveScope === "mixed" ? t("settings.scope.sharedAndProject") : t("settings.scope.allProjects");
 
-  const changeTab = (next: Tab) => {
-    setTab(next);
-    setMobileMenuOpen(false);
+  useEffect(() => {
     if (/\/settings\/?$/.test(window.location.pathname)) {
       const url = new URL(window.location.href);
-      url.searchParams.set("section", next);
+      url.searchParams.set("section", tab);
       window.history.replaceState(window.history.state, "", url);
     }
     // jsdom does not implement scrollTo; guard for tests and old browsers.
     scrollRef.current?.scrollTo?.({ top: 0 });
-  };
+  }, [tab]);
 
   // Focus the newly activated tab after keyboard navigation; mouse clicks keep
   // the current focus point.
@@ -111,7 +111,7 @@ export function SettingsContent({ scope, onClose, initialTab="general" }: { scop
     } finally {
       if (id === requestId.current) setLoading(false);
     }
-  }, [scope]);
+  }, [scope, setConfig, setError, setLoading]);
 
   useEffect(() => {
     if (needsModelConfig) void loadConfig().catch(() => undefined);
@@ -219,6 +219,8 @@ export function SettingsContent({ scope, onClose, initialTab="general" }: { scop
           </header>
           <div className="min-h-0 flex-1 px-card py-5 md:px-0 md:py-6">
             <Suspense fallback={<div role="status" className="py-4 text-sm text-muted">{t("common.loading")}</div>}>
+                {/* Network and Web Search own tab-local edits. Leaving either tab
+                    discards unsubmitted form values; queued autosaves still flush. */}
                 {tab === "web-search" && <WebSearchTab />}
                 {tab === "network" && <NetworkTab />}
                 {tab === "general" && <GeneralTab />}
@@ -228,7 +230,7 @@ export function SettingsContent({ scope, onClose, initialTab="general" }: { scop
                 {tab === "progress" && <ProgressTab />}
                 {tab === "skills" && <SkillsTab workspaceCwd={scope} />}
                 {tab === "capabilities" && <CapabilitiesTab workspaceCwd={scope} onOpenWeb={() => { changeTab("web-search"); focusTab("web-search"); }} onOpenMcp={() => { changeTab("mcp"); focusTab("mcp"); }} />}
-                {tab === "mcp" && <MCPTab workspaceCwd={scope} />}
+                {tab === "mcp" && <MCPTab workspaceCwd={scope} active={!mobileMenuOpen} />}
                 {tab === "compute" && <ComputeSettings workspaceCwd={scope} />}
                 {tab === "environments" && <EnvironmentSettings workspaceCwd={scope} />}
             </Suspense>

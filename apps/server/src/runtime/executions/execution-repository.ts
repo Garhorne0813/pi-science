@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  EXECUTION_ERROR_STATUSES,
   executionEventSchema,
   executionRecordSchema,
   type ExecutionArtifactRef,
@@ -60,14 +61,10 @@ export function executionIdFor(...parts: string[]): string {
 
 export interface ExecutionQuery {
   limit?: number;
-  target_id?: string;
   offset?: number;
   session_id?: string;
-  kind?: ExecutionKind;
-  status?: ExecutionStatus;
   search?: string;
-  from?: string;
-  to?: string;
+  only_errors?: boolean;
 }
 
 export class ExecutionRepository {
@@ -105,109 +102,54 @@ export class ExecutionRepository {
     limit: number,
     offset: number,
   ) {
-    const sessionId = options.session_id;
+    const { session_id, only_errors } = options;
     const needle = options.search?.trim().toLocaleLowerCase() || null;
-    // Reuse expensive search results as IDs only. Plain pages can read in index order.
-    const matchesHint = needle || options.target_id ? "MATERIALIZED" : "NOT MATERIALIZED";
+    const filtered = Boolean(needle || only_errors);
+    const errorStatuses = EXECUTION_ERROR_STATUSES.map((status) => `'${status}'`).join(", ");
+    // Materialize matching IDs once when both the count and the page need them.
     const row = await store.get<{
       page: string;
       status_counts: string;
       total: number;
       filtered_total: number;
-      completed_duration_ms: number;
-      completed_duration_count: number;
-      target_in_scope: number;
-      target_index: number | null;
     }>(
       `WITH scope AS NOT MATERIALIZED (
-        SELECT execution_id, created_at, record_json,
-          json_extract(record_json, '$.kind') AS kind,
-          json_extract(record_json, '$.status') AS status,
-          execution_timestamp(json_extract(record_json, '$.started_at')) AS started,
-          execution_timestamp(json_extract(record_json, '$.ended_at')) AS ended,
-          nullif(json_extract(record_json, '$.ended_at'), '') AS recorded_end
+        SELECT execution_id, created_at, record_json, json_extract(record_json, '$.status') AS status
         FROM execution_records
         WHERE workspace_path = ?1
-          ${sessionId ? "AND json_extract(record_json, '$.correlation.session_id') = ?11" : ""}
+          ${session_id ? "AND json_extract(record_json, '$.correlation.session_id') = ?5" : ""}
       ), counts AS (
-        SELECT status, count(*) AS total,
-          sum(CASE WHEN ended >= started THEN ended - started ELSE 0 END) AS duration_ms,
-          count(CASE WHEN ended >= started THEN 1 END) AS duration_count
-        FROM scope
-        GROUP BY status
-      ), intervals AS NOT MATERIALIZED (
-        SELECT *, CASE
-          WHEN recorded_end IS NOT NULL THEN ended
-          WHEN status IN ('pending', 'running') THEN max(?8, started)
-          ELSE started
-        END AS effective_end
-        FROM scope
-      ), matched AS ${matchesHint} (
-        SELECT execution_id, created_at FROM intervals
-        WHERE (?2 IS NULL OR kind = ?2) AND (?3 IS NULL OR status = ?3)
-          AND ((?6 IS NULL AND ?7 IS NULL) OR (
-            effective_end >= started
-            AND (?6 IS NULL OR effective_end >= execution_timestamp(?6))
-            AND (?7 IS NULL OR started <= execution_timestamp(?7))
-          ))
-          AND CASE WHEN ?9 IS NULL THEN 1 ELSE execution_matches_search(record_json, ?9) END
+        SELECT status, count(*) AS total FROM scope GROUP BY status
+      ), matched AS ${filtered ? "MATERIALIZED" : "NOT MATERIALIZED"} (
+        SELECT execution_id, created_at FROM scope
+        WHERE ${only_errors ? `status IN (${errorStatuses})` : "1"}
+          AND CASE WHEN ?4 IS NULL THEN 1 ELSE execution_matches_search(record_json, ?4) END
       ), page AS (
         SELECT execution_id, created_at FROM matched
-        ORDER BY created_at DESC, execution_id ASC LIMIT ?4 OFFSET ?5
+        ORDER BY created_at DESC, execution_id ASC LIMIT ?2 OFFSET ?3
       )
       SELECT (
           SELECT json_group_array(r.record_json ORDER BY p.created_at DESC, p.execution_id ASC)
           FROM page p JOIN execution_records r USING (execution_id)
         ) AS page,
-        CASE WHEN ?2 IS NULL AND ?3 IS NULL AND ?6 IS NULL AND ?7 IS NULL AND ?9 IS NULL
-          THEN coalesce(sum(total), 0)
-          ELSE (SELECT count(*) FROM matched)
-        END AS filtered_total,
-        CASE WHEN ?10 IS NULL THEN 0 ELSE EXISTS (
-          SELECT 1 FROM scope WHERE execution_id = ?10
-        ) END AS target_in_scope,
-        (
-          SELECT (SELECT count(*) FROM matched preceding
-            WHERE preceding.created_at > target.created_at OR
-              (preceding.created_at = target.created_at AND preceding.execution_id < target.execution_id)
-          )
-          FROM matched target WHERE target.execution_id = ?10
-        ) AS target_index,
+        ${filtered ? "(SELECT count(*) FROM matched)" : "coalesce(sum(total), 0)"} AS filtered_total,
         json_group_object(status, total) AS status_counts,
-        coalesce(sum(total), 0) AS total,
-        coalesce(sum(duration_ms), 0) AS completed_duration_ms,
-        coalesce(sum(duration_count), 0) AS completed_duration_count
+        coalesce(sum(total), 0) AS total
       FROM counts`,
       [
         workspaceIdentity(cwd),
-        options.kind ?? null,
-        options.status ?? null,
         limit,
         Math.min(offset, Number.MAX_SAFE_INTEGER),
-        options.from || null,
-        options.to || null,
-        Date.now(),
         needle,
-        options.target_id || null,
-        ...(sessionId ? [sessionId] : []),
+        ...(session_id ? [session_id] : []),
       ],
     );
     if (!row) throw new Error("Execution page query returned no summary");
     return {
       total: row.total,
       filtered_total: row.filtered_total,
-      completed_duration_ms: row.completed_duration_ms,
-      completed_duration_count: row.completed_duration_count,
       executions: (JSON.parse(row.page) as string[]).map(parseExecutionRecord).filter(isRecord),
       status_counts: JSON.parse(row.status_counts) as Partial<Record<ExecutionStatus, number>>,
-      ...(options.target_id
-        ? {
-            target_in_scope: Boolean(row.target_in_scope),
-            target_matches: row.target_index !== null,
-            target_offset:
-              row.target_index === null ? null : Math.floor(row.target_index / limit) * limit,
-          }
-        : {}),
       limit,
       offset,
     };

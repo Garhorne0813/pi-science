@@ -12,6 +12,13 @@ export interface ComposerDocument {
   entities: ComposerEntity[];
 }
 
+export interface ComposerDraft extends ComposerDocument {
+  files: File[];
+  uploads?: symbol[];
+}
+
+export const EMPTY_COMPOSER_DRAFT: ComposerDraft = { value: "", entities: [], files: [] };
+
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 /** Token text for a well-shaped binding. Malformed runtime shapes yield null so the caller drops the binding instead
@@ -101,6 +108,18 @@ export function applyComposerEdit(document: ComposerDocument, intent: ComposerEd
   const shifted = entities.map((entity) => entity.start >= end
     ? { ...entity, start: entity.start + delta, end: entity.end + delta } : entity);
   return { value: nextValue, entities: validComposerEntities(nextValue, shifted), caret: start + inserted.length };
+}
+
+/** Insert plain text at the current selection. Bindings the insertion cuts through are dropped by
+ *  `applyComposerEdit`; the rest shift with the text, so the returned entities stay token-accurate. */
+export function insertComposerText(document: ComposerDocument, text: string, selectionStart: number, selectionEnd: number): ComposerDocument & { caret: number } {
+  const start = Math.min(Math.max(Number.isFinite(selectionStart) ? selectionStart : document.value.length, 0), document.value.length);
+  const end = Math.min(Math.max(Number.isFinite(selectionEnd) ? selectionEnd : start, start), document.value.length);
+  return applyComposerEdit(
+    document,
+    { value: document.value, entities: document.entities, selectionStart: start, selectionEnd: end, inputType: "insertText" },
+    document.value.slice(0, start) + text + document.value.slice(end),
+  );
 }
 
 /** The common prefix and suffix bracket the smallest changed range an untransacted edit can localize. */

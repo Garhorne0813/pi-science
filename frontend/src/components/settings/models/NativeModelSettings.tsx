@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { Check, ChevronRight, Copy, Ellipsis, PlugZap, RefreshCw, Search, X } from "lucide-react";
 import { SettingsSelectMenu } from "../SettingsSelectMenu";
 import { apiRequest, ApiError } from "../../../lib/client/api";
@@ -121,18 +121,19 @@ export function NativeModelSettings({ onConfigReload }: { onConfigReload?: () =>
       </div>
       {canConnect && connected.length === 0 && <div className="settings-studio-card rounded-card px-6 py-12 text-center"><div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-card bg-accent-soft text-accent"><PlugZap size={20} /></div><p className="text-ui-body font-semibold text-text">{t("settings.models.emptyTitle")}</p><p className="mx-auto mt-1.5 max-w-[44ch] text-ui-caption leading-relaxed text-muted">{t("settings.models.emptyDescription")}</p><button className={`${primary} mt-5 shadow-sm`} onClick={() => setDialog({ kind: "connect", revision: revision! })}>{t("settings.models.connectService")}</button></div>}
       {connected.length > 0 && !providers.length && <p className="text-ui-caption text-muted">{t("settings.redesign.noMatchingModels")}</p>}
-      {providers.slice(currentPage * 20, (currentPage + 1) * 20).map((provider) => <ServiceCard key={provider.id} provider={provider} search={search} open={Boolean(expanded[provider.id])} onToggle={() => setExpanded((v) => ({ ...v, [provider.id]: !v[provider.id] }))} onDialog={(kind) => { document.getElementById(`provider-actions-${provider.id}`)?.focus(); setDialog({ kind, provider }); }} dialogOpen={dialog !== null} />)}
+      {providers.slice(currentPage * 20, (currentPage + 1) * 20).map((provider) => <ServiceCard key={provider.id} provider={provider} search={search} open={Boolean(expanded[provider.id])} onToggle={() => setExpanded((v) => ({ ...v, [provider.id]: !v[provider.id] }))} onDialog={(kind) => { document.querySelector<HTMLElement>(`[data-provider-actions="${CSS.escape(provider.id)}"]`)?.focus(); setDialog({ kind, provider }); }} />)}
       {providers.length > 20 && <div className="flex gap-2"><button className={button} disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>{t("settings.redesign.previousPage")}</button><button className={button} disabled={(currentPage + 1) * 20 >= providers.length} onClick={() => setPage(currentPage + 1)}>{t("settings.redesign.nextPage")}</button></div>}
     </section>
     {dialog?.kind === "connect" && <ConnectModelService providers={catalog.data?.providers ?? []} revision={dialog.revision} onClose={() => setDialog(null)} onSaved={committed} onFailure={failed} />}
-    {dialog?.kind === "subscription" && <Modal title={`${dialog.provider.name} · ${t("settings.oauth.manage")}`} restoreFocusTo={document.getElementById(`provider-actions-${dialog.provider.id}`)} onClose={() => setDialog(null)} contentClassName="h-[min(620px,calc(100dvh-32px))] w-[min(600px,calc(100vw-32px))] max-h-none"><SubscriptionAuthorization provider={dialog.provider} revision={dialog.provider.revision} onSaved={committed} onFailure={failed} /></Modal>}
+    {dialog?.kind === "subscription" && <Modal title={`${dialog.provider.name} · ${t("settings.oauth.manage")}`} restoreFocusTo={document.querySelector<HTMLElement>(`[data-provider-actions="${CSS.escape(dialog.provider.id)}"]`)} onClose={() => setDialog(null)} contentClassName="h-[min(620px,calc(100dvh-32px))] w-[min(600px,calc(100vw-32px))] max-h-none"><SubscriptionAuthorization provider={dialog.provider} revision={dialog.provider.revision} onSaved={committed} onFailure={failed} /></Modal>}
     {dialog && dialog.kind !== "connect" && dialog.kind !== "subscription" && <ManageDialog key={`${dialog.kind}-${dialog.provider.id}`} dialog={dialog} config={configuration.data?.config ?? { providers: {} }} onClose={() => setDialog(null)} onSaved={committed} onFailure={failed} />}
   </div>;
 }
 
-type ServiceCardProps = { provider: CatalogProvider; search: string; open: boolean; onToggle: () => void; onDialog: (kind: "credential" | "subscription" | "edit" | "refresh" | "details" | "disconnect") => void; dialogOpen: boolean };
-function ServiceCard({ provider, search, open, onToggle, onDialog, dialogOpen }: ServiceCardProps) {
+type ServiceCardProps = { provider: CatalogProvider; search: string; open: boolean; onToggle: () => void; onDialog: (kind: "credential" | "subscription" | "edit" | "refresh" | "details" | "disconnect") => void };
+function ServiceCard({ provider, search, open, onToggle, onDialog }: ServiceCardProps) {
   const { t } = useTranslation();
+  const [menuOpen, setMenuOpen] = useState(false);
   const total = provider.models.length;
   const available = provider.models.filter((m) => m.available).length;
   const ready = available > 0 && (provider.authentication.source !== "oauth" || provider.authentication.resolved);
@@ -155,9 +156,34 @@ function ServiceCard({ provider, search, open, onToggle, onDialog, dialogOpen }:
           <span className="tabular-nums">{total > 0 && available === total ? t("settings.native.modelsAllAvailable", { total }) : t("settings.native.modelsSomeAvailable", { available, total })}</span>
         </div>
       </div>
-      <DropdownMenu.Root><DropdownMenu.Trigger asChild><button className="min-h-9 min-w-9 rounded-input text-muted transition-colors hover:bg-surface-hover hover:text-text" id={`provider-actions-${provider.id}`} aria-label={t("settings.connections.actions", { name: provider.name })}><Ellipsis className="mx-auto" size={18} /></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content onCloseAutoFocus={(e) => { if (dialogOpen) e.preventDefault(); }} align="end" className="z-[120] min-w-44 rounded-card border border-border bg-surface-raised p-1 shadow-pop">
-        {(["credential", "subscription", "edit", "refresh", "details", "disconnect"] as const).filter((action) => provider.allowed_actions.includes(action)).map((action) => <DropdownMenu.Item key={action} className="cursor-pointer rounded-input px-3 py-2 text-ui-caption text-text outline-none focus:bg-surface-hover" onSelect={() => onDialog(action)}>{t(action === "subscription" ? "settings.oauth.manage" : `settings.connections.${action}`)}</DropdownMenu.Item>)}
-      </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
+      <DropdownMenu
+        placement="below"
+        alignment="end"
+        menuWidth={184}
+        isMenuOpen={menuOpen}
+        onOpenChange={setMenuOpen}
+        renderTrigger={(triggerProps) => (
+          <button
+            {...triggerProps}
+            type="button"
+            data-provider-actions={provider.id}
+            aria-label={t("settings.connections.actions", { name: provider.name })}
+            className="min-h-9 min-w-9 rounded-input text-muted transition-colors hover:bg-surface-hover hover:text-text"
+          >
+            <Ellipsis className="mx-auto" size={18} />
+          </button>
+        )}
+      >
+        {menuOpen && (["credential", "subscription", "edit", "refresh", "details", "disconnect"] as const)
+          .filter((action) => provider.allowed_actions.includes(action))
+          .map((action) => (
+            <DropdownMenuItem
+              key={action}
+              label={t(action === "subscription" ? "settings.oauth.manage" : `settings.connections.${action}`)}
+              onClick={() => onDialog(action)}
+            />
+          ))}
+      </DropdownMenu>
     </div>
     {provider.config?.baseUrl && <div className="flex min-w-0 items-center gap-2 pb-2.5 pl-14 pr-4"><code className="min-w-0 truncate font-mono text-ui-meta text-muted">{provider.config.baseUrl}</code><CopyEndpoint url={provider.config.baseUrl} /></div>}
     {provider.authentication.restart_required && <p className="pb-2.5 pl-14 pr-4 text-ui-caption text-muted">{t("settings.native.restart")}</p>}
@@ -235,7 +261,7 @@ function ManageDialog({ dialog, config, onClose, onSaved, onFailure }: { dialog:
   });
   const conflicts = mergeDiscoveredModels(p.config?.models ?? [], candidates.filter((candidate) => models.split("\n").map((id) => id.trim()).includes(candidate.id)), p.config?.modelOverrides).conflicts;
   const title = `${p.name} · ${t(`settings.connections.${dialog.kind}`)}`;
-  return <Modal title={title} onClose={close} restoreFocusTo={p ? document.getElementById(`provider-actions-${p.id}`) : undefined} footer={<div className="flex justify-end gap-2"><button className={button} disabled={busy} onClick={close}>{t("common.cancel")}</button>{dialog.kind !== "details" && <button className={primary} disabled={busy || Boolean(conflicts.length && !legacyPolicy) || dialog.kind === "credential" && (source === "managed" && !secret.trim() || source === "environment" && !variable.trim()) || (dialog.kind === "edit" || dialog.kind === "refresh") && (!models.trim() || !name.trim() || !url.trim())} onClick={() => void save()}>{t(dialog.kind === "disconnect" ? "settings.connections.disconnect" : "common.save")}</button>}</div>}>
+  return <Modal title={title} onClose={close} restoreFocusTo={p ? document.querySelector<HTMLElement>(`[data-provider-actions="${CSS.escape(p.id)}"]`) : undefined} footer={<div className="flex justify-end gap-2"><button className={button} disabled={busy} onClick={close}>{t("common.cancel")}</button>{dialog.kind !== "details" && <button className={primary} disabled={busy || Boolean(conflicts.length && !legacyPolicy) || dialog.kind === "credential" && (source === "managed" && !secret.trim() || source === "environment" && !variable.trim()) || (dialog.kind === "edit" || dialog.kind === "refresh") && (!models.trim() || !name.trim() || !url.trim())} onClick={() => void save()}>{t(dialog.kind === "disconnect" ? "settings.connections.disconnect" : "common.save")}</button>}</div>}>
     <div className="space-y-3 text-ui-caption text-text" onChange={() => setTouched(true)}>
       {dialog.kind === "credential" && <CredentialFields capabilities={p!.auth_capabilities} source={source} setSource={(v) => { setSource(v); setSecret(""); }} secret={secret} setSecret={setSecret} variable={variable} setVariable={setVariable} allowRemove />}
       {dialog.kind === "disconnect" && <p>{t("settings.connections.disconnectHelp", { name: p!.name })}</p>}

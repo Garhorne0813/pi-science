@@ -9,6 +9,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useUiStore, applyTheme } from "./lib/ui";
 import { queryClient } from "./lib/client/query-client";
 import { FeedbackProvider } from "./components/feedback/FeedbackProvider";
+import { AstryxAppProviders } from "./components/ui/AstryxAppProviders";
 import { resolveEffectiveLocale } from "./i18n/config";
 import { useTranslation } from "react-i18next";
 
@@ -48,11 +49,13 @@ createRoot(document.getElementById("root")!).render(
       }
     >
       <Suspense fallback={<AppLoading />}>
-        <QueryClientProvider client={queryClient}>
-          <FeedbackProvider>
-            <RouterProvider router={router} />
-          </FeedbackProvider>
-        </QueryClientProvider>
+        <AstryxAppProviders>
+          <QueryClientProvider client={queryClient}>
+            <FeedbackProvider>
+              <RouterProvider router={router} />
+            </FeedbackProvider>
+          </QueryClientProvider>
+        </AstryxAppProviders>
       </Suspense>
     </ErrorBoundary>
   </StrictMode>,

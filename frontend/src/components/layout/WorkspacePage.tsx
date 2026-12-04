@@ -8,7 +8,7 @@ import { cn } from "../../lib/ui";
 import { useRuntimeStore } from "../../lib/agent-runtime";
 import { readLastConversation } from "../../lib/conversation/last-conversation";
 
-export function BackToConversationLink() {
+export function BackToConversationLink({ to: destination, state }: { to?: string; state?: { workspaceReferenceSource: string } } = {}) {
   const { t } = useTranslation();
   const { cwd = "" } = useParams<{ cwd: string }>();
   const location = useLocation();
@@ -18,14 +18,38 @@ export function BackToConversationLink() {
   const targetsNewConversation = searchParams.get("conversation") === "new";
   const sessionId = querySessionId || runtimeSessionId || readLastConversation(cwd);
   const root = `/workspace/${encodeURIComponent(cwd)}`;
-  const to = targetsNewConversation ? `${root}/new` : sessionId ? `${root}/session/${encodeURIComponent(sessionId)}` : root;
-  return <Link to={to} className="mb-2 inline-flex min-h-8 items-center gap-1.5 rounded-input pr-2 text-sm font-medium text-accent hover:bg-surface-2"><ArrowLeft size={15} />{t("conversation.backToConversation")}</Link>;
+  const to = destination ?? (targetsNewConversation ? `${root}/new` : sessionId ? `${root}/session/${encodeURIComponent(sessionId)}` : root);
+  return <Link to={to} state={state} className="mb-2 inline-flex min-h-8 items-center gap-1.5 rounded-input pr-2 text-sm font-medium text-accent hover:bg-surface-2"><ArrowLeft size={15} />{t("conversation.backToConversation")}</Link>;
 }
 
-export function WorkspacePage({ children, className, contentClassName }: { children: ReactNode; className?: string; contentClassName?: string }) {
+const pageWidth = "mx-auto w-full max-w-[1120px] px-4 sm:px-6 lg:px-8";
+
+export function WorkspacePage({
+  children,
+  className,
+  contentClassName,
+  fixedHeader,
+}: {
+  children: ReactNode;
+  className?: string;
+  contentClassName?: string;
+  fixedHeader?: ReactNode;
+}) {
+  if (fixedHeader) {
+    return (
+      <div className={cn("flex h-full min-h-0 flex-col bg-bg", className)}>
+        <div className="shrink-0 overflow-hidden [scrollbar-gutter:stable]">
+          <div className={cn(pageWidth, "pt-6 lg:pt-8")}>{fixedHeader}</div>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+          <div className={cn(pageWidth, "pb-6 pt-4 lg:pb-8", contentClassName)}>{children}</div>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className={cn("h-full overflow-y-auto bg-bg [scrollbar-gutter:stable]", className)}>
-      <div className={cn("mx-auto w-full max-w-[1120px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8", contentClassName)}>
+      <div className={cn(pageWidth, "py-6 lg:py-8", contentClassName)}>
         {children}
       </div>
     </div>
@@ -36,17 +60,21 @@ export function WorkspacePageHeader({
   title,
   description,
   actions,
+  backTo,
+  backState,
   className,
 }: {
   title: ReactNode;
   description?: ReactNode;
   actions?: ReactNode;
+  backTo?: string;
+  backState?: { workspaceReferenceSource: string };
   className?: string;
 }) {
   return (
     <header className={cn("flex flex-col gap-4 border-b border-faint pb-5 md:flex-row md:items-start md:justify-between", className)}>
       <div className="min-w-0">
-        <BackToConversationLink />
+        <BackToConversationLink to={backTo} state={backState} />
         <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.03em] text-text sm:text-[28px]">{title}</h1>
         {description && <div className="mt-1.5 max-w-[65ch] text-ui-body leading-relaxed text-muted md:overflow-hidden md:text-ellipsis md:whitespace-nowrap">{description}</div>}
       </div>

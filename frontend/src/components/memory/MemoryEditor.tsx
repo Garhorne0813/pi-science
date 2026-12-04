@@ -1,376 +1,208 @@
-import { useFeedback } from "../feedback/feedback-context";
-import { useRef, useState, useLayoutEffect } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQuery } from "@tanstack/react-query";
 import type { MemoryContent, MemoryRecord } from "@pi-science/contracts";
-import { MemoryDialog } from "./MemoryDialog";
-import { SettingsSelectMenu } from "../settings/SettingsSelectMenu";
-import {
-  memoryButton,
-  memoryPrimary,
-  memoryInput,
-  type MemoryCategory,
-} from "./memory-ui";
+import { useFeedback } from "../feedback/feedback-context";
+import { workspaceFiles } from "../../lib/workspace";
+import { MemorySources } from "./MemorySources";
+import { memoryButton, memoryInput, memoryPrimary } from "./memory-ui";
+
+const kinds = [
+  "preference",
+  "workflow",
+  "environment",
+  "reference",
+  "observation",
+  "finding",
+  "decision",
+] as const;
+
+export type MemoryDraft = Omit<MemoryContent, "pinned"> & { pinned?: boolean };
+
 export function MemoryEditor({
   record,
-  categories,
+  cwd,
+  projectId,
   busy,
-  error,
   save,
-  close,
+  cancel,
 }: {
-  record: MemoryRecord | null;
-  categories: MemoryCategory[];
+  record?: MemoryRecord;
+  cwd: string;
+  projectId?: string;
   busy: boolean;
-  error?: string;
-  save: (c: MemoryContent) => Promise<void>;
-  close: () => void;
+  save: (content: MemoryDraft) => void;
+  cancel: () => void;
 }) {
   const { t } = useTranslation();
   const { confirm } = useFeedback();
-  const [initial] = useState<MemoryContent>(() =>
-    record
-      ? {
-          scope: record.scope,
-          kind: record.kind,
-          title: record.title,
-          body: record.body,
-          artifactId: record.artifactId,
-          artifactVersionId: record.artifactVersionId,
-          subjectFrameId: record.subjectFrameId,
-          categoryId: record.categoryId,
-          evidenceLevel: record.evidenceLevel,
-          sources: record.sources,
-        }
-      : {
-          scope: "project",
-          kind: "preference",
-          title: "",
-          body: "",
-          evidenceLevel: "user_stated",
-          sources: [],
-        },
-  );
-  const [value, set] = useState(initial);
-  const body = useRef<HTMLTextAreaElement>(null);
-  const dirty = JSON.stringify(value) !== JSON.stringify(initial);
-  useLayoutEffect(() => {
-    if (body.current) {
-      body.current.style.height = "auto";
-      body.current.style.height =
-        Math.min(400, Math.max(160, body.current.scrollHeight)) + "px";
-    }
-  }, [value.body]);
-  const dismiss = async () => {
-    if (!busy && (!dirty || await confirm({ title: t("memory.unsavedChanges"), message: t("memory.discardDraft"), confirmLabel: t("common.discard"), destructive: true }))) close();
-  };
-  const select = (
-    field: "scope" | "kind" | "evidenceLevel" | "categoryId",
-    options: { value: string; label: string }[],
-    change?: (next: string) => void,
-  ) => (
-    <SettingsSelectMenu
-      variant="field"
-      ariaLabel={t(
-        field === "categoryId" ? "memory.filter.categoryId" : `memory.${field}`,
-      )}
-      value={value[field] ?? ""}
-      options={options}
-      disabled={busy || (field === "scope" && !!record)}
-      onSelect={(next) =>
-        change ? change(next) : set({ ...value, [field]: next || undefined })
-      }
-    />
-  );
-  const source = (
-    index: number,
-    patch: Partial<MemoryContent["sources"][number]>,
-  ) =>
-    set({
-      ...value,
-      sources: value.sources.map((s, i) =>
-        i === index ? { ...s, ...patch } : s,
-      ),
+  const id = useId();
+  const [body, setBody] = useState(record?.body ?? "");
+  const [title, setTitle] = useState(record?.title ?? "");
+  const [scope, setScope] = useState<MemoryContent["scope"]>(record?.scope ?? "project");
+  const [kind, setKind] = useState<MemoryContent["kind"]>(record?.kind ?? "reference");
+  const [pinned, setPinned] = useState(false);
+  const [sources, setSources] = useState(record?.sources ?? []);
+  const [fileQuery, setFileQuery] = useState("");
+  const files = useQuery({
+    queryKey: ["memory", cwd, "source-files", fileQuery],
+    queryFn: ({ signal }) => workspaceFiles.search(cwd, fileQuery.trim(), signal),
+    enabled: fileQuery.trim().length >= 2,
+  });
+  async function dismiss() {
+    if (busy) return;
+    const dirty = body !== (record?.body ?? "") || title !== (record?.title ?? "") ||
+      scope !== (record?.scope ?? "project") || kind !== (record?.kind ?? "reference") ||
+      pinned || JSON.stringify(sources) !== JSON.stringify(record?.sources ?? []);
+    if (!dirty || await confirm({
+      title: t("memory.unsavedChanges"),
+      message: t("memory.discardDraft"),
+      confirmLabel: t("common.discard"),
+      destructive: true,
+    })) cancel();
+  }
+
+  const submit = () => {
+    if (!body.trim() || busy) return;
+    save({
+      title: title.trim() || body.trim().split(/\r?\n/, 1)[0]!.slice(0, 200),
+      body: body.trim(),
+      scope,
+      kind,
+      ...(!record ? { pinned } : {}),
+      sources,
+      evidenceLevel:
+        record?.evidenceLevel ??
+        (kind === "finding" || kind === "observation" ? "observed" : "user_stated"),
     });
+  };
   return (
-    <MemoryDialog
-      title={
-        record
-          ? t("memory.editRecord", { title: record.title })
-          : t("memory.create")
+    <form
+      className={
+        record ? "space-y-3 p-4" : "space-y-3 rounded-card border border-border bg-surface-raised p-4"
       }
-      close={dismiss}
-      size="editor"
-      scrollBody={false}
-      busy={busy}
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          void dismiss();
+        }
+        if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+          event.preventDefault();
+          submit();
+        }
+      }}
     >
-      <form
-        className="flex min-h-0 flex-col"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void save(value);
-        }}
-      >
-        <fieldset
-          disabled={busy}
-          className="min-h-0 space-y-5 overflow-y-auto overscroll-contain p-5"
+      <label className="block text-ui-label" htmlFor={id + "-body"}>
+        {t("memory.body")}
+      </label>
+      <textarea
+        id={id + "-body"}
+        className={memoryInput + " min-h-24"}
+        autoFocus
+        value={body}
+        onChange={(event) => setBody(event.target.value)}
+        maxLength={4000}
+        required
+      />
+      <div className="grid gap-2 sm:grid-cols-2">
+        <input
+          className={memoryInput}
+          aria-label={t("memory.optionalTitle")}
+          placeholder={t("memory.optionalTitle")}
+          value={title}
+          onChange={(event) => setTitle(event.target.value)}
+          maxLength={200}
+        />
+        <select
+          aria-label={t("memory.scope")}
+          className={memoryInput}
+          value={scope}
+          onChange={(event) => setScope(event.target.value as MemoryContent["scope"])}
         >
-          {error && (
-            <p
-              role="alert"
-              className="rounded-input bg-error-fill/10 p-3 text-ui-label text-error-text"
-            >
-              {error}
-            </p>
-          )}
-          <label className="block space-y-2 text-ui-label font-medium">
-            {t("memory.recordTitle")}
+          <option value="project">{t("memory.currentProject")}</option>
+          <option value="profile">{t("memory.allProjects")}</option>
+        </select>
+      </div>
+      <details className="space-y-2 text-ui-label">
+        <summary className="cursor-pointer text-muted">{t("memory.advanced")}</summary>
+        {!record && (
+          <label className="flex items-center gap-2">
             <input
-              required
-              maxLength={200}
-              className={memoryInput}
-              value={value.title}
-              onChange={(e) => set({ ...value, title: e.target.value })}
+              type="checkbox"
+              checked={pinned}
+              onChange={(event) => setPinned(event.target.checked)}
             />
+            {t("memory.pin")}
           </label>
-          <label className="block space-y-2 text-ui-label font-medium">
-            {t("memory.body")}
-            <textarea
-              ref={body}
-              required
-              rows={6}
-              maxLength={4000}
-              className={memoryInput + " resize-y leading-6"}
-              value={value.body}
-              onChange={(e) => set({ ...value, body: e.target.value })}
-            />
-          </label>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <p className="text-ui-label font-medium">{t("memory.scope")}</p>
-              {select(
-                "scope",
-                ["profile", "project", "artifact", "frame"].map((v) => ({
-                  value: v,
-                  label: t(`memory.scopeLabel.${v}`),
-                })),
-                (next) =>
-                  set({
-                    ...value,
-                    scope: next as MemoryContent["scope"],
-                    artifactId: undefined,
-                    artifactVersionId: undefined,
-                    subjectFrameId: undefined,
-                  }),
-              )}
-            </div>
-            <div className="space-y-2">
-              <p className="text-ui-label font-medium">{t("memory.kind")}</p>
-              {select(
-                "kind",
-                [
-                  "preference",
-                  "workflow",
-                  "environment",
-                  "reference",
-                  "observation",
-                  "finding",
-                  "decision",
-                ].map((v) => ({ value: v, label: t(`memory.kindLabel.${v}`) })),
-              )}
-            </div>
-            <div className="space-y-2">
-              <p className="text-ui-label font-medium">
-                {t("memory.filter.categoryId")}
-              </p>
-              {select("categoryId", [
-                { value: "", label: t("memory.noCategory") },
-                ...categories.map((c) => ({ value: c.id, label: c.name })),
-                ...(value.categoryId &&
-                !categories.some((c) => c.id === value.categoryId)
-                  ? [
-                      {
-                        value: value.categoryId,
-                        label: t("memory.unavailableCategory"),
-                      },
-                    ]
-                  : []),
-              ])}
-            </div>
-            <div className="space-y-2">
-              <p className="text-ui-label font-medium">
-                {t("memory.evidenceLevel")}
-              </p>
-              {select(
-                "evidenceLevel",
-                ["user_stated", "observed", "inferred"].map((v) => ({
-                  value: v,
-                  label: t(`memory.evidenceLabel.${v}`),
-                })),
-              )}
-            </div>
-          </div>
-          {(value.scope === "artifact" || value.scope === "frame") && (
-            <section className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-card border border-faint bg-surface-2/40 p-4">
-              {(value.scope === "artifact"
-                ? ["artifactId", "artifactVersionId"]
-                : (["subjectFrameId"] as const)
-              ).map((field) => (
-                <label key={field} className="block space-y-2 text-ui-label">
-                  {t(`memory.${field}`)}
-                  <input
-                    required={field !== "artifactVersionId"}
-                    className={memoryInput}
-                    value={value[field as "artifactId"] ?? ""}
-                    onChange={(e) =>
-                      set({ ...value, [field]: e.target.value || undefined })
-                    }
-                  />
-                </label>
-              ))}
-            </section>
-          )}
-          <section className="space-y-3 border-t border-faint pt-5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-ui-label font-semibold">
-                {t("memory.sourceReferences")}
-              </h3>
-              <button
-                type="button"
-                className={memoryButton}
-                onClick={() =>
-                  set({
-                    ...value,
-                    sources: [...value.sources, { kind: "file", locator: "" }],
-                  })
-                }
-              >
-                {t("memory.addSource")}
-              </button>
-            </div>
-            <p className="text-ui-caption text-muted">
-              {t("memory.sourceEditHelp")}
-            </p>
-            {value.sources.map((s, index) => (
-              <div
-                key={index}
-                className="space-y-3 rounded-card border border-faint bg-surface-2/40 p-4"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-40">
-                    <SettingsSelectMenu
-                      ariaLabel={t("memory.sourceKind")}
-                      variant="field"
-                      value={s.kind}
-                      options={[
-                        "file",
-                        "message",
-                        "session",
-                        "run",
-                        "artifact",
-                        "memory",
-                      ].map((v) => ({
-                        value: v,
-                        label: t(`memory.sourceType.${v}`),
-                      }))}
-                      disabled={busy}
-                      onSelect={(kind) =>
-                        source(index, {
-                          kind: kind as typeof s.kind,
-                          version: undefined,
-                          digest: undefined,
-                          projectId: undefined,
-                        })
-                      }
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    className="ml-auto min-h-9 rounded-input px-2 text-ui-caption text-error-text hover:bg-error-fill/10"
-                    onClick={() =>
-                      set({
-                        ...value,
-                        sources: value.sources.filter((_, i) => i !== index),
-                      })
-                    }
-                  >
-                    {t("memory.removeSource")}
-                  </button>
-                </div>
-                <label className="block space-y-2 text-ui-caption text-muted">
-                  {t(`memory.sourceLocation.${s.kind}`, {
-                    defaultValue: t("memory.sourceLocator"),
-                  })}
-                  <input
-                    required
-                    className={memoryInput}
-                    value={s.locator}
-                    onChange={(e) =>
-                      source(index, {
-                        locator: e.target.value,
-                        digest: undefined,
-                      })
-                    }
-                  />
-                </label>
-                <label className="block space-y-2 text-ui-caption text-muted">
-                  {t("memory.sourceVersion")}
-                  <input
-                    className={memoryInput}
-                    value={s.version ?? ""}
-                    onChange={(e) =>
-                      source(index, {
-                        version: e.target.value || undefined,
-                        digest: undefined,
-                      })
-                    }
-                  />
-                </label>
-                {(s.digest || s.projectId) && (
-                  <details className="text-ui-caption text-muted">
-                    <summary className="cursor-pointer">
-                      {t("memory.referenceDetails")}
-                    </summary>
-                    <dl className="mt-2 space-y-1 break-all">
-                      {s.projectId && (
-                        <div>
-                          {t("memory.sourceField.projectId")}: {s.projectId}
-                        </div>
-                      )}
-                      {s.digest && (
-                        <div>
-                          {t("memory.sourceDigest")}: {s.digest}
-                        </div>
-                      )}
-                    </dl>
-                  </details>
-                )}
-              </div>
+        )}
+        <label className="block">
+          {t("memory.kind")}
+          <select
+            className={memoryInput}
+            value={kind}
+            onChange={(event) => setKind(event.target.value as MemoryContent["kind"])}
+          >
+            {kinds.map((value) => (
+              <option key={value} value={value}>
+                {t(`memory.kindLabel.${value}`)}
+              </option>
             ))}
-          </section>
-        </fieldset>
-        <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-faint bg-surface-raised px-5 py-4">
-          <p role="status" className="text-ui-caption text-muted">
-            {dirty
-              ? t("memory.unsavedChanges")
-              : record
-                ? t("memory.editCreatesProposal")
-                : t("memory.sourceEditHelp")}
-          </p>
-          <div className="flex shrink-0 gap-2">
+          </select>
+        </label>
+        {sources.map((source, index) => (
+          <div key={index} className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <MemorySources sources={[source]} cwd={cwd} projectId={projectId} />
+            </div>
             <button
               type="button"
-              disabled={busy}
               className={memoryButton}
-              onClick={dismiss}
+              onClick={() => setSources((items) => items.filter((_, i) => i !== index))}
             >
-              {t("common.cancel")}
-            </button>
-            <button disabled={busy || !dirty} className={memoryPrimary}>
-              {t(busy ? "common.saving" : "memory.save")}
+              {t("memory.removeSource")}
             </button>
           </div>
-        </footer>
-      </form>
-    </MemoryDialog>
+        ))}
+        <input
+          className={memoryInput}
+          aria-label={t("memory.findSourceFile")}
+          placeholder={t("memory.findSourceFile")}
+          value={fileQuery}
+          onChange={(event) => setFileQuery(event.target.value)}
+        />
+        {files.data
+          ?.filter((file) => !file.isDir)
+          .slice(0, 8)
+          .map((file) => (
+            <button
+              key={file.path}
+              type="button"
+              className={memoryButton + " mr-2"}
+              disabled={
+                sources.length >= 20 ||
+                sources.some((source) => source.kind === "file" && source.locator === file.path)
+              }
+              onClick={() => {
+                setSources([...sources, { kind: "file", locator: file.path }]);
+                setFileQuery("");
+              }}
+            >
+              {file.path}
+            </button>
+          ))}
+      </details>
+      <div className="flex flex-wrap gap-2">
+        <button className={memoryPrimary} type="submit" disabled={busy || !body.trim()}>
+          {t("common.save")}
+        </button>
+        <button className={memoryButton} type="button" disabled={busy} onClick={() => void dismiss()}>
+          {t("common.cancel")}
+        </button>
+      </div>
+    </form>
   );
 }

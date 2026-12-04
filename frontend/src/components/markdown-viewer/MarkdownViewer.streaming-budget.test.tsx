@@ -1,9 +1,8 @@
 import type { ComponentProps } from "react";
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const renderPipeline = vi.hoisted(() => vi.fn());
-
 vi.mock("react-markdown", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react-markdown")>();
   const ActualMarkdown = actual.default;
@@ -24,46 +23,96 @@ import {
 } from "./streaming-markdown";
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
   renderPipeline.mockClear();
 });
 
-const lines = (count: number): string => Array.from({ length: count }, (_, index) => `LINE ${index + 1} | streaming body`).join("\n");
-const squashed = (text: string | null): string => (text ?? "").replace(/\s+/g, "");
+const lines = (count: number): string => Array.from({ length: count }, (_, index) => `Paragraph ${index + 1}\n`).join("\n");
 
 describe("streaming render budget", () => {
-  it("crosses at the first of the byte and line limits", () => {
+  it("crosses at the first of the UTF-8 byte and line limits", () => {
     expect(exceedsStreamingMarkdownBudget("a".repeat(STREAMING_PLAIN_TEXT_MAX_BYTES))).toBe(false);
     expect(exceedsStreamingMarkdownBudget("a".repeat(STREAMING_PLAIN_TEXT_MAX_BYTES + 1))).toBe(true);
-    // Bytes, not code units: CJK text reaches the budget with a third of the characters.
     expect(exceedsStreamingMarkdownBudget("中".repeat(5461))).toBe(false);
     expect(exceedsStreamingMarkdownBudget("中".repeat(5462))).toBe(true);
-    expect(exceedsStreamingMarkdownBudget(lines(STREAMING_PLAIN_TEXT_MAX_LINES))).toBe(false);
-    expect(exceedsStreamingMarkdownBudget(lines(STREAMING_PLAIN_TEXT_MAX_LINES + 1))).toBe(true);
+    expect(exceedsStreamingMarkdownBudget(Array(STREAMING_PLAIN_TEXT_MAX_LINES).fill("x").join("\n"))).toBe(false);
+    expect(exceedsStreamingMarkdownBudget(Array(STREAMING_PLAIN_TEXT_MAX_LINES + 1).fill("x").join("\n"))).toBe(true);
   });
 
-  it("shows an over-budget streaming buffer as plain text without running the Markdown pipeline", () => {
-    const text = lines(500);
-    const { container } = render(<MarkdownViewer mode="streaming">{text}</MarkdownViewer>);
-    const plain = container.querySelector('[data-streaming="plain"]');
-    expect(plain).not.toBeNull();
-    expect(plain?.textContent).toBe(text);
-    expect(renderPipeline).toHaveBeenCalledTimes(0);
-  });
-
-  it("keeps Markdown for a streaming buffer inside the budget", () => {
-    const text = lines(20);
-    const { container } = render(<MarkdownViewer mode="streaming">{text}</MarkdownViewer>);
+  it.each([
+    ["short", "# Heading\n\nA short answer."],
+    ["over 16 KB", `# Heading\n\n${"A long paragraph ".repeat(1100)}`],
+    ["over 200 lines", `# Heading\n\n${lines(201)}`],
+    ["code and math", "# Heading\n\n```js\nconst x = 1;\n```\n\n$$\nx^2\n$$"],
+  ])("keeps %s Markdown and its leading DOM node when streaming settles", (_name, markdown) => {
+    const { container, rerender } = render(<MarkdownViewer mode="streaming">{markdown}</MarkdownViewer>);
+    const heading = container.querySelector("h1");
+    const html = container.innerHTML;
+    expect(heading?.textContent).toBe("Heading");
     expect(container.querySelector('[data-streaming="plain"]')).toBeNull();
-    expect(renderPipeline).toHaveBeenCalledTimes(1);
+    rerender(<MarkdownViewer mode="final">{markdown}</MarkdownViewer>);
+    expect(container.querySelector("h1")).toBe(heading);
+    expect(container.innerHTML).toBe(html);
   });
 
-  it("renders the settled message as Markdown with the same characters", () => {
-    const text = lines(500);
-    const { container, rerender } = render(<MarkdownViewer mode="streaming">{text}</MarkdownViewer>);
-    const streamed = squashed(container.textContent);
-    rerender(<MarkdownViewer mode="final">{text}</MarkdownViewer>);
-    expect(container.querySelector('[data-streaming="plain"]')).toBeNull();
+  it("continues batching appended content over consecutive intervals", () => {
+    vi.useFakeTimers();
+    const initial = `# Heading\n\n${"word ".repeat(4000)}`;
+    const { container, rerender } = render(<MarkdownViewer mode="streaming">{initial}</MarkdownViewer>);
+    rerender(<MarkdownViewer mode="streaming">{`${initial} first`}</MarkdownViewer>);
+    act(() => vi.advanceTimersByTime(250));
+    rerender(<MarkdownViewer mode="streaming">{`${initial} first second`}</MarkdownViewer>);
+    act(() => vi.advanceTimersByTime(250));
+    expect(renderPipeline).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("first second");
+
+    rerender(<MarkdownViewer mode="streaming">{`${initial} first second third`}</MarkdownViewer>);
+    act(() => vi.advanceTimersByTime(250));
+    rerender(<MarkdownViewer mode="streaming">{`${initial} first second third fourth`}</MarkdownViewer>);
+    act(() => vi.advanceTimersByTime(250));
+    expect(renderPipeline).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toContain("first second third fourth");
+  });
+
+  it("cancels a pending frame and switches to timed batching when crossing the budget", () => {
+    vi.useFakeTimers();
+    const requestFrame = vi.fn(() => 42);
+    const cancelFrame = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", requestFrame);
+    vi.stubGlobal("cancelAnimationFrame", cancelFrame);
+    const initial = "Short answer";
+    const long = `${"word ".repeat(4000)} latest`;
+    const { container, rerender } = render(<MarkdownViewer mode="streaming">{initial}</MarkdownViewer>);
+    rerender(<MarkdownViewer mode="streaming">{`${initial} pending`}</MarkdownViewer>);
+    expect(requestFrame).toHaveBeenCalledTimes(1);
+    rerender(<MarkdownViewer mode="streaming">{long}</MarkdownViewer>);
+    expect(cancelFrame).toHaveBeenCalledWith(42);
+    expect(container.textContent).toContain(initial);
     expect(renderPipeline).toHaveBeenCalledTimes(1);
-    expect(squashed(container.textContent)).toBe(streamed);
+    act(() => vi.advanceTimersByTime(500));
+    expect(container.textContent).toContain("latest");
+    expect(renderPipeline).toHaveBeenCalledTimes(2);
+  });
+
+  it("batches long streaming updates and flushes the latest content immediately on final", () => {
+    vi.useFakeTimers();
+    const initial = `# Heading\n\n${"word ".repeat(4000)}`;
+    const { container, rerender } = render(<MarkdownViewer mode="streaming">{initial}</MarkdownViewer>);
+    expect(renderPipeline).toHaveBeenCalledTimes(1);
+    rerender(<MarkdownViewer mode="streaming">{`${initial} first`}</MarkdownViewer>);
+    rerender(<MarkdownViewer mode="streaming">{`${initial} second`}</MarkdownViewer>);
+    expect(renderPipeline).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(499));
+    expect(renderPipeline).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(1));
+    expect(renderPipeline).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("second");
+    rerender(<MarkdownViewer mode="streaming">{`${initial} final`}</MarkdownViewer>);
+    rerender(<MarkdownViewer mode="final">{`${initial} final`}</MarkdownViewer>);
+    expect(container.textContent).toContain("final");
+    const calls = renderPipeline.mock.calls.length;
+    act(() => vi.runAllTimers());
+    expect(renderPipeline).toHaveBeenCalledTimes(calls);
   });
 });

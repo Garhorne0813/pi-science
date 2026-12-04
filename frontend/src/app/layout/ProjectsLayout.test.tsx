@@ -16,7 +16,10 @@ import type { SessionInfo } from "../../lib/client/types";
 const pendingKnowledge = vi.hoisted(() => ({ count: 0 }));
 vi.mock("../../lib/memory", () => ({ useMemorySummary: () => ({ data: { pendingCount: pendingKnowledge.count } }) }));
 
-vi.mock("../../components/sidebar/FileBrowser", () => ({ FileBrowser: () => <span>Embedded file tree</span> }));
+vi.mock("../../components/sidebar/FileBrowser", () => ({
+  FileBrowser: ({ conversationKey }: { conversationKey?: string }) =>
+    <span data-reference-scope={conversationKey}>Embedded file tree</span>,
+}));
 vi.mock("../../components/inspector/InspectorTabs", () => ({ InspectorTabs: () => <button>Inspector control</button> }));
 
 function SidebarFixture() {
@@ -97,7 +100,18 @@ describe("single workspace sidebar", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Files" }));
 
     expect(await screen.findByRole("region", { name: "Workspace file tree" })).toHaveTextContent("Embedded file tree");
+    expect(screen.getByText("Embedded file tree")).not.toHaveAttribute("data-reference-scope");
     expect(screen.getByTestId("path").textContent).toBe(path);
+  });
+
+  it.each([
+    ["/new", "proj\0\0default"],
+    ["/session/s1", "s1"],
+    ["/session/s1?view=runs", "s1"],
+  ])("scopes references on %s to its composer", async (suffix, scope) => {
+    renderWorkspaceShell(`/workspace/proj${suffix}`);
+    await userEvent.click(await screen.findByRole("button", { name: "Files" }));
+    expect(await screen.findByText("Embedded file tree")).toHaveAttribute("data-reference-scope", scope);
   });
 
   it("collapses to one explicit toggle and restores the same sidebar", async () => {
@@ -415,7 +429,8 @@ describe("WorkspaceSessionList", () => {
     const trigger = screen.getByRole("button", { name: "Manage conversation: Session A" });
     trigger.focus();
     await userEvent.keyboard("{Enter}");
-    expect(await screen.findByRole("menuitem", { name: "Rename conversation" })).toHaveFocus();
+    const renameItem = await screen.findByRole("menuitem", { name: "Rename conversation" });
+    await waitFor(() => expect(renameItem).toHaveFocus());
     await userEvent.keyboard("{ArrowDown}");
     expect(screen.getByRole("menuitem", { name: "Regenerate title with AI" })).toHaveFocus();
     await userEvent.keyboard("{ArrowDown}{ArrowDown}");
@@ -424,13 +439,16 @@ describe("WorkspaceSessionList", () => {
     await waitFor(() => expect(trigger).toHaveFocus());
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     // Fork sits third, after rename and regenerate: reopen, move twice, activate.
-    await userEvent.keyboard("{Enter}{ArrowDown}{ArrowDown}{Enter}");
+    await userEvent.keyboard("{Enter}");
+    const reopenedFirst = await screen.findByRole("menuitem", { name: "Rename conversation" });
+    await waitFor(() => expect(reopenedFirst).toHaveFocus());
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
     await waitFor(() => expect(useRuntimeStore.getState().forkSession).toHaveBeenCalledWith("s1"));
     // Calling the async fork action precedes its resolved result and navigation.
     await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/session/forked"));
   });
 
-  it("does not replace Runs after an in-flight connected-session delete", async () => { let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; }); useRuntimeStore.setState({ sessions: [session("s1", "Session A"), session("s2", "Session B")], activeSessionId: "s1", deleteSession: vi.fn(async () => { await gate; useRuntimeStore.setState({ sessions: [session("s2", "Session B")], activeSessionId: null }); }) }); renderWorkspaceShell("/workspace/proj/session/s1"); await screen.findByRole("button", { name: "Session A" }); await deleteConversation("Session A"); await userEvent.click(screen.getByRole("link", { name: "Run history" })); await act(async () => { release(); await gate; }); expect(screen.getByTestId("path").textContent).toBe("/workspace/proj/runs"); expect(screen.getByTestId("location-state").textContent).toBe("null"); });
+  it("does not replace Runs after an in-flight connected-session delete", async () => { let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; }); useRuntimeStore.setState({ sessions: [session("s1", "Session A"), session("s2", "Session B")], activeSessionId: "s1", deleteSession: vi.fn(async () => { await gate; useRuntimeStore.setState({ sessions: [session("s2", "Session B")], activeSessionId: null }); }) }); renderWorkspaceShell("/workspace/proj/session/s1"); await screen.findByRole("button", { name: "Session A" }); await deleteConversation("Session A"); await userEvent.click(screen.getByRole("link", { name: "Run history" })); await act(async () => { release(); await gate; }); expect(screen.getByTestId("path").textContent).toBe("/workspace/proj/runs"); expect(JSON.parse(screen.getByTestId("location-state").textContent!)).toEqual({ currentSessionId: "s1" }); });
 
   it("does not kick the user out of a session they opened while the delete was in flight", async () => {
     let releaseDelete!: () => void;

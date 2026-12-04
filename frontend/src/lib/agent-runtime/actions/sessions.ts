@@ -1,6 +1,8 @@
 /** Create, fork, list and delete sessions while preserving workspace ownership. */
 import type { ThreadBlock } from "../../../types/thread";
 import { getClient, type HistoryMessage, type SessionInfo } from "../../client/pi-science-client";
+import { sessionKey } from "../../client/session-key";
+import { EMPTY_COMPOSER_DRAFT } from "../../conversation/composer-document";
 import { appendRuntimeError } from "../errors";
 import { attachTurnArtifacts } from "../folding/artifacts";
 import { emptyThread, resetTurnBuffer } from "../folding/state";
@@ -17,7 +19,7 @@ import type { GetState, SetState } from "./types";
  *  (or a StrictMode double effect) share one backend session instead of
  *  racing two. Owned by `createNewSession`, which also clears each entry. */
 const _createSessionPromises = new Map<string, Promise<string>>();
-export function createSessionActions(set: SetState, get: GetState): Pick<RuntimeState, "loadSessions" | "loadMoreSessions" | "loadSession" | "forkSession" | "createNewSession" | "deleteSession" | "removeSession" | "setDraft"> {
+export function createSessionActions(set: SetState, get: GetState): Pick<RuntimeState, "loadSessions" | "loadMoreSessions" | "loadSession" | "forkSession" | "createNewSession" | "deleteSession" | "removeSession" | "setDraft" | "updateComposerDraft"> {
 
   return {
     loadSessions: async (cwd?: string) => {
@@ -182,6 +184,7 @@ export function createSessionActions(set: SetState, get: GetState): Pick<Runtime
     deleteSession: async (sessionId: string) => {
       const { cwd, activeSessionId } = get();
       await getClient().deleteSession(sessionId, cwd);
+      get().updateComposerDraft(sessionKey(cwd, sessionId), () => EMPTY_COMPOSER_DRAFT);
       if (activeSessionId === sessionId) {
         // Deleting the active conversation must clear its cursor/history/thread
         // state, not just drop the list row — reuse the full recovery reset.
@@ -198,6 +201,22 @@ export function createSessionActions(set: SetState, get: GetState): Pick<Runtime
       optimisticSessionIds.delete(sessionId);
       set((state) => ({ sessions: state.sessions.filter((session) => session.id !== sessionId) }));
     },
-    setDraft: (text: string) => set({ draft: text }),
+    setDraft: (text, key) => get().updateComposerDraft(key, (draft) => {
+      const value = typeof text === "function" ? text(draft.value) : text;
+      if (value === draft.value && (value || !draft.uploads?.length)) return draft;
+      return { ...draft, value, uploads: value ? draft.uploads : undefined };
+    }),
+    updateComposerDraft: (key, update) => set((state) => {
+      const previous = state.composerDrafts[key] ?? EMPTY_COMPOSER_DRAFT;
+      const next = update(previous);
+      if (next === previous) return state;
+      const composerDrafts = { ...state.composerDrafts };
+      if (next.value || next.files.length || next.entities.length || next.uploads?.length) {
+        composerDrafts[key] = next;
+      } else {
+        delete composerDrafts[key];
+      }
+      return { composerDrafts };
+    }),
   };
 }

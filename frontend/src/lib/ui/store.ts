@@ -58,6 +58,7 @@ interface UiState {
   addWorkspaceReference: (reference: WorkspaceReference) => void;
   removeWorkspaceReference: (cwd: string, path: string, conversationKey?: string | null) => void;
   clearWorkspaceReferences: (cwd: string, conversationKey?: string | null) => void;
+  moveWorkspaceReferences: (cwd: string, from: string, to: string) => void;
   fileTreeReveal: FileTreeRevealRequest | null;
   revealInFileTree: (cwd: string, path: string) => void;
   clearFileTreeReveal: (id: number) => void;
@@ -66,6 +67,9 @@ interface UiState {
    *  must not follow route changes while it is open (e.g. browser back). */
   settingsScope: string | null;
   settingsSection: SettingsSection;
+  settingsMobileMenuOpen: boolean;
+  setSettingsMobileMenuOpen: (open: boolean) => void;
+  setSettingsSection: (section: SettingsSection) => void;
   openSettings: (scope: string | null, section?: SettingsSection) => void;
   closeSettings: () => void;
   /** True while the preview divider is being dragged. Never persisted — it is
@@ -328,11 +332,21 @@ export const useUiStore = create<UiState>((set) => ({
       : [...state.workspaceReferences, reference],
   })),
   removeWorkspaceReference: (cwd, path, conversationKey) => set((state) => ({
-    workspaceReferences: state.workspaceReferences.filter((item) => item.cwd !== cwd || item.path !== path || (item.conversationKey !== conversationKey && item.conversationKey !== undefined)),
+    workspaceReferences: state.workspaceReferences.filter((item) => item.cwd !== cwd || item.path !== path || item.conversationKey !== conversationKey),
   })),
   clearWorkspaceReferences: (cwd, conversationKey) => set((state) => ({
-    workspaceReferences: state.workspaceReferences.filter((item) => item.cwd !== cwd || (item.conversationKey !== conversationKey && item.conversationKey !== undefined)),
+    workspaceReferences: state.workspaceReferences.filter((item) => item.cwd !== cwd || item.conversationKey !== conversationKey),
   })),
+  moveWorkspaceReferences: (cwd, from, to) => set((state) => {
+    const ownsReference = (item: WorkspaceReference, key: string) =>
+      item.cwd === cwd && item.conversationKey === key;
+    if (!state.workspaceReferences.some((item) => ownsReference(item, from)) ||
+      state.workspaceReferences.some((item) => ownsReference(item, to))) return state;
+    return {
+      workspaceReferences: state.workspaceReferences.map((item) =>
+        ownsReference(item, from) ? { ...item, conversationKey: to } : item),
+    };
+  }),
   fileTreeReveal: null,
   revealInFileTree: (cwd, path) => set({
     fileTreeReveal: { id: ++fileTreeRevealSequence, cwd, path },
@@ -344,7 +358,15 @@ export const useUiStore = create<UiState>((set) => ({
   settingsOpen: false,
   settingsScope: null,
   settingsSection: "general",
-  openSettings: (scope, section = "general") => set({ settingsOpen: true, settingsScope: scope, settingsSection: section }),
+  settingsMobileMenuOpen: true,
+  setSettingsMobileMenuOpen: (settingsMobileMenuOpen) => set({ settingsMobileMenuOpen }),
+  setSettingsSection: (settingsSection) => set({ settingsSection, settingsMobileMenuOpen: false }),
+  openSettings: (scope, section = "general") => set((state) => ({
+    settingsOpen: true,
+    settingsScope: scope,
+    settingsSection: section,
+    settingsMobileMenuOpen: (!state.settingsOpen || state.settingsScope !== scope) && section === "general",
+  })),
   closeSettings: () => set({ settingsOpen: false }),
 
   inspectorResizing: false,

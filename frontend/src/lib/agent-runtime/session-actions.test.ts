@@ -27,7 +27,8 @@ describe("runtime session actions", () => {
       return jsonResponse({});
     });
     vi.stubGlobal("fetch", fetchMock);
-    useRuntimeStore.setState({ cwd: "/workspace", activeSessionId: null, status: "ready", draft: "/skill:review" });
+    useRuntimeStore.setState({ cwd: "/workspace", activeSessionId: null, status: "ready" });
+    useRuntimeStore.getState().setDraft("/skill:review", "/workspace\0");
     const completion = useRuntimeStore.getState().createNewSession();
     const strictModeReplay = useRuntimeStore.getState().createNewSession();
     const prompt = useRuntimeStore.getState().sendPrompt("/skill:review");
@@ -38,7 +39,7 @@ describe("runtime session actions", () => {
       "completion-draft", "completion-draft", "completion-draft",
     ]);
     expect(fetchMock.mock.calls.filter(([url, init]) => String(url) === "/api/sessions" && init?.method === "POST")).toHaveLength(1);
-    expect(useRuntimeStore.getState().draft).toBe("/skill:review");
+    expect(useRuntimeStore.getState().composerDrafts["/workspace\0"]?.value).toBe("/skill:review");
     useRuntimeStore.getState().disconnect();
   });
 

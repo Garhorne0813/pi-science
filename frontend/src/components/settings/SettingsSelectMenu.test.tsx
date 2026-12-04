@@ -5,7 +5,7 @@ import { SettingsSelectMenu } from "./SettingsSelectMenu";
 afterEach(cleanup);
 
 describe("SettingsSelectMenu", () => {
-  it("opens the menu above the settings dialog (portal z-index above the z-[95] overlay)", async () => {
+  it("renders the menu inside an Astryx top-layer popover surface", async () => {
     render(
       <SettingsSelectMenu
         value="light"
@@ -17,11 +17,12 @@ describe("SettingsSelectMenu", () => {
     const trigger = screen.getByRole("button", { name: "Appearance: Light" });
     fireEvent.pointerDown(trigger);
     fireEvent.click(trigger);
-    const menu = await screen.findByRole("menu");
-    expect(menu).toHaveClass("z-[130]");
+    const menu = await screen.findByRole("menu", { name: "Appearance" });
+    expect(menu.closest("[popover]")).not.toBeNull();
+    expect(menu).toHaveClass("astryx-dropdown-menu");
   });
 
-  it("shows the selected value, marks it with a check, and calls onSelect with the picked value", async () => {
+  it("shows a check on the selected radio item and calls onSelect with the picked value", async () => {
     const onSelect = vi.fn();
     render(
       <SettingsSelectMenu
@@ -37,9 +38,37 @@ describe("SettingsSelectMenu", () => {
     fireEvent.click(trigger);
     const current = await screen.findByRole("menuitemradio", { name: "Light" });
     expect(current).toHaveAttribute("aria-checked", "true");
-    expect(current.querySelector("svg")).not.toBeNull();
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Dark" }));
+    expect(current.querySelector(".lucide-check")).not.toBeNull();
+    expect(current).toHaveClass("[&_.astryx-dropdown-menu-radio]:hidden");
+    const other = screen.getByRole("menuitemradio", { name: "Dark" });
+    expect(other).toHaveAttribute("aria-checked", "false");
+    expect(other.querySelector(".lucide-check")).toBeNull();
+    fireEvent.click(other);
     expect(onSelect).toHaveBeenCalledWith("dark");
+  });
+
+  it("closes an already-open menu when disabled and keeps it closed when re-enabled", async () => {
+    const onSelect = vi.fn();
+    const props = {
+      value: "light",
+      options: [{ value: "light", label: "Light" }, { value: "dark", label: "Dark" }],
+      onSelect,
+      ariaLabel: "Appearance",
+    };
+    const view = render(<SettingsSelectMenu {...props} />);
+    const trigger = screen.getByRole("button", { name: "Appearance: Light" });
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+    const option = await screen.findByRole("menuitemradio", { name: "Dark" });
+
+    view.rerender(<SettingsSelectMenu {...props} disabled />);
+    expect(trigger).toBeDisabled();
+    expect(option).not.toBeInTheDocument();
+    fireEvent.click(option);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    view.rerender(<SettingsSelectMenu {...props} />);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
   it("field variant renders the full-width bordered trigger", () => {
@@ -70,7 +99,7 @@ describe("SettingsSelectMenu", () => {
     expect(trigger).not.toHaveClass("w-full");
   });
 
-  it("caps the menu height to the viewport and scrolls long lists", async () => {
+  it("caps the menu height via Astryx menuMaxHeight so long lists scroll inside the viewport", async () => {
     const options = Array.from({ length: 30 }, (_, index) => ({ value: `m${index}`, label: `Model ${index}` }));
     render(
       <SettingsSelectMenu
@@ -83,9 +112,10 @@ describe("SettingsSelectMenu", () => {
     const trigger = screen.getByRole("button", { name: "Default model: Model 0" });
     fireEvent.pointerDown(trigger);
     fireEvent.click(trigger);
-    const menu = await screen.findByRole("menu");
-    expect(menu).toHaveClass("max-h-[min(22rem,var(--radix-dropdown-menu-content-available-height))]");
-    expect(menu).toHaveClass("overflow-y-auto", "overscroll-contain");
+    const menu = await screen.findByRole("menu", { name: "Default model" });
+    const surface = menu.closest("[popover]") as HTMLElement | null;
+    expect(surface).not.toBeNull();
+    expect(surface?.style.getPropertyValue("--x-maxBlockSize") || menu.style.getPropertyValue("--x-maxHeight")).toContain("352px");
   });
 
   it("searchable menu focuses the filter, filters options, and selects a filtered item", async () => {

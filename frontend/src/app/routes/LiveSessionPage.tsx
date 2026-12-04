@@ -1,8 +1,8 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from "react";
 import type { ComponentType, ReactNode, Ref } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Loader2 } from "lucide-react";
+import { Braces, Loader2 } from "lucide-react";
 import type { VirtuosoHandle, VirtuosoProps } from "react-virtuoso";
 import { getClient, getSessionName } from "../../lib/client/pi-science-client";
 import { queryClient } from "../../lib/client/query-client";
@@ -11,8 +11,8 @@ import { replayPendingPrompts } from "../../lib/agent-runtime/recovery/prompt-re
 import { useUiStore } from "../../lib/ui";
 import { cn } from "../../lib/ui";
 import { useRequiredWorkspaceCwd } from "../../lib/workspace";
-import { memoryRequest, useMemorySettings } from "../../lib/memory";
 import { agentActionTextByTurns } from "../../lib/conversation";
+import { SessionExecutionButton } from "../../components/conversation/SessionExecutionButton";
 import { ConversationComposer } from "../../components/conversation/ConversationComposer";
 import { ConversationWelcome } from "../../components/conversation/ConversationWelcome";
 import { ConversationInteractionDock } from "../../components/conversation/ConversationInteractionDock";
@@ -54,7 +54,7 @@ export function LiveSessionPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
   const navigate = useNavigate();
   const workspaceCwd = useRequiredWorkspaceCwd();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const showRuns = searchParams.get("view") === "runs";
   const focusedBlockId = searchParams.get("focus");
   // Field-level selectors, not a whole-store subscription: a streamed token only
@@ -87,8 +87,7 @@ export function LiveSessionPage() {
   const respondToInteraction = useRuntimeStore((s) => s.respondToInteraction);
   const interactionPending = Boolean(pendingInteraction || pendingQuestionnaire);
   const previousInteraction = useRef({ pending: interactionPending, session: activeSessionId, cwd: workspaceCwd });
-  const [reviewingProject, setReviewingProject] = useState(false);
-  const [reviewNotice, setReviewNotice] = useState<string | null>(null);
+  const openInspector = useUiStore((state) => state.openInspector);
   const removeWorkspaceReference = useUiStore((state) => state.removeWorkspaceReference);
 
   const messageIndexQuery = useQuery({
@@ -134,8 +133,11 @@ export function LiveSessionPage() {
   const actionTextByBlock = useMemo(() => agentActionTextByTurns(turns), [turns]);
   // Stable so memoized turns are not invalidated on every streamed token.
   const openExecution = useCallback((executionId: string) => {
-    navigate(`/workspace/${encodeURIComponent(workspaceCwd)}/runs?execution=${encodeURIComponent(executionId)}`);
-  }, [navigate, workspaceCwd]);
+    const root = `/workspace/${encodeURIComponent(workspaceCwd)}`;
+    const params = new URLSearchParams({ execution: executionId });
+    if (sessionId) params.set("view", "runs");
+    navigate(sessionId ? `${root}/session/${encodeURIComponent(sessionId)}?${params}` : `${root}/runs?${params}`);
+  }, [navigate, sessionId, workspaceCwd]);
   const conversationCodeRunner = useMemo(() => ({ cwd: workspaceCwd, sessionId: activeSessionId ?? "scratch", onOpenRun: openExecution }), [workspaceCwd, activeSessionId, openExecution]);
 
   const { suggestions, setSuggestions } = useTurnEffects(working, thread.blocks);
@@ -195,8 +197,6 @@ export function LiveSessionPage() {
     conversationKey: sessionId ?? null,
     selectedModel: model.selectedModel,
     configuringModel: model.configuringModel,
-    reviewingProject,
-    setReviewNotice,
     research: { mode: research.mode, setMode: research.setMode },
     onSend: () => {
       // Follow-ups belong to the completed turn. Once the user continues the
@@ -212,26 +212,7 @@ export function LiveSessionPage() {
     const canRestoreFocus = !focused || focused === document.body || !focused.isConnected || Boolean(focused.closest("[hidden], [inert], [aria-hidden='true']"));
     if (previous.pending && !interactionPending && previous.session === activeSessionId && previous.cwd === workspaceCwd && canRestoreFocus) composer.inputRef.current?.focus({ preventScroll: true });
   }, [interactionPending, activeSessionId, workspaceCwd, composer.inputRef]);
-  const modelControlsDisabled = working || interactionPending || reviewingProject || model.configuringModel;
-  // The reviewer already runs on every settled turn when the workspace opted in, so the manual
-  // button would only duplicate it. Until the policy is known, show the manual button: it is the
-  // shipped default and the only control that does something when auto review is off.
-  const autoReviewOn = useMemorySettings().data?.extraction.enabled === true;
-
-  const handleProjectReview = async () => {
-    if (reviewingProject || working || interactionPending) return;
-    setReviewingProject(true);
-    setReviewNotice(null);
-    try {
-      const result = await memoryRequest<{status:string;reason?:string}>(workspaceCwd,"/extraction/run","POST",{sessionId:activeSessionId});
-      setReviewNotice(result.status + (result.reason ? ": " + result.reason : ""));
-    } catch (cause) {
-      setReviewNotice(cause instanceof Error ? cause.message : t("conversation.reviewError"));
-    } finally {
-      setReviewingProject(false);
-    }
-  };
-
+  const modelControlsDisabled = working || interactionPending || model.configuringModel;
   // Empty new conversation: welcome copy sits directly above a vertically centered composer.
   const showWelcome = thread.blocks.length === 0 && !working && status !== "connecting" && !interactionPending;
   const activeSession = sessions.find((session) => session.id === activeSessionId);
@@ -261,19 +242,29 @@ export function LiveSessionPage() {
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
-      <header className="relative flex h-11 shrink-0 items-center border-b border-faint bg-bg/95 px-6 pr-24 backdrop-blur-sm">
+      {!showRuns && <header className="relative flex h-11 shrink-0 items-center justify-between gap-2 border-b border-faint bg-bg/95 px-6 pr-24 backdrop-blur-sm">
         <div className="flex min-w-0 items-center gap-2.5">
           <span className={cn("h-2 w-2 shrink-0 rounded-full transition-colors duration-normal",
             working ? "bg-accent" : status === "ready" ? "bg-ok" : status === "connecting" ? "bg-warn" : status === "error" ? "bg-error" : "bg-muted"
           )} title={status} />
           <h1 className="min-w-0 truncate text-ui-label font-semibold tracking-[-0.01em] text-text">{title}</h1>
         </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {sessionId && activeSessionId === sessionId && (
+            <button type="button" aria-label={t("notebook.openSessionKernel")} title={t("notebook.openSessionKernel")}
+              onClick={() => openInspector({ variant: "notebook-panel" })}
+              className="flex h-7 w-7 items-center justify-center rounded-full text-muted hover:bg-surface-2 hover:text-text">
+              <Braces size={14} aria-hidden="true" />
+            </button>
+          )}
+          <SessionExecutionButton cwd={workspaceCwd} sessionId={sessionId} onOpen={() => setSearchParams({ view: "runs" })} />
+        </div>
         {working && <div aria-hidden="true" className="stream-header-bar" />}
-      </header>
+      </header>}
 
       {showRuns ? (
         <Suspense fallback={<div className="flex min-h-0 flex-1 items-center justify-center"><Loader2 size={18} className="animate-spin text-muted" /></div>}>
-          <SessionRunsPage sessionId={sessionId ?? activeSessionId ?? undefined} />
+          <SessionRunsPage sessionId={sessionId} />
         </Suspense>
       ) : (
       <>
@@ -332,7 +323,7 @@ export function LiveSessionPage() {
                             <button
                               key={suggestion}
                               type="button"
-                              disabled={!model.selectedModel || reviewingProject}
+                              disabled={!model.selectedModel}
                               onClick={() => {
                                 // Fill the composer instead of sending immediately so
                                 // the user can edit the suggested follow-up first.
@@ -385,9 +376,6 @@ export function LiveSessionPage() {
               working={working}
               promptDeliveryNotice={promptDeliveryNotice}
               interactionPending={interactionPending}
-              reviewingProject={reviewingProject}
-              reviewNotice={reviewNotice}
-              autoReviewOn={autoReviewOn}
               modelControlsDisabled={modelControlsDisabled}
               showWelcome={showWelcome}
               showScrollDown={showScrollDown}
@@ -395,7 +383,6 @@ export function LiveSessionPage() {
               model={model}
               research={research}
               onScrollToBottom={scrollToBottom}
-              onReview={() => void handleProjectReview()}
               onAbort={abort}
               onRemoveWorkspaceReference={removeWorkspaceReference}
             />

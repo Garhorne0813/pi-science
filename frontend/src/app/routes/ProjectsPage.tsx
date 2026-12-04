@@ -2,7 +2,8 @@ import { clearLocalPromptRequests } from "../../lib/client/prompt-request-cache"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { FolderOpen, Plus, Loader2, MessageSquare, FolderInput, Pin, PinOff, Pencil, Trash2, Activity, Search, Grid2X2, LayoutList, ArrowRight, Clock3, X, Settings, MoreHorizontal } from "lucide-react";
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { DropdownMenuDivider, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
+import { ToggleButton, ToggleButtonGroup } from "@astryxdesign/core/ToggleButton";
 import { cn, useUiStore } from "../../lib/ui";
 import { SettingsSelectMenu } from "../../components/settings/SettingsSelectMenu";
 import { preloadSettingsContent } from "../../components/settings/settings-loading";
@@ -16,6 +17,8 @@ import { timeAgo } from "../../lib/shared";
 import { workspacePathLeaf } from "../../lib/workspace";
 import { randomIdSuffix } from "../../lib/client/random-id";
 import { Modal } from "../../components/ui/Modal";
+import { AnchoredDropdownMenu } from "../../components/ui/overlays/AnchoredDropdownMenu";
+import { usePointerClickSuppression } from "../../components/ui/overlays/usePointerClickSuppression";
 
 interface Workspace {
   name: string;
@@ -79,6 +82,10 @@ export function ProjectsPage() {
   const dirInputRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
+  const [openCardMenu, setOpenCardMenu] = useState<{ path: string; focusMode: "first" | "last" | "container" } | null>(null);
+  const cardTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const activeCardAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const cardClickSuppression = usePointerClickSuppression();
 
   const workspacesResult = useQuery(workspacesQuery);
   // Pinned paths stored server-side in ~/.pi-science/pinned.json — shared across browsers
@@ -242,19 +249,75 @@ export function ProjectsPage() {
     finally { setImportingFolder(false); }
   };
 
+  const closeCardMenu = useCallback((restoreFocus: boolean) => {
+    setOpenCardMenu((current) => {
+      if (!current) return null;
+      if (restoreFocus) {
+        const trigger = cardTriggerRefs.current.get(current.path);
+        if (trigger && trigger.isConnected) {
+          queueMicrotask(() => {
+            if (trigger.isConnected) trigger.focus();
+          });
+        }
+      }
+      return null;
+    });
+  }, []);
+
+  const visibleWorkspaces = useMemo(() => {
+    const query = search.trim().toLocaleLowerCase();
+    return sortProjects(
+      workspaces.filter((w) => !query || (w.name + " " + w.path).toLocaleLowerCase().includes(query)),
+      sort,
+    );
+  }, [search, sort, workspaces]);
+
+  useEffect(() => {
+    if (openCardMenu && !visibleWorkspaces.some((w) => w.path === openCardMenu.path)) {
+      setOpenCardMenu(null);
+      activeCardAnchorRef.current = null;
+    }
+  }, [openCardMenu, visibleWorkspaces]);
+
   if (loading) return <div className="flex items-center justify-center h-full"><Loader2 size={24} className="animate-spin text-muted" /></div>;
 
 
   const lastWorkspace = sortProjects(workspaces, "recent")[0];
   const sessionsTotal = workspaces.reduce((sum, w) => sum + w.session_count, 0);
   const pinnedTotal = workspaces.filter(w => pinned.has(w.path)).length;
-  const needle = search.trim().toLocaleLowerCase();
-  const visible = sortProjects(workspaces.filter(w => !needle || (w.name + " " + w.path).toLocaleLowerCase().includes(needle)), sort);
+  const visible = visibleWorkspaces;
   const pinnedWs = visible.filter(w => pinned.has(w.path));
   const unpinnedWs = visible.filter(w => !pinned.has(w.path));
+  const openMenuWorkspace = openCardMenu ? visible.find((w) => w.path === openCardMenu.path) ?? null : null;
+  const registerCardTrigger = (path: string, node: HTMLButtonElement | null) => {
+    if (node) {
+      cardTriggerRefs.current.set(path, node);
+      if (openCardMenu?.path === path) activeCardAnchorRef.current = node;
+    } else {
+      cardTriggerRefs.current.delete(path);
+    }
+  };
+  const openMenuForCard = (path: string, focusMode: "first" | "last" | "container", anchor: HTMLButtonElement | null) => {
+    activeCardAnchorRef.current = anchor ?? cardTriggerRefs.current.get(path) ?? null;
+    setOpenCardMenu({ path, focusMode });
+  };
   const cards = (items: Workspace[]) => (
     <div className={cn(viewMode === "grid" ? "grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" : "flex flex-col gap-2")}>
-      {items.map(w => <WorkspaceCard key={w.path} w={w} {...{ pinned, togglePin, editingName, setEditingName, editValue, setEditValue, handleRename, handleDelete, nameInputRef, navigate, timeAgo, viewMode }} />)}
+      {items.map(w => (
+        <WorkspaceCard
+          key={w.path}
+          w={w}
+          {...{ pinned, togglePin, editingName, setEditingName, editValue, setEditValue, handleRename, handleDelete, nameInputRef, navigate, timeAgo, viewMode }}
+          sharedMenu={{
+            isOpen: openCardMenu?.path === w.path,
+            armClickSuppression: cardClickSuppression.arm,
+            consumeClickSuppression: cardClickSuppression.consume,
+            registerTrigger: (node) => registerCardTrigger(w.path, node),
+            onOpen: (focusMode, anchor) => openMenuForCard(w.path, focusMode, anchor),
+            onClose: closeCardMenu,
+          }}
+        />
+      ))}
     </div>
   );
 
@@ -391,12 +454,16 @@ export function ProjectsPage() {
                   onSelect={(next) => setSort(next as ProjectSort)}
                   className="h-control bg-surface-2/85 hover:bg-surface-hover"
                 />
-                <div role="group" aria-label={t("projects.viewLabel")} className="inline-flex h-control w-fit shrink-0 gap-0.5 rounded-input border border-border bg-surface p-0.5">
-                  <button type="button" onClick={() => setViewMode("grid")} aria-label={t("projects.gridView")} aria-pressed={viewMode === "grid"}
-                    className={cn("flex h-full w-8 items-center justify-center rounded-small transition-colors", viewMode === "grid" ? "bg-surface-raised text-accent shadow-sm" : "text-muted hover:text-text")}><Grid2X2 size={15} /></button>
-                  <button type="button" onClick={() => setViewMode("list")} aria-label={t("projects.listView")} aria-pressed={viewMode === "list"}
-                    className={cn("flex h-full w-8 items-center justify-center rounded-small transition-colors", viewMode === "list" ? "bg-surface-raised text-accent shadow-sm" : "text-muted hover:text-text")}><LayoutList size={15} /></button>
-                </div>
+                <ToggleButtonGroup
+                  type="single"
+                  size="sm"
+                  label={t("projects.viewLabel")}
+                  value={viewMode}
+                  onChange={(next) => { if (next === "grid" || next === "list") setViewMode(next); }}
+                >
+                  <ToggleButton value="grid" label={t("projects.gridView")} icon={<Grid2X2 size={15} />} isIconOnly />
+                  <ToggleButton value="list" label={t("projects.listView")} icon={<LayoutList size={15} />} isIconOnly />
+                </ToggleButtonGroup>
               </div>
             </div>
 
@@ -441,9 +508,51 @@ export function ProjectsPage() {
           )}
         </div>
       </div>
+      {openCardMenu && openMenuWorkspace && (
+        <AnchoredDropdownMenu
+          key={openCardMenu.path}
+          anchorRef={activeCardAnchorRef}
+          focusMode={openCardMenu.focusMode}
+          ariaLabel={t("projects.manage", { name: openMenuWorkspace.name })}
+          placement="below"
+          alignment="end"
+          menuWidth={208}
+          onClose={closeCardMenu}
+        >
+          <DropdownMenuItem
+            icon={<Pencil size={14} />}
+            label={t("projects.rename")}
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpenCardMenu(null);
+              setEditingName(openMenuWorkspace.path);
+              setEditValue(openMenuWorkspace.name);
+              setTimeout(() => nameInputRef.current?.focus(), 50);
+            }}
+          />
+          <DropdownMenuItem
+            icon={<Activity size={14} />}
+            label={t("runs.viewAll")}
+            onClick={() => {
+              setOpenCardMenu(null);
+              navigate("/workspace/" + encodeURIComponent(openMenuWorkspace.path) + "/runs");
+            }}
+          />
+          <DropdownMenuDivider />
+          <DropdownMenuItem
+            variant="destructive"
+            icon={<Trash2 size={14} />}
+            label={t("projects.deleteTitle")}
+            onClick={() => {
+              setOpenCardMenu(null);
+              void handleDelete(openMenuWorkspace.path);
+            }}
+          />
+        </AnchoredDropdownMenu>
+      )}
       {createDialogOpen && <Modal title={t("projects.createTitle")} onClose={() => { if (!creating) setCreateDialogOpen(false); }} footer={<div className="flex justify-end gap-2"><button type="button" disabled={creating} onClick={() => setCreateDialogOpen(false)} className="min-h-9 rounded-input border border-border px-3 text-ui-caption text-text hover:bg-surface-hover disabled:opacity-40">{t("common.cancel")}</button><button type="button" disabled={creating || !createName.trim()} onClick={() => void handleCreate()} className="min-h-9 rounded-input bg-accent-fill px-3 text-ui-caption font-medium text-accent-fg disabled:opacity-40">{creating ? <Loader2 size={14} className="animate-spin" /> : t("projects.createAction")}</button></div>}>
         <label className="block text-ui-caption font-medium text-text" htmlFor="new-project-name">{t("projects.nameLabel")}</label>
-        <input id="new-project-name" autoFocus disabled={creating} value={createName} onChange={event => setCreateName(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void handleCreate(); } }} placeholder={t("projects.namePlaceholder")} className="mt-2 min-h-10 w-full rounded-input border border-border bg-bg px-3 py-2 text-ui-label text-text outline-none focus:border-accent disabled:opacity-60" />
+        <input id="new-project-name" autoFocus data-autofocus disabled={creating} value={createName} onChange={event => setCreateName(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void handleCreate(); } }} placeholder={t("projects.namePlaceholder")} className="mt-2 min-h-10 w-full rounded-input border border-border bg-bg px-3 py-2 text-ui-label text-text outline-none focus:border-accent disabled:opacity-60" />
       </Modal>}
     </ErrorBoundary>
   );
@@ -464,7 +573,16 @@ function workspaceIconTone(seed: string): string {
   return WORKSPACE_ICON_TONES[Math.abs(hash) % WORKSPACE_ICON_TONES.length]!;
 }
 
-export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingName, editValue, setEditValue, handleRename, handleDelete, nameInputRef, navigate, timeAgo, viewMode = "grid" }: {
+interface SharedCardMenuBinding {
+  isOpen: boolean;
+  armClickSuppression: (key: string, pointerId?: number) => void;
+  consumeClickSuppression: (key: string) => boolean;
+  registerTrigger: (node: HTMLButtonElement | null) => void;
+  onOpen: (focusMode: "first" | "last" | "container", anchor: HTMLButtonElement | null) => void;
+  onClose: (restoreFocus: boolean) => void;
+}
+
+export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingName, editValue, setEditValue, handleRename, handleDelete, nameInputRef, navigate, timeAgo, viewMode = "grid", sharedMenu }: {
   w: Workspace;
   pinned: Set<string>;
   togglePin: (path: string) => void;
@@ -478,13 +596,32 @@ export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingNam
   navigate: (to: string) => void;
   timeAgo: (d: string) => string;
   viewMode?: "grid" | "list";
+  sharedMenu?: SharedCardMenuBinding;
 }) {
   const { t } = useTranslation();
   const isPinned = pinned.has(w.path);
   const isList = viewMode === "list";
+  const [localMenuFocus, setLocalMenuFocus] = useState<"first" | "last" | "container" | null>(null);
+  const localTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const localClickSuppression = usePointerClickSuppression();
 
-  const startEdit = (e: { stopPropagation(): void }) => {
-    e.stopPropagation();
+  const isMenuOpen = sharedMenu ? sharedMenu.isOpen : localMenuFocus !== null;
+  const armClickSuppression = sharedMenu ? sharedMenu.armClickSuppression : localClickSuppression.arm;
+  const consumeClickSuppression = sharedMenu ? sharedMenu.consumeClickSuppression : localClickSuppression.consume;
+
+  const closeLocalMenu = useCallback((restoreFocus: boolean) => {
+    setLocalMenuFocus(null);
+    if (restoreFocus && localTriggerRef.current?.isConnected) {
+      const trigger = localTriggerRef.current;
+      queueMicrotask(() => {
+        if (trigger.isConnected) trigger.focus();
+      });
+    }
+  }, []);
+
+  const startEdit = (e?: { stopPropagation?: () => void }) => {
+    e?.stopPropagation?.();
+    setLocalMenuFocus(null);
     setEditingName(w.path);
     setEditValue(w.name);
     setTimeout(() => nameInputRef.current?.focus(), 50);
@@ -541,15 +678,87 @@ export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingNam
           className={cn("flex h-8 w-8 items-center justify-center rounded-small transition-colors hover:bg-surface-hover", isPinned ? "text-accent" : "text-muted hover:text-text")}>
           {isPinned ? <Pin size={14} fill="currentColor" /> : <PinOff size={14} />}
         </button>
-        <DropdownMenu.Root>
-          <DropdownMenu.Trigger asChild><button type="button" aria-label={t("projects.manage", { name: w.name })} className="flex h-8 w-8 items-center justify-center rounded-small text-muted transition-colors hover:bg-surface-hover hover:text-text"><MoreHorizontal size={16} /></button></DropdownMenu.Trigger>
-          <DropdownMenu.Portal><DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8} className="ui-popover z-[110] min-w-40 rounded-card p-1 text-ui-label text-text shadow-lg">
-            <DropdownMenu.Item onSelect={startEdit} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 outline-none data-[highlighted]:bg-surface-hover"><Pencil size={14} />{t("projects.rename")}</DropdownMenu.Item>
-            <DropdownMenu.Item onSelect={() => navigate("/workspace/" + encodeURIComponent(w.path) + "/runs")} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 outline-none data-[highlighted]:bg-surface-hover"><Activity size={14} />{t("runs.viewAll")}</DropdownMenu.Item>
-            <DropdownMenu.Separator className="my-1 h-px bg-faint" />
-            <DropdownMenu.Item onSelect={() => void handleDelete(w.path)} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 text-error-text outline-none data-[highlighted]:bg-surface-hover"><Trash2 size={14} />{t("projects.deleteTitle")}</DropdownMenu.Item>
-          </DropdownMenu.Content></DropdownMenu.Portal>
-        </DropdownMenu.Root>
+        <button
+          ref={(node) => {
+            localTriggerRef.current = node;
+            sharedMenu?.registerTrigger(node);
+          }}
+          type="button"
+          aria-label={t("projects.manage", { name: w.name })}
+          aria-haspopup="menu"
+          aria-expanded={isMenuOpen}
+          onPointerDown={(event) => {
+            // Native popover="auto" light-dismisses on pointerdown before click
+            // arrives; arm interaction-scoped suppression so a genuine toggle
+            // click closes cleanly while drag-away or pointercancel clears itself.
+            if (isMenuOpen) armClickSuppression(w.path, event.pointerId);
+          }}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (consumeClickSuppression(w.path)) {
+              return;
+            }
+            if (isMenuOpen) {
+              if (sharedMenu) sharedMenu.onClose(false);
+              else closeLocalMenu(false);
+              return;
+            }
+            const focusMode = event.detail === 0 ? "first" : "container";
+            if (sharedMenu) sharedMenu.onOpen(focusMode, event.currentTarget);
+            else setLocalMenuFocus(focusMode);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              event.stopPropagation();
+              if (sharedMenu) sharedMenu.onOpen("first", event.currentTarget);
+              else setLocalMenuFocus("first");
+            } else if (event.key === "ArrowUp") {
+              event.preventDefault();
+              event.stopPropagation();
+              if (sharedMenu) sharedMenu.onOpen("last", event.currentTarget);
+              else setLocalMenuFocus("last");
+            }
+          }}
+          className="flex h-8 w-8 items-center justify-center rounded-small text-muted transition-colors hover:bg-surface-hover hover:text-text"
+        >
+          <MoreHorizontal size={16} aria-hidden="true" />
+        </button>
+        {!sharedMenu && localMenuFocus !== null && (
+          <AnchoredDropdownMenu
+            anchorRef={localTriggerRef}
+            focusMode={localMenuFocus}
+            ariaLabel={t("projects.manage", { name: w.name })}
+            placement="below"
+            alignment="end"
+            menuWidth={208}
+            onClose={closeLocalMenu}
+          >
+            <DropdownMenuItem
+              icon={<Pencil size={14} />}
+              label={t("projects.rename")}
+              onClick={startEdit}
+            />
+            <DropdownMenuItem
+              icon={<Activity size={14} />}
+              label={t("runs.viewAll")}
+              onClick={() => {
+                setLocalMenuFocus(null);
+                navigate("/workspace/" + encodeURIComponent(w.path) + "/runs");
+              }}
+            />
+            <DropdownMenuDivider />
+            <DropdownMenuItem
+              variant="destructive"
+              icon={<Trash2 size={14} />}
+              label={t("projects.deleteTitle")}
+              onClick={() => {
+                setLocalMenuFocus(null);
+                void handleDelete(w.path);
+              }}
+            />
+          </AnchoredDropdownMenu>
+        )}
       </div>
     </article>
   );

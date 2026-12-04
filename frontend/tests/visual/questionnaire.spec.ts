@@ -33,12 +33,12 @@ async function openQuestion(page: Page, questionData = questions) {
   await expect(page.getByRole("heading", { name: "Shikimate pathway analysis" })).toBeVisible();
   await page.getByRole("combobox", { name: "Message", exact: true }).fill("Keep my unsent research question");
   await emit(page, [{ type: "questionnaire.asked", toolCallId: callId, questions: questionData }, { type: "interaction.requested", requestId, toolCallId: callId, questionnaire: true, method: "input", title: "Analysis" }]);
-  await expect(page.getByRole("region", { name: "Answer a few questions" })).toBeVisible();
+  await expect(page.getByRole("region", { name: questionData[0]!.question })).toBeVisible();
 }
 
 test("question mode stays compact, details do not resize it, and collapse preserves drafts", async ({ page }, testInfo) => {
   await openQuestion(page);
-  const form = page.getByRole("region", { name: "Answer a few questions" });
+  const form = page.getByRole("region", { name: questions[0]!.question });
   const input = page.getByRole("combobox", { name: "Message", exact: true, includeHidden: true });
   await expect(input).toBeHidden();
   const first = await form.boundingBox();
@@ -83,7 +83,7 @@ test("long question content scrolls above visible actions in a short viewport", 
   await page.getByRole("button", { name: /Type something/ }).click();
   await page.getByRole("textbox", { name: "Your answer" }).fill("A custom analysis with a longer explanation");
   await page.getByRole("button", { name: "Notes for this question" }).click();
-  const form = page.getByRole("region", { name: "Answer a few questions" });
+  const form = page.getByRole("region", { name: questions[0]!.question });
   const box = await form.boundingBox();
   expect(box!.height).toBeLessThanOrEqual(240);
   expect(box!.y).toBeGreaterThanOrEqual(44);
@@ -121,7 +121,7 @@ test("review regressions preserve saved choices and respect the user's focus", a
   const other = page.getByRole("textbox", { name: "Independent file editor" });
   await expect(other).toBeFocused();
   await emit(page, [{ type: "questionnaire.finished", toolCallId: callId }]);
-  await expect(page.getByRole("region", { name: "Answer a few questions" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: questions[0]!.question })).toHaveCount(0);
   await expect(other).toBeFocused();
   const composer = page.getByRole("combobox", { name: "Message", exact: true });
   await expect(composer).toBeVisible();

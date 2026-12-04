@@ -1,10 +1,8 @@
 import { BoundedSseStream } from "../sse-stream.js";
 import type { FastifyInstance } from "fastify";
 import {
-  executionKindSchema,
   executionListResponseSchema,
   executionRecordSchema,
-  executionStatusSchema,
   executionLogResponseSchema,
 } from "@pi-science/contracts";
 import {
@@ -65,14 +63,14 @@ export function registerExecutionRoutes(
     const query = request.query as {
       limit?: string;
       offset?: string;
-      target_id?: string;
       session_id?: string;
-      kind?: string;
-      status?: string;
       search?: string;
-      from?: string;
-      to?: string;
+      only_errors?: string;
     };
+    if (typeof query.session_id !== "string" || !query.session_id.trim())
+      return reply.code(400).send({ error: "Missing execution session_id" });
+    if (query.only_errors !== undefined && !["true", "false"].includes(query.only_errors))
+      return reply.code(400).send({ error: "Invalid execution only_errors filter" });
     const limit = Number(query.limit ?? 100);
     const offset = Number(query.offset ?? 0);
     if (
@@ -84,27 +82,12 @@ export function registerExecutionRoutes(
     ) {
       return reply.code(400).send({ error: "Invalid execution pagination" });
     }
-    for (const value of [query.from, query.to]) {
-      if (value !== undefined && !Number.isFinite(Date.parse(value)))
-        return reply.code(400).send({ error: "Invalid execution time range" });
-    }
-    if (query.from && query.to && Date.parse(query.from) > Date.parse(query.to))
-      return reply.code(400).send({ error: "Invalid execution time range" });
-    const kind = query.kind ? executionKindSchema.safeParse(query.kind) : null;
-    const status = query.status ? executionStatusSchema.safeParse(query.status) : null;
-    if (kind && !kind.success) return reply.code(400).send({ error: "Invalid execution kind" });
-    if (status && !status.success)
-      return reply.code(400).send({ error: "Invalid execution status" });
     const options = {
       limit,
       offset,
-      target_id: query.target_id,
-      search: query.search,
-      from: query.from,
-      to: query.to,
-      ...(query.session_id ? { session_id: query.session_id } : {}),
-      ...(kind?.success ? { kind: kind.data } : {}),
-      ...(status?.success ? { status: status.data } : {}),
+      session_id: query.session_id,
+      search: typeof query.search === "string" ? query.search : undefined,
+      only_errors: query.only_errors === "true",
     };
     // Lists read the execution projection. SQLite updates Job and Execution together.
     return executionListResponseSchema.parse(await executions.query(cwd, options));

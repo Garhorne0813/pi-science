@@ -1,775 +1,367 @@
-import assert from "node:assert/strict";
-import { AgentSessionRepository } from "../runtime/agent/agent-session-repository.js";
-import { ExecutionRepository } from "../runtime/executions/execution-repository.js";
-import { beforeEach, afterEach, it, expect, vi } from "vitest";
-import { mkdtemp, mkdir, rm, writeFile, symlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { SqliteStateStore } from "../storage/sqlite/state-store.js";
 import { WorkspaceRepository } from "../storage/sqlite/repositories/workspace-repository.js";
 import { MemoryService } from "./service.js";
 import { MemoryBackground, type BackgroundModel } from "./background.js";
-import type { MemoryContext, MemorySettings } from "./schema.js";
-let root: string,
-  store: SqliteStateStore,
-  memory: MemoryService,
-  ctx: MemoryContext,
-  background: MemoryBackground;
-let busy = false;
+import { pickContent } from "./repository.js";
+import type { MemoryContext, MemoryRecord } from "./schema.js";
+
+let cwd: string;
+let store: SqliteStateStore;
+let service: MemoryService;
+let background: MemoryBackground;
 let model: ReturnType<typeof vi.fn<BackgroundModel>>;
-async function configure(fn: (s: MemorySettings) => void) {
-  const { revision, ...s } = await memory.command(ctx, "settings");
-  fn(s as MemorySettings);
-  await memory.command(ctx, "settings.update", {
-    expectedRevision: revision,
-    settings: s,
-  });
-}
-async function seed() {
-  for (let i = 0; i < 3; i++)
-    await memory.command(ctx, "write", {
-      content: {
-        scope: "project",
-        kind: "preference",
-        title: "Preference " + i,
-        body: "用户偏好格式 " + i,
-        evidenceLevel: "user_stated",
-        sources: [],
-      },
-    });
-}
+let context: MemoryContext;
+const hasActiveOperations = vi.fn(async () => false);
+const content = {
+  scope: "project",
+  kind: "workflow",
+  title: "Chart export",
+  body: "Store generated SVG plots under figures/.",
+  evidenceLevel: "user_stated",
+} as const;
+
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), "memory-background-"));
-  await mkdir(join(root, ".pi-science"));
-  store = new SqliteStateStore({ path: join(root, "state.sqlite") });
-  memory = new MemoryService(
+  cwd = await mkdtemp(join(tmpdir(), "memory-background-"));
+  await mkdir(join(cwd, ".pi-science"));
+  store = new SqliteStateStore({ path: join(cwd, "state.sqlite") });
+  service = new MemoryService(
     store,
     new WorkspaceRepository(store),
-    new AgentSessionRepository(),
-    new ExecutionRepository(),
+    {
+      findPath: vi.fn(async () => "transcript"),
+      messages: vi.fn(async () => [{ id: "report", role: "assistant", content: [] }]),
+    },
+    { get: vi.fn(), list: vi.fn() },
   );
-  ctx = (await memory.context(root)).context;
-  busy = false;
-  model = vi.fn(async () => ({
-    outputs: [],
-    tokens: 10,
-    costUsd: 0,
-    model: "fixture/model",
-  }));
+  context = (await service.context(cwd)).context;
+  model = vi.fn(async () => ({ outputs: [], tokens: 10, costUsd: 0, model: "test/default" }));
+  hasActiveOperations.mockReset().mockResolvedValue(false);
   background = new MemoryBackground(
-    memory,
-    { hasActiveOperations: async () => busy },
+    service,
+    { hasActiveOperations },
     { list: async () => [] },
-    memory.sessions,
     model,
   );
-  await memory.command(ctx, "touch", { cwd: root });
-  await configure((s) => {
-    s.enabled = true;
-    s.dream.enabled = true;
-    s.dream.allowedWindow.enabled = false;
-    s.dream.requireIdle = false;
-    s.dream.minIntervalHours = 0;
-  });
 });
 afterEach(async () => {
   await background.stop();
   await store.close();
-  await rm(root, { recursive: true, force: true });
+  await rm(cwd, { recursive: true, force: true });
 });
-it("does no model work when disabled, busy or without increments", async () => {
-  await configure((s) => {
-    s.dream.enabled = false;
-  });
-  expect(await background.enqueue(ctx, root, "dream")).toMatchObject({
-    status: "skipped",
-    reason: "disabled",
-  });
-  await configure((s) => {
-    s.dream.enabled = true;
-  });
-  expect(await background.enqueue(ctx, root, "dream")).toMatchObject({
-    status: "skipped",
-    reason: "no_delta",
-  });
-  await seed();
-  busy = true;
-  expect(await background.enqueue(ctx, root, "dream")).toMatchObject({
-    status: "skipped",
-    reason: "busy",
-  });
-  expect(model).not.toHaveBeenCalled();
-  expect(await store.all("SELECT id FROM memory_dream_runs")).toEqual([]);
-});
-it("Dream works without Extraction, claims one automatic logical run per window and retains usage", async () => {
-  await seed();
-  const first = await background.enqueue(ctx, root, "dream", {
-    automatic: true,
-  });
-  await vi.waitFor(async () =>
-    expect((await memory.command(ctx, "run.get", { id: first.id })).status).toBe("completed"),
-  );
-  expect(model).toHaveBeenCalledOnce();
-  expect(await memory.command(ctx, "run.get", { id: first.id })).toMatchObject({
-    tokens: 10,
-    costUsd: 0,
-    actualModel: "fixture/model",
-  });
-  const again = await background.enqueue(ctx, root, "dream", {
-    automatic: true,
-    confirmedForceScan: true,
-  });
-  expect(again.id).toBe(first.id);
-  expect((await memory.command(ctx, "settings")).extraction.enabled).toBe(false);
-});
-it("disabling a running worker cancels the durable run and blocks late output", async () => {
-  await seed();
-  let finish!: (value: Awaited<ReturnType<BackgroundModel>>) => void;
-  model.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
-  const run = await background.enqueue(ctx, root, "dream");
-  await vi.waitFor(() => expect(model).toHaveBeenCalledOnce());
-  await configure((s) => {
-    s.dream.enabled = false;
-  });
-  finish({ outputs: [], tokens: 10, costUsd: 0, model: "fixture" });
-  await vi.waitFor(async () =>
-    expect((await memory.command(ctx, "run.get", { id: run.id })).status).toBe("cancelled"),
-  );
-  expect((await memory.command(ctx, "reviews")).proposals).toEqual([]);
-});
-it("collects bounded sources and emits reviewable changes without rewriting manual records", async () => {
-  await seed();
-  const original = (await memory.command(ctx, "list")).records[0]!;
+
+function version(record: MemoryRecord) {
+  return { id: record.id, expectedRevision: record.revision, contentHash: record.contentHash };
+}
+
+async function proposeRewrite(record: MemoryRecord) {
   model.mockResolvedValueOnce({
     outputs: [
       {
-        id: original.id,
-        expectedRevision: original.revision,
-        contentHash: original.contentHash,
-        content: {
-          scope: "project",
-          kind: "preference",
-          title: original.title,
-          body: "用户偏好简短回答",
-          evidenceLevel: "user_stated",
-          sources: [],
-        },
-        reason: "Clarify preference",
+        ...version(record),
+        operation: "replace",
+        content: { ...pickContent(record), body: record.body + " " },
       },
     ],
-    tokens: 12,
+    tokens: 20,
     costUsd: 0,
-    model: "fixture",
+    model: "test/default",
   });
-  const run = await background.enqueue(ctx, root, "dream");
-  await vi.waitFor(async () =>
-    expect((await memory.command(ctx, "run.get", { id: run.id })).status).toBe("completed"),
-  );
-  expect((await memory.command(ctx, "read", { id: original.id })).record.body).toBe(original.body);
-  expect((await memory.command(ctx, "reviews")).proposals).toHaveLength(1);
-});
-it("recovers an expired lease under the same logical run and prevents a second worker from claiming it", async () => {
-  await seed();
-  const run = await memory.command(ctx, "run.enqueue", {
-    kind: "dream",
-    logicalKey: "recovery",
-    deadline: Date.now() + 60000,
+  const run = await background.enqueue(context, cwd);
+  await vi.waitFor(async () => {
+    expect((await service.command(context, "run.get", { id: run.id })).status).toBe("completed");
   });
-  const a = await memory.command(ctx, "run.claim", { id: run.id });
-  expect(await memory.command(ctx, "run.claim", { id: run.id })).toBeNull();
-  await store.run(
-    "UPDATE memory_dream_runs SET lease_until=0,data=json_set(data,'$.leaseUntil',0) WHERE id=?",
-    [run.id],
+  const [proposal] = (await service.command(context, "reviews")).proposals;
+  expect(proposal?.runId).toBe(run.id);
+  return { run, proposal: proposal! };
+}
+
+it("only organizes existing records on request and applies a low risk proposal explicitly", async () => {
+  const { record } = await service.command(context, "write", { content });
+  await background.tick();
+  expect(model).not.toHaveBeenCalled();
+
+  const { run } = await proposeRewrite(record!);
+  expect((await service.command(context, "read", { id: record!.id })).record.revision).toBe(
+    record!.revision,
   );
-  const b = await memory.command(ctx, "run.claim", { id: run.id });
-  assert(a && b);
-  expect(b.id).toBe(a.id);
-  expect(b.leaseToken).not.toBe(a.leaseToken);
-  await expect(
-    memory.command(ctx, "run.finish", {
-      id: a.id,
-      leaseToken: a.leaseToken,
-      outputs: [],
-      tokens: 1,
-      costUsd: 0,
-    }),
-  ).rejects.toMatchObject({ kind: "conflict" });
+  expect(await service.applyRun(cwd, context, run.id)).toEqual({ applied: 1 });
+  expect(await service.applyRun(cwd, context, run.id)).toEqual({ applied: 0 });
 });
 
-it("validates file sources through workspace aliases without exposing private files", async () => {
-  const alias = join(root, "workspace-alias");
-  await symlink(root, alias, process.platform === "win32" ? "junction" : "dir");
-  await writeFile(join(root, "preference.txt"), "Chinese replies");
-  await writeFile(join(root, ".env"), "private fixture");
-  const content = {
-    scope: "profile",
-    kind: "preference",
-    title: "Reply language",
-    body: "用户偏好中文回答",
-    evidenceLevel: "user_stated",
-    sources: [{ kind: "file", locator: "preference.txt" }],
-  };
-  expect((await memory.validateContent(alias, ctx, content)).sources[0]?.digest).toMatch(
-    /^[a-f0-9]{64}$/,
-  );
-  await expect(
-    memory.validateContent(alias, ctx, {
+it.each(["file", "artifact"] as const)(
+  "skips batch adoption when %s evidence changes after proposal generation",
+  async (kind) => {
+    const path = join(cwd, kind === "file" ? "design.txt" : ".pi-science/artifacts.jsonl");
+    const artifact = { artifact_id: "chart", version: 1, sha256: "a".repeat(64) };
+    await writeFile(path, kind === "file" ? "first version" : JSON.stringify(artifact));
+    const validated = await service.validateContent(cwd, context, {
       ...content,
-      sources: [{ kind: "file", locator: ".env" }],
-    }),
-  ).rejects.toMatchObject({ kind: "forbidden" });
-});
+      sources:
+        kind === "file"
+          ? [{ kind, locator: "design.txt" }]
+          : [{ kind, locator: "chart", version: "1" }],
+    });
+    const { record } = await service.command(context, "write", { content: validated });
+    const { run, proposal } = await proposeRewrite(record!);
+    await writeFile(path, kind === "file" ? "changed version" : ""); // the Artifact version was removed
+    await expect(service.validateAdoption(cwd, context, proposal.candidate)).rejects.toMatchObject({
+      kind: kind === "file" ? "conflict" : "invalid_input",
+    });
+    expect(await service.applyRun(cwd, context, run.id)).toEqual({ applied: 0 });
+    expect((await service.command(context, "read", { id: record!.id })).record.revision).toBe(
+      record!.revision,
+    );
+    expect((await service.command(context, "reviews")).proposals[0]?.status).toBe("pending");
+  },
+);
 
-it("preserves Profile source-project identity and stops recall when source evidence changes", async () => {
-  await writeFile(join(root, "preference.txt"), "Chinese replies");
-  const content = await memory.validateContent(root, ctx, {
-    scope: "profile",
-    kind: "preference",
-    title: "Reply language",
-    body: "用户偏好中文回答",
-    evidenceLevel: "user_stated",
-    sources: [{ kind: "file", locator: "preference.txt" }],
+it("skips a batch proposal edited while its external evidence is being checked", async () => {
+  const { record } = await service.command(context, "write", {
+    content: { ...content, body: "Store generated SVG plots under café/." },
   });
-  const record = (await memory.command(ctx, "write", { content })).record;
-  assert(record);
-  const other = join(root, "other");
-  await mkdir(join(other, ".pi-science"), { recursive: true });
-  const otherCtx = (await memory.context(other)).context;
-  expect((await memory.recall(other, otherCtx, { q: "中文" })).records.map((r) => r.id)).toContain(
-    record.id,
-  );
-  await writeFile(join(root, "preference.txt"), "English replies");
-  expect((await memory.recall(other, otherCtx, { q: "中文" })).records).toEqual([]);
-  expect((await memory.command(ctx, "read", { id: record.id })).record.status).toBe("needs_review");
-});
-
-it("bounds extraction input and advances only the portion of the transcript actually collected", async () => {
-  const sessionRepository = memory.sessions;
-  const messages = Array.from({ length: 50 }, (_, index) => ({
-    id: "message-" + index,
-    role: index % 3 === 0 ? "tool" : "user",
-    content: [{ type: "text", text: "用户偏好中文回答。".repeat(500) }],
-  }));
-  const spy = vi.spyOn(sessionRepository, "messages").mockResolvedValue(messages);
-  try {
-    await configure((s) => {
-      s.extraction.enabled = true;
-    });
-    const run = await background.enqueue(ctx, root, "extraction", {
-      sessionId: "bounded-session",
-      automatic: true,
-    });
-    await vi.waitFor(async () =>
-      expect((await memory.command(ctx, "run.get", { id: run.id })).status).toBe("completed"),
-    );
-    const saved = await memory.command(ctx, "run.get", { id: run.id });
-    expect(model).toHaveBeenCalledOnce();
-    const extractionPrompt = model.mock.calls[0]?.[0] ?? "";
-    expect(extractionPrompt).toContain("when nothing qualifies return []");
-    expect(extractionPrompt).toContain("A question does not imply a preference or decision.");
-    expect(extractionPrompt).toContain("Assistant messages alone do not establish user intent");
-    expect(extractionPrompt).toContain("Every source MUST have kind=message");
-    expect(extractionPrompt).toContain(
-      "Use evidenceLevel=user_stated only for explicit user statements",
-    );
-    const settings = await memory.command(ctx, "settings");
-    expect(extractionPrompt.length + 512).toBeLessThanOrEqual(settings.budget.perRunTokens - 256);
-    expect((await memory.command(ctx, "list")).records).toHaveLength(0);
-    expect(saved.watermark).toBeLessThan(messages.length);
-    expect(JSON.stringify(saved.messages).length).toBeLessThan(4500);
-    expect(await memory.command(ctx, "cursor", { sessionId: "bounded-session" })).toBe(
-      saved.watermark,
-    );
-  } finally {
-    spy.mockRestore();
-  }
-});
-
-it("queues science review with its own deduplication and leaves extraction cursor intact", async () => {
-  const sessionRepository = memory.sessions;
-  const path = vi.spyOn(sessionRepository, "findPath").mockResolvedValue("/fixture/session.jsonl");
-  const messages = vi.spyOn(sessionRepository, "messages").mockResolvedValue([
-    {
-      id: "report",
-      role: "assistant",
-      runId: "turn",
-      turnStatus: "completed",
-      content: [{ type: "text", text: "Scientific report. ".repeat(100) }],
-    },
-  ]);
-  try {
-    await configure((s) => {
-      s.extraction.enabled = true;
-    });
-    vi.stubEnv("PI_SCIENCE_SCIENCE_REVIEW", "0");
-    expect(
-      await background.enqueue(ctx, root, "extraction", {
-        sessionId: "session",
-        automatic: true,
-        scienceReview: true,
-        turnId: "turn",
-      }),
-    ).toMatchObject({
-      status: "skipped",
-      reason: "science_review_disabled",
-      purpose: "science_review",
-    });
-    vi.stubEnv("PI_SCIENCE_SCIENCE_REVIEW", "1");
-    model.mockResolvedValueOnce({
-      outputs: [
-        {
-          content: {
-            scope: "project",
-            kind: "finding",
-            title: "Unverified claim",
-            body: "The reported result has no corresponding execution record.",
-            evidenceLevel: "inferred",
-            sources: [{ kind: "message", locator: "report" }],
-          },
-        },
-      ],
-      tokens: 20,
-      costUsd: 0,
-      model: "fixture/model",
-    });
-    const [run, concurrent] = await Promise.all([
-      background.enqueue(ctx, root, "extraction", {
-        sessionId: "session",
-        automatic: true,
-        scienceReview: true,
-        turnId: "turn",
-      }),
-      background.enqueue(ctx, root, "extraction", {
-        sessionId: "session",
-        automatic: true,
-        scienceReview: true,
-        turnId: "turn",
-      }),
-    ]);
-    expect(concurrent.id).toBe(run.id);
-    await vi.waitFor(async () =>
-      expect((await memory.command(ctx, "run.get", { id: run.id })).status).toBe("completed"),
-    );
-    const again = await background.enqueue(ctx, root, "extraction", {
-      sessionId: "session",
-      automatic: true,
-      scienceReview: true,
-      turnId: "turn",
-    });
-    expect(again.id).toBe(run.id);
-    expect(model).toHaveBeenCalledOnce();
-    expect(await memory.command(ctx, "cursor", { sessionId: "session" })).toBe(0);
-    const review = await memory.command(ctx, "reviews");
-    expect(review.records).toHaveLength(1);
-    expect(review.records[0]).toMatchObject({ kind: "finding", reviewStatus: "pending" });
-    expect(model.mock.calls[0]?.[0]).toContain("Scientific report");
-  } finally {
-    path.mockRestore();
-    messages.mockRestore();
-    vi.unstubAllEnvs();
-  }
-});
-
-it("rejects a science review result that fabricates its message source", async () => {
-  const sessionRepository = memory.sessions;
-  const path = vi.spyOn(sessionRepository, "findPath").mockResolvedValue("/fixture/session.jsonl");
-  const messages = vi.spyOn(sessionRepository, "messages").mockResolvedValue([
-    {
-      id: "report",
-      role: "assistant",
-      content: [{ type: "text", text: "Scientific report. ".repeat(100) }],
-    },
-    { id: "other", role: "user", content: [{ type: "text", text: "Other message" }] },
-  ]);
-  try {
-    await configure((s) => {
-      s.extraction.enabled = true;
-    });
-    model.mockResolvedValueOnce({
-      outputs: [
-        {
-          content: {
-            scope: "project",
-            kind: "finding",
-            title: "Unsupported",
-            body: "An unsupported result.",
-            evidenceLevel: "inferred",
-            sources: [{ kind: "message", locator: "other" }],
-          },
-        },
-      ],
-      tokens: 20,
-      costUsd: 0,
-      model: "fixture/model",
-    });
-    const run = await background.enqueue(ctx, root, "extraction", {
-      sessionId: "session",
-      scienceReview: true,
-    });
-    await vi.waitFor(async () =>
-      expect((await memory.command(ctx, "run.get", { id: run.id })).status).toBe("failed"),
-    );
-    expect((await memory.command(ctx, "reviews")).records).toHaveLength(0);
-    expect(await memory.command(ctx, "cursor", { sessionId: "session" })).toBe(0);
-  } finally {
-    path.mockRestore();
-    messages.mockRestore();
-  }
-});
-
-it("queues a busy science review and discards output after cancellation", async () => {
-  const sessionRepository = memory.sessions;
-  const path = vi.spyOn(sessionRepository, "findPath").mockResolvedValue("/fixture/session.jsonl");
-  const messages = vi.spyOn(sessionRepository, "messages").mockResolvedValue([
-    {
-      id: "report",
-      role: "assistant",
-      content: [{ type: "text", text: "Scientific report. ".repeat(100) }],
-    },
-  ]);
-  try {
-    await configure((s) => {
-      s.extraction.enabled = true;
-    });
-    let finish!: (value: Awaited<ReturnType<BackgroundModel>>) => void;
-    model.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finish = resolve;
-        }),
-    );
-    busy = true;
-    const run = await background.enqueue(ctx, root, "extraction", {
-      sessionId: "session",
-      scienceReview: true,
-    });
-    expect(run.status).toBe("queued");
-    expect(model).not.toHaveBeenCalled();
-    busy = false;
-    await background.tick();
-    await vi.waitFor(() => expect(model).toHaveBeenCalledOnce());
-    await memory.command(ctx, "run.cancel", { id: run.id });
-    finish({
-      outputs: [
-        {
-          content: {
-            scope: "project",
-            kind: "finding",
-            title: "Late result",
-            body: "Should not be saved",
-            evidenceLevel: "inferred",
-            sources: [{ kind: "message", locator: "report" }],
-          },
-        },
-      ],
-      tokens: 10,
-      costUsd: 0,
-      model: "fixture",
-    });
-    await vi.waitFor(async () =>
-      expect((await memory.command(ctx, "run.get", { id: run.id })).status).toBe("cancelled"),
-    );
-    await background.stop();
-    expect((await memory.command(ctx, "reviews")).records).toHaveLength(0);
-  } finally {
-    path.mockRestore();
-    messages.mockRestore();
-  }
-});
-
-it("requests an automatic science review on a settled turn without a frontend", async () => {
-  const sessionRepository = memory.sessions;
-  const path = vi.spyOn(sessionRepository, "findPath").mockResolvedValue("/fixture/session.jsonl");
-  const messages = vi.spyOn(sessionRepository, "messages").mockResolvedValue([
-    {
-      id: "report",
-      role: "assistant",
-      runId: "turn",
-      turnStatus: "completed",
-      content: [{ type: "text", text: "Scientific report. ".repeat(100) }],
-    },
-  ]);
-  try {
-    await configure((s) => {
-      s.extraction.enabled = true;
-    });
-    vi.stubEnv("PI_SCIENCE_SCIENCE_REVIEW", "1");
-    await background.turnCompleted(root, "session", "turn", "completed");
-    await vi.waitFor(() => expect(model).toHaveBeenCalledOnce());
-    const runs = (await memory.command(ctx, "runs")).runs;
-    expect(runs.some((run: { purpose?: string }) => run.purpose === "science_review")).toBe(true);
-    expect(model.mock.calls[0]?.[0]).toContain("scientific integrity");
-  } finally {
-    path.mockRestore();
-    messages.mockRestore();
-    vi.unstubAllEnvs();
-  }
-});
-
-it("does not review an old report for failed, aborted or answerless turns", async () => {
-  const sessionRepository = memory.sessions;
-  const path = vi.spyOn(sessionRepository, "findPath").mockResolvedValue("/fixture/session.jsonl");
-  const messages = vi.spyOn(sessionRepository, "messages").mockResolvedValue([
-    {
-      id: "report",
-      role: "assistant",
-      runId: "old-turn",
-      content: [{ type: "text", text: "Scientific report. ".repeat(100) }],
-    },
-    {
-      id: "cancelled",
-      role: "assistant",
-      runId: "cancelled-turn",
-      turnStatus: "aborted",
-      content: [{ type: "text", text: "Scientific report. ".repeat(100) }],
-    },
-    {
-      id: "intermediate",
-      role: "assistant",
-      runId: "intermediate-turn",
-      turnStatus: "completed",
-      presentationRole: "intermediate",
-      content: [{ type: "text", text: "Scientific report. ".repeat(100) }],
-    },
-  ]);
-  try {
-    await configure((s) => {
-      s.extraction.enabled = true;
-    });
-    vi.stubEnv("PI_SCIENCE_SCIENCE_REVIEW", "1");
-    await background.turnCompleted(root, "session", "failed-turn", "failed");
-    await background.turnCompleted(root, "session", "aborted-turn", "aborted");
-    await background.turnCompleted(root, "session", "empty-turn", "completed");
-    expect(
-      await background.enqueue(ctx, root, "extraction", {
-        sessionId: "session",
-        automatic: true,
-        scienceReview: true,
-        turnId: "cancelled-turn",
-      }),
-    ).toMatchObject({ status: "skipped", reason: "no_report" });
-    expect(
-      await background.enqueue(ctx, root, "extraction", {
-        sessionId: "session",
-        automatic: true,
-        scienceReview: true,
-        turnId: "intermediate-turn",
-      }),
-    ).toMatchObject({ status: "skipped", reason: "no_report" });
-    expect(model.mock.calls.every(([prompt]) => !prompt.includes("scientific integrity"))).toBe(
-      true,
-    );
-    const runs = (await memory.command(ctx, "runs")).runs;
-    expect(
-      runs.filter(
-        (run: { purpose?: string; status?: string }) =>
-          run.purpose === "science_review" && run.status !== "skipped",
-      ),
-    ).toHaveLength(0);
-  } finally {
-    path.mockRestore();
-    messages.mockRestore();
-    vi.unstubAllEnvs();
-  }
-});
-
-it("queues an automatic review through the HTTP route for the specified turn", async () => {
-  const { default: Fastify } = await import("fastify");
-  const { registerProjectRoutes } = await import("../http/routes/project-routes.js");
-  const sessionRepository = memory.sessions;
-  const path = vi.spyOn(sessionRepository, "findPath").mockResolvedValue("/fixture/session.jsonl");
-  const messages = vi.spyOn(sessionRepository, "messages").mockResolvedValue([
-    {
-      id: "report",
-      role: "assistant",
-      runId: "turn",
-      turnStatus: "completed",
-      content: [{ type: "text", text: "Scientific report. ".repeat(100) }],
-    },
-  ]);
-  const app = Fastify();
-  registerProjectRoutes(app, memory, background);
-  try {
-    await configure((s) => {
-      s.extraction.enabled = true;
-    });
-    vi.stubEnv("PI_SCIENCE_SCIENCE_REVIEW", "1");
-    const response = await app.inject({
-      method: "POST",
-      url: "/api/project-knowledge/science-review",
-      payload: { cwd: root, session_id: "session", trigger: "auto", turn_id: "turn" },
-    });
-    expect(response.statusCode).toBe(200);
-    const run = response.json();
-    expect(run).toMatchObject({ status: "queued", purpose: "science_review" });
-    path.mockResolvedValueOnce(null);
-    const missing = await app.inject({
-      method: "POST",
-      url: "/api/project-knowledge/science-review",
-      payload: { cwd: root, session_id: "missing-session" },
-    });
-    expect(missing.statusCode).toBe(404);
-    await vi.waitFor(async () =>
-      expect((await memory.command(ctx, "run.get", { id: run.id })).status).toBe("completed"),
-    );
-  } finally {
-    await app.close();
-    path.mockRestore();
-    messages.mockRestore();
-    vi.unstubAllEnvs();
-  }
-});
-
-it("records known spend for failed model output and carries it into the same-run retry budget", async () => {
-  await seed();
-  model.mockRejectedValueOnce(
-    Object.assign(new Error("Incomplete background response (length)"), {
-      usage: { tokens: 420, costUsd: 0.001, model: "fixture/model" },
-    }),
-  );
-  const requested = await background.enqueue(ctx, root, "dream");
-  await vi.waitFor(async () =>
-    expect((await memory.command(ctx, "run.get", { id: requested.id })).status).toBe("failed"),
-  );
-  expect(await memory.command(ctx, "run.get", { id: requested.id })).toMatchObject({
-    tokens: 420,
-    costUsd: 0.001,
-    reservedTokens: 0,
+  const { run, proposal } = await proposeRewrite(record!);
+  const realValidate = service.validateAdoption.bind(service);
+  let verified!: () => void;
+  let resume!: () => void;
+  const started = new Promise<void>((resolve) => {
+    verified = resolve;
   });
-  const retried = await background.retry(ctx, root, requested.id);
-  expect(retried.id).toBe(requested.id);
-  await vi.waitFor(async () =>
-    expect((await memory.command(ctx, "run.get", { id: requested.id })).status).toBe("completed"),
+  const gate = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  vi.spyOn(service, "validateAdoption").mockImplementationOnce(async (...args) => {
+    await realValidate(...args);
+    verified();
+    await gate;
+  });
+  const applying = service.applyRun(cwd, context, run.id);
+  await started;
+  try {
+    const updated = await service.command(context, "proposal.update", {
+      proposalId: proposal.id,
+      expectedRevision: proposal.expectedRevision,
+      contentHash: proposal.contentHash,
+      content: { ...pickContent(proposal.candidate), body: record!.body.normalize("NFD") },
+    });
+    expect(updated.proposal.contentHash).not.toBe(proposal.contentHash);
+  } finally {
+    resume();
+  }
+  expect(await applying).toEqual({ applied: 0 });
+  expect((await service.command(context, "read", { id: record!.id })).record.revision).toBe(
+    record!.revision,
   );
-  expect(await memory.command(ctx, "run.get", { id: requested.id })).toMatchObject({
-    priorReservedTokens: 420,
-    priorReservedCostUsd: 0.001,
-    tokens: 10,
+});
+
+it.each(["after claim", "during model"] as const)("yields to foreground work %s", async (stage) => {
+  await service.command(context, "write", { content });
+  if (stage === "after claim") {
+    hasActiveOperations.mockResolvedValueOnce(false).mockResolvedValue(true);
+  } else {
+    model.mockImplementationOnce(async () => {
+      hasActiveOperations.mockResolvedValue(true);
+      return { outputs: [], tokens: 12, costUsd: 0, model: "test/default" };
+    });
+  }
+  const run = await background.enqueue(context, cwd);
+  await vi.waitFor(async () => {
+    expect(await service.command(context, "run.get", { id: run.id })).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("yielded to active foreground work"),
+      ...(stage === "during model" ? { tokens: 12 } : {}),
+    });
+  });
+  expect(model).toHaveBeenCalledTimes(stage === "after claim" ? 0 : 1);
+});
+
+it("keeps report review available with Memory disabled and validates report provenance", async () => {
+  await service.command(context, "settings.update", {
+    settings: { enabled: false, proactive: false },
+    expectedRevision: 0,
+  });
+  model.mockResolvedValueOnce({
+    outputs: [
+      {
+        content: {
+          ...content,
+          title: "Unverified evidence",
+          body: "An execution claim has no matching record.",
+          kind: "finding",
+          evidenceLevel: "inferred",
+          sources: [{ kind: "message", locator: "report" }],
+        },
+      },
+    ],
+    tokens: 50,
+    costUsd: 0,
+    model: "test/default",
+  });
+  const report = { id: "report", role: "assistant", text: "A scientific report" };
+  const ctx = { ...context, sessionId: "session" };
+  const run = await background.enqueueScienceReview(ctx, cwd, report, "No execution records");
+  await vi.waitFor(async () => {
+    expect((await service.command(context, "run.get", { id: run.id })).status).toBe("completed");
+  });
+  expect((await background.enqueueScienceReview(ctx, cwd, report, "No execution records")).id).toBe(
+    run.id,
+  );
+  expect(model).toHaveBeenCalledOnce();
+  expect((await service.command(context, "reviews")).records[0]).toMatchObject({
+    origin: "science_review",
+    status: "pending_review",
+    sources: [{ kind: "message", locator: "session@report" }],
   });
 });
 
-it("Dream can review collected historical-message evidence but cannot widen its source range", async () => {
-  const sessionRepository = memory.sessions;
-  const path = vi.spyOn(sessionRepository, "findPath").mockResolvedValue("/fixture/session.jsonl");
-  const messages = vi.spyOn(sessionRepository, "messages").mockResolvedValue([
-    {
-      id: "known",
-      role: "user",
-      content: [{ type: "text", text: "用户偏好中文回答" }],
-    },
-    {
-      id: "outside",
-      role: "user",
-      content: [{ type: "text", text: "User prefers English replies" }],
-    },
-  ]);
-  try {
-    await seed();
-    const content = await memory.validateContent(root, ctx, {
-      scope: "project",
-      kind: "preference",
-      title: "Historical reply preference",
-      body: "用户偏好中文回答",
-      evidenceLevel: "user_stated",
-      sources: [{ kind: "message", locator: "historical@known" }],
-    });
-    const original = (await memory.command(ctx, "write", { content })).record;
-    assert(original);
-    const output = {
-      id: original.id,
-      expectedRevision: original.revision,
-      contentHash: original.contentHash,
-      content: { ...content, body: "用户偏好中文回复并保留英文术语" },
-      reason: "Clarify wording",
-    };
-    model.mockResolvedValueOnce({
-      outputs: [output],
-      tokens: 12,
-      costUsd: 0,
-      model: "fixture",
-    });
-    const first = await background.enqueue(ctx, root, "dream");
-    await vi.waitFor(async () =>
-      expect((await memory.command(ctx, "run.get", { id: first.id })).status).toBe("completed"),
-    );
-    expect((await memory.command(ctx, "reviews")).proposals).toHaveLength(1);
-    model.mockResolvedValueOnce({
-      outputs: [
-        {
-          ...output,
-          content: {
-            ...output.content,
-            sources: [{ kind: "message", locator: "historical@outside" }],
-          },
-        },
-      ],
-      tokens: 12,
-      costUsd: 0,
-      model: "fixture",
-    });
-    const second = await background.enqueue(ctx, root, "dream", {
-      forceScan: true,
-      confirmedForceScan: true,
-    });
-    await vi.waitFor(async () =>
-      expect((await memory.command(ctx, "run.get", { id: second.id })).status).toBe("failed"),
-    );
-    expect((await memory.command(ctx, "run.get", { id: second.id })).error).toContain(
-      "Dream evidence outside collected range",
-    );
-    expect((await memory.command(ctx, "reviews")).proposals).toHaveLength(1);
-  } finally {
-    path.mockRestore();
-    messages.mockRestore();
-  }
-});
-
-it("normalizes null optional LLM fields while keeping required content validation strict", async () => {
-  await seed();
-  const original = (await memory.command(ctx, "list")).records[0]!;
-  const candidate = {
+it("skips a Dream target that became stale after collection", async () => {
+  const { record } = await service.command(context, "write", { content });
+  const original = record!;
+  const version = {
     id: original.id,
     expectedRevision: original.revision,
     contentHash: original.contentHash,
-    content: {
-      scope: "project",
-      kind: "preference",
-      title: original.title,
-      body: "用户偏好简洁中文回答",
-      evidenceLevel: "user_stated",
-      sources: [],
-      categoryId: null,
-      artifactId: null,
-    },
   };
-  model.mockResolvedValueOnce({
-    outputs: [candidate],
-    tokens: 10,
-    costUsd: 0,
-    model: "fixture",
+  model.mockImplementationOnce(async () => {
+    await service.command(context, "mark.stale", version);
+    return {
+      outputs: [
+        {
+          ...version,
+          operation: "replace",
+          content: { ...pickContent(original), body: "Shorter note" },
+        },
+      ],
+      tokens: 20,
+      costUsd: 0,
+      model: "test/default",
+    };
   });
-  const first = await background.enqueue(ctx, root, "dream");
-  await vi.waitFor(async () =>
-    expect((await memory.command(ctx, "run.get", { id: first.id })).status).toBe("completed"),
+  const run = await background.enqueue(context, cwd);
+  await vi.waitFor(async () => {
+    expect((await service.command(context, "run.get", { id: run.id })).status).toBe("completed");
+  });
+  expect((await service.command(context, "read", { id: original.id })).record).toMatchObject({
+    status: "needs_review",
+    revision: original.revision,
+    body: original.body,
+  });
+  expect((await service.command(context, "history", { id: original.id })).revisions).toHaveLength(
+    1,
   );
-  expect((await memory.command(ctx, "reviews")).proposals[0]!.candidate.categoryId).toBeUndefined();
-  model.mockResolvedValueOnce({
-    outputs: [{ ...candidate, content: { ...candidate.content, title: null } }],
-    tokens: 10,
-    costUsd: 0,
-    model: "fixture",
+  expect((await service.command(context, "reviews")).proposals).toEqual([]);
+});
+
+it("keeps migrated failed runs visible without replaying stripped Dream or Science Review inputs", async () => {
+  const { loadMigrations } = await import("../storage/sqlite/migrations.js");
+  const path = join(cwd, "legacy-runs.sqlite");
+  const migrations = await loadMigrations();
+  const legacy = new SqliteStateStore({
+    path,
+    migrations: migrations.filter((item) => item.version <= 10),
   });
-  const second = await background.enqueue(ctx, root, "dream", {
-    forceScan: true,
-    confirmedForceScan: true,
-  });
-  await vi.waitFor(async () =>
-    expect((await memory.command(ctx, "run.get", { id: second.id })).status).toBe("failed"),
+  await legacy.start();
+  try {
+    for (const [id, kind, input] of [
+      ["legacy-dream", "dream", { records: [{ id: "record", body: "Old snapshot" }] }],
+      [
+        "legacy-review",
+        "extraction",
+        { purpose: "science_review", messages: [{ text: "Old report" }], evidence: "Old evidence" },
+      ],
+    ] as const) {
+      await legacy.run("INSERT INTO memory_dream_runs VALUES(?,?,?,?,?,?,?,?)", [
+        id,
+        context.ownerId,
+        context.projectId,
+        kind,
+        id,
+        "failed",
+        0,
+        JSON.stringify({
+          id,
+          kind,
+          cwd,
+          status: "failed",
+          createdAt: 1000,
+          error: "Provider failed",
+          ...input,
+        }),
+      ]);
+    }
+  } finally {
+    await legacy.close();
+  }
+
+  const upgraded = new SqliteStateStore({ path });
+  const upgradedMemory = new MemoryService(
+    upgraded,
+    new WorkspaceRepository(upgraded),
+    service.sessions,
+    service.executions,
   );
-  expect((await memory.command(ctx, "reviews")).proposals).toHaveLength(1);
+  const upgradedBackground = new MemoryBackground(
+    upgradedMemory,
+    { hasActiveOperations: async () => false },
+    { list: async () => [] },
+    model,
+  );
+  try {
+    await upgraded.start();
+    expect((await upgradedMemory.command(context, "runs")).runs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "legacy-dream",
+          kind: "dream",
+          status: "failed",
+          retryable: false,
+        }),
+        expect.objectContaining({
+          id: "legacy-review",
+          kind: "science_review",
+          status: "failed",
+          retryable: false,
+        }),
+      ]),
+    );
+    for (const id of ["legacy-dream", "legacy-review"]) {
+      await expect(upgradedBackground.retry(context, cwd, id)).rejects.toMatchObject({
+        kind: "conflict",
+      });
+      expect(await upgradedMemory.command(context, "run.get", { id })).toMatchObject({
+        status: "failed",
+        error: "Provider failed",
+        retryable: false,
+      });
+    }
+    await upgradedBackground.tick();
+    expect(model).not.toHaveBeenCalled();
+  } finally {
+    await upgradedBackground.stop();
+    await upgraded.close();
+  }
+});
+
+it("retries a failed run whose original inputs are retained", async () => {
+  await service.command(context, "write", { content });
+  model.mockRejectedValueOnce(new Error("Transient provider failure"));
+  const run = await background.enqueue(context, cwd);
+  await vi.waitFor(async () => {
+    expect(await service.command(context, "run.get", { id: run.id })).toMatchObject({
+      status: "failed",
+      retryable: true,
+    });
+  });
+  await background.retry(context, cwd, run.id);
+  await vi.waitFor(async () => {
+    expect(await service.command(context, "run.get", { id: run.id })).toMatchObject({
+      status: "completed",
+      retryable: false,
+    });
+  });
+  expect(model).toHaveBeenCalledTimes(2);
+  expect(model.mock.calls[1]?.[0]).toBe(model.mock.calls[0]?.[0]);
 });

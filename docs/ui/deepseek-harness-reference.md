@@ -1,4 +1,9 @@
-# DeepSeek Harness — UI Style Reference (frozen)
+# DeepSeek Harness — UI Style Reference (Deprecated / Historical)
+
+> **Deprecated / Historical**: As specified in `docs/ui/astryx-integration-plan.md`, Pi-Science has
+> lifted the mandatory DeepSeek visual parameter freeze in favor of the Astryx Design System
+> (`@astryxdesign/core`) and Tailwind CSS v4. This file is preserved solely as historical
+> documentation for untouched domain-specific conversation and progress geometry.
 
 This document freezes the upstream evidence used by the frontend UI refresh.
 It exists so every visual value in the Pi-Science restyle can be traced to a

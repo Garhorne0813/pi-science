@@ -24,11 +24,12 @@ coding-agent CLI's discovery of SYSTEM.md or APPEND_SYSTEM.md.
   included in the actual model-visible tool descriptions.
 - Title and tool-free review Workers explicitly select isolated prompts. They
   receive no conversation core, project instructions, skills or Memory recall.
-  Memory Extraction/Dream retain their independent tool-free prompts.
+  Manual memory organization and Science Review use independent tool-free prompts.
+  The interactive main role adds proactive Memory guidance according to the current settings.
 
 The Worker protocol distinguishes `prompt: { mode: "interactive", role? }` from
 `prompt: { mode: "isolated", system }`. A role cannot replace the common core.
-Application prompt text is loaded once when the Worker opens. Prompt version 3
+Application prompt text is loaded once when the Worker opens. Prompt version 4
 appears in interactive runtime facts. Deploy/restart Workers to apply changes
 to application rules; do not replace them midway through an active Worker.
 Recovery after deployment uses the deployed version. Exact historical prompt

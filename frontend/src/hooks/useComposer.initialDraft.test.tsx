@@ -5,7 +5,7 @@ import { useRuntimeStore } from "../lib/agent-runtime";
 import { apiRequest } from "../lib/client/api";
 
 vi.mock("react-router-dom", () => ({
-  useLocation: () => ({ pathname: "/workspace/w", state: { initialDraft: "initial draft" } }),
+  useLocation: () => ({ key: "blank", pathname: "/workspace/w", state: { initialDraft: "initial draft" } }),
   useNavigate: () => vi.fn(),
 }));
 vi.mock("react-i18next", async (importOriginal) => {
@@ -20,8 +20,6 @@ function Harness() {
   const composer = useComposer({
     cwd: "/w",
     selectedModel: "m",
-    reviewingProject: false,
-    setReviewNotice: () => undefined,
     research: { mode: null, setMode: vi.fn() },
     onSend: undefined,
   });
@@ -31,9 +29,9 @@ function Harness() {
 beforeEach(() => {
   vi.mocked(apiRequest).mockClear();
   useRuntimeStore.setState({
+    composerDrafts: {},
     working: false,
     activeSessionId: null,
-    draft: "",
     model: "m",
     sendPrompt: vi.fn(async (): Promise<string | null> => null),
   });
@@ -46,6 +44,6 @@ afterEach(() => {
 describe("useComposer initial draft", () => {
   it("pre-fills the composer draft from location state", async () => {
     render(<Harness />);
-    await waitFor(() => expect(useRuntimeStore.getState().draft).toBe("initial draft"));
+    await waitFor(() => expect(useRuntimeStore.getState().composerDrafts["/w\0\0blank"]?.value).toBe("initial draft"));
   });
 });

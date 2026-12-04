@@ -3,6 +3,7 @@
 import type { PiScienceClient, PromptRequestStatus, SessionInfo, SessionStats } from "../client/pi-science-client";
 import type { ModelSelection, CreateSessionRequest, QueuedMessage } from "@pi-science/contracts";
 import type { TransportStatus } from "./transport-status";
+import type { ComposerDraft } from "../conversation/composer-document";
 import type { Thread } from "./folding/types";
 
 export interface InteractionPresentation {
@@ -134,7 +135,7 @@ export interface RuntimeState {
 
 
   // Draft (unsent message)
-  draft: string;
+  composerDrafts: Record<string, ComposerDraft>;
 
   // Actions
   connect: (cwd: string, sessionId?: string) => Promise<void>;
@@ -162,7 +163,8 @@ export interface RuntimeState {
   createNewSession: (options?: { idempotencyKey?: string }) => Promise<string>;
   deleteSession: (sessionId: string) => Promise<void>;
   removeSession: (sessionId: string) => void;
-  setDraft: (text: string) => void;
+  setDraft: (text: string | ((previous: string) => string), key: string) => void;
+  updateComposerDraft: (key: string, update: (draft: ComposerDraft) => ComposerDraft) => void;
 }
 
 export interface SessionReplacement {

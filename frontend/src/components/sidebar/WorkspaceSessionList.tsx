@@ -1,15 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { GitFork, Loader2, MoreHorizontal, Pencil, Sparkles, Trash2 } from "lucide-react";
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { useTranslation } from "react-i18next";
+import { blankComposerDraftKey } from "../../lib/client/session-key";
 import type { SessionInfo } from "../../lib/client/types";
 import { useRuntimeStore } from "../../lib/agent-runtime";
 import { regenerateSessionTitle, renameSession } from "../../lib/agent-runtime/naming";
 import { normalizeSessionTitle } from "../../lib/client/pi-science-client";
-import { cn } from "../../lib/ui";
+import { cn, useUiStore } from "../../lib/ui";
 import { useFeedback } from "../feedback/feedback-context";
 import { Modal } from "../ui/Modal";
+import { AnchoredDropdownMenu } from "../ui/overlays/AnchoredDropdownMenu";
+import { usePointerClickSuppression } from "../ui/overlays/usePointerClickSuppression";
 import { useLocalDay } from "./use-local-day";
 import { closeSidebarOnNarrow } from "./workspace-navigation";
 import { blocksRootAutoNavigation, deletedSessionLandingState } from "./blank-landing";
@@ -65,19 +68,59 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
   // `renameBusy === false` before React re-renders, and each would send a PUT.
   const renameInFlight = useRef(false);
   const settleTimer = useRef<number | null>(null);
+  const [openMenu, setOpenMenu] = useState<{ sessionId: string; focusMode: "first" | "last" | "container" } | null>(null);
+  const triggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const activeAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const clickSuppression = usePointerClickSuppression();
+  const localDay = useLocalDay();
+  const groups = useMemo(() => groupSessions(sessions, query, new Date(localDay), t("conversation.newSession")), [sessions, query, localDay, t]);
+  const visibleSessions = useMemo(() => groups.flatMap((group) => group.sessions), [groups]);
 
   useEffect(() => () => { if (settleTimer.current !== null) window.clearTimeout(settleTimer.current); }, []);
 
   useEffect(() => {
+    if (openMenu && !visibleSessions.some((session) => session.id === openMenu.sessionId)) {
+      setOpenMenu(null);
+      activeAnchorRef.current = null;
+    }
+  }, [openMenu, visibleSessions]);
+
+  const closeSessionMenu = useCallback((restoreFocus: boolean) => {
+    setOpenMenu((current) => {
+      if (!current) return null;
+      if (restoreFocus) {
+        const trigger = triggerRefs.current.get(current.sessionId);
+        // Defer one microtask/frame if needed only after popover hides, or focus directly when present.
+        if (trigger && trigger.isConnected) {
+          queueMicrotask(() => {
+            if (trigger.isConnected) trigger.focus();
+          });
+        }
+      }
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
     const isConversationRoute = isNewConversation || location.pathname.startsWith(`${workspaceRoot}/session/`);
-    const isRunsRoute = location.pathname === `${workspaceRoot}/runs`;
     const isFilesRoute = location.pathname === `${workspaceRoot}/files`;
-    if (!isWorkspaceRoot && ((!isConversationRoute && !isRunsRoute && !isFilesRoute) || !sessionsEmpty)) return;
+    if (!isWorkspaceRoot && ((!isConversationRoute && !isFilesRoute) || !sessionsEmpty)) return;
     if (isWorkspaceRoot && blocksRootAutoNavigation(live.current.location.state, cwd)) return;
     void loadSessions(cwd).then(merged => {
-      if (cancelled || blocksRootAutoNavigation(live.current.location.state, cwd)) return;
-      if (isWorkspaceRoot && merged.length > 0 && !useRuntimeStore.getState().activeSessionId) navigate(`${workspaceRoot}/session/${merged[0].id}`);
+      const current = live.current.location;
+      if (cancelled || blocksRootAutoNavigation(current.state, cwd)) return;
+      if (current.pathname === workspaceRoot && merged.length > 0) {
+        const { activeSessionId, composerDrafts } = useRuntimeStore.getState();
+        // Returning to a blank history entry should recover its unsent draft.
+        const blankKey = blankComposerDraftKey(cwd, current.key);
+        const hasReferences = useUiStore.getState().workspaceReferences.some(
+          (item) => item.cwd === cwd && item.conversationKey === blankKey,
+        );
+        if (!activeSessionId && !composerDrafts[blankKey] && !hasReferences) {
+          navigate(`${workspaceRoot}/session/${merged[0].id}`);
+        }
+      }
     }).catch(error => {
       if (!cancelled) live.current.toast(error instanceof Error ? error.message : live.current.t("sidebar.loadError"), "error");
     });
@@ -185,8 +228,6 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
     }
   };
 
-  const localDay = useLocalDay();
-  const groups = useMemo(() => groupSessions(sessions, query, new Date(localDay), t("conversation.newSession")), [sessions, query, localDay, t]);
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto pr-0.5" aria-label={t("sidebar.sessionList")}>
@@ -210,22 +251,60 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
               {/* Outside the row button so the live region is a normal element and
                   the row's accessible name stays the title. */}
               {regenerating.has(session.id) && <span role="status" className="shrink-0 text-muted"><Loader2 size={12} aria-hidden="true" className="animate-spin motion-reduce:animate-none" /><span className="sr-only">{t("sidebar.generatingTitle")}</span></span>}
-              <DropdownMenu.Root>
-                <DropdownMenu.Trigger asChild>
-                  <button type="button" aria-label={t("sidebar.manageSession", { name: label })} disabled={deleting === session.id || forking === session.id}
-                    className="mr-1 flex h-tool w-tool shrink-0 items-center justify-center rounded-input text-muted transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 data-[state=open]:opacity-100 disabled:opacity-60">
-                    <MoreHorizontal size={16} />
-                  </button>
-                </DropdownMenu.Trigger>
-                <DropdownMenu.Portal>
-                  <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8} className="ui-popover z-[110] min-w-40 rounded-card p-1 text-ui-label text-text shadow-lg">
-                    <DropdownMenu.Item onSelect={(e) => { e.stopPropagation(); openRename(label, session.id); }} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 outline-none data-[highlighted]:bg-surface-hover"><Pencil size={14} />{t("sidebar.renameSession")}</DropdownMenu.Item>
-                    <DropdownMenu.Item disabled={regenerating.has(session.id) || (isConnected && working)} onSelect={(e) => { e.stopPropagation(); void handleRegenerate(session.id); }} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 outline-none data-[highlighted]:bg-surface-hover data-[disabled]:opacity-60">{regenerating.has(session.id) ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}{t("sidebar.regenerateTitle")}</DropdownMenu.Item>
-                    <DropdownMenu.Item onSelect={(e) => void handleFork(e, session.id)} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 outline-none data-[highlighted]:bg-surface-hover"><GitFork size={14} />{t("sidebar.forkSession")}</DropdownMenu.Item>
-                    <DropdownMenu.Item onSelect={(e) => void handleDelete(e, session.id)} className="flex h-nav cursor-default select-none items-center gap-2 rounded-input px-2 text-error-text outline-none data-[highlighted]:bg-surface-hover"><Trash2 size={14} />{t("sidebar.deleteSession")}</DropdownMenu.Item>
-                  </DropdownMenu.Content>
-                </DropdownMenu.Portal>
-              </DropdownMenu.Root>
+              <button
+                ref={(node) => {
+                  if (node) {
+                    triggerRefs.current.set(session.id, node);
+                    if (openMenu?.sessionId === session.id) activeAnchorRef.current = node;
+                  } else {
+                    triggerRefs.current.delete(session.id);
+                    if (openMenu?.sessionId === session.id && activeAnchorRef.current && !activeAnchorRef.current.isConnected) {
+                      activeAnchorRef.current = null;
+                    }
+                  }
+                }}
+                type="button"
+                aria-label={t("sidebar.manageSession", { name: label })}
+                aria-haspopup="menu"
+                aria-expanded={openMenu?.sessionId === session.id}
+                disabled={deleting === session.id || forking === session.id}
+                onPointerDown={(event) => {
+                  if (openMenu?.sessionId === session.id) {
+                    clickSuppression.arm(session.id, event.pointerId);
+                  }
+                }}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (clickSuppression.consume(session.id)) {
+                    return;
+                  }
+                  if (openMenu?.sessionId === session.id) {
+                    closeSessionMenu(false);
+                    return;
+                  }
+                  activeAnchorRef.current = event.currentTarget;
+                  setOpenMenu({
+                    sessionId: session.id,
+                    focusMode: event.detail === 0 ? "first" : "container",
+                  });
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    activeAnchorRef.current = event.currentTarget;
+                    setOpenMenu({ sessionId: session.id, focusMode: "first" });
+                  } else if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    activeAnchorRef.current = event.currentTarget;
+                    setOpenMenu({ sessionId: session.id, focusMode: "last" });
+                  }
+                }}
+                className="mr-1 flex h-tool w-tool shrink-0 items-center justify-center rounded-input text-muted transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 aria-expanded:opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 disabled:opacity-60"
+              >
+                <MoreHorizontal size={16} />
+              </button>
             </div>;
           })}
           </div>
@@ -233,8 +312,65 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
         {sessionsHasMore && <button type="button" disabled={sessionsLoading} onClick={() => void loadMoreSessions().catch(error => toast(error instanceof Error ? error.message : t("sidebar.loadError"), "error"))} className="mx-2 mb-2 rounded-input px-2 py-2 text-ui-meta text-muted hover:bg-surface-hover disabled:opacity-60">{t(sessionsLoading ? "conversation.loadingSessions" : "conversation.loadMoreSessions")}</button>}
         {query.trim() && sessionsHasMore && <p className="px-2 pb-2 text-ui-micro text-muted">{t("sidebar.searchScope")}</p>}
       </div>
+      {openMenu && (() => {
+        const activeSession = visibleSessions.find((item) => item.id === openMenu.sessionId);
+        if (!activeSession) return null;
+        const activeLabel = activeSession.name === "New Session" ? t("conversation.newSession") : activeSession.name || activeSession.id.slice(0, 8);
+        const activeIsConnected = activeSessionId === activeSession.id;
+        const isRegenerating = regenerating.has(activeSession.id);
+        const regenerateDisabled = isRegenerating || (activeIsConnected && working);
+        return (
+          <AnchoredDropdownMenu
+            key={activeSession.id}
+            anchorRef={activeAnchorRef}
+            focusMode={openMenu.focusMode}
+            ariaLabel={t("sidebar.manageSession", { name: activeLabel })}
+            placement="below"
+            alignment="end"
+            menuWidth={196}
+            onClose={closeSessionMenu}
+          >
+            <DropdownMenuItem
+              icon={<Pencil size={14} />}
+              label={t("sidebar.renameSession")}
+              onClick={(event) => {
+                event.stopPropagation();
+                closeSessionMenu(false);
+                openRename(activeLabel, activeSession.id);
+              }}
+            />
+            <DropdownMenuItem
+              icon={isRegenerating ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+              label={t("sidebar.regenerateTitle")}
+              isDisabled={regenerateDisabled}
+              onClick={(event) => {
+                event.stopPropagation();
+                closeSessionMenu(false);
+                void handleRegenerate(activeSession.id);
+              }}
+            />
+            <DropdownMenuItem
+              icon={<GitFork size={14} />}
+              label={t("sidebar.forkSession")}
+              onClick={(event) => {
+                closeSessionMenu(false);
+                void handleFork(event, activeSession.id);
+              }}
+            />
+            <DropdownMenuItem
+              variant="destructive"
+              icon={<Trash2 size={14} />}
+              label={t("sidebar.deleteSession")}
+              onClick={(event) => {
+                closeSessionMenu(false);
+                void handleDelete(event, activeSession.id);
+              }}
+            />
+          </AnchoredDropdownMenu>
+        );
+      })()}
       {renaming && <Modal title={t("sidebar.renameSession")} onClose={() => { if (!renameBusy) setRenaming(null); }} footer={<div className="flex justify-end gap-2"><button type="button" disabled={renameBusy} onClick={() => setRenaming(null)} className="min-h-9 rounded-input border border-border px-3 text-ui-caption text-text hover:bg-surface-hover disabled:opacity-40">{t("common.cancel")}</button><button type="button" disabled={renameBusy || normalizeSessionTitle(renaming.value) === ""} onClick={() => void handleRename()} className="min-h-9 rounded-input bg-accent-fill px-3 text-ui-caption font-medium text-accent-fg disabled:opacity-40">{t("common.save")}</button></div>}>
-        <input autoFocus disabled={renameBusy} aria-label={t("sidebar.renameSession")} value={renaming.value} onChange={(event) => setRenaming({ ...renaming, value: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void handleRename(); } }} className="min-h-10 w-full rounded-input border border-border bg-bg px-3 py-2 text-ui-label text-text outline-none focus:border-accent disabled:opacity-60" />
+        <input autoFocus data-autofocus disabled={renameBusy} aria-label={t("sidebar.renameSession")} value={renaming.value} onChange={(event) => setRenaming({ ...renaming, value: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void handleRename(); } }} className="min-h-10 w-full rounded-input border border-border bg-bg px-3 py-2 text-ui-label text-text outline-none focus:border-accent disabled:opacity-60" />
         {renameError ? <p role="alert" className="mt-2 text-ui-caption text-error-text">{renameError}</p> : <p className="mt-2 text-ui-caption text-muted">{t("sidebar.renameHint")}</p>}
       </Modal>}
     </div>

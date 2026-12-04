@@ -1,78 +1,34 @@
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRunCard } from "./MemoryRunCard";
 import i18n from "../../i18n";
-import { MemoryRunCard, type MemoryRun } from "./MemoryRunCard";
-beforeAll(async () => {
-  await i18n.changeLanguage("en");
-});
+
+beforeAll(async () => { await i18n.changeLanguage("en"); });
 afterEach(cleanup);
-const usage = {
-  measuredTokens: 120,
-  measuredCostUsd: 0.12,
-  estimatedTokens: 300,
-  estimatedCostUsd: 0.3,
-  reservedTokens: 0,
-  reservedCostUsd: 0,
-};
-function mount(overrides: Partial<MemoryRun> = {}) {
-  return render(
-    <MemoryRunCard
-      run={{
-        id: "retry",
-        kind: "dream",
-        status: "succeeded",
-        reviewMode: "strict",
-        createdAt: 1,
-        usage,
-        ...overrides,
-      }}
-      busy={false}
-      stop={vi.fn()}
-      retry={vi.fn()}
-    />,
-  );
-}
-it("sums measured and estimated attempts in the collapsed summary and preserves the breakdown", () => {
-  mount();
-  const summary = document.querySelector("summary")!;
-  expect(
-    within(summary).getByText(
-      "Budget total (includes estimates / reservations): $0.42",
-    ),
-  ).toBeVisible();
-  expect(within(summary).getByText("420 tokens")).toBeVisible();
-  fireEvent.click(summary);
-  expect(screen.getByText("120 tokens · $0.12")).toBeVisible();
-  expect(screen.getByText("300 tokens · $0.30")).toBeVisible();
+
+it("offers review and explicit low-risk application for organization suggestions", () => {
+  const actions = { apply: vi.fn(), review: vi.fn(), stop: vi.fn(), retry: vi.fn() };
+  render(<MemoryRunCard run={{ id: "1", kind: "dream", status: "completed", createdAt: 1000, results: [{}] }} busy={false} {...actions} />);
+  expect(screen.getByText("Organize memories")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "View suggestions" }));
+  fireEvent.click(screen.getByRole("button", { name: "Apply low-risk changes" }));
+  expect(actions.review).toHaveBeenCalledOnce();
+  expect(actions.apply).toHaveBeenCalledOnce();
 });
-it("includes and separately identifies in-flight reservations", () => {
-  mount({
-    status: "running",
-    usage: { ...usage, reservedTokens: 500, reservedCostUsd: 0.5 },
-  });
-  const summary = document.querySelector("summary")!;
-  expect(
-    within(summary).getByText(
-      "Budget total (includes estimates / reservations): $0.92",
-    ),
-  ).toBeVisible();
-  expect(within(summary).getByText("920 tokens")).toBeVisible();
-  expect(
-    within(summary).getByText("Includes reservation: $0.50 · 500 tokens"),
-  ).toBeVisible();
-});
-it("keeps measured-only and legacy usage labeled as measured", () => {
-  mount({ usage: undefined, tokens: 120, costUsd: 0.12 });
-  expect(screen.getByText("Measured usage: $0.12")).toBeVisible();
-  expect(screen.getByText("120 tokens")).toBeVisible();
-});
-it("labels science review separately from normal extraction", () => {
-  mount({ kind: "extraction", purpose: "science_review" });
+it("identifies Science Review and does not offer bulk application for findings", () => {
+  const actions = { apply: vi.fn(), review: vi.fn(), stop: vi.fn(), retry: vi.fn() };
+  render(<MemoryRunCard run={{ id: "2", kind: "science_review", status: "completed", createdAt: 1000, results: [{}] }} busy={false} {...actions} />);
   expect(screen.getByText("Science review")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Apply low-risk changes" })).toBeNull();
+});
+
+it.each(["dream", "science_review"] as const)("shows Retry only when a failed %s run can be replayed", (kind) => {
+  const actions = { apply: vi.fn(), review: vi.fn(), stop: vi.fn(), retry: vi.fn() };
+  const run = { id: "3", kind, status: "failed", createdAt: 1000, retryable: false };
+  const { rerender } = render(<MemoryRunCard run={run} busy={false} {...actions} />);
+  expect(screen.getByText("Failed")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  rerender(<MemoryRunCard run={{ ...run, retryable: true }} busy={false} {...actions} />);
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(actions.retry).toHaveBeenCalledOnce();
 });

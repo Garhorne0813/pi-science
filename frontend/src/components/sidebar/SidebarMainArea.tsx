@@ -4,6 +4,7 @@ import { Activity, FileText, Inbox, Plus, Search, Settings } from "lucide-react"
 import { useTranslation } from "react-i18next";
 import { useUiStore } from "../../lib/ui";
 import { preloadSettingsContent } from "../settings/settings-loading";
+import { conversationSessionId } from "../../lib/conversation/session-route";
 import { useMemorySummary } from "../../lib/memory";
 import { WorkspaceSessionList } from "./WorkspaceSessionList";
 import { closeSidebarOnNarrow, useNewWorkspaceConversation, useWorkspaceSidebar } from "./workspace-navigation";
@@ -20,18 +21,20 @@ export function SidebarMainArea({ cwd, renderSessions }: { cwd: string; renderSe
   const { data: memorySummary } = useMemorySummary(cwd);
   const pendingMemoryCount = Number(memorySummary?.pendingCount) || 0;
   const searchId = useId();
+  const currentSessionId = conversationSessionId(location.pathname);
   const root = `/workspace/${encodeURIComponent(cwd)}`;
   const linkClass = "flex h-nav items-center gap-2 rounded-input px-2 text-ui-label text-muted transition-colors hover:bg-surface-hover hover:text-text";
 
   useEffect(() => {
     if (useWorkspaceSidebar.getState().cwd !== cwd) useWorkspaceSidebar.getState().showConversations(cwd);
   }, [cwd]);
-  const routeLink = (to: string, current: boolean, icon: typeof Activity, label: string, count = 0) => {
+  const routeLink = (to: string, current: boolean, icon: typeof Activity, label: string, count = 0, state?: { currentSessionId: string }) => {
     const Glyph = icon;
     const accessibleLabel = count ? `${label} (${t("sidebar.pendingKnowledge", { count })})` : label;
     return (
       <Link
         to={to}
+        state={state}
         aria-label={accessibleLabel}
         aria-current={current ? "page" : undefined}
         onClick={closeSidebarOnNarrow}
@@ -63,7 +66,7 @@ export function SidebarMainArea({ cwd, renderSessions }: { cwd: string; renderSe
         <FileText size={15} /><span className="min-w-0 flex-1 truncate">{t("nav.files")}</span>
       </button>
       {routeLink(`${root}/memory`, location.pathname === `${root}/memory`, Inbox, t("nav.knowledge"), pendingMemoryCount)}
-      {routeLink(`${root}/runs`, location.pathname === `${root}/runs`, Activity, t("sidebar.runs"))}
+      {routeLink(`${root}/runs`, location.pathname === `${root}/runs`, Activity, t("sidebar.runs"), 0, currentSessionId ? { currentSessionId } : undefined)}
     </nav>
     <div className="mb-1.5 px-1.5"><span className="text-[11px] font-semibold tracking-[0.02em] text-muted">{t("sidebar.conversations")}</span></div>
     <label className="mb-2.5 flex h-9 shrink-0 items-center gap-2 rounded-input bg-surface-2 px-2.5 text-muted transition-[background-color,box-shadow] duration-fast ease-standard focus-within:bg-surface-raised focus-within:shadow-sm">

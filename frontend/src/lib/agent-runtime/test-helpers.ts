@@ -136,7 +136,7 @@ export function installRuntimeTestEnvironment(): void {
       queueSessionId: null,
       queuePaused: false,
 
-      draft: "",
+      composerDrafts: {},
     });
   });
 

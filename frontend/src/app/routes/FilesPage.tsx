@@ -1,6 +1,7 @@
+import { blankComposerDraftKey } from "../../lib/client/session-key";
 import { useTranslation } from "react-i18next";
 import { ArrowRight, Link2, Trash2 } from "lucide-react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useEffect, useState } from "react";
 
 import { WorkspacePage, WorkspacePageHeader } from "../../components/layout/WorkspacePage";
@@ -14,6 +15,7 @@ import { useUiStore } from "../../lib/ui";
 export function FilesPage() {
   const { t } = useTranslation();
   const workspaceCwd = useRequiredWorkspaceCwd();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const fileType = searchParams.get("type") === "notebook"
     ? "notebook"
@@ -23,8 +25,9 @@ export function FilesPage() {
   const querySessionId = searchParams.get("session_id");
   const targetsNewConversation = searchParams.get("conversation") === "new";
   const conversationKey = targetsNewConversation ? null : querySessionId || runtimeSessionId || readLastConversation(workspaceCwd);
+  const referenceScope = conversationKey ?? blankComposerDraftKey(workspaceCwd, location.key);
   const allReferences = useUiStore((state) => state.workspaceReferences);
-  const references = allReferences.filter((reference) => reference.cwd === workspaceCwd && reference.conversationKey === conversationKey);
+  const references = allReferences.filter((reference) => reference.cwd === workspaceCwd && reference.conversationKey === referenceScope);
   const clearWorkspaceReferences = useUiStore((state) => state.clearWorkspaceReferences);
   const session = conversationKey ? sessions.find((item) => item.id === conversationKey) : null;
   const [resolvedConversationName, setResolvedConversationName] = useState("");
@@ -43,6 +46,7 @@ export function FilesPage() {
     : t("files.newConversationTarget");
   const workspaceRoot = `/workspace/${encodeURIComponent(workspaceCwd)}`;
   const conversationHref = conversationKey ? `${workspaceRoot}/session/${encodeURIComponent(conversationKey)}` : `${workspaceRoot}/new`;
+  const backState = conversationKey ? undefined : { workspaceReferenceSource: referenceScope };
 
   return (
     <WorkspacePage
@@ -52,17 +56,19 @@ export function FilesPage() {
       <WorkspacePageHeader
         title={t("nav.files")}
         description={t("files.pageDescription")}
+        backTo={conversationHref}
+        backState={backState}
       />
       <div className="mt-4 flex min-h-0 flex-1 flex-col overflow-hidden">
-        <FileBrowser cwd={workspaceCwd} embedded mode="page" fileType={fileType} conversationKey={conversationKey} />
+        <FileBrowser cwd={workspaceCwd} embedded mode="page" fileType={fileType} conversationKey={referenceScope} />
         {references.length > 0 && <div role="status" className="mt-3 flex shrink-0 flex-wrap items-center gap-3 rounded-card bg-accent-soft/50 px-3.5 py-2.5 shadow-sm">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent/10 text-accent"><Link2 size={15} /></span>
           <div className="min-w-0 flex-1">
             <div className="text-xs font-medium text-text">{t("files.pendingReferences", { count: references.length })}</div>
             <div className="truncate text-[11px] text-muted">{t("files.referenceTarget", { conversation: conversationLabel })}</div>
           </div>
-          <button type="button" onClick={() => clearWorkspaceReferences(workspaceCwd, conversationKey)} className="inline-flex min-h-8 items-center gap-1.5 rounded-input px-2 text-xs text-muted hover:bg-surface-hover hover:text-error-text"><Trash2 size={13} />{t("files.clearReferences")}</button>
-          <Link to={conversationHref} className="inline-flex min-h-8 items-center gap-1.5 rounded-input bg-accent-fill px-3 text-xs font-medium text-accent-fg hover:opacity-90">{t("files.returnToConversation")}<ArrowRight size={13} /></Link>
+          <button type="button" onClick={() => clearWorkspaceReferences(workspaceCwd, referenceScope)} className="inline-flex min-h-8 items-center gap-1.5 rounded-input px-2 text-xs text-muted hover:bg-surface-hover hover:text-error-text"><Trash2 size={13} />{t("files.clearReferences")}</button>
+          <Link to={conversationHref} state={backState} className="inline-flex min-h-8 items-center gap-1.5 rounded-input bg-accent-fill px-3 text-xs font-medium text-accent-fg hover:opacity-90">{t("files.returnToConversation")}<ArrowRight size={13} /></Link>
         </div>}
       </div>
     </WorkspacePage>

@@ -1,0 +1,1155 @@
+diff --git a/dist/Chat/useChatDictation.js b/dist/Chat/useChatDictation.js
+index a7378f0..496afec 100644
+--- a/dist/Chat/useChatDictation.js
++++ b/dist/Chat/useChatDictation.js
+@@ -24,14 +24,48 @@ import { useIsomorphicLayoutEffect } from "../hooks/useIsomorphicLayoutEffect.js
+ // Volume analyser
+ // =============================================================================
+ 
+-async function createVolumeAnalyser(getCtx) {
++async function createVolumeAnalyser(externalAudioContext, isStale) {
++  let stream = null;
++  let ownedAudioContext = null;
++  let source = null;
++  let analyser = null;
++  let cleaned = false;
++  const cleanup = () => {
++    if (cleaned) return;
++    cleaned = true;
++    try {
++      source?.disconnect();
++    } catch {
++      /* Already disconnected */
++    }
++    try {
++      analyser?.disconnect();
++    } catch {
++      /* Already disconnected */
++    }
++    if (stream) {
++      for (const track of stream.getTracks()) {
++        track.stop();
++      }
++    }
++    if (ownedAudioContext && ownedAudioContext.state !== 'closed') {
++      void Promise.resolve(ownedAudioContext.close()).catch(() => {});
++    }
++  };
+   try {
+-    const stream = await navigator.mediaDevices.getUserMedia({
++    stream = await navigator.mediaDevices.getUserMedia({
+       audio: true
+     });
+-    const audioContext = getCtx();
+-    const source = audioContext.createMediaStreamSource(stream);
+-    const analyser = audioContext.createAnalyser();
++    if (isStale()) {
++      cleanup();
++      return null;
++    }
++    const audioContext = externalAudioContext ?? (ownedAudioContext = new AudioContext());
++    if (audioContext.state === 'suspended') {
++      void Promise.resolve(audioContext.resume()).catch(() => {});
++    }
++    source = audioContext.createMediaStreamSource(stream);
++    analyser = audioContext.createAnalyser();
+     analyser.fftSize = 256;
+     analyser.smoothingTimeConstant = 0.5;
+     source.connect(analyser);
+@@ -108,14 +142,10 @@ async function createVolumeAnalyser(getCtx) {
+         }
+         return bands;
+       },
+-      cleanup: () => {
+-        source.disconnect();
+-        for (const track of stream.getTracks()) {
+-          track.stop();
+-        }
+-      }
++      cleanup
+     };
+   } catch {
++    cleanup();
+     return null;
+   }
+ }
+@@ -130,7 +160,7 @@ function getDefaultAudioContext() {
+     _sharedAudioCtx = new AudioContext();
+   }
+   if (_sharedAudioCtx.state === 'suspended') {
+-    void _sharedAudioCtx.resume();
++    void Promise.resolve(_sharedAudioCtx.resume()).catch(() => {});
+   }
+   return _sharedAudioCtx;
+ }
+@@ -198,7 +228,9 @@ export function useChatDictation(options = {}) {
+   const [rawBands, setRawBands] = useState([0, 0, 0, 0, 0]);
+   const volumeHistoryRef = useRef([]);
+   const getAudioContextRef = useRef(getAudioContext);
++  const externalAudioContextRef = useRef(externalAudioContext);
+   const analyserRef = useRef(null);
++  const analyserSessionRef = useRef(0);
+   const rafRef = useRef(0);
+   const interimSpanRef = useRef(null);
+   const callbacksRef = useRef({
+@@ -212,6 +244,7 @@ export function useChatDictation(options = {}) {
+   // must not leave its values behind.
+   useIsomorphicLayoutEffect(() => {
+     getAudioContextRef.current = getAudioContext;
++    externalAudioContextRef.current = externalAudioContext;
+     callbacksRef.current = {
+       onTranscriptProp,
+       onResultProp,
+@@ -220,25 +253,31 @@ export function useChatDictation(options = {}) {
+     };
+   });
+   const startVolumePolling = useCallback(() => {
++    cancelAnimationFrame(rafRef.current);
++    rafRef.current = 0;
+     const poll = () => {
+       const analyser = analyserRef.current;
+-      if (analyser) {
+-        const vol = analyser.getVolume();
+-        setVolume(vol);
+-        const hist = volumeHistoryRef.current;
+-        hist.push(vol);
+-        if (hist.length > 30) {
+-          hist.shift();
+-        }
+-        setBands(analyser.getBands(5));
+-        setRawBands(analyser.getRawBands(5));
++      if (!analyser) {
++        rafRef.current = 0;
++        return;
+       }
++      const vol = analyser.getVolume();
++      setVolume(vol);
++      const hist = volumeHistoryRef.current;
++      hist.push(vol);
++      if (hist.length > 30) {
++        hist.shift();
++      }
++      setBands(analyser.getBands(5));
++      setRawBands(analyser.getRawBands(5));
+       rafRef.current = requestAnimationFrame(poll);
+     };
+     rafRef.current = requestAnimationFrame(poll);
+   }, []);
+   const stopVolumePolling = useCallback(() => {
++    analyserSessionRef.current += 1;
+     cancelAnimationFrame(rafRef.current);
++    rafRef.current = 0;
+     setVolume(0);
+     setBands([0, 0, 0, 0, 0]);
+     setRawBands([0, 0, 0, 0, 0]);
+@@ -298,15 +337,19 @@ export function useChatDictation(options = {}) {
+   // Releases the audio analyser and the animation frame on unmount.
+   useEffect(() => {
+     return () => {
++      analyserSessionRef.current += 1;
+       analyserRef.current?.cleanup();
+       analyserRef.current = null;
+       cancelAnimationFrame(rafRef.current);
++      rafRef.current = 0;
+     };
+   }, []);
+   const speech = useSpeechRecognition({
+     lang,
+     continuous,
+     interimResults,
++    audioContext: externalAudioContext,
++    enableVolumeAnalyser: false,
+     transformTranscript,
+     onTranscript: (transcript, isFinal) => {
+       if (inputRef) {
+@@ -336,19 +379,30 @@ export function useChatDictation(options = {}) {
+     onResult: inputRef ? undefined : onResultProp,
+     onError,
+     onStart: () => {
++      const sessionId = ++analyserSessionRef.current;
++      analyserRef.current?.cleanup();
++      analyserRef.current = null;
++      cancelAnimationFrame(rafRef.current);
++      rafRef.current = 0;
+       if (hasSounds) {
+         playStartSound(getAudioContextRef.current);
+       }
+-      void createVolumeAnalyser(getAudioContextRef.current).then(analyser => {
+-        if (analyser) {
+-          analyserRef.current = analyser;
+-          startVolumePolling();
+-        }
+-      });
++      const isStale = () => analyserSessionRef.current !== sessionId;
+       if (inputRef) {
+         insertInterimSpan();
+       }
+       callbacksRef.current.onStartProp?.();
++      if (isStale()) return;
++      void createVolumeAnalyser(externalAudioContextRef.current, isStale).then(analyser => {
++        if (!analyser) return;
++        if (isStale()) {
++          analyser.cleanup();
++          return;
++        }
++        analyserRef.current?.cleanup();
++        analyserRef.current = analyser;
++        startVolumePolling();
++      });
+     },
+     onEnd: () => {
+       stopVolumePolling();
+@@ -367,11 +421,25 @@ export function useChatDictation(options = {}) {
+       callbacksRef.current.onEndProp?.();
+     }
+   });
++  const speechStart = speech.start;
++  const speechStop = speech.stop;
+   const speechAbort = speech.abort;
++  const speechIsListening = speech.isListening;
++  const wrappedStart = useCallback(() => {
++    stopVolumePolling();
++    speechStart();
++  }, [speechStart, stopVolumePolling]);
+   const wrappedAbort = useCallback(() => {
+     speechAbort();
+     stopVolumePolling();
+   }, [speechAbort, stopVolumePolling]);
++  const wrappedToggle = useCallback(() => {
++    if (speechIsListening) {
++      speechStop();
++    } else {
++      wrappedStart();
++    }
++  }, [speechIsListening, speechStop, wrappedStart]);
+   return {
+     isSupported: speech.isSupported,
+     isListening: speech.isListening,
+@@ -380,9 +448,9 @@ export function useChatDictation(options = {}) {
+     volume,
+     bands,
+     rawBands,
+-    start: speech.start,
+-    stop: speech.stop,
++    start: wrappedStart,
++    stop: speechStop,
+     abort: wrappedAbort,
+-    toggle: speech.toggle
++    toggle: wrappedToggle
+   };
+ }
+\ No newline at end of file
+diff --git a/dist/Chat/useSpeechRecognition.d.ts b/dist/Chat/useSpeechRecognition.d.ts
+index ca914f9..209195a 100644
+--- a/dist/Chat/useSpeechRecognition.d.ts
++++ b/dist/Chat/useSpeechRecognition.d.ts
+@@ -7,6 +7,8 @@ export interface UseSpeechRecognitionOptions {
+     interimResults?: boolean;
+     /** Shared AudioContext — uses an internal lazy singleton by default. */
+     audioContext?: AudioContext;
++    /** Whether to open a microphone analyser and 60fps volume polling loop. @default true */
++    enableVolumeAnalyser?: boolean;
+     /** Transform transcript text before reporting. */
+     transformTranscript?: (text: string) => string;
+     /** Called on each transcript result (interim or final). */
+diff --git a/dist/Chat/useSpeechRecognition.js b/dist/Chat/useSpeechRecognition.js
+index c9d3ddd..0d99420 100644
+--- a/dist/Chat/useSpeechRecognition.js
++++ b/dist/Chat/useSpeechRecognition.js
+@@ -39,14 +39,48 @@ function getSpeechRecognition() {
+ // Volume analyser
+ // =============================================================================
+ 
+-async function createVolumeAnalyser(getCtx) {
++async function createVolumeAnalyser(externalAudioContext, isStale) {
++  let stream = null;
++  let ownedAudioContext = null;
++  let source = null;
++  let analyser = null;
++  let cleaned = false;
++  const cleanup = () => {
++    if (cleaned) return;
++    cleaned = true;
++    try {
++      source?.disconnect();
++    } catch {
++      /* Already disconnected */
++    }
++    try {
++      analyser?.disconnect();
++    } catch {
++      /* Already disconnected */
++    }
++    if (stream) {
++      for (const track of stream.getTracks()) {
++        track.stop();
++      }
++    }
++    if (ownedAudioContext && ownedAudioContext.state !== 'closed') {
++      void Promise.resolve(ownedAudioContext.close()).catch(() => {});
++    }
++  };
+   try {
+-    const stream = await navigator.mediaDevices.getUserMedia({
++    stream = await navigator.mediaDevices.getUserMedia({
+       audio: true
+     });
+-    const audioContext = getCtx();
+-    const source = audioContext.createMediaStreamSource(stream);
+-    const analyser = audioContext.createAnalyser();
++    if (isStale()) {
++      cleanup();
++      return null;
++    }
++    const audioContext = externalAudioContext ?? (ownedAudioContext = new AudioContext());
++    if (audioContext.state === 'suspended') {
++      void Promise.resolve(audioContext.resume()).catch(() => {});
++    }
++    source = audioContext.createMediaStreamSource(stream);
++    analyser = audioContext.createAnalyser();
+     analyser.fftSize = 256;
+     analyser.smoothingTimeConstant = 0.5;
+     source.connect(analyser);
+@@ -123,33 +157,14 @@ async function createVolumeAnalyser(getCtx) {
+         }
+         return bands;
+       },
+-      cleanup: () => {
+-        source.disconnect();
+-        for (const track of stream.getTracks()) {
+-          track.stop();
+-        }
+-      }
++      cleanup
+     };
+   } catch {
++    cleanup();
+     return null;
+   }
+ }
+ 
+-// =============================================================================
+-// AudioContext singleton
+-// =============================================================================
+-
+-let _sharedAudioCtx = null;
+-function getDefaultAudioContext() {
+-  if (!_sharedAudioCtx || _sharedAudioCtx.state === 'closed') {
+-    _sharedAudioCtx = new AudioContext();
+-  }
+-  if (_sharedAudioCtx.state === 'suspended') {
+-    void _sharedAudioCtx.resume();
+-  }
+-  return _sharedAudioCtx;
+-}
+-
+ // =============================================================================
+ // Hook
+ // =============================================================================
+@@ -167,9 +182,9 @@ export function useSpeechRecognition(options = {}) {
+     onStart,
+     onEnd,
+     audioContext: externalAudioContext,
++    enableVolumeAnalyser = true,
+     transformTranscript
+   } = options;
+-  const getAudioContext = useCallback(() => externalAudioContext ?? getDefaultAudioContext(), [externalAudioContext]);
+ 
+   // The server and the render that hydrates its markup report no support,
+   // so both draw the same tree.
+@@ -181,8 +196,10 @@ export function useSpeechRecognition(options = {}) {
+   const [rawBands, setRawBands] = useState([0, 0, 0, 0, 0]);
+   const [interimTranscript, setInterimTranscript] = useState('');
+   const recognitionRef = useRef(null);
+-  const getAudioContextRef = useRef(getAudioContext);
++  const externalAudioContextRef = useRef(externalAudioContext);
++  const enableVolumeAnalyserRef = useRef(enableVolumeAnalyser);
+   const analyserRef = useRef(null);
++  const analyserSessionRef = useRef(0);
+   const rafRef = useRef(0);
+   const callbacksRef = useRef({
+     onTranscript,
+@@ -196,7 +213,8 @@ export function useSpeechRecognition(options = {}) {
+   // them at commit: a render React discards, as a suspended transition does,
+   // must not leave its values behind.
+   useIsomorphicLayoutEffect(() => {
+-    getAudioContextRef.current = getAudioContext;
++    externalAudioContextRef.current = externalAudioContext;
++    enableVolumeAnalyserRef.current = enableVolumeAnalyser;
+     callbacksRef.current = {
+       onTranscript,
+       onResult,
+@@ -211,54 +229,80 @@ export function useSpeechRecognition(options = {}) {
+   // unmount.
+   useEffect(() => {
+     return () => {
+-      recognitionRef.current?.abort();
++      analyserSessionRef.current += 1;
++      const recognition = recognitionRef.current;
+       recognitionRef.current = null;
++      recognition?.abort();
+       analyserRef.current?.cleanup();
+       analyserRef.current = null;
+       cancelAnimationFrame(rafRef.current);
++      rafRef.current = 0;
+     };
+   }, []);
+   const startVolumePolling = useCallback(() => {
++    cancelAnimationFrame(rafRef.current);
++    rafRef.current = 0;
+     const poll = () => {
+       const a = analyserRef.current;
+-      if (a) {
+-        setVolume(a.getVolume());
+-        setBands(a.getBands(5));
+-        setRawBands(a.getRawBands(5));
++      if (!a) {
++        rafRef.current = 0;
++        return;
+       }
++      setVolume(a.getVolume());
++      setBands(a.getBands(5));
++      setRawBands(a.getRawBands(5));
+       rafRef.current = requestAnimationFrame(poll);
+     };
+     rafRef.current = requestAnimationFrame(poll);
+   }, []);
+   const stopVolumePolling = useCallback(() => {
++    analyserSessionRef.current += 1;
+     cancelAnimationFrame(rafRef.current);
+-    setVolume(0);
+-    setBands([0, 0, 0, 0, 0]);
+-    setRawBands([0, 0, 0, 0, 0]);
+-    analyserRef.current?.cleanup();
+-    analyserRef.current = null;
++    rafRef.current = 0;
++    if (analyserRef.current) {
++      analyserRef.current.cleanup();
++      analyserRef.current = null;
++      setVolume(0);
++      setBands([0, 0, 0, 0, 0]);
++      setRawBands([0, 0, 0, 0, 0]);
++    }
+   }, []);
+   const start = useCallback(() => {
+     const SR = getSpeechRecognition();
+     if (!SR) {
+       return;
+     }
+-    recognitionRef.current?.abort();
++    const previous = recognitionRef.current;
++    recognitionRef.current = null;
++    previous?.abort();
++    stopVolumePolling();
+     const recognition = new SR();
++    let ended = false;
+     recognition.lang = lang ?? providerLocale;
+     recognition.continuous = continuous;
+     recognition.interimResults = interimResults;
+     recognition.onstart = () => {
++      if (recognitionRef.current !== recognition) return;
+       setIsListening(true);
++      const sessionId = ++analyserSessionRef.current;
+       callbacksRef.current.onStart?.();
+-      void createVolumeAnalyser(getAudioContextRef.current).then(a => {
+-        if (a) {
+-          analyserRef.current = a;
+-          startVolumePolling();
++      if (!enableVolumeAnalyserRef.current) return;
++      const isStale = () => recognitionRef.current !== recognition || ended || analyserSessionRef.current !== sessionId;
++      if (isStale()) return;
++      void createVolumeAnalyser(externalAudioContextRef.current, isStale).then(a => {
++        if (!a) return;
++        if (isStale()) {
++          a.cleanup();
++          return;
+         }
++        analyserRef.current?.cleanup();
++        analyserRef.current = a;
++        startVolumePolling();
+       });
+     };
+     recognition.onend = () => {
++      if (recognitionRef.current !== recognition) return;
++      ended = true;
+       setIsListening(false);
+       setIsSpeaking(false);
+       setInterimTranscript('');
+@@ -266,12 +310,15 @@ export function useSpeechRecognition(options = {}) {
+       callbacksRef.current.onEnd?.();
+     };
+     recognition.onspeechstart = () => {
++      if (recognitionRef.current !== recognition) return;
+       setIsSpeaking(true);
+     };
+     recognition.onspeechend = () => {
++      if (recognitionRef.current !== recognition) return;
+       setIsSpeaking(false);
+     };
+     recognition.onresult = event => {
++      if (recognitionRef.current !== recognition) return;
+       let interim = '';
+       for (let i = event.resultIndex; i < event.results.length; i++) {
+         const result = event.results[i];
+@@ -293,12 +340,14 @@ export function useSpeechRecognition(options = {}) {
+       }
+     };
+     recognition.onerror = event => {
++      if (recognitionRef.current !== recognition) return;
+       callbacksRef.current.onError?.({
+         error: event.error,
+         message: event.message
+       });
+     };
+     recognition.onnomatch = () => {
++      if (recognitionRef.current !== recognition) return;
+       callbacksRef.current.onError?.({
+         error: 'no-speech',
+         message: t('@astryx.chat.speechRecognition.noSpeechDetected')
+@@ -311,7 +360,12 @@ export function useSpeechRecognition(options = {}) {
+     recognitionRef.current?.stop();
+   }, []);
+   const abort = useCallback(() => {
+-    recognitionRef.current?.abort();
++    const recognition = recognitionRef.current;
++    recognitionRef.current = null;
++    recognition?.abort();
++    setIsListening(false);
++    setIsSpeaking(false);
++    setInterimTranscript('');
+     stopVolumePolling();
+   }, [stopVolumePolling]);
+   const toggle = useCallback(() => {
+diff --git a/src/Chat/useChatDictation.ts b/src/Chat/useChatDictation.ts
+index de2b0b9..044274d 100644
+--- a/src/Chat/useChatDictation.ts
++++ b/src/Chat/useChatDictation.ts
+@@ -87,24 +87,61 @@ interface VolumeAnalyser {
+ }
+ 
+ async function createVolumeAnalyser(
+-  getCtx: () => AudioContext,
++  externalAudioContext: AudioContext | undefined,
++  isStale: () => boolean,
+ ): Promise<VolumeAnalyser | null> {
++  let stream: MediaStream | null = null;
++  let ownedAudioContext: AudioContext | null = null;
++  let source: MediaStreamAudioSourceNode | null = null;
++  let analyser: AnalyserNode | null = null;
++  let cleaned = false;
++  const cleanup = () => {
++    if (cleaned) return;
++    cleaned = true;
++    try {
++      source?.disconnect();
++    } catch {
++      /* Already disconnected */
++    }
++    try {
++      analyser?.disconnect();
++    } catch {
++      /* Already disconnected */
++    }
++    if (stream) {
++      for (const track of stream.getTracks()) {
++        track.stop();
++      }
++    }
++    if (ownedAudioContext && ownedAudioContext.state !== 'closed') {
++      void Promise.resolve(ownedAudioContext.close()).catch(() => {});
++    }
++  };
+   try {
+-    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+-    const audioContext = getCtx();
+-    const source = audioContext.createMediaStreamSource(stream);
+-    const analyser = audioContext.createAnalyser();
+-    analyser.fftSize = 256;
+-    analyser.smoothingTimeConstant = 0.5;
+-    source.connect(analyser);
+-
+-    const dataArray = new Uint8Array(analyser.frequencyBinCount);
+-    const noiseFloor = new Float32Array(analyser.frequencyBinCount);
++    stream = await navigator.mediaDevices.getUserMedia({audio: true});
++    if (isStale()) {
++      cleanup();
++      return null;
++    }
++    const audioContext =
++      externalAudioContext ?? (ownedAudioContext = new AudioContext());
++    if (audioContext.state === 'suspended') {
++      void Promise.resolve(audioContext.resume()).catch(() => {});
++    }
++    source = audioContext.createMediaStreamSource(stream);
++    const activeAnalyser = audioContext.createAnalyser();
++    analyser = activeAnalyser;
++    activeAnalyser.fftSize = 256;
++    activeAnalyser.smoothingTimeConstant = 0.5;
++    source.connect(activeAnalyser);
++
++    const dataArray = new Uint8Array(activeAnalyser.frequencyBinCount);
++    const noiseFloor = new Float32Array(activeAnalyser.frequencyBinCount);
+     let calibrationSamples = 0;
+     const CALIBRATION_FRAMES = 60;
+ 
+     function calibrate() {
+-      analyser.getByteFrequencyData(dataArray);
++      activeAnalyser.getByteFrequencyData(dataArray);
+       calibrationSamples++;
+       for (let i = 0; i < dataArray.length; i++) {
+         const val = dataArray[i] / 255;
+@@ -125,7 +162,7 @@ async function createVolumeAnalyser(
+     return {
+       calibrate,
+       getVolume: () => {
+-        analyser.getByteFrequencyData(dataArray);
++        activeAnalyser.getByteFrequencyData(dataArray);
+         if (calibrationSamples < CALIBRATION_FRAMES) {
+           calibrate();
+         }
+@@ -136,7 +173,7 @@ async function createVolumeAnalyser(
+         return sum / dataArray.length;
+       },
+       getBands: (count: number) => {
+-        analyser.getByteFrequencyData(dataArray);
++        activeAnalyser.getByteFrequencyData(dataArray);
+         if (calibrationSamples < CALIBRATION_FRAMES) {
+           calibrate();
+         }
+@@ -160,7 +197,7 @@ async function createVolumeAnalyser(
+         return bands;
+       },
+       getRawBands: (count: number) => {
+-        analyser.getByteFrequencyData(dataArray);
++        activeAnalyser.getByteFrequencyData(dataArray);
+         const bands: number[] = [];
+         const binCount = dataArray.length;
+         const voiceSplits = [3, 6, 11, 18, binCount];
+@@ -180,14 +217,10 @@ async function createVolumeAnalyser(
+         }
+         return bands;
+       },
+-      cleanup: () => {
+-        source.disconnect();
+-        for (const track of stream.getTracks()) {
+-          track.stop();
+-        }
+-      },
++      cleanup,
+     };
+   } catch {
++    cleanup();
+     return null;
+   }
+ }
+@@ -203,7 +236,7 @@ function getDefaultAudioContext(): AudioContext {
+     _sharedAudioCtx = new AudioContext();
+   }
+   if (_sharedAudioCtx.state === 'suspended') {
+-    void _sharedAudioCtx.resume();
++    void Promise.resolve(_sharedAudioCtx.resume()).catch(() => {});
+   }
+   return _sharedAudioCtx;
+ }
+@@ -293,7 +326,9 @@ export function useChatDictation(
+ 
+   const volumeHistoryRef = useRef<number[]>([]);
+   const getAudioContextRef = useRef(getAudioContext);
++  const externalAudioContextRef = useRef(externalAudioContext);
+   const analyserRef = useRef<VolumeAnalyser | null>(null);
++  const analyserSessionRef = useRef(0);
+   const rafRef = useRef<number>(0);
+   const interimSpanRef = useRef<HTMLSpanElement | null>(null);
+ 
+@@ -308,6 +343,7 @@ export function useChatDictation(
+   // must not leave its values behind.
+   useIsomorphicLayoutEffect(() => {
+     getAudioContextRef.current = getAudioContext;
++    externalAudioContextRef.current = externalAudioContext;
+     callbacksRef.current = {
+       onTranscriptProp,
+       onResultProp,
+@@ -317,26 +353,32 @@ export function useChatDictation(
+   });
+ 
+   const startVolumePolling = useCallback(() => {
++    cancelAnimationFrame(rafRef.current);
++    rafRef.current = 0;
+     const poll = () => {
+       const analyser = analyserRef.current;
+-      if (analyser) {
+-        const vol = analyser.getVolume();
+-        setVolume(vol);
+-        const hist = volumeHistoryRef.current;
+-        hist.push(vol);
+-        if (hist.length > 30) {
+-          hist.shift();
+-        }
+-        setBands(analyser.getBands(5));
+-        setRawBands(analyser.getRawBands(5));
++      if (!analyser) {
++        rafRef.current = 0;
++        return;
+       }
++      const vol = analyser.getVolume();
++      setVolume(vol);
++      const hist = volumeHistoryRef.current;
++      hist.push(vol);
++      if (hist.length > 30) {
++        hist.shift();
++      }
++      setBands(analyser.getBands(5));
++      setRawBands(analyser.getRawBands(5));
+       rafRef.current = requestAnimationFrame(poll);
+     };
+     rafRef.current = requestAnimationFrame(poll);
+   }, []);
+ 
+   const stopVolumePolling = useCallback(() => {
++    analyserSessionRef.current += 1;
+     cancelAnimationFrame(rafRef.current);
++    rafRef.current = 0;
+     setVolume(0);
+     setBands([0, 0, 0, 0, 0]);
+     setRawBands([0, 0, 0, 0, 0]);
+@@ -404,9 +446,11 @@ export function useChatDictation(
+   // Releases the audio analyser and the animation frame on unmount.
+   useEffect(() => {
+     return () => {
++      analyserSessionRef.current += 1;
+       analyserRef.current?.cleanup();
+       analyserRef.current = null;
+       cancelAnimationFrame(rafRef.current);
++      rafRef.current = 0;
+     };
+   }, []);
+ 
+@@ -414,6 +458,8 @@ export function useChatDictation(
+     lang,
+     continuous,
+     interimResults,
++    audioContext: externalAudioContext,
++    enableVolumeAnalyser: false,
+     transformTranscript,
+     onTranscript: (transcript, isFinal) => {
+       if (inputRef) {
+@@ -443,19 +489,32 @@ export function useChatDictation(
+     onResult: inputRef ? undefined : onResultProp,
+     onError,
+     onStart: () => {
++      const sessionId = ++analyserSessionRef.current;
++      analyserRef.current?.cleanup();
++      analyserRef.current = null;
++      cancelAnimationFrame(rafRef.current);
++      rafRef.current = 0;
+       if (hasSounds) {
+         playStartSound(getAudioContextRef.current);
+       }
+-      void createVolumeAnalyser(getAudioContextRef.current).then(analyser => {
+-        if (analyser) {
+-          analyserRef.current = analyser;
+-          startVolumePolling();
+-        }
+-      });
++      const isStale = () => analyserSessionRef.current !== sessionId;
+       if (inputRef) {
+         insertInterimSpan();
+       }
+       callbacksRef.current.onStartProp?.();
++      if (isStale()) return;
++      void createVolumeAnalyser(externalAudioContextRef.current, isStale).then(
++        analyser => {
++          if (!analyser) return;
++          if (isStale()) {
++            analyser.cleanup();
++            return;
++          }
++          analyserRef.current?.cleanup();
++          analyserRef.current = analyser;
++          startVolumePolling();
++        },
++      );
+     },
+     onEnd: () => {
+       stopVolumePolling();
+@@ -473,11 +532,25 @@ export function useChatDictation(
+     },
+   });
+ 
++  const speechStart = speech.start;
++  const speechStop = speech.stop;
+   const speechAbort = speech.abort;
++  const speechIsListening = speech.isListening;
++  const wrappedStart = useCallback(() => {
++    stopVolumePolling();
++    speechStart();
++  }, [speechStart, stopVolumePolling]);
+   const wrappedAbort = useCallback(() => {
+     speechAbort();
+     stopVolumePolling();
+   }, [speechAbort, stopVolumePolling]);
++  const wrappedToggle = useCallback(() => {
++    if (speechIsListening) {
++      speechStop();
++    } else {
++      wrappedStart();
++    }
++  }, [speechIsListening, speechStop, wrappedStart]);
+ 
+   return {
+     isSupported: speech.isSupported,
+@@ -487,9 +560,9 @@ export function useChatDictation(
+     volume,
+     bands,
+     rawBands,
+-    start: speech.start,
+-    stop: speech.stop,
++    start: wrappedStart,
++    stop: speechStop,
+     abort: wrappedAbort,
+-    toggle: speech.toggle,
++    toggle: wrappedToggle,
+   };
+ }
+diff --git a/src/Chat/useSpeechRecognition.ts b/src/Chat/useSpeechRecognition.ts
+index d52bf5b..028c9cb 100644
+--- a/src/Chat/useSpeechRecognition.ts
++++ b/src/Chat/useSpeechRecognition.ts
+@@ -38,6 +38,8 @@ export interface UseSpeechRecognitionOptions {
+   interimResults?: boolean;
+   /** Shared AudioContext — uses an internal lazy singleton by default. */
+   audioContext?: AudioContext;
++  /** Whether to open a microphone analyser and 60fps volume polling loop. @default true */
++  enableVolumeAnalyser?: boolean;
+   /** Transform transcript text before reporting. */
+   transformTranscript?: (text: string) => string;
+   /** Called on each transcript result (interim or final). */
+@@ -140,24 +142,61 @@ interface VolumeAnalyser {
+ }
+ 
+ async function createVolumeAnalyser(
+-  getCtx: () => AudioContext,
++  externalAudioContext: AudioContext | undefined,
++  isStale: () => boolean,
+ ): Promise<VolumeAnalyser | null> {
++  let stream: MediaStream | null = null;
++  let ownedAudioContext: AudioContext | null = null;
++  let source: MediaStreamAudioSourceNode | null = null;
++  let analyser: AnalyserNode | null = null;
++  let cleaned = false;
++  const cleanup = () => {
++    if (cleaned) return;
++    cleaned = true;
++    try {
++      source?.disconnect();
++    } catch {
++      /* Already disconnected */
++    }
++    try {
++      analyser?.disconnect();
++    } catch {
++      /* Already disconnected */
++    }
++    if (stream) {
++      for (const track of stream.getTracks()) {
++        track.stop();
++      }
++    }
++    if (ownedAudioContext && ownedAudioContext.state !== 'closed') {
++      void Promise.resolve(ownedAudioContext.close()).catch(() => {});
++    }
++  };
+   try {
+-    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+-    const audioContext = getCtx();
+-    const source = audioContext.createMediaStreamSource(stream);
+-    const analyser = audioContext.createAnalyser();
+-    analyser.fftSize = 256;
+-    analyser.smoothingTimeConstant = 0.5;
+-    source.connect(analyser);
+-
+-    const dataArray = new Uint8Array(analyser.frequencyBinCount);
+-    const noiseFloor = new Float32Array(analyser.frequencyBinCount);
++    stream = await navigator.mediaDevices.getUserMedia({audio: true});
++    if (isStale()) {
++      cleanup();
++      return null;
++    }
++    const audioContext =
++      externalAudioContext ?? (ownedAudioContext = new AudioContext());
++    if (audioContext.state === 'suspended') {
++      void Promise.resolve(audioContext.resume()).catch(() => {});
++    }
++    source = audioContext.createMediaStreamSource(stream);
++    const activeAnalyser = audioContext.createAnalyser();
++    analyser = activeAnalyser;
++    activeAnalyser.fftSize = 256;
++    activeAnalyser.smoothingTimeConstant = 0.5;
++    source.connect(activeAnalyser);
++
++    const dataArray = new Uint8Array(activeAnalyser.frequencyBinCount);
++    const noiseFloor = new Float32Array(activeAnalyser.frequencyBinCount);
+     let calibrationSamples = 0;
+     const CALIBRATION_FRAMES = 60;
+ 
+     function calibrate() {
+-      analyser.getByteFrequencyData(dataArray);
++      activeAnalyser.getByteFrequencyData(dataArray);
+       calibrationSamples++;
+       for (let i = 0; i < dataArray.length; i++) {
+         const val = dataArray[i] / 255;
+@@ -178,7 +217,7 @@ async function createVolumeAnalyser(
+     return {
+       calibrate,
+       getVolume: () => {
+-        analyser.getByteFrequencyData(dataArray);
++        activeAnalyser.getByteFrequencyData(dataArray);
+         if (calibrationSamples < CALIBRATION_FRAMES) {
+           calibrate();
+         }
+@@ -189,7 +228,7 @@ async function createVolumeAnalyser(
+         return sum / dataArray.length;
+       },
+       getBands: (count: number) => {
+-        analyser.getByteFrequencyData(dataArray);
++        activeAnalyser.getByteFrequencyData(dataArray);
+         if (calibrationSamples < CALIBRATION_FRAMES) {
+           calibrate();
+         }
+@@ -213,7 +252,7 @@ async function createVolumeAnalyser(
+         return bands;
+       },
+       getRawBands: (count: number) => {
+-        analyser.getByteFrequencyData(dataArray);
++        activeAnalyser.getByteFrequencyData(dataArray);
+         const bands: number[] = [];
+         const binCount = dataArray.length;
+         const voiceSplits = [3, 6, 11, 18, binCount];
+@@ -233,34 +272,14 @@ async function createVolumeAnalyser(
+         }
+         return bands;
+       },
+-      cleanup: () => {
+-        source.disconnect();
+-        for (const track of stream.getTracks()) {
+-          track.stop();
+-        }
+-      },
++      cleanup,
+     };
+   } catch {
++    cleanup();
+     return null;
+   }
+ }
+ 
+-// =============================================================================
+-// AudioContext singleton
+-// =============================================================================
+-
+-let _sharedAudioCtx: AudioContext | null = null;
+-
+-function getDefaultAudioContext(): AudioContext {
+-  if (!_sharedAudioCtx || _sharedAudioCtx.state === 'closed') {
+-    _sharedAudioCtx = new AudioContext();
+-  }
+-  if (_sharedAudioCtx.state === 'suspended') {
+-    void _sharedAudioCtx.resume();
+-  }
+-  return _sharedAudioCtx;
+-}
+-
+ // =============================================================================
+ // Hook
+ // =============================================================================
+@@ -280,14 +299,10 @@ export function useSpeechRecognition(
+     onStart,
+     onEnd,
+     audioContext: externalAudioContext,
++    enableVolumeAnalyser = true,
+     transformTranscript,
+   } = options;
+ 
+-  const getAudioContext = useCallback(
+-    () => externalAudioContext ?? getDefaultAudioContext(),
+-    [externalAudioContext],
+-  );
+-
+   // The server and the render that hydrates its markup report no support,
+   // so both draw the same tree.
+   const isSupported = !useIsHydrating() && getSpeechRecognition() != null;
+@@ -299,8 +314,10 @@ export function useSpeechRecognition(
+   const [interimTranscript, setInterimTranscript] = useState('');
+ 
+   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+-  const getAudioContextRef = useRef(getAudioContext);
++  const externalAudioContextRef = useRef(externalAudioContext);
++  const enableVolumeAnalyserRef = useRef(enableVolumeAnalyser);
+   const analyserRef = useRef<VolumeAnalyser | null>(null);
++  const analyserSessionRef = useRef(0);
+   const rafRef = useRef<number>(0);
+ 
+   const callbacksRef = useRef({
+@@ -315,7 +332,8 @@ export function useSpeechRecognition(
+   // them at commit: a render React discards, as a suspended transition does,
+   // must not leave its values behind.
+   useIsomorphicLayoutEffect(() => {
+-    getAudioContextRef.current = getAudioContext;
++    externalAudioContextRef.current = externalAudioContext;
++    enableVolumeAnalyserRef.current = enableVolumeAnalyser;
+     callbacksRef.current = {
+       onTranscript,
+       onResult,
+@@ -330,34 +348,45 @@ export function useSpeechRecognition(
+   // unmount.
+   useEffect(() => {
+     return () => {
+-      recognitionRef.current?.abort();
++      analyserSessionRef.current += 1;
++      const recognition = recognitionRef.current;
+       recognitionRef.current = null;
++      recognition?.abort();
+       analyserRef.current?.cleanup();
+       analyserRef.current = null;
+       cancelAnimationFrame(rafRef.current);
++      rafRef.current = 0;
+     };
+   }, []);
+ 
+   const startVolumePolling = useCallback(() => {
++    cancelAnimationFrame(rafRef.current);
++    rafRef.current = 0;
+     const poll = () => {
+       const a = analyserRef.current;
+-      if (a) {
+-        setVolume(a.getVolume());
+-        setBands(a.getBands(5));
+-        setRawBands(a.getRawBands(5));
++      if (!a) {
++        rafRef.current = 0;
++        return;
+       }
++      setVolume(a.getVolume());
++      setBands(a.getBands(5));
++      setRawBands(a.getRawBands(5));
+       rafRef.current = requestAnimationFrame(poll);
+     };
+     rafRef.current = requestAnimationFrame(poll);
+   }, []);
+ 
+   const stopVolumePolling = useCallback(() => {
++    analyserSessionRef.current += 1;
+     cancelAnimationFrame(rafRef.current);
+-    setVolume(0);
+-    setBands([0, 0, 0, 0, 0]);
+-    setRawBands([0, 0, 0, 0, 0]);
+-    analyserRef.current?.cleanup();
+-    analyserRef.current = null;
++    rafRef.current = 0;
++    if (analyserRef.current) {
++      analyserRef.current.cleanup();
++      analyserRef.current = null;
++      setVolume(0);
++      setBands([0, 0, 0, 0, 0]);
++      setRawBands([0, 0, 0, 0, 0]);
++    }
+   }, []);
+ 
+   const start = useCallback(() => {
+@@ -365,24 +394,44 @@ export function useSpeechRecognition(
+     if (!SR) {
+       return;
+     }
+-    recognitionRef.current?.abort();
++    const previous = recognitionRef.current;
++    recognitionRef.current = null;
++    previous?.abort();
++    stopVolumePolling();
+     const recognition = new SR();
++    let ended = false;
+     recognition.lang = lang ?? providerLocale;
+     recognition.continuous = continuous;
+     recognition.interimResults = interimResults;
+ 
+     recognition.onstart = () => {
++      if (recognitionRef.current !== recognition) return;
+       setIsListening(true);
++      const sessionId = ++analyserSessionRef.current;
+       callbacksRef.current.onStart?.();
+-      void createVolumeAnalyser(getAudioContextRef.current).then(a => {
+-        if (a) {
++      if (!enableVolumeAnalyserRef.current) return;
++      const isStale = () =>
++        recognitionRef.current !== recognition ||
++        ended ||
++        analyserSessionRef.current !== sessionId;
++      if (isStale()) return;
++      void createVolumeAnalyser(externalAudioContextRef.current, isStale).then(
++        a => {
++          if (!a) return;
++          if (isStale()) {
++            a.cleanup();
++            return;
++          }
++          analyserRef.current?.cleanup();
+           analyserRef.current = a;
+           startVolumePolling();
+-        }
+-      });
++        },
++      );
+     };
+ 
+     recognition.onend = () => {
++      if (recognitionRef.current !== recognition) return;
++      ended = true;
+       setIsListening(false);
+       setIsSpeaking(false);
+       setInterimTranscript('');
+@@ -391,13 +440,16 @@ export function useSpeechRecognition(
+     };
+ 
+     recognition.onspeechstart = () => {
++      if (recognitionRef.current !== recognition) return;
+       setIsSpeaking(true);
+     };
+     recognition.onspeechend = () => {
++      if (recognitionRef.current !== recognition) return;
+       setIsSpeaking(false);
+     };
+ 
+     recognition.onresult = (event: SpeechRecognitionEvent) => {
++      if (recognitionRef.current !== recognition) return;
+       let interim = '';
+       for (let i = event.resultIndex; i < event.results.length; i++) {
+         const result = event.results[i];
+@@ -420,6 +472,7 @@ export function useSpeechRecognition(
+     };
+ 
+     recognition.onerror = event => {
++      if (recognitionRef.current !== recognition) return;
+       callbacksRef.current.onError?.({
+         error: event.error,
+         message: event.message,
+@@ -427,6 +480,7 @@ export function useSpeechRecognition(
+     };
+ 
+     recognition.onnomatch = () => {
++      if (recognitionRef.current !== recognition) return;
+       callbacksRef.current.onError?.({
+         error: 'no-speech',
+         message: t('@astryx.chat.speechRecognition.noSpeechDetected'),
+@@ -450,7 +504,12 @@ export function useSpeechRecognition(
+   }, []);
+ 
+   const abort = useCallback(() => {
+-    recognitionRef.current?.abort();
++    const recognition = recognitionRef.current;
++    recognitionRef.current = null;
++    recognition?.abort();
++    setIsListening(false);
++    setIsSpeaking(false);
++    setInterimTranscript('');
+     stopVolumePolling();
+   }, [stopVolumePolling]);
+ 
