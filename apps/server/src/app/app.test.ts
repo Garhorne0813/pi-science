@@ -1,3 +1,5 @@
+import { createHash, randomUUID } from "node:crypto";
+import { readSessionApproval } from "../runtime/sandbox/session-approval.js";
 import {
   backupState,
   restoreStateBackup,
@@ -566,6 +568,41 @@ describe("Node control plane", () => {
         type: "fixture",
         text: "replayed-from-backup",
       });
+      // The Core transaction is durable while Worker approval, lane and attach are still pending.
+      const reservedId = randomUUID();
+      const pendingKey = "backup-during-core-reservation";
+      const pendingKeyHash = createHash("sha256").update(pendingKey).digest("hex");
+      await first.modules.stateStore.core(cwd, {
+        action: "create",
+        sessionId: reservedId,
+        ownership: { purpose: "conversation" },
+        creationReceipt: {
+          keyHash: pendingKeyHash,
+          initialization: {
+            config: { model: "openai/gpt-4.1-mini", skills: [], extensions: [] },
+            approval: { mode: "auto" },
+          },
+        },
+      });
+      expect(await first.modules.sessionRepository.findSession(cwd, reservedId)).toBeNull();
+      expect(await first.modules.sessionRepository.list(cwd)).not.toContainEqual(
+        expect.objectContaining({ id: reservedId }),
+      );
+      const legacyId = randomUUID();
+      await first.modules.stateStore.core(cwd, {
+        action: "create",
+        sessionId: legacyId,
+        ownership: { purpose: "conversation" },
+      });
+      await first.modules.stateStore.run(
+        "INSERT INTO session_create_receipts (workspace_path, key_sha256, session_id, expires_at) VALUES (?, ?, ?, ?)",
+        [
+          cwd,
+          createHash("sha256").update("legacy-create-key").digest("hex"),
+          legacyId,
+          Date.now() + 60_000,
+        ],
+      );
       const backupStarted = performance.now();
       const manifest = await backupState(sourceHome, bundle);
       const backupMs = Math.round(performance.now() - backupStarted);
@@ -588,6 +625,60 @@ describe("Node control plane", () => {
       const readiness = await fetch(restoredOrigin + "/internal/ready");
       expect(readiness.status).toBe(200);
       await readiness.json();
+      expect(await second.modules.sessionRepository.findSession(cwd, reservedId)).toBeNull();
+      const resumePending = () =>
+        second.app.inject({
+          method: "POST",
+          url: "/api/sessions",
+          payload: {
+            cwd,
+            idempotencyKey: pendingKey,
+            config: { model: "openai/not-the-reserved-model" },
+            initialApproval: { mode: "ask" },
+          },
+        });
+      const run = second.modules.stateStore.run.bind(second.modules.stateStore);
+      const completion = vi
+        .spyOn(second.modules.stateStore, "run")
+        .mockImplementation(async (sql, ...args) => {
+          if (sql.startsWith("UPDATE session_create_receipts SET initialized_at"))
+            throw new Error("injected publication failure");
+          return run(sql, ...args);
+        });
+      try {
+        expect((await resumePending()).statusCode).toBe(500);
+        expect(await second.modules.sessionRepository.findSession(cwd, reservedId)).toBeNull();
+      } finally {
+        completion.mockRestore();
+      }
+      const recoveredPending = await resumePending();
+      expect(recoveredPending.statusCode, recoveredPending.body).toBe(200);
+      expect(recoveredPending.json()).toMatchObject({ id: reservedId });
+      expect(await readSessionApproval(cwd, reservedId)).toMatchObject({ mode: "auto" });
+      expect(await second.modules.sessionRepository.configuration(cwd, reservedId)).toMatchObject({
+        model: { provider: "openai", modelId: "gpt-4.1-mini" },
+      });
+      expect((await resumePending()).json()).toMatchObject({ id: reservedId });
+      expect(
+        await second.modules.stateStore.all(
+          "SELECT session_id, initialized_at FROM session_create_receipts WHERE key_sha256 = ?",
+          [pendingKeyHash],
+        ),
+      ).toEqual([{ session_id: reservedId, initialized_at: expect.any(Number) }]);
+      const legacyReplay = await second.app.inject({
+        method: "POST",
+        url: "/api/sessions",
+        payload: { cwd, idempotencyKey: "legacy-create-key" },
+      });
+      expect(legacyReplay.statusCode).toBe(409);
+      expect(legacyReplay.json()).toMatchObject({ code: "session_create_incomplete" });
+      expect(await second.modules.sessionRepository.findSession(cwd, legacyId)).toEqual({
+        kind: "sqlite",
+        id: legacyId,
+      });
+      expect(
+        await second.modules.stateStore.all("SELECT session_id FROM core_sessions"),
+      ).toHaveLength(4);
       const adopted = await createSession(restoredOrigin);
       expect(adopted.status).toBe(200);
       expect(await adopted.json()).toMatchObject({ id, cwd });

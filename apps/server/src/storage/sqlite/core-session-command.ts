@@ -1,3 +1,4 @@
+import type { CreateSessionRequest, PiConfig } from "@pi-science/contracts";
 import type {
   EntryScan,
   ForkOptions,
@@ -15,6 +16,17 @@ export interface CoreSessionMetadata extends SessionMetadata {
 }
 
 export const SESSION_CREATE_RECORD_TTL_MS = 24 * 60 * 60 * 1000;
+
+export type CoreSessionInitialization = {
+  config: Omit<PiConfig, "api_key">;
+  approval: NonNullable<CreateSessionRequest["initialApproval"]>;
+};
+
+export type CoreCreationReceipt = {
+  keyHash: string;
+  initialization: CoreSessionInitialization;
+  resumeSessionId?: string;
+};
 
 export interface CoreOwnership {
   purpose: "conversation" | "subagent" | "research" | "review";
@@ -34,7 +46,12 @@ export type CoreRead =
   | { action: "usage"; sessionId: string; query: UsageScan };
 
 export type CoreMutation =
-  | { action: "create"; sessionId: string; ownership: CoreOwnership; creationKeyHash?: string }
+  | {
+      action: "create";
+      sessionId: string;
+      ownership: CoreOwnership;
+      creationReceipt?: CoreCreationReceipt;
+    }
   | { action: "openHidden"; sessionId: string; taskKey: string; ownership: CoreOwnership }
   | { action: "delete"; sessionId: string }
   | { action: "fork"; sessionId: string; options: ForkOptions & { id: string } }

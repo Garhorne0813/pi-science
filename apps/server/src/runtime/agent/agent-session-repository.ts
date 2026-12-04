@@ -287,12 +287,23 @@ export class AgentSessionRepository {
     }
   }
 
+  async creationPending(cwd: string, sessionId: string): Promise<boolean> {
+    return Boolean(
+      await this.coreStore?.get(
+        "SELECT 1 FROM session_create_receipts WHERE workspace_path = ? AND session_id = ? AND initialization_json IS NOT NULL AND initialized_at IS NULL",
+        [workspaceIdentity(cwd), sessionId],
+      ),
+    );
+  }
+
   private async metadata(
     repo: HistoryRepository,
     cwd: string,
     sessionId: string,
+    includeInitializing = false,
   ): Promise<HistoryMetadata | undefined> {
     if ((await this.registry.get(cwd, sessionId))?.state === "deleted") return undefined;
+    if (!includeInitializing && (await this.creationPending(cwd, sessionId))) return undefined;
     return (await repo.metadata(sessionId)) ?? undefined;
   }
 
@@ -309,10 +320,16 @@ export class AgentSessionRepository {
     });
   }
 
-  async findSession(cwd: string, sessionId: string): Promise<SessionLocator | null> {
+  async findSession(
+    cwd: string,
+    sessionId: string,
+    options: { includeInitializing?: boolean } = {},
+  ): Promise<SessionLocator | null> {
     if (this.coreStore) {
       return this.withRepo(cwd, async (repo) =>
-        (await this.metadata(repo, cwd, sessionId)) ? { kind: "sqlite", id: sessionId } : null,
+        (await this.metadata(repo, cwd, sessionId, options.includeInitializing))
+          ? { kind: "sqlite", id: sessionId }
+          : null,
       );
     }
     const path = await this.findPath(cwd, sessionId);

@@ -1,17 +1,7 @@
 import { createHash } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
-import {
-  chmod,
-  copyFile,
-  lstat,
-  mkdir,
-  readFile,
-  rename,
-  rm,
-  rmdir,
-  writeFile,
-} from "node:fs/promises";
-import { join } from "node:path";
+import { chmod, copyFile, lstat, mkdir, open, readFile, rename, rm, rmdir } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { backup as sqliteBackup, DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { loadMigrations } from "./migrations.js";
@@ -40,6 +30,29 @@ async function digest(path: string): Promise<string> {
   const hash = createHash("sha256");
   for await (const part of createReadStream(path)) hash.update(part);
   return hash.digest("hex");
+}
+
+async function syncFile(path: string): Promise<void> {
+  const file = await open(path, "r+");
+  try {
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+}
+
+async function syncDirectory(path: string): Promise<void> {
+  // Node cannot open directory handles suitable for fsync on Windows.
+  if (process.platform === "win32") return;
+  const directory = await open(path, "r");
+  try {
+    await directory.sync();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EINVAL" && code !== "ENOTSUP" && code !== "EOPNOTSUPP") throw error;
+  } finally {
+    await directory.close();
+  }
 }
 
 async function checkSnapshot(path: string): Promise<number> {
@@ -100,11 +113,19 @@ export async function backupState(sourceHome: string, bundle: string): Promise<B
     bytes: await requireFile(snapshot),
     sha256: await digest(snapshot),
   };
-  // The manifest marks a finished snapshot and is written only after verification.
-  await writeFile(join(bundle, manifestName), JSON.stringify(manifest, null, 2) + "\n", {
-    flag: "wx",
-    mode: 0o600,
-  });
+  await syncFile(snapshot);
+  await syncDirectory(bundle);
+  const pendingManifest = join(bundle, "manifest.json.pending");
+  const metadata = await open(pendingManifest, "wx", 0o600);
+  try {
+    await metadata.writeFile(JSON.stringify(manifest, null, 2) + "\n");
+    await metadata.sync();
+  } finally {
+    await metadata.close();
+  }
+  await rename(pendingManifest, join(bundle, manifestName));
+  await syncDirectory(bundle);
+  await syncDirectory(dirname(bundle));
   return manifest;
 }
 
@@ -144,7 +165,10 @@ export async function restoreStateBackup(
     await copyFile(join(bundle, databaseName), pending, constants.COPYFILE_EXCL);
     await chmod(pending, 0o600);
     await verifySnapshot(pending, manifest);
+    await syncFile(pending);
     await rename(pending, join(targetHome, databaseName));
+    await syncDirectory(targetHome);
+    await syncDirectory(dirname(targetHome));
     return manifest;
   } catch (error) {
     await rm(pending, { force: true });

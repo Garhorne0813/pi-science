@@ -1,3 +1,4 @@
+import type { SessionCreationAttempt } from "../../modules/sessions/session-create-repository.js";
 import { withApplicationState } from "../../storage/application-state-scope.js";
 import type { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import type { SessionServerOptions } from "../agent/session/types.js";
@@ -140,17 +141,17 @@ export class NodeSessionService {
 
   async create(
     body: CreateSessionRequest,
-    creationKeyHash?: string,
+    creation?: SessionCreationAttempt,
   ): Promise<{ id: string; cwd: string; project_id: string } | RuntimeFailure> {
     return this.admitted(
       body.cwd,
-      () => this.createAdmitted(body, creationKeyHash),
+      () => this.createAdmitted(body, creation),
       (error) => ({ error: error.message, code: "busy" }),
     );
   }
   private async createAdmitted(
     body: CreateSessionRequest,
-    creationKeyHash?: string,
+    creation?: SessionCreationAttempt,
   ): Promise<{ id: string; cwd: string; project_id: string } | RuntimeFailure> {
     let cwd: string;
     try {
@@ -161,11 +162,25 @@ export class NodeSessionService {
     const migration = await this.ensureModelResources();
     if (migration) return migration;
     const project = await ensureProject(cwd);
+    const config = creation?.resume?.initialization.config ?? effectiveConfig(body.config);
+    const approval =
+      creation?.resume?.initialization.approval ??
+      body.initialApproval ??
+      (await defaultSessionApproval());
+    // Runtime authentication remains in the credential store. The initialization
+    // intent only stores the product configuration needed to reopen the reservation.
+    const { api_key: _credential, ...recoveryConfig } = config as PiConfig;
     const created = await this.agentCore.create(
       cwd,
-      effectiveConfig(body.config),
-      body.initialApproval ?? (await defaultSessionApproval()),
-      creationKeyHash,
+      config,
+      approval,
+      creation
+        ? {
+            keyHash: creation.keyHash,
+            initialization: { config: recoveryConfig, approval },
+            resumeSessionId: creation.resume?.sessionId,
+          }
+        : undefined,
     );
     return "error" in created ? created : { id: created.id, cwd, project_id: project.id };
   }

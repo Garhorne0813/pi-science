@@ -377,7 +377,12 @@ export function executeEventJournal(
     db.exec("COMMIT");
     return result;
   } catch (error) {
-    db.exec("ROLLBACK");
+    try {
+      // SQLITE_FULL and other native failures may have already ended the transaction.
+      if (db.isTransaction) db.exec("ROLLBACK");
+    } catch {
+      // Propagate the original transaction failure.
+    }
     throw error;
   }
 }

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -18,6 +18,12 @@ it("refuses backup and restore overwrites, unexpected WAL, and a modified snapsh
     await store.start();
     const manifest = await backupState(source, bundle);
     expect(await verifyStateBackup(bundle)).toEqual(manifest);
+    const interrupted = join(directory, "interrupted");
+    await mkdir(interrupted);
+    await copyFile(join(bundle, "state.sqlite"), join(interrupted, "state.sqlite"));
+    await copyFile(join(bundle, "manifest.json"), join(interrupted, "manifest.json.pending"));
+    await expect(verifyStateBackup(interrupted)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(restoreStateBackup(interrupted, target)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(backupState(source, bundle)).rejects.toMatchObject({ code: "EEXIST" });
     await mkdir(target);
     await expect(restoreStateBackup(bundle, target)).rejects.toMatchObject({ code: "EEXIST" });

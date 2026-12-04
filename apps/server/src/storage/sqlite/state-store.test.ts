@@ -327,7 +327,7 @@ describe("SQLite state store", () => {
 
   it("starts the worker, applies migrations, and rolls back a failed batch", async () => {
     const state = await store();
-    expect(state.diagnostics()).toMatchObject({ status: "ready", schema_version: 18 });
+    expect(state.diagnostics()).toMatchObject({ status: "ready", schema_version: 19 });
     expect(
       await state.get("SELECT name FROM sqlite_master WHERE name = 'legacy_imports'"),
     ).toBeNull();
@@ -754,6 +754,20 @@ it("reports native disk-full and lock errors without committing any failed work"
   stores.push(writer);
   await writer.start();
   await writer.run("INSERT INTO settings VALUES ('fixture', '{}', 1, 'test')");
+  const retention = {
+    maxBytes: 8_000_000,
+    targetBytes: 6_000_000,
+    maxRecords: 100,
+    maxRecordBytes: 2_100_000,
+  };
+  const event = { event: "fixture", id: null, data: "{}", created_at: new Date().toISOString() };
+  await writer.events(directory, "journal", {
+    action: "publish",
+    epoch: "epoch",
+    allocate: true,
+    event,
+    retention,
+  });
   const [page] = await writer.readAfterWrites<{ page_count: number }>("PRAGMA page_count", []);
   await writer.readAfterWrites(`PRAGMA max_page_count = ${page!.page_count}`, []);
   await expect(
@@ -768,6 +782,41 @@ it("reports native disk-full and lock errors without committing any failed work"
   expect(await writer.get("SELECT revision FROM settings WHERE key = 'fixture'")).toEqual({
     revision: 1,
   });
+
+  const oversized = "x".repeat(1_000_000);
+  await expect(
+    writer.core(directory, {
+      action: "create",
+      sessionId: "uncommitted",
+      ownership: { purpose: "conversation" },
+      creationReceipt: {
+        keyHash: "a".repeat(64),
+        initialization: {
+          config: { skills: [oversized], extensions: [] },
+          approval: { mode: "auto" },
+        },
+      },
+    }),
+  ).rejects.toMatchObject({ code: "SQLITE_FULL" });
+  expect(
+    await writer.get("SELECT 1 FROM core_sessions WHERE session_id = 'uncommitted'"),
+  ).toBeNull();
+  expect(
+    await writer.get("SELECT 1 FROM session_registry WHERE session_id = 'uncommitted'"),
+  ).toBeNull();
+  expect(await writer.all("SELECT * FROM session_create_receipts")).toEqual([]);
+
+  await expect(
+    writer.events(directory, "journal", {
+      action: "publish",
+      epoch: "epoch",
+      allocate: true,
+      retention,
+      event: { ...event, data: JSON.stringify({ text: oversized }) },
+    }),
+  ).rejects.toMatchObject({ code: "SQLITE_FULL" });
+  expect(await writer.events(directory, "journal", { action: "latest" })).toBe("epoch:1");
+  expect(await writer.get("SELECT COUNT(*) AS count FROM session_events")).toEqual({ count: 1 });
 
   const lock = new DatabaseSync(path);
   try {
