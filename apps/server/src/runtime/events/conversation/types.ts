@@ -3,7 +3,7 @@ import type {
   TurnArtifactRecord,
 } from "../../../storage/sqlite/event-journal-command.js";
 import type { ProductInput } from "../product-input.js";
-import type { EventPublishGuard, SseEventRecord } from "../event-store.js";
+import type { SseEventRecord } from "../event-store.js";
 
 export type SubscriberAbandonReason = "delivery_failed" | "replay_backlog_overflow";
 
@@ -29,14 +29,14 @@ export type EventStore = {
     cwd: string,
     sessionId: string,
     event: SseEventRecord,
-    guard: EventPublishGuard,
+    guard: AbortSignal,
   ) => Promise<boolean>;
   publishRecord?: (
     cwd: string,
     sessionId: string,
     epoch: string,
     event: SseEventRecord,
-    guard?: EventPublishGuard,
+    guard?: AbortSignal,
     turn?: TurnArtifactRecord,
   ) => Promise<EventPublishResult>;
   serialize?: (

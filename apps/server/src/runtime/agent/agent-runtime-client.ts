@@ -632,7 +632,17 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       }
       if (command.action === "fork" && (!this.currentSessionId || core.parentSessionId))
         throw new Error("Worker cannot fork this session");
-      return { value: await core.store.core(this.cwd, command) };
+      try {
+        return { value: await core.store.core(this.cwd, command) };
+      } catch (error) {
+        if (command.action === "commit" && core.store.diagnostics().status !== "ready") {
+          return {
+            error: "Core writer became unavailable; commit outcome unknown",
+            outcomeUnknown: true,
+          };
+        }
+        throw error;
+      }
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) };
     }
