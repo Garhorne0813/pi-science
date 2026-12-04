@@ -7,6 +7,7 @@ import { ensureProject } from "../../../project/project-registry.js";
 import { configPath, workspaceStateRoot } from "../../persistence.js";
 import type { SqliteStateStore } from "../state-store.js";
 import { assertWorkspaceNotRetiring, retirementPathMatch } from "./project-storage.js";
+import { assertNotWorkspaceRetirementPath } from "../../../support/workspace-retirement-path.js";
 
 interface WorkspaceRetirement {
   workspace_path: string;
@@ -54,6 +55,7 @@ export class WorkspaceRepository {
     const rawPath = input.canonical_path ?? input.path ?? "";
     const path = input.preserve_path ? resolve(rawPath) : await canonicalPath(rawPath);
     if (!path) throw new Error("Workspace path is required");
+    assertNotWorkspaceRetirementPath(rawPath, workspaceIdentity(path));
     const now = Date.now();
     const createdAt = timestamp(input.created_at) ?? now;
     const updatedAt = timestamp(input.updated_at) ?? now;
