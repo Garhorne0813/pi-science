@@ -55,3 +55,5 @@ The database uses canonical workspace paths. For whole-home recovery, restore wo
 For a coordinated recovery point across database and files, quiesce external file writes and job activity before taking both backups. To roll back after cutover, stop new writers and take a separate snapshot of the new state first. Start the old release from its matching backup set and record which writes occurred after that backup. Keep both sets of files until recovery is verified.
 
 Migration `0018` records HTTP session creation idempotency keys as hashes in the same transaction that creates the Core session. Within the existing 24-hour window, a retried request can recover the session ID after a restart. Keep any old `session-creates.jsonl` with the cutover backup.
+
+The [SQLite cutover acceptance report](performance/sqlite-cutover-acceptance.md) records the recovery drill, mixed-load sample and remaining release gates.
