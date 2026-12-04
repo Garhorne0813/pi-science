@@ -85,6 +85,12 @@ const migrationFiles = [
     name: "0017_application_state.sql",
     url: new URL("./migrations/0017_application_state.sql", import.meta.url),
   },
+  {
+    // 0018 and 0019 are reserved for session creation receipts in PR #319.
+    version: 20,
+    name: "0020_workspace_retirements.sql",
+    url: new URL("./migrations/0020_workspace_retirements.sql", import.meta.url),
+  },
 ] as const;
 
 export async function loadMigrations(): Promise<Migration[]> {
