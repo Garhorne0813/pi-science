@@ -6,7 +6,7 @@ The recovery drill used a disk-backed SQLite database with the Server and Agent 
 
 In one Linux Cloud run on Node 24.19.0, the 589,824-byte database snapshot took 13 ms. Restore through Worker reopen and receipt verification took 4.46 seconds. The restored state ended at the snapshot. The event committed afterward was absent as expected. These measurements describe the test fixture. Operational recovery time depends on database size, credentials, environment prefixes and workspace files.
 
-The WAL drill killed a standalone process immediately before and immediately after SQLite COMMIT. The former restored the previous revision, and the latter restored the newly committed revision. Both reopened through the normal application writer and passed SQLite integrity and foreign-key checks. The backup CLI rejected an existing output directory, an unexpected WAL sidecar and a modified snapshot.
+The WAL drill killed a standalone process immediately before and immediately after SQLite COMMIT. The former restored the previous revision, and the latter restored the newly committed revision. Both reopened through the normal application writer and passed SQLite integrity and foreign-key checks. The backup CLI rejected an existing output directory, an unexpected WAL sidecar and a modified snapshot. A SQLite page quota forced `SQLITE_FULL` during a write batch, and a held write lock forced `SQLITE_BUSY`. Both surfaced their native failure categories and left the previous committed revision intact.
 
 The Memory `0011` upgrade exercise applied `0012`–`0018` with their published checksums and passed `integrity_check` and `foreign_key_check`. The DeepSeek Flash live test used high reasoning effort and passed six provider requests and two sandboxed Bash executions.
 
@@ -36,4 +36,4 @@ P99 writer queue time was 5.736 ms, writer processing was 1.629 ms, and arrival 
 
 The remaining file-backed authority includes model provider configuration, execution budgets and approvals, citation evidence and verification claims, and workspace compute definitions, bookmarks and review records. The database snapshot excludes independent secrets and files. Whole-home recovery at the registered workspace paths is covered by the drill. A portable single-project export and import across homes still needs explicit conflict handling for project identity and workspace paths.
 
-The full performance gate requires the legacy repository comparison, repeated windows at each required rate, scale and burst cases, and a 60-minute run on the target machine. Additional storage failure and delivery scenarios from issue #301 remain to be exercised before release sign-off.
+The full performance gate requires the legacy repository comparison, repeated windows at each required rate, scale and burst cases, and a 60-minute run on the target machine. The remaining scenarios include storage I/O errors and process termination during delivery and cleanup.

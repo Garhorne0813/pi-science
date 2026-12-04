@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import {
   persistArtifactBytes,
@@ -744,3 +745,42 @@ describe("SQLite state store", () => {
     expect((await jobs.get(source, saved.job_id))?.status).toBe("running");
   });
 });
+
+it("reports native disk-full and lock errors without committing any failed work", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-write-faults-"));
+  directories.push(directory);
+  const path = join(directory, "state.sqlite");
+  const writer = new SqliteStateStore({ path, queryTimeoutMs: 10_000 });
+  stores.push(writer);
+  await writer.start();
+  await writer.run("INSERT INTO settings VALUES ('fixture', '{}', 1, 'test')");
+  const [page] = await writer.readAfterWrites<{ page_count: number }>("PRAGMA page_count", []);
+  await writer.readAfterWrites(`PRAGMA max_page_count = ${page!.page_count}`, []);
+  await expect(
+    writer.batch([
+      { sql: "UPDATE settings SET revision = 2 WHERE key = 'fixture'" },
+      {
+        sql: "INSERT INTO settings VALUES ('large', ?, 1, 'test')",
+        params: [JSON.stringify({ text: "x".repeat(2_000_000) })],
+      },
+    ]),
+  ).rejects.toMatchObject({ code: "SQLITE_FULL" });
+  expect(await writer.get("SELECT revision FROM settings WHERE key = 'fixture'")).toEqual({
+    revision: 1,
+  });
+
+  const lock = new DatabaseSync(path);
+  try {
+    lock.exec("BEGIN IMMEDIATE");
+    await expect(writer.run("UPDATE settings SET revision = 3")).rejects.toMatchObject({
+      code: "SQLITE_BUSY",
+    });
+  } finally {
+    lock.close();
+  }
+  expect(await writer.get("SELECT revision FROM settings WHERE key = 'fixture'")).toEqual({
+    revision: 1,
+  });
+  expect(await writer.get("PRAGMA integrity_check")).toEqual({ integrity_check: "ok" });
+  expect(await writer.all("PRAGMA foreign_key_check")).toEqual([]);
+}, 20_000);
