@@ -1,6 +1,19 @@
 import { randomUUID } from "node:crypto";
 import type { ProjectManifest } from "../../../project/project-registry.js";
 import type { SqliteStateStore } from "../state-store.js";
+import { ApplicationError } from "../../../modules/application-error.js";
+
+export const retirementPathMatch =
+  process.platform === "win32" ? "workspace_path = ? COLLATE NOCASE" : "workspace_path = ?";
+
+export async function assertWorkspaceNotRetiring(store: SqliteStateStore, path: string) {
+  if (await store.get(`SELECT 1 FROM workspace_retirements WHERE ${retirementPathMatch}`, [path]))
+    throw new ApplicationError(
+      "conflict",
+      "workspace_catalog",
+      "Workspace deletion is pending. Retry deletion before reusing this path",
+    );
+}
 
 type ProjectRow = { id: string; name: string; created_at: number; updated_at: number; version: 1 };
 
@@ -11,9 +24,11 @@ export async function readRegisteredProject(
   const row = await store.get<ProjectRow>(
     `SELECT p.project_id AS id, p.name, p.manifest_version AS version, p.created_at, p.updated_at
        FROM project_locations l JOIN projects p ON p.project_id = l.project_id
-      WHERE l.canonical_path = ? AND p.project_id NOT GLOB 'project_missing_*'`,
-    [path],
+      WHERE l.canonical_path = ? AND p.project_id NOT GLOB 'project_missing_*'
+        AND NOT EXISTS (SELECT 1 FROM workspace_retirements WHERE ${retirementPathMatch})`,
+    [path, path],
   );
+  if (!row) await assertWorkspaceNotRetiring(store, path);
   return row
     ? {
         ...row,
@@ -37,8 +52,9 @@ export async function ensureRegisteredProject(
       sql: `INSERT INTO projects (project_id, name, manifest_version, created_at, updated_at, last_seen_at)
            SELECT ?, ?, 1, ?, ?, ?
            WHERE NOT EXISTS (SELECT 1 FROM project_locations
-              WHERE canonical_path = ? AND project_id NOT GLOB 'project_missing_*')`,
-      params: [id, name, now, now, now, path],
+              WHERE canonical_path = ? AND project_id NOT GLOB 'project_missing_*')
+             AND NOT EXISTS (SELECT 1 FROM workspace_retirements WHERE ${retirementPathMatch})`,
+      params: [id, name, now, now, now, path, path],
     },
     {
       sql: `INSERT INTO project_locations (canonical_path, project_id, is_managed, is_pinned, last_seen_at)

@@ -6,6 +6,7 @@ import {
 import { withWorkspaceMutation, WorkspaceLifecycleBusyError } from "./workspace-lifecycle.js";
 import type { JobCoordinator } from "../jobs/job-coordinator.js";
 import type { NodeSessionService } from "../node/node-session-service.js";
+import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import {
@@ -244,6 +245,10 @@ export async function createWorkspace(
 ) {
   const path = join(rootDir(), workspaceName(input));
   return mutateWorkspace([path], async () => {
+    if (workspaceRepository) {
+      const parent = await realpath(dirname(path)).catch(() => dirname(path));
+      await workspaceRepository.assertNotRetiring(join(parent, basename(path)));
+    }
     await ensureWorkspaceAvailable(path);
     await mkdir(path, { recursive: true });
     return workspaceInfo(path, workspaceRepository, activity, repository);
@@ -329,6 +334,65 @@ async function renameManagedDirectory(source: string, destination: string): Prom
   await rename(from, to);
 }
 
+async function managedRetirementPath(requested: string): Promise<string> {
+  const configuredRoot = rootDir();
+  const path = resolve(requested);
+  if (!pathIsInside(configuredRoot, path) || relative(configuredRoot, dirname(path)) !== "")
+    throw workspaceError(
+      "forbidden",
+      "Can only delete a direct child of the managed workspace root",
+    );
+  const root = await realpath(configuredRoot).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") throw workspaceError("not_found", "Workspace not found");
+    throw error;
+  });
+  return join(root, basename(path));
+}
+
+async function completeWorkspaceRetirement(
+  repository: WorkspaceRepository,
+  intent: NonNullable<Awaited<ReturnType<WorkspaceRepository["getRetirement"]>>>,
+): Promise<void> {
+  const { workspace_path: source, token, metadata_key: metadataKey, retired } = intent;
+  const root = await realpath(rootDir());
+  if (
+    dirname(source) !== root ||
+    !/^[\da-f-]{36}$/.test(token) ||
+    !/^[\da-f]{64}$/.test(metadataKey)
+  )
+    throw workspaceError("forbidden", "Invalid managed workspace retirement");
+  const staged = join(root, `.pi-science-retired-${token}`);
+
+  if (!retired) {
+    const directoryEntry = (path: string) =>
+      lstat(path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+    // Leave the staged directory in place until the SQLite move is durable.
+    // Its presence identifies the old files even if the original path is reused.
+    const stagedDirectory = await directoryEntry(staged);
+    if (stagedDirectory) {
+      if (!stagedDirectory.isDirectory() || stagedDirectory.isSymbolicLink())
+        throw workspaceError("conflict", "Workspace deletion staging path is not a directory");
+    } else {
+      const original = await directoryEntry(source);
+      if (original) {
+        if (!original.isDirectory() || original.isSymbolicLink())
+          throw workspaceError("conflict", "Workspace deletion source changed");
+        await renameManagedDirectory(source, staged);
+      }
+    }
+    await repository.retireLocation(intent);
+  }
+
+  // A replacement at source must survive retry. Its workspace-local metadata
+  // is independent; the old local metadata is inside the staged directory.
+  await rm(configPath(join("workspaces", metadataKey)), { recursive: true, force: true });
+  await rm(staged, { recursive: true, force: true });
+  await repository.finishRetirement(source, token);
+}
+
 async function moveRegisteredWorkspace(
   repository: WorkspaceRepository,
   projectId: string,
@@ -392,6 +456,7 @@ export async function renameWorkspace(catalog: WorkspaceCatalog, input: unknown,
         await realpath(dirname(destination)),
         basename(destination),
       );
+      await workspaceRepository.assertNotRetiring(canonicalDestination);
       if (await workspaceRepository.getByCanonicalPath(canonicalDestination))
         throw workspaceError("conflict", "Destination already has a workspace registration");
       await moveRegisteredWorkspace(
@@ -482,6 +547,8 @@ export async function rebindWorkspace(
   const source = location.canonical_path;
   const destination = await resolveRebindDestination(source, destinationPath);
   return mutateWorkspace([source, destination], async () => {
+    await workspaceRepository.assertNotRetiring(source);
+    await workspaceRepository.assertNotRetiring(destination);
     const current = await workspaceRepository.getByCanonicalPath(source);
     if (current?.project_id !== projectId)
       throw workspaceError("conflict", "Workspace location changed during rebinding");
@@ -516,6 +583,34 @@ export async function rebindWorkspace(
 export async function deleteWorkspace(catalog: WorkspaceCatalog, input: unknown) {
   const requested = String(input ?? "");
   return mutateWorkspace([requested], async () => {
+    const repository = catalog.workspaceRepository;
+    if (repository) {
+      const candidate = await managedRetirementPath(requested);
+      // Serialize retries across processes as well as within this catalog.
+      const lockPath = process.platform === "win32" ? candidate.toLowerCase() : candidate;
+      const lockKey = createHash("sha256").update(lockPath).digest("hex");
+      return withFileWriteLock(
+        configPath(join("workspace-retirement-locks", lockKey)),
+        async () => {
+          let intent = await repository.getRetirement(candidate);
+          if (!intent) {
+            const path = await mutableWorkspacePath(catalog, requested, "delete");
+            await closeWorkspaceRuntimes(catalog, path);
+            const location = await repository.getByCanonicalPath(path);
+            const projectId = location?.project_id ?? (await ensureProject(path)).id;
+            await repository.beginRetirement(projectId, path);
+            intent = await repository.getRetirement(path);
+            if (!intent || intent.project_id !== projectId)
+              throw workspaceError(
+                "unavailable",
+                "Workspace deletion intent could not be recorded",
+              );
+          }
+          await completeWorkspaceRetirement(repository, intent);
+          return { ok: true };
+        },
+      );
+    }
     const path = await mutableWorkspacePath(catalog, requested, "delete");
     await closeWorkspaceRuntimes(catalog, path);
     try {
@@ -523,8 +618,6 @@ export async function deleteWorkspace(catalog: WorkspaceCatalog, input: unknown)
     } catch {
       throw workspaceError("not_found", "Workspace not found");
     }
-    const location = await catalog.workspaceRepository?.getByPath(path, true);
-    if (location) await catalog.workspaceRepository?.retireLocation(location.project_id, path);
     await removeWorkspaceMetadata(path);
     return { ok: true };
   });

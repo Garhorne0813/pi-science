@@ -95,6 +95,11 @@ const migrationFiles = [
     name: "0019_session_creation_state.sql",
     url: new URL("./migrations/0019_session_creation_state.sql", import.meta.url),
   },
+  {
+    version: 20,
+    name: "0020_workspace_retirements.sql",
+    url: new URL("./migrations/0020_workspace_retirements.sql", import.meta.url),
+  },
 ] as const;
 
 export async function loadMigrations(): Promise<Migration[]> {

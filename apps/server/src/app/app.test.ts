@@ -34,6 +34,7 @@ import type {
 import { modelConfigSnapshotSchema } from "@pi-science/contracts";
 import { ModelConfigService } from "../model-config/model-config-service.js";
 import { InMemorySqliteStateStore, SqliteStateStore } from "../storage/sqlite/state-store.js";
+import { SqliteAdmissionError } from "../storage/sqlite/errors.js";
 
 const openApps: Array<{ close(): Promise<unknown> }> = [];
 
@@ -459,6 +460,95 @@ describe("Node control plane", () => {
         ]);
         expect(await modules.stateStore.all("SELECT workspace_path FROM session_events")).toEqual([
           { workspace_path: registered },
+        ]);
+        expect(await modules.stateStore.all("PRAGMA foreign_key_check")).toEqual([]);
+      } finally {
+        await app.close();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it.each(["rejected", "ack-lost"])(
+    "fences a deleted workspace path until its SQLite retirement can be retried (%s)",
+    async (fault) => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), "pi-science-retire-recovery-")));
+      const source = join(root, "workspace");
+      vi.stubEnv("PI_SCIENCE_HOME", join(root, "state"));
+      vi.stubEnv("PI_SCIENCE_WORKSPACES", root);
+      await mkdir(source);
+      await writeFile(join(source, "old.txt"), "old files");
+      const settings = config("http://127.0.0.1:1", { nodeProject: false, nodeSessions: true });
+      const start = () => {
+        const modules = createServerModules(settings, { sqliteEnabled: true });
+        vi.spyOn(modules.mcp, "ensureBuiltins").mockResolvedValue(undefined);
+        const app = buildApp(settings, modules);
+        return { app, modules };
+      };
+      let { app, modules } = start();
+      const openWorkspace = () =>
+        app.inject({ method: "POST", url: "/api/workspaces/open", payload: { path: source } });
+      const deleteWorkspace = () =>
+        app.inject({ method: "DELETE", url: "/api/workspaces/delete", payload: { path: source } });
+      const createWorkspace = () =>
+        app.inject({ method: "POST", url: "/api/workspaces", payload: { name: "workspace" } });
+      try {
+        const opened = await openWorkspace();
+        expect(opened.statusCode, opened.body).toBe(200);
+        const oldProject = opened.json().project_id;
+        await modules.stateStore.core(source, {
+          action: "create",
+          sessionId: "old-session",
+          ownership: { purpose: "conversation" },
+        });
+        await modules.events.publish(source, "old-session", { type: "fixture", text: "old event" });
+        await mkdir(workspaceStateRoot(source), { recursive: true });
+        await writeFile(join(workspaceStateRoot(source), "old.txt"), "old metadata");
+
+        const retire = modules.workspaces.retireLocation.bind(modules.workspaces);
+        vi.spyOn(modules.workspaces, "retireLocation").mockImplementationOnce(async (...args) => {
+          await expect(stat(source)).rejects.toMatchObject({ code: "ENOENT" });
+          if (fault === "ack-lost") await retire(...args);
+          throw new SqliteAdmissionError("SQLITE_OVERLOADED");
+        });
+        const failed = await deleteWorkspace();
+        expect(failed.statusCode, failed.body).toBe(503);
+        expect((await modules.workspaces.getRetirement(source))?.retired).toBe(
+          fault === "ack-lost" ? 1 : 0,
+        );
+        const create = await createWorkspace();
+        expect(create.statusCode, create.body).toBe(409);
+        await expect(stat(source)).rejects.toMatchObject({ code: "ENOENT" });
+        await app.close();
+        ({ app, modules } = start());
+
+        // A replacement created outside the catalog is fenced too, but delete
+        // retry only cleans up the staged original directory.
+        await mkdir(join(source, ".pi-science"), { recursive: true });
+        const replacement = join(source, ".pi-science", "replacement.txt");
+        await writeFile(replacement, "new files");
+        const blocked = await openWorkspace();
+        expect(blocked.statusCode, blocked.body).toBe(409);
+        const listed = await app.inject(`/api/sessions?cwd=${encodeURIComponent(source)}`);
+        expect(listed.statusCode, listed.body).toBe(403);
+        if (fault === "rejected") await rm(source, { recursive: true });
+        const deleted = await deleteWorkspace();
+        expect(deleted.statusCode, deleted.body).toBe(200);
+        if (fault === "ack-lost") expect(await readFile(replacement, "utf8")).toBe("new files");
+        await expect(stat(workspaceStateRoot(source))).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await modules.workspaces.getRetirement(source)).toBeNull();
+
+        const reopened = await (fault === "rejected" ? createWorkspace() : openWorkspace());
+        expect(reopened.statusCode, reopened.body).toBe(200);
+        expect(reopened.json().project_id).not.toBe(oldProject);
+        const sessions = await app.inject(`/api/sessions?cwd=${encodeURIComponent(source)}`);
+        expect(sessions.json()).toEqual([]);
+        expect(await modules.stateStore.all("SELECT workspace_path FROM core_sessions")).toEqual([
+          { workspace_path: expect.stringContaining("retired-workspaces") },
+        ]);
+        expect(await modules.stateStore.all("SELECT workspace_path FROM session_events")).toEqual([
+          { workspace_path: expect.stringContaining("retired-workspaces") },
         ]);
         expect(await modules.stateStore.all("PRAGMA foreign_key_check")).toEqual([]);
       } finally {
