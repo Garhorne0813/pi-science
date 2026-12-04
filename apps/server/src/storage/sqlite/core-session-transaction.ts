@@ -310,7 +310,7 @@ function read(db: DatabaseSync, workspace: string, command: CoreRead): unknown {
     case "deliveries": {
       const rows = db
         .prepare(
-          `SELECT payload_json FROM core_entries
+          `SELECT payload_json FROM core_entries INDEXED BY core_entries_delivery
         WHERE ${sessionKey} AND kind = 'entry' AND entry_type = 'message'
           AND json_extract(payload_json, '$.message.role') = 'user'
           AND json_extract(payload_json, '$.message.client_message_id') IN (SELECT value FROM json_each(?))
