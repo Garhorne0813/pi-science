@@ -1,3 +1,5 @@
+import { realpath } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { withStateStore } from "../../storage/sqlite/standalone-state.js";
 import type { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { workspaceIdentity } from "../../support/workspace-identity.js";
@@ -29,6 +31,16 @@ function registration(row: RegistrationRow): AgentSessionRegistration {
   };
 }
 
+async function canonicalTarget(target: string): Promise<string> {
+  if (!isAbsolute(target)) return target;
+  const parent = dirname(target);
+  if (parent === target) return target;
+  // A cleanup target may already be missing. Canonicalize the nearest
+  // existing directory, while keeping the final filename for unlink.
+  const canonicalParent = await realpath(parent).catch(() => canonicalTarget(parent));
+  return join(canonicalParent, basename(target));
+}
+
 /** Durable ownership outlives transcripts, and prevents deleted sessions from reappearing. */
 export class AgentSessionRegistry {
   constructor(private readonly stateStore?: SqliteStateStore) {}
@@ -57,6 +69,7 @@ export class AgentSessionRegistry {
     ownership?: Pick<AgentSessionRegistration, "purpose" | "parentSessionId">,
   ): Promise<void> {
     const now = new Date().toISOString();
+    const storedTarget = await canonicalTarget(target);
     const result = await withStateStore(this.stateStore, (store) =>
       store.run(
         `INSERT INTO session_registry
@@ -72,7 +85,7 @@ export class AgentSessionRegistry {
         [
           workspaceIdentity(cwd),
           sessionId,
-          target,
+          storedTarget,
           ownership?.purpose ?? null,
           ownership?.parentSessionId ?? null,
           now,
@@ -86,6 +99,7 @@ export class AgentSessionRegistry {
 
   async markDeleted(cwd: string, sessionId: string, target: string): Promise<void> {
     const now = new Date().toISOString();
+    const storedTarget = await canonicalTarget(target);
     await withStateStore(this.stateStore, (store) =>
       store.run(
         `INSERT INTO session_registry
@@ -94,7 +108,7 @@ export class AgentSessionRegistry {
          ON CONFLICT (workspace_path, session_id) DO UPDATE SET
            state = 'deleted', target = excluded.target, updated_at = excluded.updated_at,
            revision = session_registry.revision + 1`,
-        [workspaceIdentity(cwd), sessionId, target, now, now],
+        [workspaceIdentity(cwd), sessionId, storedTarget, now, now],
       ),
     );
   }
