@@ -1,4 +1,10 @@
 import {
+  coreStorageRequestSchema,
+  coreStorageResponseSchema,
+  type CoreStorageRequest,
+  type CoreStorageResponse,
+} from "./core-storage-bridge.js";
+import {
   executionRequestSchema,
   executionResponseSchema,
   type ExecutionRequest,
@@ -42,6 +48,7 @@ export interface AgentRuntimeStartOptions {
   /** Opaque service-issued authority, never a model tool parameter. */
   executionGrantId?: string;
   sessionsRoot: string;
+  coreSessionId?: string;
   model: { provider: string; modelId: string };
   thinking?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   settings?: RuntimeSettings;
@@ -88,6 +95,7 @@ export type EnvironmentOperation = z.infer<typeof environmentOperationSchema>;
 export type EnvironmentResponse = z.infer<typeof environmentResponseSchema>;
 
 export type WorkerCommand =
+  | CoreStorageResponse
   | EnvironmentResponse
   | ExecutionResponse
   | { type: "approval_granted"; id: string }
@@ -97,6 +105,7 @@ export type WorkerCommand =
   | { type: "shutdown" };
 
 export type WorkerEvent =
+  | CoreStorageRequest
   | ExecutionRequest
   | { type: "environment_request"; id: string; operation: EnvironmentOperation }
   | { type: "environment_cancel"; id: string }
@@ -111,6 +120,7 @@ const startOptionsSchema = z
   .object({
     cwd: z.string().min(1),
     sessionsRoot: z.string().min(1),
+    coreSessionId: z.string().min(1).optional(),
     sessionId: z.string().min(1).optional(),
     parentSessionId: z.string().optional(),
     depth: z.number().int().nonnegative().optional(),
@@ -155,6 +165,7 @@ const startOptionsSchema = z
   })
   .strict();
 export const workerRequestSchema = z.discriminatedUnion("type", [
+  coreStorageResponseSchema,
   environmentResponseSchema,
   executionResponseSchema,
   z.object({ type: z.literal("approval_granted"), id: z.string().uuid() }).strict(),
@@ -184,6 +195,7 @@ export const workerRequestSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("shutdown") }).strict(),
 ]);
 export const workerEventSchema = z.discriminatedUnion("type", [
+  coreStorageRequestSchema,
   executionRequestSchema,
   z
     .object({

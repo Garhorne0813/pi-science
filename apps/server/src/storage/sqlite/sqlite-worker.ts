@@ -49,8 +49,32 @@ const journalMode = String(
 port.postMessage({ type: "ready", journalMode });
 
 let closing = false;
+let coreExecutor: typeof import("./core-session-transaction.js").executeCore | undefined;
+let coreLoading: Promise<void> | undefined;
 
 port.on("message", (request: SqliteRequest) => {
+  if (request.type === "core" && !coreExecutor && !coreLoading) {
+    // Core's SDK is only needed on connections servicing Core traffic.
+    // Admit subsequent requests behind the same promise to preserve FIFO.
+    coreLoading = import("./core-session-transaction.js")
+      .then(({ executeCore }) => {
+        coreExecutor = executeCore;
+      })
+      .finally(() => {
+        coreLoading = undefined;
+      });
+  }
+  if (coreLoading) {
+    void coreLoading.then(
+      () => handleRequest(request),
+      (error: unknown) => respondError(request.id, error),
+    );
+    return;
+  }
+  handleRequest(request);
+});
+
+function handleRequest(request: SqliteRequest) {
   if (closing && request.type !== "close") {
     respondError(request.id, new Error("SQLite worker is closing"), "SQLITE_CLOSED");
     return;
@@ -59,6 +83,10 @@ port.on("message", (request: SqliteRequest) => {
   const reply = (value: unknown) => respond(request.id, value, startedAt);
   try {
     switch (request.type) {
+      case "core":
+        if (!coreExecutor) throw new Error("Core storage executor is unavailable");
+        reply(coreExecutor(database, request.workspace, request.command));
+        break;
       case "queue":
         reply(executeQueue(database, request.command));
         break;
@@ -99,7 +127,7 @@ port.on("message", (request: SqliteRequest) => {
   } catch (error) {
     respondError(request.id, error);
   }
-});
+}
 
 function runBatch(statements: SqlStatement[]) {
   database.exec("BEGIN IMMEDIATE");

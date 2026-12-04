@@ -86,7 +86,7 @@ function harness(
     liveSessions: () => [{ id: sessionId, cwd }],
   } as unknown as NodeSessionService;
   const repository = {
-    findPath: async () => "/tmp/session.jsonl",
+    findSession: async () => ({ kind: "file", path: "/tmp/session.jsonl" }),
   } as unknown as AgentSessionRepository;
   const app = Fastify({ logger: false });
   registerSessionMessageRoutes(app, sessions, repository, {
@@ -705,7 +705,7 @@ describe("follow-up queue routes", () => {
       command: vi.fn(),
       liveSessions: () => [],
     } as unknown as NodeSessionService;
-    const repository = { findPath: async () => null } as unknown as AgentSessionRepository;
+    const repository = { findSession: async () => null } as unknown as AgentSessionRepository;
     const isolated = Fastify({ logger: false });
     registerSessionMessageRoutes(isolated, sessions, repository, {
       queue: new SessionQueueRepository(store),

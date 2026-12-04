@@ -159,6 +159,7 @@ describe("agent-core product tools", () => {
         executions,
         undefined,
         new AgentSessionRegistry(store),
+        store,
       );
       cleanup.push(() => manager.shutdownAll());
       const runtime = await openHiddenTask(

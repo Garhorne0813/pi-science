@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { request as httpRequest } from "node:http";
 import { sessionFixturePath, writeSessionFixture } from "../support/session-test-fixture.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./app.js";
@@ -191,6 +191,106 @@ describe("Node control plane", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it("creates, clones, reopens, and deletes sessions through the SQLite Worker storage path", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "pi-science-core-sqlite-app-")));
+    const cwd = join(root, "workspace");
+    await mkdir(join(cwd, ".pi-science"), { recursive: true });
+    vi.stubEnv("PI_SCIENCE_HOME", join(root, "state"));
+    vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "trusted-host");
+    const settings = config("http://127.0.0.1:1", {
+      nodeSessions: true,
+      nodePiManager: true,
+      nodeProject: false,
+      nodeCatalog: false,
+    });
+    const path = join(root, "state.sqlite");
+    const start = () => {
+      const modules = createServerModules(settings, {
+        sqliteEnabled: true,
+        stateStore: new SqliteStateStore({ path, separateReader: true }),
+      });
+      const app = buildApp(settings, modules);
+      openApps.push(app);
+      return { app, modules };
+    };
+    const first = start();
+    const query = `?cwd=${encodeURIComponent(cwd)}`;
+    try {
+      const created = await first.app.inject({
+        method: "POST",
+        url: "/api/sessions",
+        payload: { cwd, config: { model: "openai/gpt-4.1-mini", skills: [], extensions: [] } },
+      });
+      expect(created.statusCode, created.body).toBe(201);
+      const id = created.json().id as string;
+      expect(await first.modules.sessionRepository.findSession(cwd, id)).toEqual({
+        kind: "sqlite",
+        id,
+      });
+      expect(await first.modules.sessionRegistry.get(cwd, id)).toMatchObject({
+        state: "active",
+        target: id,
+      });
+      const cloned = await first.app.inject({
+        method: "POST",
+        url: `/api/sessions/${id}/fork${query}`,
+      });
+      expect(cloned.statusCode, cloned.body).toBe(200);
+      const cloneId = cloned.json().id as string;
+      expect(await first.modules.sessionRegistry.get(cwd, cloneId)).toMatchObject({
+        state: "active",
+        purpose: "conversation",
+        parentSessionId: id,
+      });
+      await expect(stat(sessionFixturePath(cwd, id))).rejects.toMatchObject({ code: "ENOENT" });
+      const receipt = { client_message_id: "sqlite-steer", delivery_attempt_id: "sqlite-attempt" };
+      expect(
+        await first.modules.sessions.command(id, cwd, "steer", {
+          message: "save for later",
+          ...receipt,
+        }),
+      ).toMatchObject({ success: true });
+      await first.app.close();
+
+      const second = start();
+      expect(
+        (await second.app.inject({ method: "GET", url: "/api/sessions" + query })).json(),
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id }),
+          expect.objectContaining({ id: cloneId }),
+        ]),
+      );
+      expect(await second.modules.sessions.resume(cloneId, cwd)).toMatchObject({ success: true });
+      expect(await second.modules.sessions.resume(id, cwd)).toMatchObject({ success: true });
+      expect(
+        await second.modules.sessions.checkLiveDelivery(id, cwd, { mode: "steer", ...receipt }),
+      ).toMatchObject({ success: true, data: { accepted: true } });
+      expect(
+        await second.modules.sessions.checkLiveDelivery(id, cwd, {
+          mode: "steer",
+          ...receipt,
+          delivery_attempt_id: "wrong-attempt",
+        }),
+      ).toMatchObject({ success: true, data: { accepted: false } });
+      const deleted = await second.app.inject({
+        method: "DELETE",
+        url: `/api/sessions/${id}${query}`,
+      });
+      expect(deleted.statusCode, deleted.body).toBe(200);
+      expect(await second.modules.sessionRegistry.get(cwd, id)).toMatchObject({ state: "deleted" });
+      expect(
+        await second.modules.stateStore.get("SELECT 1 FROM core_sessions WHERE session_id = ?", [
+          id,
+        ]),
+      ).toBeNull();
+      expect(await second.modules.sessionRepository.findSession(cwd, id)).toBeNull();
+    } finally {
+      await Promise.all(openApps.splice(0).map((app) => app.close()));
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   it("owns health without a Python scientific worker", async () => {
     const settings = config("http://127.0.0.1:1");

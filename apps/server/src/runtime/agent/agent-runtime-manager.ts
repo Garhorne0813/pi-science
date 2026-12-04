@@ -1,3 +1,4 @@
+import type { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { AgentSessionRegistry } from "./agent-session-registry.js";
 import { workspaceIdentity } from "./workspace-session-identity.js";
 import { pathIsInside } from "../../support/platform-utils.js";
@@ -73,6 +74,7 @@ export class AgentRuntimeManager {
     private readonly executions?: ExecutionRepository,
     private readonly handleEnvironment?: HandleEnvironmentOperation,
     readonly registry = new AgentSessionRegistry(),
+    readonly coreStore?: SqliteStateStore,
   ) {}
   private readonly retirements = new Map<
     string,
@@ -212,6 +214,7 @@ export class AgentRuntimeManager {
         undefined,
         this.handleEnvironment,
         this.executions,
+        this.coreStore,
       );
     } catch (error) {
       capacity.delete(slot);

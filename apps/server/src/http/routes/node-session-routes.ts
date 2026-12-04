@@ -198,7 +198,7 @@ export function registerNodeSessionRoutes(
         const sessionId = request.params.session_id;
         const workspace = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
         if (!workspace) return reply;
-        const exists = await sessionRepository.findPath(workspace, sessionId);
+        const exists = await sessionRepository.findSession(workspace, sessionId);
         if (!exists)
           return reply.code(404).send({ ok: false, code: "not_found", error: "session not found" });
         const manual = (request.body as { manual?: unknown } | undefined)?.manual === true;
@@ -226,7 +226,7 @@ export function registerNodeSessionRoutes(
           title,
           claim,
           expected,
-          async () => (await sessionRepository.findPath(workspace, sessionId)) !== null,
+          async () => (await sessionRepository.findSession(workspace, sessionId)) !== null,
         );
         if (applied.applied) return { ok: true, title, revision: applied.revision };
         return applied.reason === "gone"
@@ -261,9 +261,8 @@ export function registerNodeSessionRoutes(
         const initialize = body.mode === "initialize";
         const workspace = await sessionWorkspace(queryString(request.query, "cwd", "."), reply);
         if (!workspace) return reply;
-        // A brand-new session is live before its JSONL lands on disk (the file is
-        // written when the first message arrives), so accept the derived-name PUT
-        // for live sessions too; unknown sessions still 404, scoped per workspace.
+        // Title initialization accepts sessions already known to this workspace,
+        // including sessions that only have a live runtime at this point.
         const exists = await hasSession(workspace, sessionId);
         if (!exists)
           return reply.code(404).send({ ok: false, code: "not_found", error: "session not found" });

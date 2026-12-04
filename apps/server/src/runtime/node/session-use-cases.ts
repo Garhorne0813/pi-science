@@ -76,7 +76,7 @@ export class PromptSubmissionService {
         return failure({ ok: false, code: "workspace_invalid", error: String(error) });
       }
       if (
-        !(await this.repository.findPath(workspace, sessionId)) &&
+        !(await this.repository.findSession(workspace, sessionId)) &&
         !this.sessions.liveSessions(workspace).some((session) => session.id === sessionId)
       ) {
         return failure({

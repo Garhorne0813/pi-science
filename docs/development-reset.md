@@ -1,10 +1,10 @@
 # Resetting development data
 
-Pi-Science uses the current development data format. To start with fresh application state, stop every running server and worker. Start the application with a new, empty `PI_SCIENCE_HOME` and open a new workspace directory. The application initializes its current SQLite schema on startup. If an earlier development database has a different schema checksum, use the fresh home above. Startup does not delete any existing data. The session index and history use the current Agent Core format. Older transcript files stay on disk for backup.
+Pi-Science uses the current development data format. To start with fresh application state, stop every running server and worker. Start the application with a new, empty `PI_SCIENCE_HOME` and open a new workspace directory. The application initializes its current SQLite schema on startup. If an earlier development database has a different schema checksum, use the fresh home above. Startup does not delete any existing data. The session index and history use the current Agent Core format in SQLite. Keep older transcript files in the workspace backup.
 
 Session titles are stored in `state.sqlite`. Legacy `session-titles.jsonl` files stay in the workspace as backups. A fresh home starts without imported titles.
 
-Migration `0011` is reserved for proactive Memory, `0012` is Session Queue, `0013` is Session Titles, and `0014` is Session Registry and delivery receipts. If a disposable development home applied the earlier draft Queue `0011` or Titles `0012`, keep that home as a backup and use a fresh one with the final sequence. Keep migration history intact.
+Migration `0011` is reserved for proactive Memory, `0012` is Session Queue, `0013` is Session Titles, `0014` is Session Registry and delivery receipts, and `0015` is Agent Core session storage. If a disposable development home applied the earlier draft Queue `0011` or Titles `0012`, keep that home as a backup and use a fresh one with the final sequence. Keep migration history intact.
 
 Before removing or reusing old directories, make a backup of the old `PI_SCIENCE_HOME` and the relevant workspaces. Include hidden workspace metadata. Removing those directories or their metadata can delete sessions, queues, artifact snapshots, environments, settings and credential references. Keep original research files and any separate credential store in the backup.
 
@@ -18,7 +18,7 @@ The session queue lives in `state.sqlite`. Before switching from a version that 
 
 Session ownership, deletion tombstones, and the Server's Prompt and Steer receipts are stored in `state.sqlite`. For this cutover, stop the old workers, resolve uncertain deliveries against the old conversation history, and start with a fresh home and workspace. Keep the old `agent-session-registry.json`, `prompt-requests.jsonl`, and `steer-requests/` in the backup. Old browser delivery IDs need manual verification before resubmission.
 
-At this stage, the Agent Core transcript and its Worker inbox still live on disk. Session deletion commits a SQLite tombstone before removing the Core transcript. If cleanup fails, repeat the deletion after resolving the filesystem error. If the process stops during creation, inspect unregistered transcripts with the Server stopped before deciding whether to keep or archive them.
+Agent Core writes its entries, branches, values and Worker inbox through the Server's SQLite writer. Session creation and fork record Core state and ownership in one transaction. Session deletion removes Core entries and preserves the registry tombstone in one transaction. Keep the old `agent-sessions/` and `agent-task-links/` directories in the backup. A fresh home starts without imported transcripts or hidden task links.
 
 An expired Steer reservation means no Worker handoff began. The browser may retry with the same delivery ID. After the handoff begins, an interrupted Server can no longer prove whether IPC was sent. Steer uses at-most-once handoff in this case. The Worker can confirm acceptance from its durable inbox or transcript. Missing evidence leaves the request indeterminate. Use **Check delivery** to query the saved request. If the result permits a retry, re-enter the original message and choose **Retry Steer** for that request. A regular send creates a new request, even when its text matches.
 

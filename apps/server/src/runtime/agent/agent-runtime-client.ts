@@ -1,3 +1,11 @@
+import { uuidv7 } from "@earendil-works/pi-agent-core";
+import type { SqliteStateStore } from "../../storage/sqlite/state-store.js";
+import {
+  parseCoreStorageCommand,
+  MAX_CORE_IPC_PENDING,
+  type CoreStorageRequest,
+  type CoreStorageResponse,
+} from "./worker/core-storage-bridge.js";
 import { modelConfigSnapshotSchema } from "@pi-science/contracts";
 import {
   ModelConfigService,
@@ -195,6 +203,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   private currentSessionId = "";
   private stderrTail = "";
   private handleExecution?: RequestBashExecution;
+  private readonly coreRequests = new Map<string, Promise<CoreStorageResponse["result"]>>();
   private readonly executionRequests = new Map<string, Promise<ExecutionResponse["result"]>>();
   private readonly environmentRequests = new Map<string, AbortController>();
   private readonly approvalLeases = new Map<
@@ -208,6 +217,12 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     readonly cwd: string,
     timeoutMs: number,
     private readonly handleEnvironment?: HandleEnvironmentOperation,
+    private readonly core?: {
+      store: SqliteStateStore;
+      sessionId: string;
+      existing: boolean;
+      parentSessionId?: string;
+    },
   ) {
     super();
     this.timeoutMs = timeoutMs;
@@ -226,6 +241,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     timeoutMs = DEFAULT_TIMEOUT_MS,
     handleEnvironment?: HandleEnvironmentOperation,
     executions: ExecutionRepository = executionRepository,
+    coreStore?: SqliteStateStore,
   ): Promise<AgentCoreRuntimeClient> {
     // Bind all Worker callers (sessions, titles, research and subagents) at one
     // trusted boundary. Parent tasks may retain their already validated revision.
@@ -249,8 +265,10 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       !options.parentSessionId &&
       !options.budgetNodeId;
     const environmentOperations = workspaceOwner ? handleEnvironment : undefined;
+    const coreSessionId = coreStore ? (options.sessionId ?? uuidv7()) : undefined;
     const launch = {
       ...options,
+      coreSessionId,
       environmentOperations: !!environmentOperations,
       settings: {
         ...options.settings,
@@ -273,7 +291,20 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       execArgv: entry.execArgv,
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
-    const client = new AgentCoreRuntimeClient(child, options.cwd, timeoutMs, environmentOperations);
+    const client = new AgentCoreRuntimeClient(
+      child,
+      options.cwd,
+      timeoutMs,
+      environmentOperations,
+      coreStore && coreSessionId
+        ? {
+            store: coreStore,
+            sessionId: coreSessionId,
+            existing: !!options.sessionId,
+            parentSessionId: options.parentSessionId,
+          }
+        : undefined,
+    );
     try {
       const result = await client.request(
         { type: "initialize", options: { ...launch, env: env as Record<string, string> } },
@@ -286,7 +317,10 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
           : undefined;
       if (typeof sessionId !== "string" || !sessionId)
         throw new Error("agent runtime returned no session ID");
-      if (options.sessionId && options.sessionId !== sessionId)
+      if (
+        (coreSessionId ?? options.sessionId) &&
+        (coreSessionId ?? options.sessionId) !== sessionId
+      )
         throw new Error("agent runtime returned an unexpected session ID");
       client.currentSessionId = sessionId;
       if (!options.allowedTools || options.allowedTools.includes("bash")) {
@@ -305,6 +339,11 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       return client;
     } catch (error) {
       await client.shutdown();
+      if (coreStore && coreSessionId && !options.sessionId) {
+        await coreStore
+          .core(options.cwd, { action: "delete", sessionId: coreSessionId })
+          .catch(() => undefined);
+      }
       throw error;
     }
   }
@@ -377,7 +416,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
 
   /** After exit no new requests are admitted, but accepted repository work may still commit. */
   async drainExecutionRequests(): Promise<void> {
-    await Promise.allSettled(this.executionRequests.values());
+    await Promise.allSettled([...this.executionRequests.values(), ...this.coreRequests.values()]);
   }
 
   private request(
@@ -443,6 +482,10 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       return;
     }
     const value = decoded.data;
+    if (value.type === "core_storage_request") {
+      void this.handleCoreRequest(value);
+      return;
+    }
     if (value.type === "execution_request") {
       void this.handleExecutionRequest(value);
       return;
@@ -517,6 +560,44 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       this.emit("malformed", `invalid result for ${pending.command}`);
       pending.reject(new Error(`invalid agent worker result for ${pending.command}`));
     } else pending.resolve(value.result);
+  }
+
+  private async handleCoreRequest({ id, command }: CoreStorageRequest): Promise<void> {
+    if (this.closed || this.coreRequests.has(id)) return;
+    let result: CoreStorageResponse["result"];
+    if (this.coreRequests.size >= MAX_CORE_IPC_PENDING) {
+      result = { error: "Core storage IPC overloaded" };
+    } else {
+      const task = this.executeCoreRequest(command);
+      this.coreRequests.set(id, task);
+      try {
+        result = await task;
+      } finally {
+        this.coreRequests.delete(id);
+      }
+    }
+    if (!this.closed)
+      await this.send({ type: "core_storage_result", id, result }).catch(() => undefined);
+  }
+
+  private async executeCoreRequest(input: unknown): Promise<CoreStorageResponse["result"]> {
+    try {
+      const command = parseCoreStorageCommand(input);
+      const core = this.core;
+      if (!core || command.sessionId !== core.sessionId)
+        throw new Error("Core storage is unavailable for this session");
+      if (command.action === "create" || command.action === "delete") {
+        if (core.existing || this.currentSessionId)
+          throw new Error("Worker cannot create or delete an established session");
+        if (command.action === "create")
+          command.ownership = { purpose: "conversation", parentSessionId: core.parentSessionId };
+      }
+      if (command.action === "fork" && (!this.currentSessionId || core.parentSessionId))
+        throw new Error("Worker cannot fork this session");
+      return { value: await core.store.core(this.cwd, command) };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   private async handleExecutionRequest({ id, operation }: ExecutionRequest): Promise<void> {

@@ -1,3 +1,5 @@
+import { workspaceIdentity } from "../../support/workspace-identity.js";
+import type { CoreSessionMetadata } from "../../storage/sqlite/core-session-command.js";
 import { withWorkspaceAdmission } from "../workspace/workspace-lifecycle.js";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -5,6 +7,7 @@ import {
   BACKGROUND_CONTEXT,
   JsonlSessionRepo,
   NodeExecutionEnv,
+  uuidv7,
 } from "@earendil-works/pi-agent-core/node";
 import {
   metadataRoot,
@@ -40,6 +43,22 @@ async function openHiddenTaskAdmitted(
   parent: string,
   purpose: "subagent" | "research" | "review",
 ): Promise<AgentCoreRuntimeClient> {
+  if (manager.coreStore) {
+    const cwd = workspaceIdentity(options.cwd);
+    const metadata = await manager.coreStore.core<CoreSessionMetadata>(cwd, {
+      action: "openHidden",
+      sessionId: uuidv7(),
+      taskKey: createHash("sha256").update(key).digest("hex"),
+      ownership: { purpose, parentSessionId: parent },
+    });
+    return manager.start(key, {
+      ...options,
+      cwd,
+      sessionId: metadata.id,
+      parentSessionId: parent,
+      deferActivation: true,
+    });
+  }
   const path = workspaceFile(
     options.cwd,
     `agent-task-links/${createHash("sha256").update(key).digest("hex")}.json`,

@@ -86,7 +86,8 @@ export function createServerModules(
   const events = new ConversationEventHub(eventStore);
   const executions = new ExecutionRepository(stateStore);
   const sessionRegistry = new AgentSessionRegistry(stateStore);
-  const sessionRepository = new AgentSessionRepository(sessionRegistry);
+  const coreStore = sqliteEnabled ? stateStore : undefined;
+  const sessionRepository = new AgentSessionRepository(sessionRegistry, coreStore);
   const runtimeCatalog = new AgentCoreCatalogService();
   const environments = new WorkspaceEnvironmentService(
     config?.micromambaExecutable,
@@ -146,6 +147,7 @@ export function createServerModules(
           : null;
       },
       sessionRegistry,
+      coreStore,
     ),
     repository: sessionRepository,
     turns: new DurableTurnLifecycle(events),
