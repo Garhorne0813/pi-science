@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
-import { basename, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { ensureProject } from "../../../project/project-registry.js";
+import { workspaceStateRoot } from "../../persistence.js";
 import type { SqliteStateStore } from "../state-store.js";
 
 export interface WorkspaceLocationInput {
@@ -203,6 +204,11 @@ export class WorkspaceRepository {
     const from = preservePath ? resolve(fromValue) : await canonicalPath(fromValue);
     const to = preservePath ? resolve(toValue) : await canonicalPath(toValue);
     if (!from || !to) throw new Error("Both workspace paths are required");
+    // The source directory may already have been renamed by the caller.
+    const source = join(await realpath(dirname(from)).catch(() => dirname(from)), basename(from));
+    const destination = join(await realpath(dirname(to)).catch(() => dirname(to)), basename(to));
+    const sourceMetadata = workspaceStateRoot(source);
+    const destinationMetadata = workspaceStateRoot(destination);
     await this.store.batch([
       {
         sql: "UPDATE project_locations SET canonical_path = ? WHERE canonical_path = ? AND project_id = ?",
@@ -230,6 +236,41 @@ export class WorkspaceRepository {
           Date.now(),
           projectId,
           from,
+        ],
+      },
+      { sql: "PRAGMA defer_foreign_keys = ON" },
+      ...[
+        "session_queue_state",
+        "session_queue_entries",
+        "session_titles",
+        "prompt_delivery_receipts",
+        "steer_delivery_receipts",
+      ].map((table) => ({
+        sql: `UPDATE ${table} SET workspace_path = ? WHERE workspace_path = ?`,
+        params: [destination, source],
+      })),
+      {
+        // Both workspace-local and relocated transcript paths move on rename.
+        sql: `UPDATE session_registry SET workspace_path = ?, target = CASE
+                WHEN substr(target, 1, length(?) + 1) = ? || ?
+                  THEN ? || substr(target, length(?) + 1)
+                WHEN substr(target, 1, length(?) + 1) = ? || ?
+                  THEN ? || substr(target, length(?) + 1)
+                ELSE target END
+              WHERE workspace_path = ?`,
+        params: [
+          destination,
+          source,
+          source,
+          sep,
+          destination,
+          source,
+          sourceMetadata,
+          sourceMetadata,
+          sep,
+          destinationMetadata,
+          sourceMetadata,
+          source,
         ],
       },
       {

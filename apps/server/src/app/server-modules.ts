@@ -1,6 +1,8 @@
 import { AgentCoreSessionService } from "../runtime/agent/agent-core-session-service.js";
 import { withWorkspaceAdmission } from "../runtime/workspace/workspace-lifecycle.js";
 import { AgentRuntimeManager } from "../runtime/agent/agent-runtime-manager.js";
+import { PromptRequestRepository } from "../runtime/node/prompt-request-repository.js";
+import { SteerRequestLedger } from "../runtime/node/steer-request-ledger.js";
 import { AgentSessionRegistry } from "../runtime/agent/agent-session-registry.js";
 import { DurableTurnLifecycle } from "../runtime/artifacts/turn-lifecycle.js";
 import { DurableEventStore } from "../runtime/events/event-store.js";
@@ -39,6 +41,8 @@ export interface ServerModules {
   readonly sessions: NodeSessionService;
   readonly events: ConversationEventHub;
   readonly sessionRepository: AgentSessionRepository;
+  readonly sessionRegistry: AgentSessionRegistry;
+  readonly steerRequests: SteerRequestLedger;
   readonly runtimeCatalog: Pick<RuntimeCatalogService, "getCatalog">;
   readonly settings: SettingsStore;
   readonly jobs: JobCoordinator;
@@ -81,7 +85,8 @@ export function createServerModules(
   const eventStore = new DurableEventStore();
   const events = new ConversationEventHub(eventStore);
   const executions = new ExecutionRepository(stateStore);
-  const sessionRepository = new AgentSessionRepository();
+  const sessionRegistry = new AgentSessionRegistry(stateStore);
+  const sessionRepository = new AgentSessionRepository(sessionRegistry);
   const runtimeCatalog = new AgentCoreCatalogService();
   const environments = new WorkspaceEnvironmentService(
     config?.micromambaExecutable,
@@ -140,9 +145,9 @@ export function createServerModules(
             }
           : null;
       },
+      sessionRegistry,
     ),
     repository: sessionRepository,
-    registry: new AgentSessionRegistry(),
     turns: new DurableTurnLifecycle(events),
     executions,
   });
@@ -162,7 +167,12 @@ export function createServerModules(
     new McpRuntimeProjection(mcpRepository),
   );
   if (sqliteEnabled) sessions.configureBeforeRuntimeStart((cwd) => mcp.materializeWorkspace(cwd));
-  const promptSubmissions = new PromptSubmissionService(sessions, sessionRepository);
+  const promptSubmissions = new PromptSubmissionService(
+    sessions,
+    sessionRepository,
+    new PromptRequestRepository(sessionRepository, undefined, stateStore),
+  );
+  const steerRequests = new SteerRequestLedger(stateStore);
   const approvalInteractions = new ApprovalInteractionService(
     sessions,
     sqliteEnabled ? { mcp, events } : undefined,
@@ -190,6 +200,8 @@ export function createServerModules(
     sessions,
     events,
     sessionRepository,
+    sessionRegistry,
+    steerRequests,
     runtimeCatalog,
     settings,
     jobs,

@@ -107,13 +107,14 @@ export async function workspaceInfo(
   path: string,
   workspaceRepository: WorkspaceRepository | undefined,
   activity: WorkspaceActivityCache,
+  repository = sessionRepository,
 ): Promise<Record<string, unknown>> {
   const project = await ensureProject(path);
   await workspaceRepository?.rememberWorkspace(path, {
     managed: pathIsInside(rootDir(), path, true),
     preservePath: pathIsInside(rootDir(), path, true),
   });
-  const [sessions, metadata] = await Promise.all([sessionRepository.list(path), stat(path)]);
+  const [sessions, metadata] = await Promise.all([repository.list(path), stat(path)]);
   const fileActivity = activity.get(path, metadata.mtime.getTime());
   const lastActivity = sessions.reduce(
     (latest, session) =>
@@ -184,8 +185,7 @@ async function updateWorkspaceLocation(
         break;
       }
     }
-    if (matching)
-      await workspaceRepository.moveLocation(projectId, matching.path, destination, true);
+    await workspaceRepository.moveLocation(projectId, matching?.path ?? source, destination, true);
     return;
   }
   const pinned = await readJson<string[]>(configPath("pinned.json"), []);
@@ -210,6 +210,7 @@ async function updateWorkspaceLocation(
 interface WorkspaceCatalog {
   activity: WorkspaceActivityCache;
   workspaceRepository?: WorkspaceRepository;
+  repository?: typeof sessionRepository;
   jobs?: Pick<JobCoordinator, "hasActive">;
   sessions?: Pick<NodeSessionService, "hasActiveOperations" | "closeIdleWorkspace">;
 }
@@ -236,10 +237,14 @@ async function ensureWorkspaceAvailable(path: string): Promise<void> {
   throw workspaceError("conflict", "Workspace already exists");
 }
 
-export async function listWorkspaces({ activity, workspaceRepository }: WorkspaceCatalog) {
+export async function listWorkspaces({
+  activity,
+  workspaceRepository,
+  repository,
+}: WorkspaceCatalog) {
   const result = await Promise.all(
     (await knownWorkspacePaths(workspaceRepository)).map((path) =>
-      workspaceInfo(path, workspaceRepository, activity),
+      workspaceInfo(path, workspaceRepository, activity, repository),
     ),
   );
   return result.sort((left, right) =>
@@ -248,17 +253,17 @@ export async function listWorkspaces({ activity, workspaceRepository }: Workspac
 }
 
 export async function createWorkspace(
-  { activity, workspaceRepository }: WorkspaceCatalog,
+  { activity, workspaceRepository, repository }: WorkspaceCatalog,
   input: unknown,
 ) {
   const path = join(rootDir(), workspaceName(input));
   await ensureWorkspaceAvailable(path);
   await mkdir(path, { recursive: true });
-  return workspaceInfo(path, workspaceRepository, activity);
+  return workspaceInfo(path, workspaceRepository, activity, repository);
 }
 
 export async function openWorkspace(
-  { activity, workspaceRepository }: WorkspaceCatalog,
+  { activity, workspaceRepository, repository }: WorkspaceCatalog,
   input: unknown,
 ) {
   const requestedPath = expandUserPath(String(input ?? ""));
@@ -272,7 +277,7 @@ export async function openWorkspace(
     throw workspaceError("not_found", "Folder not found");
   }
   await rememberExternalWorkspace(path, workspaceRepository);
-  return workspaceInfo(path, workspaceRepository, activity);
+  return workspaceInfo(path, workspaceRepository, activity, repository);
 }
 
 async function mutableWorkspacePath(
@@ -320,7 +325,7 @@ async function closeWorkspaceRuntimes({ sessions }: WorkspaceCatalog, path: stri
 }
 
 export async function renameWorkspace(catalog: WorkspaceCatalog, input: unknown, newName: unknown) {
-  const { activity, workspaceRepository } = catalog;
+  const { activity, workspaceRepository, repository } = catalog;
   const root = rootDir();
   const name = workspaceName(newName);
   const requested = String(input ?? "");
@@ -341,7 +346,7 @@ export async function renameWorkspace(catalog: WorkspaceCatalog, input: unknown,
       await updateProject(destination, { name });
       await updateWorkspaceLocation(source, destination, workspaceRepository, sourceProject.id);
       registryMoved = true;
-      return await workspaceInfo(destination, workspaceRepository, activity);
+      return await workspaceInfo(destination, workspaceRepository, activity, repository);
     } catch (error) {
       if (registryMoved)
         await updateWorkspaceLocation(

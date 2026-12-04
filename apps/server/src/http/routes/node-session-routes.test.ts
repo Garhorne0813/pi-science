@@ -14,17 +14,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerNodeSessionRoutes as registerNodeRoutesWithTitles } from "./node-session-routes.js";
 import { NodeSessionService } from "../../runtime/node/node-session-service.js";
 import { registerSessionReadRoutes as registerReadRoutesWithTitles } from "./session-routes.js";
-import { sessionRepository } from "../../runtime/agent/agent-session-repository.js";
+import { AgentSessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import { SessionTitleRepository } from "../../runtime/node/session-titles.js";
+import { AgentCoreSessionService } from "../../runtime/agent/agent-core-session-service.js";
+import { AgentRuntimeManager } from "../../runtime/agent/agent-runtime-manager.js";
+import { ConversationEventHub } from "../../runtime/events/conversation-event-hub.js";
+import { DurableTurnLifecycle } from "../../runtime/artifacts/turn-lifecycle.js";
 import { AgentSessionRegistry } from "../../runtime/agent/agent-session-registry.js";
 import { AI_TITLE_PROMPT_INSTRUCTION } from "../../runtime/title/title-prompt.js";
 
 const cleanup: string[] = [];
-const nodeSessionService = new NodeSessionService(undefined, undefined, {
+let nodeSessionService: NodeSessionService;
+let sessionRepository: AgentSessionRepository;
+let registry: AgentSessionRegistry;
+const environment = {
   async environment(_cwd: string, inherited: NodeJS.ProcessEnv = process.env) {
     return { ...inherited };
   },
-});
+};
 const original = { home: process.env.PI_SCIENCE_HOME };
 
 let titleStore: InMemorySqliteStateStore;
@@ -39,7 +46,16 @@ function registerNodeSessionRoutes(
   approvals?: Parameters<typeof registerNodeRoutesWithTitles>[5],
   useCases?: Parameters<typeof registerNodeRoutesWithTitles>[6],
 ): void {
-  registerNodeRoutesWithTitles(app, sessions, repository, ai, titles, approvals, useCases);
+  registerNodeRoutesWithTitles(app, sessions, repository, ai, titles, approvals, {
+    ...useCases,
+    promptSubmissions:
+      useCases?.promptSubmissions ??
+      new PromptSubmissionService(
+        sessions,
+        repository,
+        new PromptRequestRepository(repository, undefined, titleStore),
+      ),
+  });
 }
 
 function registerSessionReadRoutes(
@@ -54,6 +70,27 @@ beforeEach(async () => {
   titleStore = new InMemorySqliteStateStore();
   await titleStore.start();
   titleRepository = new SessionTitleRepository(titleStore);
+  registry = new AgentSessionRegistry(titleStore);
+  sessionRepository = new AgentSessionRepository(registry);
+  const events = new ConversationEventHub();
+  const agentCore = new AgentCoreSessionService(
+    events,
+    environment,
+    {},
+    {
+      manager: new AgentRuntimeManager(undefined, undefined, undefined, registry),
+      repository: sessionRepository,
+      turns: new DurableTurnLifecycle(events),
+    },
+  );
+  nodeSessionService = new NodeSessionService(
+    events,
+    sessionRepository,
+    environment,
+    undefined,
+    {},
+    agentCore,
+  );
   const root = join(
     tmpdir(),
     `pi-science-node-routes-${Date.now()}-${Math.random().toString(16).slice(2)}`,
@@ -377,7 +414,11 @@ describe("native Node conversation routes", () => {
     const cwd = await workspaceWithSessions(sessionId);
     const oldId = "8fd824aa-51d3-4f63-839c-09e021b7970b";
     const newId = "91d824aa-51d3-4f63-839c-09e021b7970b";
-    const beforeCrash = new PromptRequestRepository(sessionRepository, "server-before-crash");
+    const beforeCrash = new PromptRequestRepository(
+      sessionRepository,
+      "server-before-crash",
+      titleStore,
+    );
     await beforeCrash.withSessionMutationLock(cwd, sessionId, () =>
       beforeCrash.prepare(cwd, sessionId, oldId, "original"),
     );
@@ -386,7 +427,11 @@ describe("native Node conversation routes", () => {
       .mockResolvedValueOnce({ success: false, code: "busy", error: "Worker still busy" })
       .mockResolvedValueOnce({ success: true });
     const service = { command, liveSessions: () => [] } as unknown as NodeSessionService;
-    const restarted = new PromptRequestRepository(sessionRepository, "server-after-crash");
+    const restarted = new PromptRequestRepository(
+      sessionRepository,
+      "server-after-crash",
+      titleStore,
+    );
     const server = Fastify({ logger: false });
     registerNodeSessionRoutes(server, service, sessionRepository, undefined, undefined, undefined, {
       promptSubmissions: new PromptSubmissionService(service, sessionRepository, restarted),
@@ -1018,7 +1063,7 @@ describe("native Node conversation routes", () => {
         },
       },
     ]);
-    await new AgentSessionRegistry().register(cwd, sessionId, sessionFixturePath(cwd, sessionId), {
+    await registry.register(cwd, sessionId, sessionFixturePath(cwd, sessionId), {
       purpose: "subagent",
     });
     const server = app();

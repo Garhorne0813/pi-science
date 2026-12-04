@@ -276,7 +276,11 @@ export function registerSessionMessageRoutes(
             code: "runtime_command_failed",
           }));
         if (result.success) {
-          await steers.settle(workspace, sessionId, clientMessageId, claim.attemptId, "accepted");
+          await steers
+            .settle(workspace, sessionId, clientMessageId, claim.attemptId, "accepted")
+            .catch((error: unknown) => {
+              app.log.warn({ sessionId, err: error }, "Accepted steer receipt update deferred");
+            });
           return reply
             .code(202)
             .send({ ok: true, status: "accepted", client_message_id: clientMessageId });
@@ -603,7 +607,11 @@ export function registerSessionMessageRoutes(
           return reply.code(409).send({ ok: false, status: "indeterminate", code: "stale_claim" });
         }
         if (result.success) {
-          await steers.settle(workspace, sessionId, deliveryId, receipt.attemptId, "accepted");
+          await steers
+            .settle(workspace, sessionId, deliveryId, receipt.attemptId, "accepted")
+            .catch((error: unknown) => {
+              app.log.warn({ sessionId, err: error }, "Accepted steer receipt update deferred");
+            });
           const settled = await queue
             .settle(workspace, sessionId, entry.id, entry.claim_id, {
               status: "dispatched",

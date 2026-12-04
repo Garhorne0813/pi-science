@@ -219,7 +219,7 @@ export function buildApp(
       app,
       nodeSessionService,
       sessionRepository,
-      new AiTitleService(),
+      new AiTitleService(undefined, undefined, undefined, sessionRepository),
       titles,
       sqliteEnabled ? { mcp, events } : undefined,
       modules,
@@ -249,10 +249,23 @@ export function buildApp(
   registerNotebookRoutes(app, notebooks, config.internalToken);
   if (config.nodeCatalog !== false) registerCitationRoutes(app);
   if (config.nodeCatalog !== false)
-    registerCatalogRoutes(app, jobs, sqliteEnabled ? workspaces : undefined, nodeSessionService);
+    registerCatalogRoutes(
+      app,
+      jobs,
+      sqliteEnabled ? workspaces : undefined,
+      nodeSessionService,
+      sessionRepository,
+    );
   if (config.nodeProject !== false) {
     registerProjectRoutes(app, memory, memoryBackground);
-    registerMemoryRoutes(app, memory, memoryBackground, nodeSessionService, config.internalToken);
+    registerMemoryRoutes(
+      app,
+      memory,
+      memoryBackground,
+      nodeSessionService,
+      config.internalToken,
+      modules.sessionRegistry,
+    );
   }
 
   app.addHook("onReady", async () => {
@@ -285,6 +298,7 @@ export function buildApp(
   if (config.nodePiManager) {
     registerSessionMessageRoutes(app, nodeSessionService, sessionRepository, {
       queue: new SessionQueueRepository(stateStore),
+      steers: modules.steerRequests,
       knownWorkspaces: async () =>
         sqliteEnabled && stateReady
           ? (await workspaces.listKnown()).map((workspace) => workspace.path)

@@ -15,12 +15,13 @@ export function registerMemoryRoutes(
   background: MemoryBackground,
   sessions: NodeSessionService,
   secret?: string,
+  registry = new AgentSessionRegistry(),
 ) {
   const getContext = async (req: FastifyRequest) => {
     const q = req.query as Record<string, string>;
     if (req.url.split("?")[0]?.startsWith("/api/memory/agent/")) {
       const grant = verifyMemoryGrant(req.headers["x-memory-grant"], secret);
-      const registration = await new AgentSessionRegistry().get(grant.cwd, grant.sessionId);
+      const registration = await registry.get(grant.cwd, grant.sessionId);
       if (
         registration?.parentSessionId ||
         (registration?.purpose && registration.purpose !== "conversation")

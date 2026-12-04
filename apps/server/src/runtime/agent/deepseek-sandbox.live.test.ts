@@ -10,6 +10,9 @@ import { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { ExecutionRepository } from "../executions/execution-repository.js";
 import { workspacePolicy } from "../sandbox/policy.js";
 import { prepareSandbox, launcherPath } from "../sandbox/process.js";
+import { AgentSessionRegistry } from "./agent-session-registry.js";
+import { AgentSessionRepository } from "./agent-session-repository.js";
+import { PromptRequestRepository } from "../node/prompt-request-repository.js";
 import { AgentRuntimeManager } from "./agent-runtime-manager.js";
 import { openHiddenTask, runHiddenPrompt } from "./hidden-agent-task.js";
 import { ExecutionBudgetLedger } from "../executions/execution-budget.js";
@@ -182,7 +185,10 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
       separateReader: true,
     });
     const executionRepository = new ExecutionRepository(stateStore);
-    const manager = new AgentRuntimeManager(undefined, executionRepository);
+    const registry = new AgentSessionRegistry(stateStore);
+    const history = new AgentSessionRepository(registry);
+    const promptReceipts = new PromptRequestRepository(history, undefined, stateStore);
+    const manager = new AgentRuntimeManager(undefined, executionRepository, undefined, registry);
     const requests: RequestEvidence[] = [];
     let gateway: Awaited<ReturnType<typeof officialGateway>> | undefined;
     let passed = false;
@@ -284,9 +290,21 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
         max_executions: 3,
         by_kind: { bash: 2, subagent: 1 },
       });
+      const prompt = `Execute exactly these steps, without extra tool calls: (1) Call bash with command ${JSON.stringify(command)}. (2) Call subagent with agent='runner', wait_seconds=0, tools=['bash'], and task asking it to call bash exactly once with command ${JSON.stringify(childCommand)}. (3) Use the returned task_id to call subagent_control with action='collect' and wait_seconds=120. (4) Summarize the collected actual results. Stop if any step fails; do not retry.`;
+      expect(await registry.get(cwd, runtime.sessionId)).toMatchObject({
+        state: "active",
+        purpose: "subagent",
+        parentSessionId: "live-test-owner",
+      });
+      expect(
+        await promptReceipts.prepare(cwd, runtime.sessionId, "live-once", prompt),
+      ).toMatchObject({
+        dispatch: true,
+        status: { status: "pending" },
+      });
       const output = await runHiddenPrompt(
         runtime,
-        `Execute exactly these steps, without extra tool calls: (1) Call bash with command ${JSON.stringify(command)}. (2) Call subagent with agent='runner', wait_seconds=0, tools=['bash'], and task asking it to call bash exactly once with command ${JSON.stringify(childCommand)}. (3) Use the returned task_id to call subagent_control with action='collect' and wait_seconds=120. (4) Summarize the collected actual results. Stop if any step fails; do not retry.`,
+        prompt,
         "live-once",
         Date.now() + 300_000,
         (event) => {
@@ -303,6 +321,16 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
           }
         },
       );
+      expect(await promptReceipts.getStatus(cwd, runtime.sessionId, "live-once")).toMatchObject({
+        status: "persisted",
+        durable_message_id: expect.any(String),
+      });
+      expect(
+        await promptReceipts.prepare(cwd, runtime.sessionId, "live-once", prompt),
+      ).toMatchObject({
+        dispatch: false,
+        status: { status: "persisted" },
+      });
       expect(output.trim()).not.toBe("");
       expect(await readFile(join(cwd, "main.txt"), "utf8")).toBe("main-isolated");
       expect(await readFile(join(cwd, "child.txt"), "utf8")).toBe("child-isolated");

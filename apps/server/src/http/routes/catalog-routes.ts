@@ -60,10 +60,11 @@ export function registerCatalogRoutes(
   jobs?: JobCoordinator,
   workspaceRepository?: WorkspaceRepository,
   sessions?: Pick<NodeSessionService, "hasActiveOperations" | "closeIdleWorkspace">,
+  repository = sessionRepository,
 ): void {
   void app.register(async (scope) => {
     scope.setErrorHandler(workspaceErrorHandler);
-    registerRoutes(scope, jobs, workspaceRepository, sessions);
+    registerRoutes(scope, jobs, workspaceRepository, sessions, repository);
   });
 }
 
@@ -72,6 +73,7 @@ function registerRoutes(
   jobs?: JobCoordinator,
   workspaceRepository?: WorkspaceRepository,
   sessions?: Pick<NodeSessionService, "hasActiveOperations" | "closeIdleWorkspace">,
+  repository = sessionRepository,
 ): void {
   const activity = new WorkspaceActivityCache((workspace, err) =>
     app.log.warn({ err, workspace }, "Workspace file activity refresh failed or was limited"),
@@ -150,7 +152,7 @@ function registerRoutes(
   });
 
   // ── Workspaces ──
-  const catalog = { activity, workspaceRepository, jobs, sessions };
+  const catalog = { activity, workspaceRepository, jobs, sessions, repository };
   app.get("/api/workspaces", () => listWorkspaces(catalog));
   app.post("/api/workspaces", (request, reply) => {
     const body = (request.body ?? {}) as { name?: unknown };
@@ -316,7 +318,7 @@ function registerRoutes(
     const root = await requireQueryWorkspace(request.query);
     const sessionId = String((request.query as { session_id?: unknown }).session_id ?? "");
     if (!sessionId) return reply.code(400).send({ error: "session_id is required" });
-    const messages = await sessionRepository.messages(root, sessionId);
+    const messages = await repository.messages(root, sessionId);
     const text = messages
       .flatMap((message) => message.content)
       .map((part) => (typeof part.text === "string" ? part.text : ""))
@@ -351,7 +353,7 @@ function registerRoutes(
     const root = await requireQueryWorkspace(request.query);
     const sessionId = String((request.query as { session_id?: unknown }).session_id ?? "");
     if (!sessionId) return reply.code(400).send({ error: "session_id is required" });
-    const messages = await sessionRepository.messages(root, sessionId);
+    const messages = await repository.messages(root, sessionId);
     const bookmarks = messages
       .filter((message) =>
         message.content.some(
