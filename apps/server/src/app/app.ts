@@ -236,7 +236,7 @@ export function buildApp(
   }
   registerEnvironmentRoutes(app, environments);
   if (config.nodeArtifacts !== false) registerArtifactRoutes(app);
-  if (config.nodeArtifacts !== false) registerTurnArtifactRoutes(app);
+  if (config.nodeArtifacts !== false) registerTurnArtifactRoutes(app, modules.turnArtifacts);
   if (config.nodeSettings !== false)
     registerSettingsRoutes(app, nodeSessionService, settings, runtimeCatalog);
   if (sqliteEnabled) registerMcpRoutes(app, mcp, config.nodeSettings !== false);

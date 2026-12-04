@@ -1,3 +1,4 @@
+import { DurableEventStore } from "../../runtime/events/event-store.js";
 import { SqliteAdmissionError } from "../../storage/sqlite/errors.js";
 import { defaultErrorHandler } from "../error-handler.js";
 import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
@@ -67,7 +68,7 @@ function registerSessionReadRoutes(
 }
 
 function makeSessionService(environment: typeof environmentFixture): NodeSessionService {
-  const events = new ConversationEventHub();
+  const events = new ConversationEventHub(new DurableEventStore({}, titleStore));
   const agentCore = new AgentCoreSessionService(
     events,
     environment,
@@ -75,7 +76,7 @@ function makeSessionService(environment: typeof environmentFixture): NodeSession
     {
       manager: new AgentRuntimeManager(undefined, undefined, undefined, registry),
       repository: sessionRepository,
-      turns: new DurableTurnLifecycle(events),
+      turns: new DurableTurnLifecycle(events, titleStore),
     },
   );
   return new NodeSessionService(events, sessionRepository, environment, undefined, {}, agentCore);

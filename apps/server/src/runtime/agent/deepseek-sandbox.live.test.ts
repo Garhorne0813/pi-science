@@ -1,3 +1,7 @@
+import { ConversationEventHub } from "../events/conversation-event-hub.js";
+import { DurableEventStore } from "../events/event-store.js";
+import { DurableTurnLifecycle } from "../artifacts/turn-lifecycle.js";
+import { TurnArtifactRepository } from "../artifacts/turn-artifact-repository.js";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -195,6 +199,10 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
       registry,
       stateStore,
     );
+    const eventStore = new DurableEventStore({}, stateStore);
+    const hub = new ConversationEventHub(eventStore);
+    const turns = new DurableTurnLifecycle(hub, stateStore);
+    const artifactSummaries = new TurnArtifactRepository(stateStore);
     const requests: RequestEvidence[] = [];
     let gateway: Awaited<ReturnType<typeof officialGateway>> | undefined;
     let passed = false;
@@ -307,6 +315,19 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
         dispatch: true,
         status: { status: "pending" },
       });
+      await turns.prepare(
+        cwd,
+        runtime.sessionId,
+        promptOperationId(runtime.sessionId, "live-once"),
+      );
+      hub.bind(cwd, runtime, {
+        activeSessionId: () => runtime.sessionId,
+        onBusy: () => {},
+        onExit: () => {},
+        observe: async (event, id, identity) => {
+          await turns.observe(cwd, id, event, identity);
+        },
+      });
       const output = await runHiddenPrompt(
         runtime,
         prompt,
@@ -342,6 +363,23 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
       });
       expect(await stateStore.get("SELECT COUNT(*) AS total FROM core_task_links")).toEqual({
         total: 2,
+      });
+      await hub.flush(cwd);
+      const replay = await eventStore.readAfter(cwd, runtime.sessionId);
+      const settledAt = replay.findIndex((event) => event.event === "operation.settled");
+      expect(settledAt).toBeGreaterThanOrEqual(0);
+      expect(replay.findIndex((event) => event.event === "turn.artifacts")).toBeGreaterThan(
+        settledAt,
+      );
+      expect(replay.map((event) => JSON.parse(event.data).seq)).toEqual(
+        Array.from({ length: replay.length }, (_, index) => index + 1),
+      );
+      expect((await artifactSummaries.forSession(cwd, runtime.sessionId))[0]).toMatchObject({
+        turn_ordinal: 1,
+        artifacts: expect.arrayContaining([
+          expect.objectContaining({ path: "main.txt" }),
+          expect.objectContaining({ path: "child.txt" }),
+        ]),
       });
       expect(output.trim()).not.toBe("");
       expect(await readFile(join(cwd, "main.txt"), "utf8")).toBe("main-isolated");
@@ -391,6 +429,7 @@ it.skipIf(process.env.PI_SCIENCE_DEEPSEEK_LIVE_TEST !== "1")(
       passed = true;
     } finally {
       await manager.shutdownAll();
+      await hub.flush(cwd);
       await stateStore.close();
       if (gateway) {
         gateway.server.closeAllConnections();

@@ -1,8 +1,9 @@
+import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { EventEmitter } from "node:events";
 import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ConversationEventHub } from "./conversation-event-hub.js";
 import { DurableEventStore, type SseEventRecord } from "./event-store.js";
 import { InteractionBridge } from "../agent/worker/interaction-bridge.js";
@@ -88,7 +89,23 @@ it("workspace drain ignores unrelated durable observers and publications", async
   }
 });
 
+let database: InMemorySqliteStateStore;
+const hubs: ConversationEventHub[] = [];
+
+beforeEach(async () => {
+  database = new InMemorySqliteStateStore();
+  await database.start();
+});
+
+function testHub(): ConversationEventHub {
+  const hub = new ConversationEventHub(new DurableEventStore({}, database));
+  hubs.push(hub);
+  return hub;
+}
+
 afterEach(async () => {
+  await Promise.all(hubs.splice(0).map((hub) => hub.flush()));
+  await database.close();
   await Promise.all(
     workspaces
       .splice(0)
@@ -345,7 +362,7 @@ describe("central conversation event hub", () => {
     );
   });
 
-  it("rotates the stream epoch after an append failure while preserving live delivery", async () => {
+  it("rotates the stream epoch after an append failure and marks live delivery for resynchronization", async () => {
     const cwd = await workspace();
     const persisted: SseEventRecord[] = [];
     let fail = true;
@@ -383,7 +400,11 @@ describe("central conversation event hub", () => {
       status: "recovered",
     });
 
-    expect(received.map((record) => record.id)).toEqual(["epoch-failed:1", "epoch-recovered:1"]);
+    expect(received.map((record) => record.id)).toEqual([null, "epoch-recovered:1"]);
+    expect(JSON.parse(received[0]!.data)).toMatchObject({
+      type: "stream.gap",
+      reason: "epoch_changed",
+    });
     expect(persisted.map((record) => record.id)).toEqual(["epoch-recovered:1"]);
   });
 
@@ -470,8 +491,8 @@ describe("central conversation event hub", () => {
     });
     const appended: SseEventRecord[] = [];
     const store = {
-      append: async () => {
-        throw new Error("conditional append was not used");
+      append: async (_cwd: string, _sessionId: string, record: SseEventRecord) => {
+        appended.push(record);
       },
       appendConditional: async (
         _cwd: string,
@@ -856,7 +877,7 @@ describe("central conversation event hub", () => {
 
   it("does not paint a retried message error as a live card and emits one durable event per Pi event", async () => {
     const cwd = await workspace();
-    const hub = new ConversationEventHub();
+    const hub = testHub();
     const process = new EventEmitter() as RuntimeEventSource;
     const first: Array<{ id: string | null; data: Record<string, unknown> }> = [];
     const second: Array<{ id: string | null; data: Record<string, unknown> }> = [];
@@ -901,7 +922,7 @@ describe("central conversation event hub", () => {
 
   it("deduplicates final text after deltas and surfaces process exits", async () => {
     const cwd = await workspace();
-    const hub = new ConversationEventHub();
+    const hub = testHub();
     const process = new EventEmitter() as RuntimeEventSource;
     const received: Array<Record<string, unknown>> = [];
     hub.bind(cwd, process, {
@@ -937,7 +958,7 @@ describe("central conversation event hub", () => {
 
   it("emits only the missing final-text suffix and isolates anonymous messages", async () => {
     const cwd = await workspace();
-    const hub = new ConversationEventHub();
+    const hub = testHub();
     const process = new EventEmitter() as RuntimeEventSource;
     const received: Array<Record<string, unknown>> = [];
     hub.bind(cwd, process, {
@@ -1019,7 +1040,7 @@ describe("central conversation event hub", () => {
 
   it("streams thinking deltas as message.reasoning.delta without touching the text stream", async () => {
     const cwd = await workspace();
-    const hub = new ConversationEventHub();
+    const hub = testHub();
     const process = new EventEmitter() as RuntimeEventSource;
     const received: Array<Record<string, unknown>> = [];
     hub.bind(cwd, process, {
@@ -1091,7 +1112,7 @@ describe("central conversation event hub", () => {
 
   it("gives independently revised text content parts distinct wire identities", async () => {
     const cwd = await workspace();
-    const hub = new ConversationEventHub();
+    const hub = testHub();
     const process = new EventEmitter() as RuntimeEventSource;
     const received: Array<Record<string, unknown>> = [];
     hub.bind(cwd, process, {
@@ -1151,7 +1172,7 @@ describe("central conversation event hub", () => {
     "projects approval waiting and dispatch separately (serialized=%s)",
     async (serialized) => {
       const cwd = await workspace();
-      const hub = new ConversationEventHub();
+      const hub = testHub();
       const runtime = new EventEmitter() as RuntimeEventSource;
       const received: Array<Record<string, unknown>> = [];
       hub.bind(cwd, runtime, {
@@ -1186,7 +1207,7 @@ describe("central conversation event hub", () => {
 
   it("streams Core bash partial results as tool updates", async () => {
     const cwd = await workspace();
-    const hub = new ConversationEventHub();
+    const hub = testHub();
     const process = new EventEmitter() as RuntimeEventSource;
     const received: Array<Record<string, unknown>> = [];
     hub.bind(cwd, process, {
@@ -1263,7 +1284,7 @@ describe("central conversation event hub", () => {
 
   it("preview-truncates oversized tool output with byte metadata", async () => {
     const cwd = await workspace();
-    const hub = new ConversationEventHub();
+    const hub = testHub();
     const process = new EventEmitter() as RuntimeEventSource;
     const received: Array<Record<string, unknown>> = [];
     hub.bind(cwd, process, {
@@ -1295,7 +1316,7 @@ describe("central conversation event hub", () => {
 
   it("uses partial snapshots to discard repeated and overlapping streaming deltas", async () => {
     const cwd = await workspace();
-    const hub = new ConversationEventHub();
+    const hub = testHub();
     const process = new EventEmitter() as RuntimeEventSource;
     const received: Array<Record<string, unknown>> = [];
     hub.bind(cwd, process, {
@@ -1344,7 +1365,7 @@ describe("central conversation event hub", () => {
 
   it("continues the durable cursor sequence after the hub is recreated", async () => {
     const cwd = await workspace();
-    const store = new DurableEventStore();
+    const store = new DurableEventStore({}, database);
     const firstHub = new ConversationEventHub(store);
     await firstHub.publish(cwd, "session-restart", {
       type: "status.updated",
@@ -1378,7 +1399,7 @@ describe("central conversation event hub", () => {
 
   it("does not classify tool, interaction, or artifact-only turns as empty", async () => {
     const cwd = await workspace();
-    const hub = new ConversationEventHub();
+    const hub = testHub();
     const process = new EventEmitter() as RuntimeEventSource;
     const received: Array<Record<string, unknown>> = [];
     hub.bind(cwd, process, {
@@ -1407,7 +1428,7 @@ describe("central conversation event hub", () => {
 
   it("keeps generic confirmations out of the permission channel", async () => {
     const cwd = await workspace();
-    const hub = new ConversationEventHub();
+    const hub = testHub();
     const process = new EventEmitter() as RuntimeEventSource;
     const received: Array<Record<string, unknown>> = [];
     hub.bind(cwd, process, {
@@ -1489,7 +1510,7 @@ describe("central conversation event hub", () => {
 
   it("caps interaction metadata that the producer omitted to an empty string", async () => {
     const cwd = await workspace();
-    const hub = new ConversationEventHub();
+    const hub = testHub();
     const process = new EventEmitter() as RuntimeEventSource;
     const received: Array<Record<string, unknown>> = [];
     hub.bind(cwd, process, {
@@ -1531,7 +1552,7 @@ describe("central conversation event hub", () => {
 
   it("publishes activity titles and preserves tool result details", async () => {
     const cwd = await workspace();
-    const hub = new ConversationEventHub();
+    const hub = testHub();
     const process = new EventEmitter() as RuntimeEventSource;
     const received: Array<Record<string, unknown>> = [];
     hub.bind(cwd, process, {
@@ -1572,7 +1593,7 @@ describe("central conversation event hub", () => {
 
   it("does not generate an activity title for todo", async () => {
     const cwd = await workspace();
-    const hub = new ConversationEventHub();
+    const hub = testHub();
     const process = new EventEmitter() as RuntimeEventSource;
     const received: Array<Record<string, unknown>> = [];
     hub.bind(cwd, process, {
@@ -1596,7 +1617,7 @@ describe("central conversation event hub", () => {
 
   it("publishes a structured questionnaire and marks its browser response request", async () => {
     const cwd = await workspace();
-    const hub = new ConversationEventHub();
+    const hub = testHub();
     const process = new EventEmitter() as RuntimeEventSource;
     const received: Array<Record<string, unknown>> = [];
     hub.bind(cwd, process, {
@@ -1662,7 +1683,7 @@ describe("central conversation event hub", () => {
 
   it("finishes derived artifact publication before session idle", async () => {
     const cwd = await workspace();
-    const hub = new ConversationEventHub();
+    const hub = testHub();
     const process = new EventEmitter() as RuntimeEventSource;
     const received: string[] = [];
     let releaseArtifact!: () => void;
@@ -1706,7 +1727,7 @@ describe("central conversation event hub", () => {
 
   it("does not attach startup stderr from before the active turn to a later crash", async () => {
     const cwd = await workspace();
-    const hub = new ConversationEventHub();
+    const hub = testHub();
     const process = new EventEmitter() as RuntimeEventSource;
     const received: Array<Record<string, unknown>> = [];
     hub.bind(cwd, process, {
@@ -1728,7 +1749,7 @@ describe("central conversation event hub", () => {
 
   it("persists events before subscription and does not duplicate them across subscribers", async () => {
     const cwd = await workspace();
-    const hub = new ConversationEventHub();
+    const hub = testHub();
     await hub.publish(cwd, "session-late", {
       type: "message.delta",
       sessionId: "session-late",

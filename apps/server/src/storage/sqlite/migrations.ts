@@ -75,6 +75,11 @@ const migrationFiles = [
     name: "0015_core_sessions.sql",
     url: new URL("./migrations/0015_core_sessions.sql", import.meta.url),
   },
+  {
+    version: 16,
+    name: "0016_events_and_turn_artifacts.sql",
+    url: new URL("./migrations/0016_events_and_turn_artifacts.sql", import.meta.url),
+  },
 ] as const;
 
 export async function loadMigrations(): Promise<Migration[]> {

@@ -1,32 +1,29 @@
-import { createHash } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { ConversationEventHub } from "./conversation-event-hub.js";
+import { DurableTurnLifecycle } from "../artifacts/turn-lifecycle.js";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DurableEventStore, parseSseBlock, type SseEventRecord } from "./event-store.js";
-import { configRoot } from "../../storage/persistence.js";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  DurableEventStore,
+  eventPublishGuard,
+  parseSseBlock,
+  type SseEventRecord,
+} from "./event-store.js";
+import { InMemorySqliteStateStore, SqliteStateStore } from "../../storage/sqlite/state-store.js";
+import { TurnArtifactRepository } from "../artifacts/turn-artifact-repository.js";
 
 const cleanup: string[] = [];
-const originalHome = process.env.PI_SCIENCE_HOME;
+let database: InMemorySqliteStateStore;
 
 beforeEach(async () => {
-  const home = join(
-    tmpdir(),
-    `pi-science-event-home-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-  );
-  cleanup.push(home);
-  await mkdir(home, { recursive: true });
-  process.env.PI_SCIENCE_HOME = home;
+  database = new InMemorySqliteStateStore();
+  await database.start();
 });
 
 afterEach(async () => {
-  if (originalHome === undefined) delete process.env.PI_SCIENCE_HOME;
-  else process.env.PI_SCIENCE_HOME = originalHome;
-  await Promise.all(
-    cleanup
-      .splice(0)
-      .map((path) => rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })),
-  );
+  await database.close();
+  await Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
 
 async function workspace(): Promise<string> {
@@ -36,20 +33,11 @@ async function workspace(): Promise<string> {
   );
   cleanup.push(cwd);
   await mkdir(join(cwd, ".pi-science", "events"), { recursive: true });
-  return cwd;
+  return realpath(cwd);
 }
 
 function record(id: string, createdAt: string, text: string): SseEventRecord {
   return { event: "message.delta", id, data: JSON.stringify({ text }), created_at: createdAt };
-}
-
-function paths(cwd: string, sessionId: string): { primary: string; fallback: string } {
-  const safeId = createHash("sha256").update(sessionId).digest("hex");
-  const workspaceKey = createHash("sha256").update(resolve(cwd)).digest("hex").slice(0, 24);
-  return {
-    primary: join(resolve(cwd), ".pi-science", "events", `${safeId}.jsonl`),
-    fallback: join(configRoot(), "events", workspaceKey, `${safeId}.jsonl`),
-  };
 }
 
 describe("durable conversation event replay", () => {
@@ -65,7 +53,7 @@ describe("durable conversation event replay", () => {
 
   it("terminates replay when the durable stream crosses an epoch boundary", async () => {
     const cwd = await workspace();
-    const store = new DurableEventStore();
+    const store = new DurableEventStore({}, database);
     const sessionId = "session-epoch";
     await store.append(cwd, sessionId, record("epoch-a:1", "2026-07-23T00:00:00.000Z", "old"));
     await store.append(cwd, sessionId, record("epoch-b:1", "2026-07-23T00:00:01.000Z", "new"));
@@ -83,63 +71,9 @@ describe("durable conversation event replay", () => {
     expect(replay[0]?.data).not.toContain("newer");
   });
 
-  it("replays a guarded event from the fallback when the workspace journal cannot be opened", async () => {
-    const cwd = await workspace();
-    const sessionId = "session-write-fallback";
-    const store = new DurableEventStore();
-    const journal = paths(cwd, sessionId);
-    const directory = dirname(journal.primary);
-    await rm(directory, { recursive: true });
-    await writeFile(directory, "workspace journal unavailable");
-    const first = record("epoch:1", "2026-07-23T00:00:01.000Z", "fallback");
-    expect(await store.appendConditional(cwd, sessionId, first, () => true)).toBe(true);
-    expect(await store.readAfter(cwd, sessionId)).toEqual([first]);
-    await rm(directory);
-    await store.append(cwd, sessionId, record("epoch:2", "2026-07-23T00:00:02.000Z", "primary"));
-    expect((await store.readAfter(cwd, sessionId, "epoch:1")).map((event) => event.id)).toEqual([
-      "epoch:2",
-    ]);
-  });
-
-  it("merges primary and fallback logs in order and deduplicates identical event IDs", async () => {
-    const cwd = await workspace();
-    const store = new DurableEventStore();
-    const sessionId = "session-split";
-    const target = paths(cwd, sessionId);
-    await mkdir(
-      join(
-        configRoot(),
-        "events",
-        createHash("sha256").update(resolve(cwd)).digest("hex").slice(0, 24),
-      ),
-      { recursive: true },
-    );
-
-    const duplicate = record("epoch-x:2", "2026-07-23T00:00:02.000Z", "duplicate");
-    await writeFile(
-      target.primary,
-      [
-        JSON.stringify(record("epoch-x:1", "2026-07-23T00:00:01.000Z", "primary")),
-        JSON.stringify(duplicate),
-      ].join("\n") + "\n",
-      "utf8",
-    );
-    await writeFile(
-      target.fallback,
-      [
-        JSON.stringify(duplicate),
-        JSON.stringify(record("epoch-x:3", "2026-07-23T00:00:03.000Z", "fallback")),
-      ].join("\n") + "\n",
-      "utf8",
-    );
-
-    const replay = await store.readAfter(cwd, sessionId);
-    expect(replay.map((item) => item.id)).toEqual(["epoch-x:1", "epoch-x:2", "epoch-x:3"]);
-  });
-
   it("orders sequence numbers within one epoch before wall-clock timestamps", async () => {
     const cwd = await workspace();
-    const store = new DurableEventStore();
+    const store = new DurableEventStore({}, database);
     await store.append(
       cwd,
       "session-clock",
@@ -158,7 +92,7 @@ describe("durable conversation event replay", () => {
 
   it("preserves append order for different epochs created in the same millisecond", async () => {
     const cwd = await workspace();
-    const store = new DurableEventStore();
+    const store = new DurableEventStore({}, database);
     const createdAt = "2026-07-23T00:00:00.000Z";
     await store.append(cwd, "session-epoch-tie", record("z-old:1", createdAt, "old"));
     await store.append(cwd, "session-epoch-tie", record("a-new:1", createdAt, "new"));
@@ -171,7 +105,7 @@ describe("durable conversation event replay", () => {
 
   it("fences an invalid cursor without replaying ordinary events", async () => {
     const cwd = await workspace();
-    const store = new DurableEventStore();
+    const store = new DurableEventStore({}, database);
     await store.append(cwd, "session", record("epoch:1", "2026-07-23T00:00:01.000Z", "one"));
     const [gap] = await store.readAfter(cwd, "session", "1");
     expect(JSON.parse(gap!.data)).toMatchObject({ reason: "invalid_cursor" });
@@ -179,7 +113,7 @@ describe("durable conversation event replay", () => {
 
   it("emits a stream gap instead of blindly replaying deltas for a missing cursor", async () => {
     const cwd = await workspace();
-    const store = new DurableEventStore();
+    const store = new DurableEventStore({}, database);
     await store.append(
       cwd,
       "session-gap",
@@ -197,7 +131,7 @@ describe("durable conversation event replay", () => {
 
   it("emits a stream gap instead of replaying past a sequence hole", async () => {
     const cwd = await workspace();
-    const store = new DurableEventStore();
+    const store = new DurableEventStore({}, database);
     const sessionId = "session-hole";
     await store.append(cwd, sessionId, record("epoch-hole:1", "2026-07-23T00:00:00.000Z", "first"));
     await store.append(
@@ -220,12 +154,15 @@ describe("durable conversation event replay", () => {
   it("compacts by UTF-8 byte target and record count, not character count alone", async () => {
     const cwd = await workspace();
     const sessionId = "session-byte-bound";
-    const store = new DurableEventStore({
-      maxEventFileBytes: 500,
-      targetEventFileBytes: 220,
-      maxEventRecords: 2,
-      maxEventRecordBytes: 1_000,
-    });
+    const store = new DurableEventStore(
+      {
+        maxEventFileBytes: 500,
+        targetEventFileBytes: 220,
+        maxEventRecords: 2,
+        maxEventRecordBytes: 1_000,
+      },
+      database,
+    );
     await store.append(
       cwd,
       sessionId,
@@ -241,15 +178,17 @@ describe("durable conversation event replay", () => {
       sessionId,
       record("epoch-bound:3", "2026-07-23T00:00:03.000Z", "第三条".repeat(30)),
     );
-    const target = paths(cwd, sessionId);
-    const bytes = Buffer.byteLength(await readFile(target.primary, "utf8"), "utf8");
-    expect(bytes).toBeLessThanOrEqual(500);
+    const state = await database.get<{ retained_bytes: number }>(
+      "SELECT retained_bytes FROM session_streams WHERE workspace_path = ? AND session_id = ?",
+      [cwd, sessionId],
+    );
+    expect(state?.retained_bytes).toBeLessThanOrEqual(500);
     expect((await store.readAfter(cwd, sessionId)).length).toBeLessThanOrEqual(2);
   });
 
   it("persists a record larger than the SSE pending budget and preserves its cursor", async () => {
     const cwd = await workspace();
-    const store = new DurableEventStore();
+    const store = new DurableEventStore({}, database);
     const first = record("large:1", "2026-07-23T00:00:00.000Z", "start");
     const large = record("large:2", "2026-07-23T00:00:01.000Z", "x".repeat(800 * 1024));
     const last = record("large:3", "2026-07-23T00:00:02.000Z", "done");
@@ -259,7 +198,7 @@ describe("durable conversation event replay", () => {
 
   it("rejects an individual serialized record above the hard record bound", async () => {
     const cwd = await workspace();
-    const store = new DurableEventStore({ maxEventRecordBytes: 128 });
+    const store = new DurableEventStore({ maxEventRecordBytes: 128 }, database);
     await expect(
       store.append(
         cwd,
@@ -269,77 +208,9 @@ describe("durable conversation event replay", () => {
     ).rejects.toThrow(/serialized bytes/);
   });
 
-  it("keeps guarded appends subject to the same journal compaction bound", async () => {
-    const cwd = await workspace();
-    let compactions = 0;
-    const store = new DurableEventStore({
-      maxEventFileBytes: 1,
-      targetEventFileBytes: 1,
-      onCompaction: () => {
-        compactions += 1;
-      },
-    });
-
-    expect(
-      await store.appendConditional(
-        cwd,
-        "session-conditional-bound",
-        record("epoch-bound:1", "2026-07-23T00:00:00.000Z", "guarded"),
-        () => true,
-      ),
-    ).toBe(true);
-    expect(compactions).toBe(1);
-    const target = paths(cwd, "session-conditional-bound").primary;
-    expect((await readFile(target, "utf8")).trim().split("\n")).toHaveLength(1);
-  });
-
-  it("does not fallback-write an already appended event when compaction fails", async () => {
-    const cwd = await workspace();
-    const sessionId = "session-compaction";
-    const target = paths(cwd, sessionId);
-    const store = new DurableEventStore({
-      maxEventFileBytes: 1,
-      compact: async () => {
-        throw new Error("forced compaction failure");
-      },
-    });
-    await store.append(
-      cwd,
-      sessionId,
-      record("epoch-compact:1", "2026-07-23T00:00:00.000Z", "kept once"),
-    );
-    const primary = (await readFile(target.primary, "utf8")).trim().split("\n");
-    expect(primary).toHaveLength(1);
-    await expect(readFile(target.fallback, "utf8")).rejects.toThrow();
-  });
-
-  it("rolls back a conditional append invalidated during the filesystem write", async () => {
-    const cwd = await workspace();
-    const store = new DurableEventStore();
-    let checks = 0;
-    const appended = await store.appendConditional(
-      cwd,
-      "session-conditional",
-      record("epoch:1", "2026-07-23T00:00:01.000Z", "cancelled"),
-      () => ++checks < 3,
-    );
-
-    expect(appended).toBe(false);
-    expect(await store.readAfter(cwd, "session-conditional")).toEqual([]);
-
-    await store.append(
-      cwd,
-      "session-conditional",
-      record("epoch:1", "2026-07-23T00:00:02.000Z", "next"),
-    );
-    expect((await store.readAfter(cwd, "session-conditional")).map((item) => item.data)).toEqual([
-      JSON.stringify({ text: "next" }),
-    ]);
-  });
-
   it("serves repeated cursor reads consistently and sees events appended after a cached read", async () => {
     const cwd = await workspace();
-    const store = new DurableEventStore();
+    const store = new DurableEventStore({}, database);
     const sessionId = "session-cache";
     await store.append(cwd, sessionId, record("epoch-c:1", "2026-07-23T00:00:01.000Z", "one"));
     await store.append(cwd, sessionId, record("epoch-c:2", "2026-07-23T00:00:02.000Z", "two"));
@@ -359,7 +230,7 @@ describe("durable conversation event replay", () => {
 
   it("does not expose mutable cached event objects to callers", async () => {
     const cwd = await workspace();
-    const store = new DurableEventStore();
+    const store = new DurableEventStore({}, database);
     await store.append(
       cwd,
       "session-mutation",
@@ -371,5 +242,204 @@ describe("durable conversation event replay", () => {
     const second = await store.readAfter(cwd, "session-mutation");
 
     expect(second[0]!.data).toContain("original");
+  });
+
+  it("allocates consecutive IDs through the writer under concurrent publication and deduplicates raw IDs", async () => {
+    const cwd = await workspace();
+    const store = new DurableEventStore({}, database);
+    const draft = record("ignored:0", "2026-07-23T00:00:00.000Z", "allocated");
+    await Promise.all(
+      Array.from({ length: 50 }, () => store.publishRecord(cwd, "session", "alpha", draft)),
+    );
+    const events = await store.readAfter(cwd, "session");
+    expect(events.map((item) => item.id)).toEqual(
+      Array.from({ length: 50 }, (_, index) => `alpha:${index + 1}`),
+    );
+    await store.append(cwd, "session", events[0]!);
+    expect(await store.nextSequence(cwd, "session")).toBe(50);
+    expect(await store.latestCursor(cwd, "session")).toBe("alpha:50");
+    expect(await store.readAfter(cwd, "session", "alpha:49")).toEqual([events[49]]);
+    expect(await store.readAfter(cwd, "other-session")).toEqual([]);
+  });
+
+  it("cancels a queued write without consuming a cursor when its guard is aborted", async () => {
+    const cwd = await workspace();
+    const store = new DurableEventStore({}, database);
+    const draft = record("ignored:0", "2026-07-23T00:00:00.000Z", "cancelled");
+    const controller = new AbortController();
+    let release!: () => void;
+    let notify!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      notify = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const send = database.events.bind(database);
+    const spy = vi
+      .spyOn(database, "events")
+      .mockImplementation(async (workspace, session, command) => {
+        if (command.action === "publish" && command.guard) {
+          notify();
+          await gate;
+        }
+        return send(workspace, session, command);
+      });
+    const publishing = store.publishRecord(
+      cwd,
+      "session",
+      "alpha",
+      draft,
+      eventPublishGuard(controller.signal),
+    );
+    await pending;
+    controller.abort();
+    release();
+    expect(await publishing).toEqual({ outcome: "cancelled" });
+    spy.mockRestore();
+    expect(await store.readAfter(cwd, "session")).toEqual([]);
+    await store.publishRecord(cwd, "session", "alpha", draft);
+    expect(await store.latestCursor(cwd, "session")).toBe("alpha:1");
+  });
+
+  it("keeps a committed cursor replayable when its owner cancels before live delivery", async () => {
+    const cwd = await workspace();
+    const store = new DurableEventStore({}, database);
+    const hub = new ConversationEventHub(store, { createStreamEpoch: () => "epoch" });
+    const controller = new AbortController();
+    const live: string[] = [];
+    await hub.subscribe(
+      cwd,
+      "session",
+      undefined,
+      (event) => {
+        if (event.id) live.push(event.id);
+      },
+      false,
+    );
+    const send = database.events.bind(database);
+    const spy = vi
+      .spyOn(database, "events")
+      .mockImplementation(async (workspace, session, command) => {
+        const result = await send(workspace, session, command);
+        if (command.action === "publish" && command.guard) controller.abort();
+        return result;
+      });
+    try {
+      await hub.publish(
+        cwd,
+        "session",
+        { type: "operation.started" },
+        eventPublishGuard(controller.signal),
+      );
+      expect(live).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+    await hub.publish(cwd, "session", { type: "operation.settled" });
+    expect(live).toEqual(["epoch:2"]);
+    expect((await store.readAfter(cwd, "session")).map((event) => event.id)).toEqual([
+      "epoch:1",
+      "epoch:2",
+    ]);
+  });
+
+  it("counts a turn without files and only publishes previews for files present at settlement", async () => {
+    const cwd = await workspace();
+    const store = new DurableEventStore({}, database);
+    const hub = new ConversationEventHub(store);
+    const lifecycle = new DurableTurnLifecycle(hub, database);
+    const turns = new TurnArtifactRepository(database);
+    const start = async (runId: string) => {
+      await lifecycle.prepare(cwd, "session", runId);
+      await lifecycle.observe(cwd, "session", { type: "operation.started", runId });
+    };
+    const settle = (runId: string) =>
+      lifecycle.observe(cwd, "session", { type: "operation.settled", runId });
+    await start("empty");
+    const vanished = join(cwd, "vanished.txt");
+    await writeFile(vanished, "temporary");
+    await rm(vanished);
+    expect(await settle("empty")).toBe(true);
+    expect(await turns.forSession(cwd, "session")).toEqual([]);
+
+    await start("with-file");
+    await writeFile(join(cwd, "result.txt"), "result");
+    expect(await settle("with-file")).toBe(true);
+    expect(await settle("with-file")).toBe(false);
+    expect(await turns.forSession(cwd, "session")).toMatchObject([
+      { turn_id: "with-file", turn_ordinal: 2, artifacts: [{ path: "result.txt" }] },
+    ]);
+    expect((await store.readAfter(cwd, "session")).map((event) => event.event)).toEqual([
+      "turn.artifacts",
+    ]);
+  });
+
+  it("fences a delayed old epoch after the writer activates its replacement", async () => {
+    const cwd = await workspace();
+    const store = new DurableEventStore({}, database);
+    const draft = record("ignored:0", "2026-07-23T00:00:00.000Z", "data");
+    await store.publishRecord(cwd, "session", "old", draft);
+    const send = database.events.bind(database);
+    const spy = vi
+      .spyOn(database, "events")
+      .mockImplementation(async (workspace, session, command) => {
+        if (command.action === "publish" && command.guard) {
+          await send(workspace, session, {
+            ...command,
+            epoch: "new",
+            guard: undefined,
+            publishId: undefined,
+          });
+        }
+        return send(workspace, session, command);
+      });
+    expect(await store.publishRecord(cwd, "session", "old", draft, () => true)).toEqual({
+      outcome: "cancelled",
+    });
+    spy.mockRestore();
+    expect(await store.latestCursor(cwd, "session")).toBe("new:1");
+  });
+
+  it("commits artifact summaries with their event and restores both on disk reopen", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "event-atomic-disk-"));
+    cleanup.push(cwd);
+    const path = join(cwd, "state.sqlite");
+    const db = new SqliteStateStore({ path, separateReader: true });
+    const turn = {
+      turn_id: "turn",
+      session_id: "session",
+      assistant_message_id: "assistant",
+      ended_at: "2026-07-23T00:00:00.000Z",
+      artifacts: [{ path: "plot.png", kind: "image", mime: "image/png", size: 12 }],
+    };
+    const draft = record("ignored:0", turn.ended_at, "turn");
+    try {
+      await db.start();
+      const tiny = new DurableEventStore({ maxEventRecordBytes: 1 }, db);
+      const store = new DurableEventStore({}, db);
+      const turns = new TurnArtifactRepository(db);
+      await expect(
+        tiny.publishRecord(cwd, "session", "epoch", draft, undefined, turn),
+      ).rejects.toThrow("serialized bytes");
+      expect(await turns.forSession(cwd, "session")).toEqual([]);
+      expect(await store.latestCursor(cwd, "session")).toBeNull();
+      await store.publishRecord(cwd, "session", "epoch", draft, undefined, turn);
+      await db.crashForTest();
+      await vi.waitFor(() => expect(db.diagnostics().status).toBe("failed"));
+      await db.close();
+      await db.start();
+      expect(await turns.forSession(cwd, "session")).toEqual([{ ...turn, turn_ordinal: 1 }]);
+      expect(JSON.parse((await store.readAfter(cwd, "session"))[0]!.data)).toMatchObject({
+        seq: 1,
+        turnOrdinal: 1,
+      });
+      expect(await store.publishRecord(cwd, "session", "epoch", draft, undefined, turn)).toEqual({
+        outcome: "duplicate",
+      });
+      expect(await store.latestCursor(cwd, "session")).toBe("epoch:1");
+    } finally {
+      await db.close();
+    }
   });
 });
