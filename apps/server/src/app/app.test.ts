@@ -263,6 +263,19 @@ describe("Node control plane", () => {
       expect(await readFile(oldProject, "utf8")).toBe('{"id":"legacy-project"}');
       expect(await modules.environments.binding(cwd)).toBeNull();
 
+      const alias = join(root, "workspace-alias");
+      await symlink(cwd, alias, "junction");
+      const pin = (action: "pin" | "unpin") =>
+        app.inject({
+          method: "POST",
+          url: `/api/workspaces/${action}`,
+          payload: { path: alias },
+        });
+      expect((await pin("pin")).statusCode).toBe(200);
+      expect((await app.inject("/api/workspaces/pinned")).json()).toEqual({ paths: [cwd] });
+      expect((await pin("unpin")).statusCode).toBe(200);
+      expect((await app.inject("/api/workspaces/pinned")).json()).toEqual({ paths: [] });
+
       const revision = await modules.environmentRepository.upsert({
         revision_id: "revision-production",
         environment_id: "env-production",

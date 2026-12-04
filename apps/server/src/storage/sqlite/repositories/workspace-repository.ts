@@ -210,7 +210,11 @@ export class WorkspaceRepository {
   }
 
   async setPinnedPath(pathValue: string, pinned: boolean, preservePath = false): Promise<void> {
-    const path = preservePath ? resolve(pathValue) : await canonicalPath(pathValue);
+    const path = this.sqliteProjects
+      ? workspaceIdentity(pathValue)
+      : preservePath
+        ? resolve(pathValue)
+        : await canonicalPath(pathValue);
     const result = await this.store.run(
       "UPDATE project_locations SET is_pinned = ? WHERE canonical_path = ?",
       [pinned ? 1 : 0, path],

@@ -189,12 +189,19 @@ function registerRoutes(
     const path = String(((request.body ?? {}) as { path?: unknown }).path ?? "");
     if (workspaceRepository) {
       const requested = resolve(path);
-      try {
+      const available = await stat(requested).then(
+        (entry) => entry.isDirectory(),
+        (error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+          return false;
+        },
+      );
+      if (available) {
         await workspaceRepository.rememberWorkspace(requested, {
           pinned: true,
           preservePath: true,
         });
-      } catch {
+      } else {
         await workspaceRepository.rememberMissing(requested, { pinned: true, preservePath: true });
       }
     } else {
@@ -206,8 +213,7 @@ function registerRoutes(
   });
   app.post("/api/workspaces/unpin", async (request) => {
     const path = String(((request.body ?? {}) as { path?: unknown }).path ?? "");
-    if (workspaceRepository)
-      await workspaceRepository.setPinnedPath(path, false, true).catch(() => undefined);
+    if (workspaceRepository) await workspaceRepository.setPinnedPath(path, false, true);
     else {
       const paths = (await readJson<string[]>(configPath("pinned.json"), [])).filter(
         (item) => item !== path,
