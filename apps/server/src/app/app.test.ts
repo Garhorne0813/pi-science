@@ -229,10 +229,13 @@ describe("Node control plane", () => {
     try {
       const settingsUrl = "/api/settings/approval";
       expect((await app.inject(settingsUrl)).json()).toEqual({ defaultMode: "ask" });
+      const auditUrl = "/api/settings/egress-audit";
+      expect((await app.inject(auditUrl)).json()).toEqual({ enabled: true });
       const webUrl = "/api/settings/web-access";
       const credential = "synthetic-web-credential";
       const updates = await Promise.all([
         app.inject({ method: "PUT", url: settingsUrl, payload: { defaultMode: "auto" } }),
+        app.inject({ method: "PUT", url: auditUrl, payload: { enabled: false } }),
         app.inject({
           method: "PUT",
           url: webUrl,
@@ -246,6 +249,7 @@ describe("Node control plane", () => {
       expect(saved?.payload_json).not.toContain(credential);
       expect(JSON.parse(saved!.payload_json)).toMatchObject({
         approval_preferences: { defaultMode: "auto" },
+        egress_audit: false,
         web_access: { fetch_enabled: false, credential_refs: { exa: expect.any(String) } },
       });
       const opened = await app.inject({
@@ -323,6 +327,7 @@ describe("Node control plane", () => {
       await app.close();
       ({ app, modules } = start());
       expect((await app.inject(settingsUrl)).json()).toEqual({ defaultMode: "auto" });
+      expect((await app.inject(auditUrl)).json()).toEqual({ enabled: false });
       expect((await app.inject(webUrl)).json()).toMatchObject({
         web_access: { fetch_enabled: false, api_keys: { exa: true } },
       });

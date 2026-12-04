@@ -13,6 +13,7 @@ import {
 import type { RuntimeSkillPolicy } from "../runtime/agent/agent-runtime-types.js";
 
 export type SettingsData = {
+  egress_audit?: boolean;
   approval_preferences?: { defaultMode: "ask" | "auto" };
   api_keys?: Record<string, string>;
   model?: string;
