@@ -321,7 +321,10 @@ describe("agent-core product turns", () => {
       { timeout: 25000 },
     );
     expect(requests.length).toBeGreaterThan(0);
-    expect(events.some((event) => event.type === "runtime.paused")).toBe(true);
+    // The durable terminal and paused records are delivered separately.
+    await vi.waitFor(() =>
+      expect(events.some((event) => event.type === "runtime.paused")).toBe(true),
+    );
     expect(events.filter((event) => event.type === "operation.settled")).toHaveLength(0);
     expect(core.processCount).toBe(0);
     expect(core.liveRuntime(cwd)).toBeNull();

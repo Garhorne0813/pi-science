@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { CoreCommand } from "../../../storage/sqlite/core-session-command.js";
-import type { RequestCoreSession } from "../sqlite-core-session-repo.js";
+import {
+  CoreStorageOutcomeUnknownError,
+  type RequestCoreSession,
+} from "../sqlite-core-session-repo.js";
 
 const id = z.string().min(1).max(128);
 const seq = z.number().int().nonnegative();
@@ -198,7 +201,7 @@ export const coreStorageResponseSchema = z
     id: z.string().uuid(),
     result: z.union([
       z.object({ value: z.unknown() }).strict(),
-      z.object({ error: z.string() }).strict(),
+      z.object({ error: z.string(), outcomeUnknown: z.literal(true).optional() }).strict(),
     ]),
   })
   .strict();
@@ -220,7 +223,10 @@ export class CoreStorageBridge {
   private readonly pending = new Map<string, (response: CoreStorageResponse["result"]) => void>();
   private disconnected = false;
 
-  constructor(private readonly send: (request: CoreStorageRequest) => void) {}
+  constructor(
+    private readonly send: (request: CoreStorageRequest) => void,
+    private readonly timeoutMs = 25_000,
+  ) {}
 
   readonly request: RequestCoreSession = async <T>(command: CoreCommand) => {
     if (this.disconnected) throw new Error("Core storage IPC disconnected");
@@ -232,18 +238,24 @@ export class CoreStorageBridge {
       const finish = (result: CoreStorageResponse["result"]) => {
         clearTimeout(timeout);
         this.pending.delete(id);
-        if ("error" in result) reject(new Error(result.error));
+        if ("error" in result)
+          reject(
+            result.outcomeUnknown
+              ? new CoreStorageOutcomeUnknownError(result.error)
+              : new Error(result.error),
+          );
         else resolve(result.value as T);
       };
       const timeout = setTimeout(
-        () => finish({ error: "Core storage IPC timed out; outcome unknown" }),
-        25_000,
+        () =>
+          finish({ error: "Core storage IPC timed out; outcome unknown", outcomeUnknown: true }),
+        this.timeoutMs,
       );
       this.pending.set(id, finish);
       try {
         this.send({ type: "core_storage_request", id, command });
       } catch {
-        finish({ error: "Core storage IPC send failed; outcome unknown" });
+        finish({ error: "Core storage IPC send failed; outcome unknown", outcomeUnknown: true });
       }
     });
   };
@@ -255,6 +267,6 @@ export class CoreStorageBridge {
   disconnect(): void {
     this.disconnected = true;
     for (const finish of this.pending.values())
-      finish({ error: "Core storage IPC disconnected; outcome unknown" });
+      finish({ error: "Core storage IPC disconnected; outcome unknown", outcomeUnknown: true });
   }
 }

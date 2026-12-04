@@ -1,10 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-  parseStreamCursor,
-  streamGap,
-  type EventPublishGuard,
-  type SseEventRecord,
-} from "../event-store.js";
+import { parseStreamCursor, streamGap, type SseEventRecord } from "../event-store.js";
 import type { TurnArtifactRecord } from "../../../storage/sqlite/event-journal-command.js";
 import type { EventStore, ConversationEventHubOptions, HubLogger } from "./types.js";
 import { streamKey, versionedPayload, chunkTextPayload, matchesWorkspace } from "./records.js";
@@ -48,16 +43,18 @@ export class ConversationPublication {
     cwd: string,
     sessionId: string,
     payload: Record<string, unknown>,
-    guard?: EventPublishGuard,
+    guard?: AbortSignal,
     turn?: TurnArtifactRecord,
   ): Promise<void> {
+    if (guard && !(guard instanceof AbortSignal))
+      return Promise.reject(new TypeError("Conditional event publication requires an AbortSignal"));
     const key = streamKey(cwd, sessionId);
     const previous = this.publishing.get(key) ?? Promise.resolve();
     const operation = async () => {
       await previous.catch(() => undefined);
       for (const chunk of chunkTextPayload(payload)) {
         if (!(await this.publishOne(cwd, sessionId, key, chunk, guard, turn))) return;
-        if (guard?.() === false) return;
+        if (guard?.aborted) return;
       }
     };
     const requested = this.eventStore.serialize
@@ -70,7 +67,7 @@ export class ConversationPublication {
         "warn",
         `Conversation event persistence failed for ${sessionId}: ${error instanceof Error ? error.message : String(error)}`,
       );
-      const canPublish = () => guard?.() !== false;
+      const canPublish = () => !guard?.aborted;
       if (canPublish()) {
         const gap = streamGap(sessionId, "epoch_changed", {});
         this.delivery.deliver(key, { type: "stream.gap" }, gap, canPublish);
@@ -90,10 +87,10 @@ export class ConversationPublication {
     sessionId: string,
     key: string,
     payload: Record<string, unknown>,
-    guard?: EventPublishGuard,
+    guard?: AbortSignal,
     turn?: TurnArtifactRecord,
   ): Promise<boolean> {
-    const canPublish = () => guard?.() !== false;
+    const canPublish = () => !guard?.aborted;
     if (!canPublish()) return false;
     const identity = this.streams.get(cwd, sessionId);
     if (identity.tainted) {
@@ -129,7 +126,9 @@ export class ConversationPublication {
       if (result.outcome !== "committed") return false;
       record = result.event;
     } else {
-      if (guard && this.eventStore.appendConditional) {
+      if (guard) {
+        if (!this.eventStore.appendConditional)
+          throw new Error("Event store does not support conditional publication");
         if (!(await this.eventStore.appendConditional(cwd, sessionId, draft, guard))) return false;
       } else await this.eventStore.append(cwd, sessionId, draft);
     }

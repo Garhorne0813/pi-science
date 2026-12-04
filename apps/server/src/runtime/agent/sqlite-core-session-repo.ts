@@ -29,6 +29,9 @@ import type {
 
 export type RequestCoreSession = <T>(command: CoreCommand) => Promise<T>;
 
+/** A dispatched Core operation might have reached the writer without an acknowledgement. */
+export class CoreStorageOutcomeUnknownError extends Error {}
+
 type CoreCreateOptions = {
   id?: string;
   cwd?: string;
@@ -37,18 +40,39 @@ type CoreCreateOptions = {
 };
 
 class SqliteCoreStorage implements Storage {
+  private outcomeUnknown = false;
   constructor(
     private readonly sessionId: string,
     private readonly request: RequestCoreSession,
+    private readonly invalidate: () => void,
   ) {}
 
-  commit(writes: Write[]): Promise<CommitResult> {
-    return this.request({
-      action: "commit",
+  async commit(writes: Write[]): Promise<CommitResult> {
+    if (this.outcomeUnknown)
+      throw new CoreStorageOutcomeUnknownError("Reopen the Core session before committing again");
+    const command = {
+      action: "commit" as const,
       sessionId: this.sessionId,
       requestId: randomUUID(),
       writes,
-    });
+    };
+    try {
+      return await this.request<CommitResult>(command);
+    } catch (error) {
+      if (!(error instanceof CoreStorageOutcomeUnknownError)) throw error;
+    }
+    try {
+      // The worker uses the same request ID for receipt lookup. A new transport
+      // correlation ID lets it ignore any late response to the first attempt.
+      return await this.request<CommitResult>(command);
+    } catch (error) {
+      this.outcomeUnknown = true;
+      this.invalidate();
+      throw new CoreStorageOutcomeUnknownError(
+        "Core commit outcome could not be recovered; reopen the session",
+        { cause: error },
+      );
+    }
   }
 
   async getEntries(ids: string[]): Promise<Map<string, Entry>> {
@@ -175,14 +199,13 @@ export class SqliteCoreSessionRepo implements SessionRepo<CoreSessionMetadata, C
     // get their own, read-only transport.
     const open = this.sessions.get(metadata.id);
     if (open) return open;
+    const forget = () => {
+      if (this.sessions.get(metadata.id) === session) this.sessions.delete(metadata.id);
+    };
     const session = new StorageBackedSession(
       metadata,
-      new SqliteCoreStorage(metadata.id, this.request),
-      {
-        onClose: () => {
-          this.sessions.delete(metadata.id);
-        },
-      },
+      new SqliteCoreStorage(metadata.id, this.request, forget),
+      { onClose: forget },
     );
     this.sessions.set(metadata.id, session);
     return session;

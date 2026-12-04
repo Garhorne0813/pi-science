@@ -2,7 +2,7 @@ import {
   turnArtifactRepository,
   type TurnArtifactRecord,
 } from "../artifacts/turn-artifact-repository.js";
-import { durableEventStore, type EventPublishGuard, type SseEventRecord } from "./event-store.js";
+import { durableEventStore, type SseEventRecord } from "./event-store.js";
 import type { RuntimeEventSource } from "../agent/agent-runtime-types.js";
 import { ConversationStreams } from "./conversation/streams.js";
 import { ConversationProjection } from "./conversation/projection.js";
@@ -122,7 +122,7 @@ export class ConversationEventHub {
     cwd: string,
     sessionId: string,
     payload: Record<string, unknown>,
-    guard?: EventPublishGuard,
+    guard?: AbortSignal,
   ): Promise<void> {
     return this.publication.publish(cwd, sessionId, payload, guard);
   }

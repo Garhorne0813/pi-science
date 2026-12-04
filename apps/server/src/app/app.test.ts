@@ -382,6 +382,9 @@ describe("Node control plane", () => {
       await mkdir(source);
       const configuration = config("http://127.0.0.1:1", { nodeProject: false });
       const modules = createServerModules(configuration, { sqliteEnabled: true });
+      // This fault matrix needs the real disk writer and routes. Built-in MCP
+      // installation has separate coverage and must not consume Avvio's startup budget.
+      vi.spyOn(modules.mcp, "ensureBuiltins").mockResolvedValue(undefined);
       const app = buildApp(configuration, modules);
       try {
         const opened = await app.inject({

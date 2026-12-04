@@ -1,3 +1,5 @@
+import { Worker } from "node:worker_threads";
+import { parseCoreStorageCommand, type CoreStorageRequest } from "./worker/core-storage-bridge.js";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -213,3 +215,57 @@ it("replays only the same commit and rolls back the entire entry/value update on
     await store.close();
   }
 });
+
+it.each([false, true])(
+  "reconciles a Core commit after an IPC reply is lost (both replies lost: %s)",
+  async (loseBoth) => {
+    const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-science-core-ack-")));
+    const store = new SqliteStateStore({ path: join(cwd, "state.sqlite"), separateReader: true });
+    const commits: string[] = [];
+    let worker: Worker | undefined;
+    try {
+      await store.start();
+      worker = new Worker(
+        new URL("../../storage/sqlite/test-fixtures/core-ack-worker.ts", import.meta.url),
+        {
+          execArgv: ["--import", import.meta.resolve("tsx/esm")],
+          workerData: { cwd, loseBoth },
+        },
+      );
+      const child = worker;
+      const done = new Promise<unknown>((resolve, reject) => {
+        child.once("error", reject);
+        child.once("exit", () => reject(new Error("Core IPC test worker exited early")));
+        child.on("message", (message: CoreStorageRequest | { done: true }) => {
+          if ("done" in message) {
+            resolve(message);
+            return;
+          }
+          void (async () => {
+            const command = parseCoreStorageCommand(message.command);
+            const value = await store.core(cwd, command);
+            if (command.action === "commit") {
+              commits.push(command.requestId);
+              if (commits.length === 1 || (loseBoth && commits.length === 2)) return;
+            }
+            child.postMessage({ type: "core_storage_result", id: message.id, result: { value } });
+          })().catch(reject);
+        });
+      });
+      expect(await done).toMatchObject({
+        fenced: loseBoth,
+        entries: ["original"],
+        setting: { value: "next", seq: 2 },
+        nextSeq: 3,
+      });
+      expect(commits).toHaveLength(3);
+      expect(commits[0]).toBe(commits[1]);
+      expect(commits[1]).not.toBe(commits[2]);
+    } finally {
+      await worker?.terminate();
+      await store.close();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  },
+  20_000,
+);

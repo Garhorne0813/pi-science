@@ -449,7 +449,8 @@ describe("central conversation event hub", () => {
 
   it("does not append or deliver a guarded publication that is invalid before publishing", async () => {
     const cwd = await workspace();
-    let allowed = false;
+    const controller = new AbortController();
+    controller.abort();
     const appended: SseEventRecord[] = [];
     const store = {
       append: async (_cwd: string, _sessionId: string, record: SseEventRecord) => {
@@ -471,7 +472,7 @@ describe("central conversation event hub", () => {
       cwd,
       "session-guarded",
       { type: "operation.settled", status: "completed", sessionId: "session-guarded" },
-      () => allowed,
+      controller.signal,
     );
 
     expect(appended).toHaveLength(0);
@@ -480,7 +481,7 @@ describe("central conversation event hub", () => {
 
   it("does not append or deliver a guarded publication invalidated during the append window", async () => {
     const cwd = await workspace();
-    let allowed = true;
+    const controller = new AbortController();
     let releaseAppend!: () => void;
     let appendStarted!: () => void;
     const appendReady = new Promise<void>((resolve) => {
@@ -498,11 +499,11 @@ describe("central conversation event hub", () => {
         _cwd: string,
         _sessionId: string,
         record: SseEventRecord,
-        guard: () => boolean,
+        guard: AbortSignal,
       ) => {
         appendStarted();
         await appendRelease;
-        if (!guard()) return false;
+        if (guard.aborted) return false;
         appended.push(record);
         return true;
       },
@@ -516,10 +517,10 @@ describe("central conversation event hub", () => {
       cwd,
       "session-window",
       { type: "operation.settled", status: "completed", sessionId: "session-window" },
-      () => allowed,
+      controller.signal,
     );
     await appendReady;
-    allowed = false;
+    controller.abort();
     releaseAppend();
     await publishing;
 

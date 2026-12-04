@@ -4,12 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  DurableEventStore,
-  eventPublishGuard,
-  parseSseBlock,
-  type SseEventRecord,
-} from "./event-store.js";
+import { DurableEventStore, parseSseBlock, type SseEventRecord } from "./event-store.js";
 import { InMemorySqliteStateStore, SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { TurnArtifactRepository } from "../artifacts/turn-artifact-repository.js";
 
@@ -262,6 +257,16 @@ describe("durable conversation event replay", () => {
     expect(await store.readAfter(cwd, "other-session")).toEqual([]);
   });
 
+  it("requires a signal for conditional journal writes", async () => {
+    const cwd = await workspace();
+    const store = new DurableEventStore({}, database);
+    const draft = record("alpha:1", "2026-07-23T00:00:00.000Z", "cancelled");
+    await expect(
+      store.appendConditional(cwd, "session", draft, (() => true) as unknown as AbortSignal),
+    ).rejects.toThrow("requires an AbortSignal");
+    expect(await store.readAfter(cwd, "session")).toEqual([]);
+  });
+
   it("cancels a queued write without consuming a cursor when its guard is aborted", async () => {
     const cwd = await workspace();
     const store = new DurableEventStore({}, database);
@@ -285,13 +290,7 @@ describe("durable conversation event replay", () => {
         }
         return send(workspace, session, command);
       });
-    const publishing = store.publishRecord(
-      cwd,
-      "session",
-      "alpha",
-      draft,
-      eventPublishGuard(controller.signal),
-    );
+    const publishing = store.publishRecord(cwd, "session", "alpha", draft, controller.signal);
     await pending;
     controller.abort();
     release();
@@ -326,12 +325,7 @@ describe("durable conversation event replay", () => {
         return result;
       });
     try {
-      await hub.publish(
-        cwd,
-        "session",
-        { type: "operation.started" },
-        eventPublishGuard(controller.signal),
-      );
+      await hub.publish(cwd, "session", { type: "operation.started" }, controller.signal);
       expect(live).toEqual([]);
     } finally {
       spy.mockRestore();
@@ -394,7 +388,9 @@ describe("durable conversation event replay", () => {
         }
         return send(workspace, session, command);
       });
-    expect(await store.publishRecord(cwd, "session", "old", draft, () => true)).toEqual({
+    expect(
+      await store.publishRecord(cwd, "session", "old", draft, new AbortController().signal),
+    ).toEqual({
       outcome: "cancelled",
     });
     spy.mockRestore();
