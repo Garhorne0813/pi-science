@@ -5,6 +5,7 @@ import {
   renameRegisteredProject,
 } from "../storage/sqlite/repositories/project-storage.js";
 import { workspaceIdentity } from "../support/workspace-identity.js";
+import { assertNotWorkspaceRetirementPath } from "../support/workspace-retirement-path.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
@@ -74,16 +75,13 @@ export async function readProject(cwd: string): Promise<ProjectManifest | null> 
 /** Register a workspace once and return its stable project identity. */
 export async function ensureProject(cwd: string, name?: string): Promise<ProjectManifest> {
   const workspace = resolve(cwd);
+  const canonical = workspaceIdentity(workspace);
+  assertNotWorkspaceRetirementPath(workspace, canonical);
   const workspaceStat = await stat(workspace);
   if (!workspaceStat.isDirectory()) throw new Error(`Not a directory: ${cwd}`);
 
   const store = applicationState();
-  if (store)
-    return ensureRegisteredProject(
-      store,
-      workspaceIdentity(workspace),
-      normalizeName(name, workspace),
-    );
+  if (store) return ensureRegisteredProject(store, canonical, normalizeName(name, workspace));
 
   const metadata = metadataRoot(workspace);
   await mkdir(metadata, { recursive: true });
@@ -108,11 +106,12 @@ export async function ensureProject(cwd: string, name?: string): Promise<Project
 
 export async function updateProject(cwd: string, update: ProjectUpdate): Promise<ProjectManifest> {
   const workspace = resolve(cwd);
+  const canonical = workspaceIdentity(workspace);
+  assertNotWorkspaceRetirementPath(workspace, canonical);
   const workspaceStat = await stat(workspace);
   if (!workspaceStat.isDirectory()) throw new Error(`Not a directory: ${cwd}`);
   const store = applicationState();
   if (store) {
-    const canonical = workspaceIdentity(workspace);
     const current = await ensureRegisteredProject(
       store,
       canonical,

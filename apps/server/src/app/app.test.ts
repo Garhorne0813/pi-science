@@ -27,6 +27,7 @@ import { modelConfigSnapshotSchema } from "@pi-science/contracts";
 import { ModelConfigService } from "../model-config/model-config-service.js";
 import { InMemorySqliteStateStore, SqliteStateStore } from "../storage/sqlite/state-store.js";
 import { SqliteAdmissionError } from "../storage/sqlite/errors.js";
+import { workspaceRetirementDirectoryName } from "../support/workspace-retirement-path.js";
 
 const openApps: Array<{ close(): Promise<unknown> }> = [];
 
@@ -471,7 +472,13 @@ describe("Node control plane", () => {
       vi.stubEnv("PI_SCIENCE_WORKSPACES", root);
       await mkdir(source);
       await writeFile(join(source, "old.txt"), "old files");
-      const settings = config("http://127.0.0.1:1", { nodeProject: false, nodeSessions: true });
+      await mkdir(join(source, ".pi-science"), { recursive: true });
+      await mkdir(join(source, "nested", ".pi-science"), { recursive: true });
+      const settings = config("http://127.0.0.1:1", {
+        nodeProject: false,
+        nodeSessions: true,
+        nodePiManager: true,
+      });
       const start = () => {
         const modules = createServerModules(settings, { sqliteEnabled: true });
         vi.spyOn(modules.mcp, "ensureBuiltins").mockResolvedValue(undefined);
@@ -506,14 +513,45 @@ describe("Node control plane", () => {
         });
         const failed = await deleteWorkspace();
         expect(failed.statusCode, failed.body).toBe(503);
-        expect((await modules.workspaces.getRetirement(source))?.retired).toBe(
-          fault === "ack-lost" ? 1 : 0,
-        );
+        const retirement = await modules.workspaces.getRetirement(source);
+        expect(retirement).toMatchObject({ retired: fault === "ack-lost" ? 1 : 0 });
+        const stagedName = workspaceRetirementDirectoryName(retirement!.token);
+        const staged = join(root, stagedName);
         const create = await createWorkspace();
         expect(create.statusCode, create.body).toBe(409);
         await expect(stat(source)).rejects.toMatchObject({ code: "ENOENT" });
         await app.close();
         ({ app, modules } = start());
+
+        const stagedChild = join(staged, "nested");
+        const stagedAlias = join(root, "staging-alias");
+        await symlink(stagedChild, stagedAlias, process.platform === "win32" ? "junction" : "dir");
+        const forbidden = "Workspace deletion staging is reserved";
+        for (const path of [staged, stagedChild, stagedAlias]) {
+          const openedStaging = await app.inject({
+            method: "POST",
+            url: "/api/workspaces/open",
+            payload: { path },
+          });
+          expect(openedStaging.statusCode, openedStaging.body).toBe(403);
+          expect(openedStaging.body).toContain(forbidden);
+          const session = await app.inject({
+            method: "POST",
+            url: "/api/sessions",
+            payload: { cwd: path, config: { model: "openai/gpt-4.1-mini" } },
+          });
+          expect(session.statusCode, session.body).toBe(403);
+          expect(session.body).toContain(forbidden);
+        }
+        const rebound = await app.inject({
+          method: "POST",
+          url: "/api/workspaces/rebind",
+          payload: { project_id: oldProject, source, destination: stagedAlias },
+        });
+        expect(rebound.statusCode, rebound.body).toBe(fault === "rejected" ? 403 : 404);
+        if (fault === "rejected") expect(rebound.body).toContain(forbidden);
+        expect(await modules.workspaces.getByPath(staged)).toBeNull();
+        expect(await modules.workspaces.getByPath(stagedChild)).toBeNull();
 
         // A replacement created outside the catalog is fenced too, but delete
         // retry only cleans up the staged original directory.
@@ -527,6 +565,14 @@ describe("Node control plane", () => {
         if (fault === "rejected") await rm(source, { recursive: true });
         const deleted = await deleteWorkspace();
         expect(deleted.statusCode, deleted.body).toBe(200);
+        await expect(stat(staged)).rejects.toMatchObject({ code: "ENOENT" });
+        const createdStaging = await app.inject({
+          method: "POST",
+          url: "/api/workspaces",
+          payload: { name: stagedName },
+        });
+        expect(createdStaging.statusCode, createdStaging.body).toBe(403);
+        expect(createdStaging.body).toContain(forbidden);
         if (fault === "ack-lost") expect(await readFile(replacement, "utf8")).toBe("new files");
         await expect(stat(workspaceStateRoot(source))).rejects.toMatchObject({ code: "ENOENT" });
         expect(await modules.workspaces.getRetirement(source)).toBeNull();

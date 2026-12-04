@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ProjectManifest } from "../../../project/project-registry.js";
 import type { SqliteStateStore } from "../state-store.js";
 import { ApplicationError } from "../../../modules/application-error.js";
+import { assertNotWorkspaceRetirementPath } from "../../../support/workspace-retirement-path.js";
 
 export const retirementPathMatch =
   process.platform === "win32" ? "workspace_path = ? COLLATE NOCASE" : "workspace_path = ?";
@@ -43,6 +44,7 @@ export async function ensureRegisteredProject(
   path: string,
   name: string,
 ): Promise<ProjectManifest> {
+  assertNotWorkspaceRetirementPath(path);
   const existing = await readRegisteredProject(store, path);
   if (existing) return existing;
   const id = `project_${randomUUID()}`;

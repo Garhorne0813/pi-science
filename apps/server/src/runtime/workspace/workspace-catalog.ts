@@ -23,6 +23,12 @@ import { ensureProject, readProject, updateProject } from "../../project/project
 import type { WorkspaceRepository } from "../../storage/sqlite/repositories/workspace-repository.js";
 import type { WorkspaceActivityCache } from "../../storage/workspace-activity.js";
 import { pathIsInside, userHome } from "../../support/platform-utils.js";
+import { workspaceIdentity } from "../../support/workspace-identity.js";
+import {
+  assertNotWorkspaceRetirementPath,
+  isWorkspaceRetirementPath,
+  workspaceRetirementDirectoryName,
+} from "../../support/workspace-retirement-path.js";
 import { sessionRepository } from "../agent/agent-session-repository.js";
 
 export function rootDir(): string {
@@ -48,6 +54,11 @@ export async function knownWorkspacePaths(
   const paths = new Set<string>();
   if (workspaceRepository) {
     for (const location of await workspaceRepository.listKnown()) {
+      if (
+        isWorkspaceRetirementPath(location.path) ||
+        isWorkspaceRetirementPath(workspaceIdentity(location.path))
+      )
+        continue;
       try {
         if ((await stat(location.path)).isDirectory()) paths.add(location.path);
         else await workspaceRepository.markMissing(location.path);
@@ -60,6 +71,8 @@ export async function knownWorkspacePaths(
   try {
     for (const name of await readdir(rootDir())) {
       const path = join(rootDir(), name);
+      if (isWorkspaceRetirementPath(path) || isWorkspaceRetirementPath(workspaceIdentity(path)))
+        continue;
       try {
         if (!(await stat(path)).isDirectory()) continue;
         const [project, legacy] = await Promise.all([
@@ -82,6 +95,8 @@ export async function knownWorkspacePaths(
   ]);
   for (const value of [...registered, ...pinned]) {
     const path = resolve(value);
+    if (isWorkspaceRetirementPath(path) || isWorkspaceRetirementPath(workspaceIdentity(path)))
+      continue;
     try {
       if ((await stat(path)).isDirectory()) paths.add(path);
     } catch {
@@ -129,6 +144,7 @@ async function managedWorkspacePath(
 ): Promise<string> {
   const configuredRoot = rootDir();
   const requested = resolve(pathValue);
+  assertNotWorkspaceRetirementPath(requested);
   if (!pathIsInside(configuredRoot, requested))
     throw new Error(`Cannot ${action} outside workspaces directory`);
   const canonicalRoot = await realpath(configuredRoot);
@@ -139,6 +155,7 @@ async function managedWorkspacePath(
       throw new Error(`Cannot ${action} a workspace through a symlink or junction`);
   }
   const canonicalRequested = await realpath(requested);
+  assertNotWorkspaceRetirementPath(canonicalRequested);
   if (!pathIsInside(canonicalRoot, canonicalRequested))
     throw new Error(`Cannot ${action} outside workspaces directory`);
   const workspaceParts = relative(canonicalRoot, canonicalRequested).split(sep).filter(Boolean);
@@ -245,9 +262,11 @@ export async function createWorkspace(
 ) {
   const path = join(rootDir(), workspaceName(input));
   return mutateWorkspace([path], async () => {
+    const parent = workspaceIdentity(dirname(path));
+    const canonicalDestination = join(parent, basename(path));
+    assertNotWorkspaceRetirementPath(path, canonicalDestination);
     if (workspaceRepository) {
-      const parent = await realpath(dirname(path)).catch(() => dirname(path));
-      await workspaceRepository.assertNotRetiring(join(parent, basename(path)));
+      await workspaceRepository.assertNotRetiring(canonicalDestination);
     }
     await ensureWorkspaceAvailable(path);
     await mkdir(path, { recursive: true });
@@ -269,9 +288,12 @@ export async function openWorkspace(
 async function resolveWorkspaceDirectory(input: unknown): Promise<string> {
   const requestedPath = expandUserPath(String(input ?? ""));
   try {
+    assertNotWorkspaceRetirementPath(requestedPath);
     if (!(await stat(requestedPath)).isDirectory())
       throw workspaceError("invalid_input", "Not a directory");
-    return await realpath(requestedPath);
+    const canonical = await realpath(requestedPath);
+    assertNotWorkspaceRetirementPath(canonical);
+    return canonical;
   } catch (error) {
     if (error instanceof ApplicationError) throw error;
     throw workspaceError("not_found", "Folder not found");
@@ -337,6 +359,7 @@ async function renameManagedDirectory(source: string, destination: string): Prom
 async function managedRetirementPath(requested: string): Promise<string> {
   const configuredRoot = rootDir();
   const path = resolve(requested);
+  assertNotWorkspaceRetirementPath(path);
   if (!pathIsInside(configuredRoot, path) || relative(configuredRoot, dirname(path)) !== "")
     throw workspaceError(
       "forbidden",
@@ -346,7 +369,9 @@ async function managedRetirementPath(requested: string): Promise<string> {
     if (error.code === "ENOENT") throw workspaceError("not_found", "Workspace not found");
     throw error;
   });
-  return join(root, basename(path));
+  const canonical = join(root, basename(path));
+  assertNotWorkspaceRetirementPath(canonical);
+  return canonical;
 }
 
 async function completeWorkspaceRetirement(
@@ -355,13 +380,9 @@ async function completeWorkspaceRetirement(
 ): Promise<void> {
   const { workspace_path: source, token, metadata_key: metadataKey, retired } = intent;
   const root = await realpath(rootDir());
-  if (
-    dirname(source) !== root ||
-    !/^[\da-f-]{36}$/.test(token) ||
-    !/^[\da-f]{64}$/.test(metadataKey)
-  )
+  if (dirname(source) !== root || !/^[\da-f]{64}$/.test(metadataKey))
     throw workspaceError("forbidden", "Invalid managed workspace retirement");
-  const staged = join(root, `.pi-science-retired-${token}`);
+  const staged = join(root, workspaceRetirementDirectoryName(token));
 
   if (!retired) {
     const directoryEntry = (path: string) =>
@@ -447,15 +468,13 @@ export async function renameWorkspace(catalog: WorkspaceCatalog, input: unknown,
   const destination = join(root, name);
   return mutateWorkspace([requested, destination], async () => {
     const source = await mutableWorkspacePath(catalog, requested, "rename");
+    const canonicalDestination = join(await realpath(dirname(destination)), basename(destination));
+    assertNotWorkspaceRetirementPath(destination, canonicalDestination);
     await ensureWorkspaceAvailable(destination);
     const sourceProject = await ensureProject(source);
     await closeWorkspaceRuntimes(catalog, source);
     if (workspaceRepository) {
       // The filesystem root may itself be configured through a directory alias.
-      const canonicalDestination = join(
-        await realpath(dirname(destination)),
-        basename(destination),
-      );
       await workspaceRepository.assertNotRetiring(canonicalDestination);
       if (await workspaceRepository.getByCanonicalPath(canonicalDestination))
         throw workspaceError("conflict", "Destination already has a workspace registration");
@@ -541,10 +560,13 @@ export async function rebindWorkspace(
     throw workspaceError("unavailable", "Workspace rebinding requires SQLite state");
   if (!projectId || !sourcePath.trim() || !destinationPath.trim())
     throw workspaceError("invalid_input", "Project ID and both paths are required");
-  const location = await workspaceRepository.getByCanonicalPath(expandUserPath(sourcePath));
+  const requestedSource = expandUserPath(sourcePath);
+  assertNotWorkspaceRetirementPath(requestedSource);
+  const location = await workspaceRepository.getByCanonicalPath(requestedSource);
   if (!location || location.project_id !== projectId)
     throw workspaceError("not_found", "Project does not own the source location");
   const source = location.canonical_path;
+  assertNotWorkspaceRetirementPath(source);
   const destination = await resolveRebindDestination(source, destinationPath);
   return mutateWorkspace([source, destination], async () => {
     await workspaceRepository.assertNotRetiring(source);
