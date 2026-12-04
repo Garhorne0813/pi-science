@@ -345,7 +345,7 @@ async function moveRegisteredWorkspace(
     }
     await moveWorkspaceMetadata(source, destination);
     metadataMoved = true;
-    await repository.moveLocation(projectId, source, destination, true, false, options.name);
+    await repository.moveCanonicalLocation(projectId, source, destination, options.name);
   } catch (error) {
     if (metadataMoved) {
       let outcome: "source" | "destination";
@@ -368,7 +368,10 @@ async function moveRegisteredWorkspace(
         "Workspace database move was rejected and filesystem rollback failed",
       );
     }
-    throw error;
+    throw workspaceError(
+      "internal",
+      error instanceof Error ? error.message : "Workspace move failed",
+    );
   }
 }
 
@@ -389,7 +392,7 @@ export async function renameWorkspace(catalog: WorkspaceCatalog, input: unknown,
         await realpath(dirname(destination)),
         basename(destination),
       );
-      if (await workspaceRepository.getByPath(canonicalDestination, true))
+      if (await workspaceRepository.getByCanonicalPath(canonicalDestination))
         throw workspaceError("conflict", "Destination already has a workspace registration");
       await moveRegisteredWorkspace(
         workspaceRepository,
@@ -401,7 +404,14 @@ export async function renameWorkspace(catalog: WorkspaceCatalog, input: unknown,
           renameDirectory: true,
         },
       );
-      return workspaceInfo(canonicalDestination, workspaceRepository, activity, repository);
+      try {
+        return await workspaceInfo(canonicalDestination, workspaceRepository, activity, repository);
+      } catch {
+        throw workspaceError(
+          "unavailable",
+          "Workspace rename committed but its details could not be loaded",
+        );
+      }
     }
     let workspaceMoved = false;
     let stateMoved = false;
@@ -466,13 +476,13 @@ export async function rebindWorkspace(
     throw workspaceError("unavailable", "Workspace rebinding requires SQLite state");
   if (!projectId || !sourcePath.trim() || !destinationPath.trim())
     throw workspaceError("invalid_input", "Project ID and both paths are required");
-  const location = await workspaceRepository.getByPath(expandUserPath(sourcePath), true);
+  const location = await workspaceRepository.getByCanonicalPath(expandUserPath(sourcePath));
   if (!location || location.project_id !== projectId)
     throw workspaceError("not_found", "Project does not own the source location");
   const source = location.canonical_path;
   const destination = await resolveRebindDestination(source, destinationPath);
   return mutateWorkspace([source, destination], async () => {
-    const current = await workspaceRepository.getByPath(source, true);
+    const current = await workspaceRepository.getByCanonicalPath(source);
     if (current?.project_id !== projectId)
       throw workspaceError("conflict", "Workspace location changed during rebinding");
     const sourceExists = await lstat(location.canonical_path).then(
@@ -483,7 +493,7 @@ export async function rebindWorkspace(
       },
     );
     if (sourceExists) throw workspaceError("conflict", "Source location still exists");
-    if (await workspaceRepository.getByPath(destination, true))
+    if (await workspaceRepository.getByCanonicalPath(destination))
       throw workspaceError("conflict", "Destination already has a workspace registration");
     await ensureWorkspaceAvailable(workspaceStateRoot(destination));
     if (
@@ -496,7 +506,7 @@ export async function rebindWorkspace(
     await moveRegisteredWorkspace(workspaceRepository, projectId, source, destination, {
       renameDirectory: false,
     });
-    const rebound = await workspaceRepository.getByPath(destination, true);
+    const rebound = await workspaceRepository.getByCanonicalPath(destination);
     if (rebound?.project_id !== projectId)
       throw workspaceError("unavailable", "Rebound workspace registration is unavailable");
     return workspaceInfo(rebound.canonical_path, workspaceRepository, activity, repository);

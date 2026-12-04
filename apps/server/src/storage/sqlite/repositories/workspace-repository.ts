@@ -156,7 +156,10 @@ export class WorkspaceRepository {
 
   async getByPath(pathValue: string, preservePath = false): Promise<WorkspaceLocation | null> {
     const path = preservePath ? resolve(pathValue) : await canonicalPath(pathValue);
-    if (!path) return null;
+    return path ? this.getByCanonicalPath(path) : null;
+  }
+
+  async getByCanonicalPath(path: string): Promise<WorkspaceLocation | null> {
     const row = await this.store.get<WorkspaceRow>(
       `SELECT p.project_id, p.name, p.manifest_version, l.canonical_path, l.is_managed, l.is_pinned,
               l.last_opened_at, l.last_seen_at, l.missing_since
@@ -230,7 +233,6 @@ export class WorkspaceRepository {
     toValue: string,
     preservePath = false,
     retire = false,
-    name?: string,
   ): Promise<void> {
     const from = preservePath ? resolve(fromValue) : await canonicalPath(fromValue);
     const to = preservePath ? resolve(toValue) : await canonicalPath(toValue);
@@ -238,6 +240,42 @@ export class WorkspaceRepository {
     // The source directory may already have been renamed by the caller.
     const source = join(await realpath(dirname(from)).catch(() => dirname(from)), basename(from));
     const destination = join(await realpath(dirname(to)).catch(() => dirname(to)), basename(to));
+    return this.moveStoredLocation({ projectId, from, to, source, destination, retire });
+  }
+
+  async moveCanonicalLocation(
+    projectId: string,
+    source: string,
+    destination: string,
+    name?: string,
+  ): Promise<void> {
+    return this.moveStoredLocation({
+      projectId,
+      from: source,
+      to: destination,
+      source,
+      destination,
+      name,
+    });
+  }
+
+  private async moveStoredLocation({
+    projectId,
+    from,
+    to,
+    source,
+    destination,
+    retire,
+    name,
+  }: {
+    projectId: string;
+    from: string;
+    to: string;
+    source: string;
+    destination: string;
+    retire?: boolean;
+    name?: string;
+  }): Promise<void> {
     const sourceMetadata = workspaceStateRoot(source);
     const destinationMetadata = workspaceStateRoot(destination);
     await this.store.batch([
