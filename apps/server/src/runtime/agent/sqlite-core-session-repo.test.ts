@@ -222,6 +222,7 @@ it.each([false, true])(
     const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-science-core-ack-")));
     const store = new SqliteStateStore({ path: join(cwd, "state.sqlite"), separateReader: true });
     const commits: string[] = [];
+    let writerReads = 0;
     let worker: Worker | undefined;
     try {
       await store.start();
@@ -243,6 +244,7 @@ it.each([false, true])(
           }
           void (async () => {
             const command = parseCoreStorageCommand(message.command);
+            if (command.action === "metadataAfterWrites") writerReads++;
             const value = await store.core(cwd, command);
             if (command.action === "commit") {
               commits.push(command.requestId);
@@ -258,6 +260,7 @@ it.each([false, true])(
         setting: { value: "next", seq: 2 },
         nextSeq: 3,
       });
+      expect(writerReads).toBe(loseBoth ? 1 : 0);
       expect(commits).toHaveLength(3);
       expect(commits[0]).toBe(commits[1]);
       expect(commits[1]).not.toBe(commits[2]);
