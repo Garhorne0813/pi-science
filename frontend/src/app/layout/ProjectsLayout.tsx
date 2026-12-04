@@ -152,9 +152,13 @@ export function ProjectsLayout() {
   useEffect(() => {
     if (activeCwd && activeConversationSessionId) rememberLastConversation(activeCwd, activeConversationSessionId);
   }, [activeConversationSessionId, activeCwd]);
-  const isConversationRoute = isWorkspace && (
-    location.pathname === workspaceRoot || location.pathname === `${workspaceRoot}/new` || location.pathname.startsWith(`${workspaceRoot}/session/`)
+  const isBlankConversationRoute = isWorkspace && (
+    location.pathname === workspaceRoot || location.pathname === `${workspaceRoot}/new`
   );
+  const isConversationRoute = isBlankConversationRoute
+    || (isWorkspace && location.pathname.startsWith(`${workspaceRoot}/session/`));
+  const fileReferenceScope = activeConversationSessionId
+    ?? (activeCwd && isBlankConversationRoute ? blankComposerDraftKey(activeCwd, location.key) : undefined);
   const supportsFileTree = isWorkspace && !isFilesPage;
   const previewOnLeft = supportsFileTree && previewPaneSide === "left";
   const hasActivePreview = !!activeInspectorTabId && inspectorTabs.length > 0;
@@ -373,7 +377,7 @@ export function ProjectsLayout() {
         >
           <div className="relative flex h-full min-w-0 overflow-hidden">
             {showFileTree && activeCwd && (
-              FileTreePane ? <FileTreePane cwd={activeCwd} conversationKey={activeConversationSessionId ?? blankComposerDraftKey(activeCwd, location.key)} split={hasActivePreview} />
+              FileTreePane ? <FileTreePane cwd={activeCwd} conversationKey={fileReferenceScope} split={hasActivePreview} />
                 : (
                   <div className="flex h-full flex-1 items-center justify-center gap-2 text-sm text-muted">
                     {FileTreePane === null ? (

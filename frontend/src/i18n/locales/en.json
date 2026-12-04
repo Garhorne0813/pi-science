@@ -1013,6 +1013,7 @@
   "files.hideTree": "Hide file tree",
   "files.revealInTree": "Reveal in file tree",
   "files.up": "Up",
+  "files.referenceRequiresConversation": "Open a conversation to reference files",
   "files.referenceFile": "Reference file",
   "files.referenceFolder": "Reference folder",
   "files.removeFileReference": "Remove file reference",

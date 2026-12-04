@@ -1065,7 +1065,7 @@ describe("FileBrowser download menu", () => {
 
     const row = (await screen.findByText("reports")).closest("button")!;
     fireEvent.contextMenu(row, { clientX: 20, clientY: 30 });
-    await screen.findByRole("menuitem", { name: "Reference folder" });
+    expect(await screen.findByRole("menuitem", { name: "Open a conversation to reference files" })).toHaveAttribute("aria-disabled", "true");
     expect(screen.queryByRole("menuitem", { name: "Download" })).toBeNull();
   });
 });

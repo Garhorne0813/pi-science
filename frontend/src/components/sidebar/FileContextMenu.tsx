@@ -19,7 +19,7 @@ export function FileContextMenu({ entry, referenced, point, onClose, onToggleRef
   referenced: boolean;
   point: ContextPoint;
   onClose: () => void;
-  onToggleReference: () => void;
+  onToggleReference?: () => void;
   onCopy: (text: string) => void;
   /** Copy the absolute path instead of the workspace-relative one. Omitted by
    *  callers that have no workspace cwd to resolve against. */
@@ -87,7 +87,12 @@ export function FileContextMenu({ entry, referenced, point, onClose, onToggleRef
         {hasCreateActions && <DropdownMenuDivider />}
         <DropdownMenuItem
           icon={<Link2 size={14} />}
-          label={referenced ? (entry.isDir ? t("files.removeFolderReference") : t("files.removeFileReference")) : (entry.isDir ? t("files.referenceFolder") : t("files.referenceFile"))}
+          label={onToggleReference
+            ? t(entry.isDir
+              ? (referenced ? "files.removeFolderReference" : "files.referenceFolder")
+              : (referenced ? "files.removeFileReference" : "files.referenceFile"))
+            : t("files.referenceRequiresConversation")}
+          isDisabled={!onToggleReference}
           onClick={onToggleReference}
         />
         <DropdownMenuItem icon={<Copy size={14} />} label={t("files.copyPath")} onClick={() => onCopy(entry.path)} />

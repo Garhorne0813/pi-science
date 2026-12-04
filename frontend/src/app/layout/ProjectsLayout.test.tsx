@@ -16,7 +16,10 @@ import type { SessionInfo } from "../../lib/client/types";
 const pendingKnowledge = vi.hoisted(() => ({ count: 0 }));
 vi.mock("../../lib/memory", () => ({ useMemorySummary: () => ({ data: { pendingCount: pendingKnowledge.count } }) }));
 
-vi.mock("../../components/sidebar/FileBrowser", () => ({ FileBrowser: () => <span>Embedded file tree</span> }));
+vi.mock("../../components/sidebar/FileBrowser", () => ({
+  FileBrowser: ({ conversationKey }: { conversationKey?: string }) =>
+    <span data-reference-scope={conversationKey}>Embedded file tree</span>,
+}));
 vi.mock("../../components/inspector/InspectorTabs", () => ({ InspectorTabs: () => <button>Inspector control</button> }));
 
 function SidebarFixture() {
@@ -97,7 +100,18 @@ describe("single workspace sidebar", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Files" }));
 
     expect(await screen.findByRole("region", { name: "Workspace file tree" })).toHaveTextContent("Embedded file tree");
+    expect(screen.getByText("Embedded file tree")).not.toHaveAttribute("data-reference-scope");
     expect(screen.getByTestId("path").textContent).toBe(path);
+  });
+
+  it.each([
+    ["/new", "proj\0\0default"],
+    ["/session/s1", "s1"],
+    ["/session/s1?view=runs", "s1"],
+  ])("scopes references on %s to its composer", async (suffix, scope) => {
+    renderWorkspaceShell(`/workspace/proj${suffix}`);
+    await userEvent.click(await screen.findByRole("button", { name: "Files" }));
+    expect(await screen.findByText("Embedded file tree")).toHaveAttribute("data-reference-scope", scope);
   });
 
   it("collapses to one explicit toggle and restores the same sidebar", async () => {

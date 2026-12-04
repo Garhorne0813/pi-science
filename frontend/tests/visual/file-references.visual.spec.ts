@@ -29,3 +29,25 @@ test("file references stay scoped to their conversation and remain visible in th
   await screenshot(page, "file-references.png");
 
 });
+
+for (const route of ["memory", "runs"]) {
+  test(`@accessibility the Files panel on ${route} requires a conversation before adding references`, async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-light", "One browser project covers the route behavior.");
+    await page.goto(workspaceRoute(VISUAL_CWD, `/${route}`));
+    await page.getByRole("button", { name: "Files", exact: true }).click();
+
+    const tree = page.getByRole("region", { name: "Workspace file tree" }).getByRole("tree");
+    const file = tree.getByRole("button", { name: "README.md" });
+    await file.hover();
+    const reference = tree.getByRole("button", { name: "Reference file", exact: true });
+    await expect(reference).toBeDisabled();
+    await expect(reference).toHaveAttribute("title", "Open a conversation to reference files");
+
+    await file.click({ button: "right" });
+    const menu = page.getByRole("menu", { name: "README.md" });
+    await expect(menu.getByRole("menuitem", { name: "Open a conversation to reference files" })).toBeDisabled();
+    await expect(menu.getByRole("menuitem", { name: "Copy path", exact: true })).toBeEnabled();
+    await expect(file).not.toHaveAttribute("data-referenced", "true");
+    await expect(page).toHaveURL(new RegExp(`/${route}$`));
+  });
+}

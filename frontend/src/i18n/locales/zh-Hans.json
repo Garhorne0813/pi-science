@@ -1013,6 +1013,7 @@
   "files.hideTree": "隐藏文件树",
   "files.revealInTree": "在文件树中定位",
   "files.up": "返回上级",
+  "files.referenceRequiresConversation": "打开会话后即可引用文件",
   "files.referenceFile": "引用文件",
   "files.referenceFolder": "引用文件夹",
   "files.removeFileReference": "取消引用文件",

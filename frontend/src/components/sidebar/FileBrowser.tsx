@@ -151,9 +151,10 @@ export function FileBrowser({
   const addWorkspaceReference = useUiStore((s) => s.addWorkspaceReference);
   const removeWorkspaceReference = useUiStore((s) => s.removeWorkspaceReference);
   const workspaceReferences = useUiStore((s) => s.workspaceReferences);
+  const canReference = conversationKey != null;
   const referencedPaths = useMemo(() => new Set(workspaceReferences
-    .filter((reference) => reference.cwd === cwd && reference.conversationKey === conversationKey)
-    .map((reference) => reference.path)), [conversationKey, cwd, workspaceReferences]);
+    .filter((reference) => canReference && reference.cwd === cwd && reference.conversationKey === conversationKey)
+    .map((reference) => reference.path)), [canReference, conversationKey, cwd, workspaceReferences]);
   const fileTreeReveal = useUiStore((s) => s.fileTreeReveal);
   const clearFileTreeReveal = useUiStore((s) => s.clearFileTreeReveal);
   const fileBrowserHeight = useUiStore((s) => s.sidebarFileBrowserHeight);
@@ -864,6 +865,7 @@ export function FileBrowser({
   };
 
   const toggleReferenceEntry = (entry: FileListEntry) => {
+    if (conversationKey == null) return;
     if (referencedPaths.has(entry.path)) {
       removeWorkspaceReference(cwd, entry.path, conversationKey);
       toast(t(entry.isDir ? "files.folderReferenceRemoved" : "files.fileReferenceRemoved", { name: entry.name }), "success");
@@ -1076,9 +1078,10 @@ export function FileBrowser({
             <button
               type="button"
               aria-label={e.isDir ? t("files.referenceFolder") : t("files.referenceFile")}
-              title={e.isDir ? t("files.referenceFolder") : t("files.referenceFile")}
+              title={canReference ? t(e.isDir ? "files.referenceFolder" : "files.referenceFile") : t("files.referenceRequiresConversation")}
+              disabled={!canReference}
               onClick={(ev) => { ev.stopPropagation(); toggleReferenceEntry(e); }}
-              className="absolute right-1 flex h-6 w-6 items-center justify-center rounded-small bg-surface-raised/95 text-muted shadow-sm transition-[color,background-color] duration-fast ease-standard hover:bg-surface-hover hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              className="absolute right-1 flex h-6 w-6 items-center justify-center rounded-small bg-surface-raised/95 text-muted shadow-sm transition-[color,background-color] duration-fast ease-standard hover:bg-surface-hover hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
             >
               <AtSign size={12} aria-hidden="true" />
             </button>
@@ -1258,7 +1261,7 @@ export function FileBrowser({
       </div>
 
       {/* Context menu */}
-      {contextMenu && <FileContextMenu entry={contextMenu.entry} referenced={referencedPaths.has(contextMenu.entry.path)} point={contextMenu.point} onClose={() => setContextMenu(null)} onToggleReference={() => toggleReferenceEntry(contextMenu.entry)} onCopy={(text) => void copyToClipboard(text)} onCopyAbsolutePath={() => void copyToClipboard(absoluteWorkspacePath(cwd, contextMenu.entry.path))} onDownload={() => void downloadEntry(contextMenu.entry)} onReveal={() => void revealEntry(contextMenu.entry)} onCreateFile={() => startCreate("file", contextMenu.entry)} onCreateFolder={() => startCreate("dir", contextMenu.entry)} onRename={() => startRename(contextMenu.entry)} onDelete={() => void deleteEntry(contextMenu.entry)} />}
+      {contextMenu && <FileContextMenu entry={contextMenu.entry} referenced={referencedPaths.has(contextMenu.entry.path)} point={contextMenu.point} onClose={() => setContextMenu(null)} onToggleReference={canReference ? () => toggleReferenceEntry(contextMenu.entry) : undefined} onCopy={(text) => void copyToClipboard(text)} onCopyAbsolutePath={() => void copyToClipboard(absoluteWorkspacePath(cwd, contextMenu.entry.path))} onDownload={() => void downloadEntry(contextMenu.entry)} onReveal={() => void revealEntry(contextMenu.entry)} onCreateFile={() => startCreate("file", contextMenu.entry)} onCreateFolder={() => startCreate("dir", contextMenu.entry)} onRename={() => startRename(contextMenu.entry)} onDelete={() => void deleteEntry(contextMenu.entry)} />}
     </div>
   );
 }
