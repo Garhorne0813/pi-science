@@ -568,6 +568,8 @@ describe("Node control plane", () => {
       const backupMs = Math.round(performance.now() - backupStarted);
       expect(await verifyStateBackup(bundle)).toEqual(manifest);
       await first.modules.events.publish(cwd, id, { type: "fixture", text: "after-backup" });
+      const laterCursor = await first.modules.events.latestCursor(cwd, id);
+      expect(laterCursor).toEqual(expect.any(String));
       await first.app.close();
 
       const restoreStarted = performance.now();
@@ -589,25 +591,30 @@ describe("Node control plane", () => {
       expect((await second.app.inject("/api/settings/web-access")).json()).toMatchObject({
         web_access: { api_keys: { exa: true } },
       });
-      const sse = await fetch(restoredOrigin + `/api/sessions/${id}/events${query}`, {
-        headers: { "Last-Event-ID": cursor! },
-        signal: AbortSignal.timeout(7_000),
-      });
-      expect(sse.headers.get("content-type")).toContain("text/event-stream");
-      const stream = sse.body!.getReader();
-      const decoder = new TextDecoder();
-      let replay = "";
-      try {
-        while (!replay.includes("replayed-from-backup")) {
-          const { done, value } = await stream.read();
-          if (done) break;
-          replay += decoder.decode(value, { stream: true });
+      const readReplay = async (after: string, marker: string) => {
+        const sse = await fetch(restoredOrigin + `/api/sessions/${id}/events${query}`, {
+          headers: { "Last-Event-ID": after },
+          signal: AbortSignal.timeout(7_000),
+        });
+        expect(sse.headers.get("content-type")).toContain("text/event-stream");
+        const stream = sse.body!.getReader();
+        const decoder = new TextDecoder();
+        let replay = "";
+        try {
+          while (!replay.includes(marker)) {
+            const { done, value } = await stream.read();
+            if (done) break;
+            replay += decoder.decode(value, { stream: true });
+          }
+          return replay;
+        } finally {
+          await stream.cancel();
         }
-      } finally {
-        await stream.cancel();
-      }
+      };
+      const replay = await readReplay(cursor!, "replayed-from-backup");
       expect(replay).toContain("replayed-from-backup");
       expect(replay).not.toContain("recovery-anchor");
+      expect(await readReplay(laterCursor!, "cursor_missing")).toContain("event: stream.gap");
       expect(
         await second.modules.stateStore.get(
           "SELECT 1 FROM session_events WHERE data LIKE '%after-backup%'",

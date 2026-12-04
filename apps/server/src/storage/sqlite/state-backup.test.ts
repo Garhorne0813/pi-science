@@ -63,9 +63,8 @@ it.skipIf(process.platform === "win32").each(["before-commit", "after-commit"])(
       );
       const exit = once(child, "exit");
       try {
-        expect(await once(child, "message", { signal: AbortSignal.timeout(10_000) })).toEqual([
-          "ready",
-        ]);
+        const [message] = await once(child, "message", { signal: AbortSignal.timeout(10_000) });
+        expect(message).toBe("ready");
       } finally {
         child.kill("SIGKILL");
         await exit;
