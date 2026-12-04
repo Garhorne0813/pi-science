@@ -400,7 +400,7 @@ describe("Node control plane", () => {
         );
         await modules.events.publish(source, "s", { type: "fixture", text: "before move" });
         const ackLost = fault === "rename-ack-lost" || fault === "rebind-ack-lost";
-        const move = modules.workspaces.moveLocation.bind(modules.workspaces);
+        const move = modules.workspaces.moveCanonicalLocation.bind(modules.workspaces);
         const injected = vi
           .spyOn(modules.workspaces, "moveLocation")
           .mockImplementationOnce(async (...args) => {
