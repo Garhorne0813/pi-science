@@ -133,7 +133,9 @@ const fork = z.discriminatedUnion("scope", [
 ]);
 const scoped = { sessionId: id };
 const command = z.discriminatedUnion("action", [
-  z.object({ action: z.enum(["metadata", "stats", "delete"]), ...scoped }).strict(),
+  z
+    .object({ action: z.enum(["metadata", "metadataAfterWrites", "stats", "delete"]), ...scoped })
+    .strict(),
   z
     .object({
       action: z.literal("create"),

@@ -180,7 +180,11 @@ export class SqliteStateStore {
   }
 
   async core<T>(workspace: string, command: CoreCommand): Promise<T> {
-    const executor = isCoreMutation(command) ? this : this.queryExecutor();
+    // A fenced mutable handle must observe every write already sent to the writer.
+    const executor =
+      command.action === "metadataAfterWrites" || isCoreMutation(command)
+        ? this
+        : this.queryExecutor();
     return executor.request<T>({ type: "core", workspace, command });
   }
 

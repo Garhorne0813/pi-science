@@ -22,7 +22,7 @@ export interface CoreOwnership {
 type Address = { namespace: string; key: string };
 export type CoreRead =
   | { action: "list" }
-  | { action: "metadata" | "stats"; sessionId: string }
+  | { action: "metadata" | "metadataAfterWrites" | "stats"; sessionId: string }
   | { action: "deliveries"; sessionId: string; ids: string[] }
   | { action: "entries"; sessionId: string; ids: string[] }
   | { action: "value" | "values"; sessionId: string; address: Address }

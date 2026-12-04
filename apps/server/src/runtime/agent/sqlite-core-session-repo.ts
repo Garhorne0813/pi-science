@@ -126,6 +126,7 @@ class SqliteCoreStorage implements Storage {
 
 export class SqliteCoreSessionRepo implements SessionRepo<CoreSessionMetadata, CoreCreateOptions> {
   private readonly sessions = new Map<string, Session<CoreSessionMetadata>>();
+  private readonly fenced = new Set<string>();
   private closed = false;
 
   constructor(
@@ -154,8 +155,13 @@ export class SqliteCoreSessionRepo implements SessionRepo<CoreSessionMetadata, C
 
   async open(metadata: CoreSessionMetadata): Promise<Session<CoreSessionMetadata>> {
     this.assertWorkspace(metadata.cwd);
-    const current = await this.metadata(metadata.id);
+    this.assertOpen();
+    const current = await this.request<CoreSessionMetadata | null>({
+      action: this.fenced.has(metadata.id) ? "metadataAfterWrites" : "metadata",
+      sessionId: metadata.id,
+    });
     if (!current) throw new Error("Core session not found");
+    this.fenced.delete(metadata.id);
     return this.openMetadata(current);
   }
 
@@ -204,7 +210,10 @@ export class SqliteCoreSessionRepo implements SessionRepo<CoreSessionMetadata, C
     };
     const session = new StorageBackedSession(
       metadata,
-      new SqliteCoreStorage(metadata.id, this.request, forget),
+      new SqliteCoreStorage(metadata.id, this.request, () => {
+        this.fenced.add(metadata.id);
+        forget();
+      }),
       { onClose: forget },
     );
     this.sessions.set(metadata.id, session);
