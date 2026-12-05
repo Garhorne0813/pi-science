@@ -7,11 +7,10 @@ import {
   type AgentHarnessTool,
 } from "@earendil-works/pi-agent-core/node";
 import { withFileWriteLock, workspaceFile } from "../../../storage/persistence.js";
-import {
-  executionIdFor,
-  executionRepository,
-  type ExecutionRepository,
-} from "../../executions/execution-repository.js";
+import { executionIdFor, executionRepository } from "../../executions/execution-repository.js";
+import { bindBashExecutions } from "../bash-execution-handler.js";
+import { settleBashExecution } from "./settle-bash-execution.js";
+import type { RequestBashExecution } from "./execution-contract.js";
 import { workspacePolicy } from "../../sandbox/policy.js";
 import { skillResourcePolicy } from "../../sandbox/skill-resources.js";
 import { prepareSandbox, type PreparedSandbox } from "../../sandbox/process.js";
@@ -41,7 +40,7 @@ export function sandboxBashTool(
   identity: SandboxIdentity,
   hostEnvironment: Record<string, string> = toolEnvironment(process.env),
   skillDirectories: () => Promise<string[]> = async () => [],
-  getExecutions: () => Promise<ExecutionRepository> = async () => executionRepository,
+  requestExecution: RequestBashExecution = bindBashExecutions(executionRepository, identity),
   environments?: EnvironmentOperations,
   interactions?: InteractionBridge,
 ): Tool {
@@ -130,6 +129,7 @@ export function sandboxBashTool(
         let prepared: PreparedSandbox | undefined;
         let env: NodeExecutionEnv | undefined;
         let started = false;
+        let settlementAttempted = false;
         let installationTimeout: AbortSignal | undefined;
         let outcome: { exitCode?: number | null; errorCode?: string } = {};
         let before: Awaited<ReturnType<typeof snapshotSandboxOutputs>> | undefined;
@@ -166,23 +166,18 @@ export function sandboxBashTool(
             failures: published.failures,
           };
         };
-        const executions = await getExecutions();
+        const invocationKey = {
+          operationId: invocation.operationId,
+          invocationId: invocation.invocationId,
+        };
         try {
-          if (await executions.get(identity.cwd, executionId))
+          if (await requestExecution({ action: "exists", ...invocationKey }))
             throw new Error(
               "Bash invocation already recorded; inspect its result before issuing a new invocation",
             );
-          await executions.start(identity.cwd, {
-            execution_id: executionId,
-            kind: "tool",
-            surface: "local",
-            producer: "bash",
-            correlation: {
-              session_id: identity.sessionId,
-              operation_id: invocation.operationId,
-              tool_call_id: invocation.invocationId,
-              ...(identity.candidateId ? { candidate_id: identity.candidateId } : {}),
-            },
+          await requestExecution({
+            action: "start",
+            ...invocationKey,
             request: {
               ...(packages ? { operation: "environment_install", source: "pypi", packages } : {}),
               ...(policy.executionGrant ? { execution_grant_id: policy.executionGrant.id } : {}),
@@ -226,9 +221,11 @@ export function sandboxBashTool(
               previous_revision_id: current.revisionId,
               environment_revision_id: installed.revisionId,
             };
-            await executions.finish(identity.cwd, executionId, {
+            settlementAttempted = true;
+            await settleBashExecution(requestExecution, {
+              action: "finish",
+              ...invocationKey,
               status: "succeeded",
-              producer: "bash",
               result: { ...details, ...evidencePolicy },
             });
             const message =
@@ -350,9 +347,11 @@ export function sandboxBashTool(
             ),
           };
           const evidence = await outputs();
-          await executions.finish(identity.cwd, executionId, {
+          settlementAttempted = true;
+          await settleBashExecution(requestExecution, {
+            action: "finish",
+            ...invocationKey,
             status: "succeeded",
-            producer: "bash",
             result: {
               sandbox_policy_id: policy.id,
               exit_code: outcome.exitCode,
@@ -396,15 +395,17 @@ export function sandboxBashTool(
             outcome.errorCode === "timeout" ||
             (context.abortSignal?.reason instanceof Error &&
               context.abortSignal.reason.message === "Execution time budget exhausted");
-          if (started) {
+          // An unacknowledged settlement may already be durable. Do not send a second one.
+          if (started && !settlementAttempted) {
             const evidence = await outputs();
-            await executions.finish(identity.cwd, executionId, {
+            await settleBashExecution(requestExecution, {
+              action: "finish",
+              ...invocationKey,
               status: timedOut
                 ? "timed_out"
                 : outcome.errorCode === "aborted" || context.abortSignal?.aborted
                   ? "cancelled"
                   : "failed",
-              producer: "bash",
               result: {
                 error: message,
                 ...evidencePolicy,

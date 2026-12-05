@@ -1,3 +1,5 @@
+import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
+import { SessionTitleRepository } from "../node/session-titles.js";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -134,11 +136,11 @@ describe("agent-core main service integration", () => {
       config: { model: "openai/gpt-4.1-mini", thinking: "low", skills: [], extensions: [] },
     });
     if (!("id" in created)) throw new Error(String(created.error));
-    expect(instance.liveSession(cwd)).toMatchObject({ id: created.id });
+    expect(await instance.liveSession(cwd)).toMatchObject({ id: created.id });
     expect(await instance.reloadConfiguration()).toEqual([]);
-    expect(instance.liveSession(cwd)).toBeNull();
+    expect(await instance.liveSession(cwd)).toBeNull();
     expect(await instance.resume(created.id, cwd)).toMatchObject({ success: true });
-    expect(instance.liveSession(cwd)).toMatchObject({ id: created.id });
+    expect(await instance.liveSession(cwd)).toMatchObject({ id: created.id });
     expect(await instance.state(created.id, cwd)).toMatchObject({ id: created.id });
   }, 20_000);
 
@@ -185,8 +187,12 @@ describe("agent-core main service integration", () => {
     const sessions = service();
     const repository = new AgentSessionRepository();
     const app = Fastify({ logger: false });
-    registerSessionReadRoutes(app, repository, sessions);
-    registerNodeSessionRoutes(app, sessions, repository);
+    const titleStore = new InMemorySqliteStateStore();
+    await titleStore.start();
+    app.addHook("onClose", () => titleStore.close());
+    const titles = new SessionTitleRepository(titleStore);
+    registerSessionReadRoutes(app, repository, sessions, titles);
+    registerNodeSessionRoutes(app, sessions, repository, undefined, titles);
     try {
       const created = await app.inject({
         method: "POST",

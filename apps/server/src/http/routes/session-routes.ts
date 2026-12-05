@@ -3,7 +3,6 @@ import { sessionRuntimeStatus } from "../session-runtime-status.js";
 import type { FastifyInstance } from "fastify";
 import type { AgentSessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import type { SessionTitleRepository } from "../../runtime/node/session-titles.js";
-import { sessionTitleRepository } from "../../runtime/node/session-titles.js";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
 import type { NodeSessionService } from "../../runtime/node/node-session-service.js";
 import { ensureProject } from "../../project/project-registry.js";
@@ -36,7 +35,7 @@ export function registerSessionReadRoutes(
   app: FastifyInstance,
   sessionRepository: AgentSessionRepository,
   nodeSessionService: NodeSessionService,
-  titles: SessionTitleRepository = sessionTitleRepository,
+  titles: SessionTitleRepository,
 ): void {
   app.get("/api/sessions", async (request, reply) => {
     try {
@@ -54,7 +53,7 @@ export function registerSessionReadRoutes(
       const cwd = await validateWorkspaceCwd(queryString(request.query, "cwd", "."));
       const project = await ensureProject(cwd);
       const sessions = await sessionRepository.list(cwd);
-      const live = nodeSessionService.liveSessions(cwd);
+      const live = await nodeSessionService.liveSessions(cwd);
       for (const runtime of live.reverse()) {
         if (!sessions.some((session) => session.id === runtime.id)) {
           // A persisted session that is absent from the repository's
@@ -62,7 +61,7 @@ export function registerSessionReadRoutes(
           // example an internal title session). Directly resuming such a file
           // can make it live, but must not bypass that visibility decision.
           // A genuinely new live session has no file yet and is still added.
-          if (await sessionRepository.findPath(cwd, runtime.id)) continue;
+          if (await sessionRepository.findSession(cwd, runtime.id)) continue;
           sessions.unshift({
             id: runtime.id,
             cwd,

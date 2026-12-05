@@ -1,6 +1,7 @@
+import { SqliteCoreSessionRepo, type RequestCoreSession } from "../sqlite-core-session-repo.js";
+import type { CoreSessionMetadata } from "../../../storage/sqlite/core-session-command.js";
 import { createHash } from "node:crypto";
-import { SqliteStateStore } from "../../../storage/sqlite/state-store.js";
-import { ExecutionRepository, executionRepository } from "../../executions/execution-repository.js";
+import type { RequestBashExecution } from "./execution-contract.js";
 import { McpExecutionClock } from "./mcp-execution-clock.js";
 import { value } from "@earendil-works/pi-agent-core/node";
 import { networkApprovalEndpoint } from "../../sandbox/network-approval-channel.js";
@@ -51,8 +52,10 @@ import {
   formatSkillsForSystemPrompt,
   type AgentHarness as Harness,
   type AgentLane,
+  type Entry,
   type JsonlSessionMetadata,
   type Session,
+  type SessionRepo,
   type WatchHandle,
   type LaneSnapshot,
   type Skill,
@@ -129,6 +132,11 @@ function applySkillPolicy(skills: Skill[], policy: RuntimeSkillPolicy): Skill[] 
   );
 }
 
+type RuntimeMetadata = CoreSessionMetadata | JsonlSessionMetadata;
+type RuntimeRepo = Pick<SessionRepo<RuntimeMetadata>, "delete" | "fork"> & {
+  close(context: Parameters<Session["close"]>[0]): Promise<void>;
+};
+
 export class SessionRuntime {
   readonly sessionId: string;
   private initializeMcp?: (signal: AbortSignal) => Promise<void>;
@@ -139,10 +147,10 @@ export class SessionRuntime {
   private aborting = false;
   private readonly lane: AgentLane;
   private readonly harness: Harness;
-  private readonly repo: JsonlSessionRepo;
+  private readonly repo: RuntimeRepo;
   private readonly executionEnv: NodeExecutionEnv;
-  private readonly metadata: JsonlSessionMetadata;
-  private readonly session: Session<JsonlSessionMetadata>;
+  private readonly metadata: RuntimeMetadata;
+  private readonly session: Session<RuntimeMetadata>;
   private readonly fatal: (error: unknown) => void;
   private readonly watch: WatchHandle<LaneSnapshot>;
   private readonly interactions: InteractionBridge;
@@ -171,10 +179,10 @@ export class SessionRuntime {
     sessionId: string,
     lane: AgentLane,
     harness: Harness,
-    repo: JsonlSessionRepo,
+    repo: RuntimeRepo,
     executionEnv: NodeExecutionEnv,
-    metadata: JsonlSessionMetadata,
-    session: Session<JsonlSessionMetadata>,
+    metadata: RuntimeMetadata,
+    session: Session<RuntimeMetadata>,
     watch: WatchHandle<LaneSnapshot>,
     interactions: InteractionBridge,
     mcp: AgentMcpTools | undefined,
@@ -182,6 +190,7 @@ export class SessionRuntime {
     allSkills: Skill[],
     skillPolicy: RuntimeSkillPolicy,
     fatal: (error: unknown) => void,
+    private readonly requestCore?: RequestCoreSession,
   ) {
     this.sessionId = sessionId;
     this.lane = lane;
@@ -204,8 +213,9 @@ export class SessionRuntime {
     publish: (event: RuntimeEvent) => void,
     fatal: (error: unknown) => void,
     acquireApproval?: AcquireApproval,
-    executionStore?: SqliteStateStore,
+    requestExecution?: RequestBashExecution,
     requestEnvironment?: RequestEnvironment,
+    requestCore?: RequestCoreSession,
   ): Promise<SessionRuntime> {
     if (options.initialApproval) initialSessionApprovalSchema.parse(options.initialApproval);
     const runtimeEpoch = randomUUID();
@@ -219,16 +229,19 @@ export class SessionRuntime {
       throw new Error("agent sessions root must be workspace-local");
     const models = agentModels(options.settings);
     const environment = toolEnvironment(options.env ?? {});
-    const executions = executionStore
-      ? new ExecutionRepository(executionStore)
-      : executionRepository;
     const executionEnv = new NodeExecutionEnv({ cwd: options.cwd, shellEnv: environment });
-    useCurrentSessionHeaders(executionEnv, requiredRoot);
-    const repo = new JsonlSessionRepo({ fileSystem: executionEnv, sessionsRoot: requiredRoot });
+    if (!!options.coreSessionId !== !!requestCore)
+      throw new Error("Core storage transport is missing");
+    const sqlite = requestCore ? new SqliteCoreSessionRepo(options.cwd, requestCore) : undefined;
+    const jsonl = sqlite
+      ? undefined
+      : new JsonlSessionRepo({ fileSystem: executionEnv, sessionsRoot: requiredRoot });
+    if (jsonl) useCurrentSessionHeaders(executionEnv, requiredRoot);
+    const repo: RuntimeRepo = sqlite ?? jsonl!;
     const interactions = new InteractionBridge(emit, acquireApproval);
     let networkApproval: Awaited<ReturnType<typeof startNetworkApprovalChannel>> | undefined;
     let openedLane: AgentLane | undefined;
-    let created: Session<JsonlSessionMetadata> | undefined;
+    let created: Session<RuntimeMetadata> | undefined;
     // Set when startup adopts the requested model because the durable one left the catalog. Every
     // step after that point is part of the same change, so the outer catch puts the lane back if
     // any of them fails and a failed open cannot leave a model nothing recorded.
@@ -239,23 +252,28 @@ export class SessionRuntime {
       const interactive = prompt.mode === "interactive";
       if (!interactive && options.allowedTools?.length !== 0)
         throw new Error("Isolated background Workers require an explicit empty tool allowance");
-      const session = options.sessionId
-        ? await (async () => {
-            const metadata = (await listWorkspaceSessions(repo, options.cwd)).find(
-              (item) => item.id === options.sessionId,
-            );
-            if (!metadata) throw new Error(`agent session not found: ${options.sessionId}`);
-            return repo.open(metadata, context);
-          })()
-        : await retrySessionDirectory(() =>
-            repo.create(
-              {
-                cwd: options.cwd,
-                ...(options.parentSessionId ? { parentSessionId: options.parentSessionId } : {}),
-              },
-              context,
-            ),
+      const session = await (async () => {
+        if (sqlite) {
+          if (!options.sessionId)
+            return sqlite.create({
+              id: options.coreSessionId,
+              parentSessionId: options.parentSessionId,
+            });
+          const metadata = await sqlite.metadata(options.sessionId);
+          if (!metadata) throw new Error(`agent session not found: ${options.sessionId}`);
+          return sqlite.open(metadata);
+        }
+        if (options.sessionId) {
+          const metadata = (await listWorkspaceSessions(jsonl!, options.cwd)).find(
+            (item) => item.id === options.sessionId,
           );
+          if (!metadata) throw new Error(`agent session not found: ${options.sessionId}`);
+          return jsonl!.open(metadata, context);
+        }
+        return retrySessionDirectory(() =>
+          jsonl!.create({ cwd: options.cwd, parentSessionId: options.parentSessionId }, context),
+        );
+      })();
       if (!options.sessionId) {
         created = session;
         // Persist authority before constructing tools, MCP or any execution environment.
@@ -453,10 +471,7 @@ export class SessionRuntime {
                 sandboxIdentity,
                 environment,
                 currentSkillDirectories,
-                async () => {
-                  await executionStore?.start();
-                  return executions;
-                },
+                requestExecution,
                 requestEnvironment
                   ? {
                       request: requestEnvironment,
@@ -576,6 +591,7 @@ export class SessionRuntime {
         discovered.skills,
         skillPolicy,
         fatal,
+        requestCore,
       );
       runtime.budgetTools = budgets;
       runtime.networkApproval = networkApproval;
@@ -830,7 +846,14 @@ export class SessionRuntime {
       }
     }
     // An inbox entry may move to the transcript while checking for a receipt.
-    for (const entry of await this.session.findEntries({ type: "message" }, context)) {
+    const entries = this.requestCore
+      ? await this.requestCore<Entry[]>({
+          action: "deliveries",
+          sessionId: this.sessionId,
+          ids: [id],
+        })
+      : await this.session.findEntries({ type: "message" }, context);
+    for (const entry of entries) {
       if (
         entry.type === "message" &&
         entry.message.role === "user" &&

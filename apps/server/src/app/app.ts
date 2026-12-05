@@ -1,3 +1,9 @@
+import { SessionCreateRepository } from "../modules/sessions/session-create-repository.js";
+import { withEgressAuditSink } from "../security/egress-audit-transport.js";
+import { recordSanitizedEgress } from "../security/egress-audit.js";
+import { withApplicationState } from "../storage/application-state-scope.js";
+import { SessionTitleRepository } from "../runtime/node/session-titles.js";
+import { SessionQueueRepository } from "../modules/session/session-queue-repository.js";
 import { defaultErrorHandler } from "../http/error-handler.js";
 import { registerMemoryRoutes } from "../http/routes/memory-routes.js";
 import { ModelConfigService } from "../model-config/model-config-service.js";
@@ -66,6 +72,15 @@ export function buildApp(
     bodyLimit: config.maxBodyBytes,
     requestIdHeader: "x-request-id",
     genReqId: (request) => request.headers["x-request-id"]?.toString() || randomUUID(),
+  });
+
+  const applicationStore = sqliteEnabled ? stateStore : undefined;
+  const withAppState = <T>(operation: () => T): T =>
+    withApplicationState(applicationStore, () =>
+      applicationStore ? withEgressAuditSink(recordSanitizedEgress, operation) : operation(),
+    );
+  app.addHook("onRequest", (_request, _reply, done) => {
+    withAppState(done);
   });
 
   app.addHook("onListen", async () => {
@@ -207,8 +222,9 @@ export function buildApp(
     );
   });
 
+  const titles = new SessionTitleRepository(stateStore);
   if (config.nodeSessions || config.nodePiManager)
-    registerSessionReadRoutes(app, sessionRepository, nodeSessionService);
+    registerSessionReadRoutes(app, sessionRepository, nodeSessionService, titles);
   if (config.nodeSse || config.nodePiManager) registerSseRoutes(app, nodeSessionService, events);
   if (config.nodeFiles) registerFileReadRoutes(app);
   if (config.nodePiManager)
@@ -216,10 +232,13 @@ export function buildApp(
       app,
       nodeSessionService,
       sessionRepository,
-      new AiTitleService(),
-      undefined,
+      new AiTitleService(undefined, undefined, undefined, sessionRepository),
+      titles,
       sqliteEnabled ? { mcp, events } : undefined,
-      modules,
+      {
+        ...modules,
+        sessionCreates: sqliteEnabled ? new SessionCreateRepository(stateStore) : undefined,
+      },
     );
   if (config.nodeJobs !== false) {
     // Keep command execution rate-limited without throttling read-only control
@@ -233,7 +252,7 @@ export function buildApp(
   }
   registerEnvironmentRoutes(app, environments);
   if (config.nodeArtifacts !== false) registerArtifactRoutes(app);
-  if (config.nodeArtifacts !== false) registerTurnArtifactRoutes(app);
+  if (config.nodeArtifacts !== false) registerTurnArtifactRoutes(app, modules.turnArtifacts);
   if (config.nodeSettings !== false)
     registerSettingsRoutes(app, nodeSessionService, settings, runtimeCatalog);
   if (sqliteEnabled) registerMcpRoutes(app, mcp, config.nodeSettings !== false);
@@ -246,41 +265,60 @@ export function buildApp(
   registerNotebookRoutes(app, notebooks, config.internalToken);
   if (config.nodeCatalog !== false) registerCitationRoutes(app);
   if (config.nodeCatalog !== false)
-    registerCatalogRoutes(app, jobs, sqliteEnabled ? workspaces : undefined, nodeSessionService);
+    registerCatalogRoutes(
+      app,
+      jobs,
+      sqliteEnabled ? workspaces : undefined,
+      nodeSessionService,
+      sessionRepository,
+    );
   if (config.nodeProject !== false) {
     registerProjectRoutes(app, memory, memoryBackground);
-    registerMemoryRoutes(app, memory, memoryBackground, nodeSessionService, config.internalToken);
+    registerMemoryRoutes(
+      app,
+      memory,
+      memoryBackground,
+      nodeSessionService,
+      config.internalToken,
+      modules.sessionRegistry,
+    );
   }
 
-  app.addHook("onReady", async () => {
-    await stateStore.start();
-    if (sqliteEnabled) {
-      try {
-        await mcp.ensureBuiltins();
-        stateReady = true;
-      } catch (error) {
-        stateError = error;
-        app.log.error({ err: error }, "SQLite state initialization failed");
+  app.addHook("onReady", async () =>
+    withAppState(async () => {
+      await stateStore.start();
+      if (sqliteEnabled) {
+        try {
+          await settings.read();
+          await mcp.ensureBuiltins();
+          stateReady = true;
+        } catch (error) {
+          stateError = error;
+          app.log.error({ err: error }, "SQLite state initialization failed");
+        }
       }
-    }
-    if (!sqliteEnabled || stateReady) {
-      try {
-        const recovered = await environments.recoverInterruptedInstalls();
-        if (recovered) app.log.info({ recovered }, "Recovered interrupted Python package installs");
-      } catch (error) {
-        app.log.warn({ err: error }, "Python package install recovery failed");
-      }
+      if (!sqliteEnabled || stateReady) {
+        try {
+          const recovered = await environments.recoverInterruptedInstalls();
+          if (recovered)
+            app.log.info({ recovered }, "Recovered interrupted Python package installs");
+        } catch (error) {
+          app.log.warn({ err: error }, "Python package install recovery failed");
+        }
 
-      await jobs.startReconciliation(async () =>
-        sqliteEnabled
-          ? (await workspaces.listKnown()).map((workspace) => workspace.path)
-          : await knownWorkspacePaths(),
-      );
-      memoryBackground.start();
-    }
-  });
+        await jobs.startReconciliation(async () =>
+          sqliteEnabled
+            ? (await workspaces.listKnown()).map((workspace) => workspace.path)
+            : await knownWorkspacePaths(),
+        );
+        memoryBackground.start();
+      }
+    }),
+  );
   if (config.nodePiManager) {
     registerSessionMessageRoutes(app, nodeSessionService, sessionRepository, {
+      queue: new SessionQueueRepository(stateStore),
+      steers: modules.steerRequests,
       knownWorkspaces: async () =>
         sqliteEnabled && stateReady
           ? (await workspaces.listKnown()).map((workspace) => workspace.path)

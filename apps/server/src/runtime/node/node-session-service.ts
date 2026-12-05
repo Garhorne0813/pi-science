@@ -1,3 +1,6 @@
+import type { SessionCreationAttempt } from "../../modules/sessions/session-create-repository.js";
+import { withApplicationState } from "../../storage/application-state-scope.js";
+import type { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import type { SessionServerOptions } from "../agent/session/types.js";
 import { defaultSessionApproval } from "../sandbox/approval-preferences.js";
 import type { ApprovalMode } from "@pi-science/contracts";
@@ -75,7 +78,7 @@ function effectiveConfig(requested?: Partial<PiConfig>): PiConfig {
 /** Product session facade for Agent Core. */
 export class NodeSessionService {
   private readonly agentCore: AgentCoreSessionService;
-  private readonly citationsAutoVerify = new CitationAutoVerifyService();
+  private readonly citationsAutoVerify: CitationAutoVerifyService;
   private scienceReview?: (
     cwd: string,
     sessionId: string,
@@ -98,7 +101,9 @@ export class NodeSessionService {
     private readonly statsEventStore: StatsEventStore = new DurableEventStore(),
     agentCoreServer: SessionServerOptions = {},
     agentCore?: AgentCoreSessionService,
+    private readonly applicationStore?: SqliteStateStore,
   ) {
+    this.citationsAutoVerify = new CitationAutoVerifyService(repository);
     this.agentCore =
       agentCore ?? new AgentCoreSessionService(eventHub, environments, agentCoreServer);
     this.agentCore.configureProductLifecycle({
@@ -138,15 +143,17 @@ export class NodeSessionService {
 
   async create(
     body: CreateSessionRequest,
+    creation?: SessionCreationAttempt,
   ): Promise<{ id: string; cwd: string; project_id: string } | RuntimeFailure> {
     return this.admitted(
       body.cwd,
-      () => this.createAdmitted(body),
+      () => this.createAdmitted(body, creation),
       (error) => ({ error: error.message, code: "busy" }),
     );
   }
   private async createAdmitted(
     body: CreateSessionRequest,
+    creation?: SessionCreationAttempt,
   ): Promise<{ id: string; cwd: string; project_id: string } | RuntimeFailure> {
     let cwd: string;
     try {
@@ -157,10 +164,25 @@ export class NodeSessionService {
     const migration = await this.ensureModelResources();
     if (migration) return migration;
     const project = await ensureProject(cwd);
+    const config = creation?.resume?.initialization.config ?? effectiveConfig(body.config);
+    const approval =
+      creation?.resume?.initialization.approval ??
+      body.initialApproval ??
+      (await defaultSessionApproval());
+    // Runtime authentication remains in the credential store. The initialization
+    // intent only stores the product configuration needed to reopen the reservation.
+    const { api_key: _credential, ...recoveryConfig } = config as PiConfig;
     const created = await this.agentCore.create(
       cwd,
-      effectiveConfig(body.config),
-      body.initialApproval ?? (await defaultSessionApproval()),
+      config,
+      approval,
+      creation
+        ? {
+            keyHash: creation.keyHash,
+            initialization: { config: recoveryConfig, approval },
+            resumeSessionId: creation.resume?.sessionId,
+          }
+        : undefined,
     );
     return "error" in created ? created : { id: created.id, cwd, project_id: project.id };
   }
@@ -171,7 +193,9 @@ export class NodeSessionService {
     reject: (error: WorkspaceLifecycleBusyError) => T,
   ): Promise<T> {
     try {
-      return await withWorkspaceAdmission(cwd, operation);
+      return await withApplicationState(this.applicationStore, () =>
+        withWorkspaceAdmission(cwd, operation),
+      );
     } catch (error) {
       if (error instanceof WorkspaceLifecycleBusyError) return reject(error);
       throw error;
@@ -390,7 +414,8 @@ export class NodeSessionService {
   async exists(sessionId: string, cwdValue: string): Promise<boolean> {
     try {
       return (
-        (await this.repository.findPath(await validateWorkspaceCwd(cwdValue), sessionId)) !== null
+        (await this.repository.findSession(await validateWorkspaceCwd(cwdValue), sessionId)) !==
+        null
       );
     } catch {
       return false;
@@ -438,9 +463,15 @@ export class NodeSessionService {
     );
   }
 
-  liveSessions(cwdValue: string): Array<{ id: string; cwd: string }> {
+  async liveSessions(cwdValue: string): Promise<Array<{ id: string; cwd: string }>> {
+    const cwd = resolve(cwdValue);
     try {
-      return this.agentCore.liveSessions(resolve(cwdValue));
+      const live = this.agentCore.liveSessions(cwd);
+      if (!live.length) return live;
+      // Internal ownership starts when the Worker attaches. Public fallbacks
+      // must wait for the durable creation receipt, including after a lost ACK.
+      const pending = await this.repository.pendingCreationIds(cwd);
+      return live.filter((session) => !pending.has(session.id));
     } catch {
       return [];
     }
@@ -452,11 +483,11 @@ export class NodeSessionService {
       return false;
     }
   }
-  liveSession(cwdValue: string): { id: string; cwd: string } | null {
-    return this.liveSessions(cwdValue)[0] ?? null;
+  async liveSession(cwdValue: string): Promise<{ id: string; cwd: string } | null> {
+    return (await this.liveSessions(cwdValue))[0] ?? null;
   }
-  activeSessionId(cwdValue: string): string | null {
-    return this.liveSession(cwdValue)?.id ?? null;
+  async activeSessionId(cwdValue: string): Promise<string | null> {
+    return (await this.liveSession(cwdValue))?.id ?? null;
   }
 
   async availableModels(cwdValue: string): Promise<RuntimeResult> {

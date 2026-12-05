@@ -1,3 +1,6 @@
+import { classifySqliteError } from "./errors.js";
+import { executeEventJournal } from "./event-journal-transaction.js";
+import { executeQueue } from "./session-queue-transaction.js";
 import { ApplicationError } from "../../modules/application-error.js";
 import { executeMemory } from "../../memory/repository.js";
 import {
@@ -22,16 +25,25 @@ const databasePath = String(
 );
 if (!databasePath) throw new Error("SQLite worker database path is missing");
 
-const database = new DatabaseSync(databasePath, { timeout: 5_000, allowExtension: false });
-// Preserve Unicode search for persisted execution evidence.
+const readOnly = workerData.readOnly === true;
+const database = new DatabaseSync(databasePath, {
+  readOnly,
+  timeout: 5_000,
+  allowExtension: false,
+});
+// Match JSONL behavior for Unicode search and imported timestamp formats.
+database.function("execution_timestamp", { deterministic: true }, (value) => {
+  const timestamp = typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(timestamp) ? timestamp : null;
+});
 database.function("execution_matches_search", { deterministic: true }, (json, needle) => {
   if (typeof json !== "string" || typeof needle !== "string") return 0;
   const record = parseExecutionRecord(json);
   return record && executionMatchesSearch(record, needle) ? 1 : 0;
 });
-database.exec(
-  "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;",
-);
+database.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY;");
+if (readOnly) database.exec("PRAGMA query_only = ON");
+else database.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL");
 const journalMode = String(
   (database.prepare("PRAGMA journal_mode").get() as { journal_mode?: unknown } | undefined)
     ?.journal_mode ?? "unknown",
@@ -39,59 +51,101 @@ const journalMode = String(
 port.postMessage({ type: "ready", journalMode });
 
 let closing = false;
+let coreExecutor: typeof import("./core-session-transaction.js").executeCore | undefined;
+let coreLoading: Promise<void> | undefined;
 
 port.on("message", (request: SqliteRequest) => {
+  if (request.type === "core" && !coreExecutor && !coreLoading) {
+    // Core's SDK is only needed on connections servicing Core traffic.
+    // Admit subsequent requests behind the same promise to preserve FIFO.
+    coreLoading = import("./core-session-transaction.js")
+      .then(({ executeCore }) => {
+        coreExecutor = executeCore;
+      })
+      .finally(() => {
+        coreLoading = undefined;
+      });
+  }
+  if (coreLoading) {
+    void coreLoading.then(
+      () => handleRequest(request),
+      (error: unknown) => respondError(request.id, error),
+    );
+    return;
+  }
+  handleRequest(request);
+});
+
+function handleRequest(request: SqliteRequest) {
   if (closing && request.type !== "close") {
     respondError(request.id, new Error("SQLite worker is closing"), "SQLITE_CLOSED");
     return;
   }
+  const startedAt = request.measureTiming ? performance.now() : undefined;
+  const reply = (value: unknown) => respond(request.id, value, startedAt);
   try {
     switch (request.type) {
+      case "events":
+        reply(executeEventJournal(database, request.workspace, request.sessionId, request.command));
+        break;
+      case "core":
+        if (!coreExecutor) throw new Error("Core storage executor is unavailable");
+        reply(coreExecutor(database, request.workspace, request.command));
+        break;
+      case "queue":
+        reply(executeQueue(database, request.command));
+        break;
       case "memory":
-        respond(request.id, executeMemory(database, request.command));
+        reply(executeMemory(database, request.command));
         break;
       case "get": {
         const value = database.prepare(request.sql).get(...request.params);
-        respond(request.id, value ?? null);
+        reply(value ?? null);
         break;
       }
       case "all":
-        respond(request.id, database.prepare(request.sql).all(...request.params));
+        reply(database.prepare(request.sql).all(...request.params));
         break;
       case "run":
-        respond(request.id, database.prepare(request.sql).run(...request.params));
+        reply(database.prepare(request.sql).run(...request.params));
         break;
       case "batch":
-        respond(request.id, runBatch(request.statements));
+        reply(runBatch(request.statements));
         break;
       case "migrate":
-        respond(request.id, runMigrations(request.migrations));
+        reply(runMigrations(request.migrations));
         break;
       case "backup":
         database.prepare("VACUUM INTO ?").run(request.path);
-        respond(request.id, null);
+        reply(null);
         break;
       case "checkpoint":
-        respond(request.id, database.prepare("PRAGMA wal_checkpoint(TRUNCATE)").all());
+        reply(database.prepare("PRAGMA wal_checkpoint(TRUNCATE)").all());
         break;
       case "close":
         closing = true;
         database.close();
-        respond(request.id, null);
+        reply(null);
         port.close();
         break;
     }
   } catch (error) {
     respondError(request.id, error);
   }
-});
+}
 
 function runBatch(statements: SqlStatement[]) {
   database.exec("BEGIN IMMEDIATE");
   try {
-    const results = statements.map((statement) =>
-      database.prepare(statement.sql).run(...(statement.params ?? [])),
-    );
+    const results = statements.map((statement) => {
+      const result = database.prepare(statement.sql).run(...(statement.params ?? []));
+      if (
+        statement.expectedChanges !== undefined &&
+        Number(result.changes) !== statement.expectedChanges
+      )
+        throw new Error("SQLite batch row count did not match the expected state");
+      return result;
+    });
     database.exec("COMMIT");
     return results;
   } catch (error) {
@@ -163,8 +217,16 @@ function runMigrations(migrations: Migration[]) {
   return { schemaVersion: migrations.at(-1)?.version ?? latestApplied, journalMode };
 }
 
-function respond(id: number, value: unknown): void {
-  const message: SqliteResponse = { type: "response", id, ok: true, value };
+function respond(id: number, value: unknown, startedAt?: number): void {
+  const message: SqliteResponse = {
+    type: "response",
+    id,
+    ok: true,
+    value,
+    ...(startedAt === undefined
+      ? {}
+      : { timing: { startedAt, processingMs: performance.now() - startedAt } }),
+  };
   port.postMessage(message);
 }
 
@@ -176,6 +238,10 @@ function respondError(id: number, error: unknown, forcedCode?: string): void {
     code?: unknown;
     statusCode?: number;
   };
+  const workerCode = typeof value?.code === "string" ? value.code : undefined;
+  const sqliteCode = workerCode === "ERR_SQLITE_ERROR" ? classifySqliteError(error) : undefined;
+  const code =
+    forcedCode ?? (sqliteCode && sqliteCode !== "SQLITE_UNKNOWN" ? sqliteCode : workerCode);
   const message: SqliteErrorResponse = {
     type: "response",
     id,
@@ -188,9 +254,7 @@ function respondError(id: number, error: unknown, forcedCode?: string): void {
         : value.name === "ZodError"
           ? { kind: "invalid_input" as const }
           : {}),
-      ...(forcedCode || typeof value?.code === "string"
-        ? { code: forcedCode ?? String(value.code) }
-        : {}),
+      ...(code ? { code } : {}),
       ...(typeof value?.stack === "string" ? { stack: value.stack } : {}),
     },
   };

@@ -1,12 +1,10 @@
+import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { SteerRequestLedger } from "./steer-request-ledger.js";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  SessionQueueRepository,
-  STALE_CLAIM_MS,
-} from "../../modules/session/session-queue-repository.js";
+import { SessionQueueRepository } from "../../modules/session/session-queue-repository.js";
 import {
   SessionQueueDispatcher,
   type QueueDispatchSessions,
@@ -18,6 +16,7 @@ const original = process.env.PI_SCIENCE_HOME;
 const sessionId = "session-a";
 const first = "8fd824aa-51d3-4f63-839c-09e021b7970b";
 let cwd: string;
+let store: InMemorySqliteStateStore;
 
 beforeEach(async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-queue-dispatch-"));
@@ -25,9 +24,12 @@ beforeEach(async () => {
   process.env.PI_SCIENCE_HOME = join(root, "data");
   cwd = join(root, "workspace");
   await mkdir(cwd, { recursive: true });
+  store = new InMemorySqliteStateStore();
+  await store.start();
 });
 
 afterEach(async () => {
+  await store.close();
   if (original === undefined) delete process.env.PI_SCIENCE_HOME;
   else process.env.PI_SCIENCE_HOME = original;
   await Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true })));
@@ -42,12 +44,24 @@ function sessions(
   return { sessions: { state, command } as unknown as QueueDispatchSessions, command, state };
 }
 
+function createDispatcher(
+  ...[sessions, queue, delay, log, ledger]: ConstructorParameters<typeof SessionQueueDispatcher>
+) {
+  return new SessionQueueDispatcher(
+    sessions,
+    queue,
+    delay,
+    log,
+    ledger ?? new SteerRequestLedger(store),
+  );
+}
+
 describe("SessionQueueDispatcher", () => {
   it("waits for the running turn before handing the next message to the agent", async () => {
-    const queue = new SessionQueueRepository();
+    const queue = new SessionQueueRepository(store);
     await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
     const fake = sessions({ is_streaming: true });
-    const dispatcher = new SessionQueueDispatcher(fake.sessions, queue, 5);
+    const dispatcher = createDispatcher(fake.sessions, queue, 5);
     expect(await dispatcher.tick(cwd, sessionId)).toBe("busy");
     expect(fake.command).not.toHaveBeenCalled();
     expect((await queue.read(cwd, sessionId)).entries[0]?.status).toBe("queued");
@@ -55,10 +69,10 @@ describe("SessionQueueDispatcher", () => {
   });
 
   it("dispatches the head of the queue once the turn settles, reusing the entry id", async () => {
-    const queue = new SessionQueueRepository();
+    const queue = new SessionQueueRepository(store);
     await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
     const fake = sessions({ is_streaming: false, pending_message_count: 0 });
-    const dispatcher = new SessionQueueDispatcher(fake.sessions, queue, 5);
+    const dispatcher = createDispatcher(fake.sessions, queue, 5);
     expect(await dispatcher.tick(cwd, sessionId)).toBe("dispatched");
     expect(fake.command).toHaveBeenCalledWith(
       sessionId,
@@ -75,10 +89,10 @@ describe("SessionQueueDispatcher", () => {
   });
 
   it("returns a message to the queue when the agent is still busy", async () => {
-    const queue = new SessionQueueRepository();
+    const queue = new SessionQueueRepository(store);
     await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
     const fake = sessions({ is_streaming: false }, { success: false, code: "session_busy" });
-    const dispatcher = new SessionQueueDispatcher(fake.sessions, queue, 5);
+    const dispatcher = createDispatcher(fake.sessions, queue, 5);
     expect(await dispatcher.tick(cwd, sessionId)).toBe("requeued");
     expect((await queue.read(cwd, sessionId)).entries[0]).toMatchObject({
       status: "queued",
@@ -88,10 +102,10 @@ describe("SessionQueueDispatcher", () => {
   });
 
   it("marks a rejected dispatch as failed with its error code", async () => {
-    const queue = new SessionQueueRepository();
+    const queue = new SessionQueueRepository(store);
     await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
     const fake = sessions({ is_streaming: false }, { success: false, code: "invalid_model" });
-    const dispatcher = new SessionQueueDispatcher(fake.sessions, queue, 5);
+    const dispatcher = createDispatcher(fake.sessions, queue, 5);
     expect(await dispatcher.tick(cwd, sessionId)).toBe("failed");
     expect((await queue.read(cwd, sessionId)).entries[0]).toMatchObject({
       status: "failed",
@@ -101,13 +115,13 @@ describe("SessionQueueDispatcher", () => {
   });
 
   it("links a dispatched entry to the worker durable message id", async () => {
-    const queue = new SessionQueueRepository();
+    const queue = new SessionQueueRepository(store);
     await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
     const fake = sessions(
       { is_streaming: false },
       { success: true, data: { durableMessageId: "durable-1" } },
     );
-    const dispatcher = new SessionQueueDispatcher(fake.sessions, queue, 5);
+    const dispatcher = createDispatcher(fake.sessions, queue, 5);
     expect(await dispatcher.tick(cwd, sessionId)).toBe("dispatched");
     expect((await queue.read(cwd, sessionId)).entries[0]).toMatchObject({
       status: "dispatched",
@@ -117,14 +131,14 @@ describe("SessionQueueDispatcher", () => {
   });
 
   it("retries a transient state failure and resumes delivery", async () => {
-    const queue = new SessionQueueRepository();
+    const queue = new SessionQueueRepository(store);
     await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
     const command = vi.fn(async () => ({ success: true }));
     const state = vi
       .fn()
       .mockResolvedValueOnce({ failure: "worker offline", code: "process_exit" })
       .mockResolvedValue({ is_streaming: false });
-    const dispatcher = new SessionQueueDispatcher({ state, command }, queue, 10);
+    const dispatcher = createDispatcher({ state, command }, queue, 10);
     try {
       dispatcher.kick(cwd, sessionId, { immediate: true });
       await vi.waitFor(() => expect(command).toHaveBeenCalledTimes(1));
@@ -135,7 +149,7 @@ describe("SessionQueueDispatcher", () => {
   });
 
   it("does not schedule after shutdown while a state query is in flight", async () => {
-    const queue = new SessionQueueRepository();
+    const queue = new SessionQueueRepository(store);
     await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
     let resolveState!: (state: { is_streaming: boolean }) => void;
     const state = new Promise<{ is_streaming: boolean }>((resolve) => {
@@ -150,7 +164,7 @@ describe("SessionQueueDispatcher", () => {
       signalStarted();
       return state;
     });
-    const dispatcher = new SessionQueueDispatcher({ state: readState, command }, queue, 5);
+    const dispatcher = createDispatcher({ state: readState, command }, queue, 5);
     dispatcher.kick(cwd, sessionId, { immediate: true });
     await started;
     const closing = dispatcher.stopAndDrain();
@@ -163,7 +177,7 @@ describe("SessionQueueDispatcher", () => {
     expect(command).not.toHaveBeenCalled();
   });
   it("reports an undrained command and recovers a prompt the worker accepted after shutdown", async () => {
-    const queue = new SessionQueueRepository();
+    const queue = new SessionQueueRepository(store);
     await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
     let finishCommand!: (result: { success: boolean }) => void;
     let signal: AbortSignal | undefined;
@@ -179,7 +193,7 @@ describe("SessionQueueDispatcher", () => {
         });
       },
     );
-    const dispatcher = new SessionQueueDispatcher({ state: async () => ({}), command }, queue);
+    const dispatcher = createDispatcher({ state: async () => ({}), command }, queue);
     const pending = dispatcher.tick(cwd, sessionId);
     await vi.waitFor(() => expect(command).toHaveBeenCalledTimes(1));
     expect(await dispatcher.stopAndDrain(10)).toEqual({
@@ -192,16 +206,19 @@ describe("SessionQueueDispatcher", () => {
     expect((await queue.read(cwd, sessionId)).entries[0]?.status).toBe("dispatching");
     expect(await dispatcher.stopAndDrain()).toEqual({ drained: true, pending: [] });
 
-    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + STALE_CLAIM_MS + 1);
+    await store.run(
+      "UPDATE session_queue_entries SET payload_json = json_set(payload_json, '$.lease_until', ?) WHERE session_id = ?",
+      [Date.now() - 1, sessionId],
+    );
     const replay = vi.fn(async (_id, _cwd, _type, params: Record<string, unknown>) => {
       const messageId = receipts.get(params.client_message_id);
       return messageId
         ? { success: true, data: { durableMessageId: messageId } }
         : { success: false, code: "unexpected_new_delivery_id" };
     });
-    const restarted = new SessionQueueDispatcher(
+    const restarted = createDispatcher(
       { state: async () => ({}), command: replay },
-      new SessionQueueRepository(),
+      new SessionQueueRepository(store),
     );
     try {
       expect(await restarted.tick(cwd, sessionId)).toBe("dispatched");
@@ -212,13 +229,12 @@ describe("SessionQueueDispatcher", () => {
       });
     } finally {
       await restarted.stopAndDrain();
-      now.mockRestore();
     }
   });
 
   it("keeps unknown delivery visible until the worker proves acceptance", async () => {
-    const queue = new SessionQueueRepository();
-    const steers = new SteerRequestLedger();
+    const queue = new SessionQueueRepository(store);
+    const steers = new SteerRequestLedger(store);
     await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
     const claim = await steers.claim(cwd, sessionId, first, "next");
     if (!("attemptId" in claim)) throw new Error("missing claim");
@@ -227,7 +243,7 @@ describe("SessionQueueDispatcher", () => {
       .fn()
       .mockResolvedValueOnce({ success: true, data: { accepted: false } })
       .mockResolvedValue({ success: true, data: { accepted: true } });
-    const dispatcher = new SessionQueueDispatcher(
+    const dispatcher = createDispatcher(
       { state: async () => ({}), command },
       queue,
       400,
@@ -249,8 +265,8 @@ describe("SessionQueueDispatcher", () => {
   });
 
   it("limits concurrent reconciliation and leaves cold sessions untouched", async () => {
-    const queue = new SessionQueueRepository();
-    const steers = new SteerRequestLedger();
+    const queue = new SessionQueueRepository(store);
+    const steers = new SteerRequestLedger(store);
     const live = ["a", "b", "c", "d", "e"];
     for (const session of [...live, "cold"]) {
       for (const id of [first, "4b126607-0f3c-499d-a1a5-c65d11a96037"]) {
@@ -272,7 +288,7 @@ describe("SessionQueueDispatcher", () => {
       await barrier;
       return { success: true, data: { accepted: false } };
     });
-    const dispatcher = new SessionQueueDispatcher(
+    const dispatcher = createDispatcher(
       { state: async () => ({}), hasLiveSession: (session) => session !== "cold", command },
       queue,
       400,
@@ -298,7 +314,7 @@ describe("SessionQueueDispatcher", () => {
   it.each([false, true])(
     "keeps an immediate kick after an old snapshot (paused=%s)",
     async (paused) => {
-      const queue = new SessionQueueRepository();
+      const queue = new SessionQueueRepository(store);
       const read = queue.read.bind(queue);
       let release!: () => void;
       let entered!: () => void;
@@ -315,7 +331,7 @@ describe("SessionQueueDispatcher", () => {
         return { ...snapshot, paused };
       });
       const fake = sessions({});
-      const dispatcher = new SessionQueueDispatcher(fake.sessions, queue, 10);
+      const dispatcher = createDispatcher(fake.sessions, queue, 10);
       try {
         const firstTick = dispatcher.tick(cwd, sessionId);
         await started;
@@ -332,13 +348,13 @@ describe("SessionQueueDispatcher", () => {
   );
 
   it("pins a prompt after an ACK loss so a manual steer cannot send it a second way", async () => {
-    const queue = new SessionQueueRepository();
+    const queue = new SessionQueueRepository(store);
     await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
     const command = vi
       .fn()
       .mockResolvedValueOnce({ success: false, code: "timeout" })
       .mockResolvedValue({ success: true, data: { durableMessageId: "worker-receipt" } });
-    const dispatcher = new SessionQueueDispatcher({ state: async () => ({}), command }, queue);
+    const dispatcher = createDispatcher({ state: async () => ({}), command }, queue);
     try {
       expect(await dispatcher.tick(cwd, sessionId)).toBe("requeued");
       expect(await queue.claimForSteer(cwd, sessionId, first)).toEqual({
@@ -362,7 +378,7 @@ describe("SessionQueueDispatcher", () => {
   it.each(["invalid_model", "timeout"])(
     "unblocks the queue when a timed-out Prompt then returns %s",
     async (code) => {
-      const queue = new SessionQueueRepository();
+      const queue = new SessionQueueRepository(store);
       await queue.enqueue(cwd, sessionId, { id: first, text: "first" });
       const next = "4b126607-0f3c-499d-a1a5-c65d11a96037";
       await queue.enqueue(cwd, sessionId, { id: next, text: "next" });
@@ -371,7 +387,7 @@ describe("SessionQueueDispatcher", () => {
         .mockResolvedValueOnce({ success: false, code: "timeout" })
         .mockResolvedValueOnce({ success: false, code })
         .mockResolvedValue({ success: true });
-      const dispatcher = new SessionQueueDispatcher({ state: async () => ({}), command }, queue);
+      const dispatcher = createDispatcher({ state: async () => ({}), command }, queue);
       try {
         expect(await dispatcher.tick(cwd, sessionId)).toBe("requeued");
         expect(await dispatcher.tick(cwd, sessionId)).toBe("indeterminate");
@@ -397,10 +413,13 @@ describe("SessionQueueDispatcher", () => {
   );
 
   it("lets an earlier dispatch replace a long reconciliation wakeup", async () => {
-    const dispatcher = new SessionQueueDispatcher({
-      state: async () => ({}),
-      command: async () => ({ success: true }),
-    });
+    const dispatcher = createDispatcher(
+      {
+        state: async () => ({}),
+        command: async () => ({ success: true }),
+      },
+      new SessionQueueRepository(store),
+    );
     const tick = vi.spyOn(dispatcher, "tick").mockResolvedValue("empty");
     vi.useFakeTimers();
     try {
@@ -422,7 +441,7 @@ describe("SessionQueueDispatcher", () => {
   it.each(["state", "command"] as const)(
     "bounds recovery after a timeout when %s stays unavailable",
     async (failure) => {
-      const queue = new SessionQueueRepository();
+      const queue = new SessionQueueRepository(store);
       const next = "4b126607-0f3c-499d-a1a5-c65d11a96037";
       await queue.enqueue(cwd, sessionId, { id: first, text: "first" });
       await queue.enqueue(cwd, sessionId, { id: next, text: "next" });
@@ -431,7 +450,7 @@ describe("SessionQueueDispatcher", () => {
         .fn<QueueDispatchSessions["command"]>()
         .mockResolvedValueOnce({ success: false, code: "timeout" })
         .mockResolvedValue({ success: false, code: "worker_unavailable" });
-      const initial = new SessionQueueDispatcher({ state, command }, queue);
+      const initial = createDispatcher({ state, command }, queue);
       try {
         expect(await initial.tick(cwd, sessionId)).toBe("requeued");
         if (failure === "state")
@@ -440,10 +459,7 @@ describe("SessionQueueDispatcher", () => {
       } finally {
         await initial.stopAndDrain();
       }
-      const restarted = new SessionQueueDispatcher(
-        { state, command },
-        new SessionQueueRepository(),
-      );
+      const restarted = createDispatcher({ state, command }, new SessionQueueRepository(store));
       try {
         expect(await restarted.tick(cwd, sessionId)).toBe("requeued");
         expect(await restarted.tick(cwd, sessionId)).toBe("indeterminate");
@@ -467,8 +483,8 @@ describe("SessionQueueDispatcher", () => {
   );
 
   it("reaches unresolved entries beyond the first sixteen", async () => {
-    const queue = new SessionQueueRepository();
-    const steers = new SteerRequestLedger();
+    const queue = new SessionQueueRepository(store);
+    const steers = new SteerRequestLedger(store);
     const ids = Array.from({ length: 18 }, (_, index) => `message-${index}`);
     for (const id of ids) {
       await queue.enqueue(cwd, sessionId, { id, text: id });
@@ -484,7 +500,7 @@ describe("SessionQueueDispatcher", () => {
       success: true,
       data: { accepted: params.client_message_id === ids.at(-1) },
     }));
-    const dispatcher = new SessionQueueDispatcher(
+    const dispatcher = createDispatcher(
       { state: async () => ({}), command },
       queue,
       400,
@@ -501,15 +517,15 @@ describe("SessionQueueDispatcher", () => {
   });
 
   it("fails a cross-ledger payload conflict without dispatching", async () => {
-    const queue = new SessionQueueRepository();
-    const steers = new SteerRequestLedger();
+    const queue = new SessionQueueRepository(store);
+    const steers = new SteerRequestLedger(store);
     await queue.enqueue(cwd, sessionId, { id: first, text: "next" });
     const claim = await steers.claim(cwd, sessionId, first, "different");
     if (!("attemptId" in claim)) throw new Error("missing claim");
     await steers.begin(cwd, sessionId, first, claim.attemptId);
     await steers.settle(cwd, sessionId, first, claim.attemptId, "accepted");
     const fake = sessions({});
-    const dispatcher = new SessionQueueDispatcher(fake.sessions, queue, 400, undefined, steers);
+    const dispatcher = createDispatcher(fake.sessions, queue, 400, undefined, steers);
     try {
       expect(await dispatcher.tick(cwd, sessionId)).toBe("failed");
       expect((await queue.read(cwd, sessionId)).entries[0]).toMatchObject({

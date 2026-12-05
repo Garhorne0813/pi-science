@@ -844,7 +844,7 @@ it("migrates the v10 database without discarding scientific records, evidence or
   const service = new MemoryService(
     upgraded,
     new WorkspaceRepository(upgraded),
-    { findPath: async () => null, messages: async () => [] },
+    { findSession: async () => null, messages: async () => [] },
     { get: async () => null, list: async () => [] },
   );
   const recalled = await service.recall(root, user, { q: "original units" });

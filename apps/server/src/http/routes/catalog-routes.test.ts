@@ -289,10 +289,10 @@ it("rolls back workspace files, metadata and the pinned location when rename fai
   try {
     await store.start();
     await repository.rememberWorkspace(source, { managed: true, pinned: true, preservePath: true });
-    const remember = vi.spyOn(repository, "rememberWorkspace").mockImplementationOnce(async () => {
+    const move = vi.spyOn(repository, "moveCanonicalLocation").mockImplementationOnce(async () => {
       expect(await readFile(join(destination, "notes.txt"), "utf8")).toBe("workspace data");
       expect(await readFile(join(destinationState, "marker"), "utf8")).toBe("workspace metadata");
-      expect(await repository.listPinned()).toMatchObject([{ path: destination }]);
+      expect(await repository.listPinned()).toMatchObject([{ path: source }]);
       throw new Error("injected rename failure");
     });
     const response = await app.inject({
@@ -300,7 +300,7 @@ it("rolls back workspace files, metadata and the pinned location when rename fai
       url: "/api/workspaces/rename",
       payload: { path: source, name: "renamed" },
     });
-    expect(remember).toHaveBeenCalledWith(destination, expect.anything());
+    expect(move).toHaveBeenCalledWith(project.id, source, destination, "renamed");
     expect(response.statusCode).toBe(500);
     expect(response.json()).toEqual({ error: "injected rename failure" });
     expect(await readFile(join(source, "notes.txt"), "utf8")).toBe("workspace data");

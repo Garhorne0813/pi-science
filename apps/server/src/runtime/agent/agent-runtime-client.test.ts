@@ -2,13 +2,20 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentCoreRuntimeClient, workerEnvironment } from "./agent-runtime-client.js";
+import {
+  AgentCoreRuntimeClient,
+  coreCommitOutcomeIsUnknown,
+  workerEnvironment,
+} from "./agent-runtime-client.js";
+import { SqliteStateError } from "../../storage/sqlite/errors.js";
+import { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { SessionRuntime } from "./worker/session-runtime.js";
 import { toolEnvironment } from "./agent-runtime-environment.js";
-import { BACKGROUND_CONTEXT, type AgentLane } from "@earendil-works/pi-agent-core/node";
+import { BACKGROUND_CONTEXT, uuidv7, type AgentLane } from "@earendil-works/pi-agent-core/node";
 
 const roots: string[] = [];
 const clients: AgentCoreRuntimeClient[] = [];
+const stores: SqliteStateStore[] = [];
 
 async function options() {
   const cwd = await mkdtemp(join(tmpdir(), "pi-science-agent-core-"));
@@ -25,6 +32,7 @@ async function options() {
 
 afterEach(async () => {
   await Promise.allSettled(clients.splice(0).map((client) => client.shutdown()));
+  await Promise.allSettled(stores.splice(0).map((store) => store.close()));
   await Promise.all(
     roots
       .splice(0)
@@ -33,6 +41,74 @@ afterEach(async () => {
 });
 
 describe("AgentCoreRuntimeClient", () => {
+  it("treats a native I/O commit error as outcome-unknown while the Store stays ready", () => {
+    const diagnostics = (status: string) =>
+      ({ diagnostics: () => ({ status }) }) as unknown as Pick<SqliteStateStore, "diagnostics">;
+    expect(
+      coreCommitOutcomeIsUnknown(
+        new SqliteStateError("disk I/O error", "SQLITE_IOERR"),
+        diagnostics("ready"),
+      ),
+    ).toBe(true);
+    expect(
+      coreCommitOutcomeIsUnknown(
+        new SqliteStateError("Core commit request ID has different writes", "SQLITE_UNKNOWN"),
+        diagnostics("ready"),
+      ),
+    ).toBe(false);
+    expect(coreCommitOutcomeIsUnknown(new Error("worker exited"), diagnostics("failed"))).toBe(
+      true,
+    );
+  });
+  it("reports a native I/O commit failure as outcome-unknown through IPC", async () => {
+    const start = await options();
+    const store = new SqliteStateStore({
+      path: join(start.cwd, "state.sqlite"),
+      separateReader: true,
+    });
+    stores.push(store);
+    await store.start();
+    const sessionId = uuidv7();
+    await store.core(start.cwd, {
+      action: "create",
+      sessionId,
+      ownership: { purpose: "conversation" },
+    });
+    const client = await AgentCoreRuntimeClient.start(
+      { ...start, sessionId, deferActivation: true },
+      15_000,
+      undefined,
+      undefined,
+      store,
+    );
+    clients.push(client);
+    const core = store.core.bind(store);
+    const write = vi.spyOn(store, "core").mockImplementation(async (workspace, command) => {
+      if (command.action === "commit") throw new SqliteStateError("disk I/O error", "SQLITE_IOERR");
+      return core(workspace, command);
+    });
+    try {
+      const send = vi.spyOn(client.child, "send");
+      const id = uuidv7();
+      client.child.emit("message", {
+        type: "core_storage_request",
+        id,
+        command: { action: "commit", sessionId, requestId: uuidv7(), writes: [] },
+      });
+      await vi.waitFor(() =>
+        expect(send).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: "core_storage_result",
+            id,
+            result: expect.objectContaining({ outcomeUnknown: true }),
+          }),
+          expect.any(Function),
+        ),
+      );
+    } finally {
+      write.mockRestore();
+    }
+  }, 45_000);
   it("keeps case-insensitive Windows loader variables while excluding credentials", () => {
     expect(
       toolEnvironment(

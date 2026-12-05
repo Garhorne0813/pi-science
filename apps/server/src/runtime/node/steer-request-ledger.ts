@@ -1,16 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { withFileWriteLock, workspaceFile, writeJsonAtomic } from "../../storage/persistence.js";
+import { withStateStore } from "../../storage/sqlite/standalone-state.js";
+import type { SqliteStateStore } from "../../storage/sqlite/state-store.js";
+import { workspaceIdentity } from "../../support/workspace-identity.js";
 import type { SteerDeliveryStatus } from "@pi-science/contracts";
 
 interface SteerRecord {
-  session_id: string;
-  client_message_id: string;
   content_sha256: string;
   status: Exclude<SteerDeliveryStatus, "pending" | "retryable"> | "reserved" | "dispatching";
-  attempt_id?: string;
-  reserved_until?: number;
-  error_code?: string;
+  attempt_id: string;
+  reserved_until: number | null;
+  error_code: string | null;
 }
 
 export type ClaimSteerResult =
@@ -23,30 +22,20 @@ const digest = (message: string) => createHash("sha256").update(message).digest(
 
 type Receipt = { status: SteerDeliveryStatus; error_code?: string; attemptId?: string };
 
-async function readOptional(file: string): Promise<string | null> {
-  try {
-    return await readFile(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
-}
+const receiptKey = "workspace_path = ? AND session_id = ? AND client_message_id = ?";
+const nowMs = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 
 export class SteerRequestLedger {
-  private file(cwd: string, sessionId: string, clientMessageId: string): string {
-    const key = createHash("sha256")
-      .update(JSON.stringify([sessionId, clientMessageId]))
-      .digest("hex");
-    return workspaceFile(cwd, `steer-requests/${key}.json`);
-  }
+  constructor(private readonly stateStore?: SqliteStateStore) {}
 
-  private async read(
-    cwd: string,
-    sessionId: string,
-    clientMessageId: string,
-  ): Promise<SteerRecord | undefined> {
-    const current = await readOptional(this.file(cwd, sessionId, clientMessageId));
-    return current === null ? undefined : (JSON.parse(current) as SteerRecord);
+  private async read(cwd: string, sessionId: string, clientMessageId: string) {
+    return withStateStore(this.stateStore, (store) =>
+      store.get<SteerRecord>(
+        `SELECT content_sha256, status, attempt_id, reserved_until, error_code
+           FROM steer_delivery_receipts WHERE ${receiptKey}`,
+        [workspaceIdentity(cwd), sessionId, clientMessageId],
+      ),
+    );
   }
 
   private project(record: SteerRecord): Receipt {
@@ -59,7 +48,7 @@ export class SteerRequestLedger {
           : record.status === "dispatching"
             ? "indeterminate"
             : record.status,
-      error_code: record.error_code,
+      error_code: record.error_code ?? undefined,
       attemptId: record.attempt_id,
     };
   }
@@ -113,33 +102,31 @@ export class SteerRequestLedger {
     message: string,
     retryRejected = false,
   ): Promise<ClaimSteerResult> {
-    const file = this.file(cwd, sessionId, clientMessageId);
+    const key = [workspaceIdentity(cwd), sessionId, clientMessageId];
     const hash = digest(message);
-    return withFileWriteLock(file, async () => {
-      const prior = await this.read(cwd, sessionId, clientMessageId);
-      if (prior && prior.content_sha256 !== hash) return { conflict: true };
-      if (
-        prior &&
-        !(retryRejected && prior.status === "rejected") &&
-        !(prior.status === "reserved" && (prior.reserved_until ?? 0) <= Date.now())
-      ) {
-        return {
-          dispatch: false,
-          status: this.project(prior).status,
-          error_code: prior.error_code,
-        };
-      }
-      const attemptId = randomUUID();
-      await writeJsonAtomic(file, {
-        session_id: sessionId,
-        client_message_id: clientMessageId,
-        content_sha256: hash,
-        status: "reserved",
-        attempt_id: attemptId,
-        reserved_until: Date.now() + RESERVATION_MS,
-      } satisfies SteerRecord);
-      return { dispatch: true, attemptId };
-    });
+    const attemptId = randomUUID();
+    const now = new Date().toISOString();
+    const result = await withStateStore(this.stateStore, (store) =>
+      store.run(
+        `INSERT INTO steer_delivery_receipts
+           (workspace_path, session_id, client_message_id, content_sha256, status, attempt_id,
+            reserved_until, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'reserved', ?, ${nowMs} + ?, ?, ?)
+         ON CONFLICT (workspace_path, session_id, client_message_id) DO UPDATE SET
+           status = excluded.status, attempt_id = excluded.attempt_id,
+           reserved_until = excluded.reserved_until, error_code = NULL, updated_at = excluded.updated_at
+         WHERE steer_delivery_receipts.content_sha256 = excluded.content_sha256
+           AND ((? AND steer_delivery_receipts.status = 'rejected')
+             OR (steer_delivery_receipts.status = 'reserved'
+               AND COALESCE(steer_delivery_receipts.reserved_until, 0) <= ${nowMs}))`,
+        [...key, hash, attemptId, RESERVATION_MS, now, now, Number(retryRejected)],
+      ),
+    );
+    if (result.changes) return { dispatch: true, attemptId };
+    const prior = await this.lookup(cwd, sessionId, clientMessageId, message);
+    if (!prior) throw new Error("Steer receipt disappeared after claim");
+    if ("conflict" in prior) return prior;
+    return { dispatch: false, status: prior.status, error_code: prior.error_code };
   }
 
   begin(cwd: string, sessionId: string, clientMessageId: string, attemptId: string) {
@@ -179,19 +166,27 @@ export class SteerRequestLedger {
     errorCode?: string,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    const file = this.file(cwd, sessionId, clientMessageId);
-    return withFileWriteLock(file, async () => {
-      if (signal?.aborted) return false;
-      const prior = await this.read(cwd, sessionId, clientMessageId);
-      if (!prior || prior.attempt_id !== attemptId || !from.includes(prior.status)) return false;
-      if (status === "dispatching" && (prior.reserved_until ?? 0) <= Date.now()) return false;
-      await writeJsonAtomic(file, {
-        ...prior,
-        status,
-        reserved_until: undefined,
-        error_code: errorCode,
-      });
-      return true;
-    });
+    if (!attemptId || signal?.aborted) return false;
+    const result = await withStateStore(this.stateStore, (store) =>
+      store.run(
+        `UPDATE steer_delivery_receipts
+            SET status = ?, reserved_until = NULL, error_code = ?, updated_at = ?
+          WHERE ${receiptKey} AND attempt_id = ?
+            AND status IN (${from.map(() => "?").join(", ")})
+            AND (? <> 'dispatching' OR reserved_until > ${nowMs})`,
+        [
+          status,
+          errorCode ?? null,
+          new Date().toISOString(),
+          workspaceIdentity(cwd),
+          sessionId,
+          clientMessageId,
+          attemptId,
+          ...from,
+          status,
+        ],
+      ),
+    );
+    return result.changes === 1;
   }
 }

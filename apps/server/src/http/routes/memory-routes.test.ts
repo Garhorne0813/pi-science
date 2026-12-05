@@ -77,9 +77,10 @@ it("reports disabled Memory before validating model-supplied evidence", async ()
     ).statusCode,
   ).toBe(200);
   vi.spyOn(modules.sessions, "exists").mockResolvedValue(true);
-  vi.spyOn(AgentSessionRepository.prototype, "findPath").mockResolvedValue(
-    join(cwd, "session.jsonl"),
-  );
+  vi.spyOn(AgentSessionRepository.prototype, "findSession").mockResolvedValue({
+    kind: "sqlite",
+    id: "session",
+  });
   const response = await app.inject({
     method: "POST",
     url: "/api/memory/agent/write",

@@ -1,4 +1,8 @@
-import { durableEventStore, type EventPublishGuard, type SseEventRecord } from "./event-store.js";
+import {
+  turnArtifactRepository,
+  type TurnArtifactRecord,
+} from "../artifacts/turn-artifact-repository.js";
+import { durableEventStore, type SseEventRecord } from "./event-store.js";
 import type { RuntimeEventSource } from "../agent/agent-runtime-types.js";
 import { ConversationStreams } from "./conversation/streams.js";
 import { ConversationProjection } from "./conversation/projection.js";
@@ -95,11 +99,30 @@ export class ConversationEventHub {
   ): Promise<() => void> {
     return this.delivery.subscribe(cwd, sessionId, lastEventId, deliver, replay, options);
   }
+  async publishTurnArtifacts(cwd: string, record: TurnArtifactRecord): Promise<void> {
+    const payload = {
+      type: "turn.artifacts",
+      sessionId: record.session_id,
+      turnId: record.turn_id,
+      turnOrdinal: record.turn_ordinal,
+      assistantMessageId: record.assistant_message_id,
+      endedAt: record.ended_at,
+      artifacts: record.artifacts,
+    };
+    if (this.publication.supportsAtomicArtifacts()) {
+      await this.publication.publish(cwd, record.session_id, payload, undefined, record);
+      return;
+    }
+    const ordinal = await turnArtifactRepository.append(cwd, record);
+    if (ordinal !== null)
+      await this.publish(cwd, record.session_id, { ...payload, turnOrdinal: ordinal });
+  }
+
   publish(
     cwd: string,
     sessionId: string,
     payload: Record<string, unknown>,
-    guard?: EventPublishGuard,
+    guard?: AbortSignal,
   ): Promise<void> {
     return this.publication.publish(cwd, sessionId, payload, guard);
   }
