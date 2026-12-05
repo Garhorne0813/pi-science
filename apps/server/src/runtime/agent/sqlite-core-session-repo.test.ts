@@ -272,3 +272,71 @@ it.each([false, true])(
   },
   20_000,
 );
+
+it.each(["visible", "absent"] as const)(
+  "recovers a Core commit whose first IPC reply is outcome-unknown (%s)",
+  async (mode) => {
+    const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-science-core-ioerr-")));
+    const store = new SqliteStateStore({ path: join(cwd, "state.sqlite"), separateReader: true });
+    const commits: string[] = [];
+    let worker: Worker | undefined;
+    try {
+      await store.start();
+      worker = new Worker(
+        new URL("../../storage/sqlite/test-fixtures/core-ack-worker.ts", import.meta.url),
+        {
+          execArgv: ["--import", import.meta.resolve("tsx/esm")],
+          workerData: { cwd, loseBoth: false },
+        },
+      );
+      const child = worker;
+      const done = new Promise<unknown>((resolve, reject) => {
+        child.once("error", reject);
+        child.once("exit", () => reject(new Error("Core IPC test worker exited early")));
+        child.on("message", (message: CoreStorageRequest | { done: true }) => {
+          if ("done" in message) {
+            resolve(message);
+            return;
+          }
+          void (async () => {
+            const command = parseCoreStorageCommand(message.command);
+            if (command.action === "commit" && commits.length === 0) {
+              commits.push(command.requestId);
+              // A commit-sync failure may leave the write durable. The Worker
+              // must retry with the same request ID and reconcile the receipt.
+              if (mode === "visible") await store.core(cwd, command);
+              child.postMessage({
+                type: "core_storage_result",
+                id: message.id,
+                result: {
+                  error: "Core commit outcome is unknown (SQLITE_IOERR)",
+                  outcomeUnknown: true,
+                },
+              });
+              return;
+            }
+            if (command.action === "commit") commits.push(command.requestId);
+            const value = await store.core(cwd, command);
+            child.postMessage({ type: "core_storage_result", id: message.id, result: { value } });
+          })().catch(reject);
+        });
+      });
+      expect(await done).toMatchObject({
+        fenced: false,
+        entries: ["original"],
+        setting: { value: "next", seq: 2 },
+        nextSeq: 3,
+      });
+      expect(commits).toHaveLength(3);
+      expect(commits[0]).toBe(commits[1]);
+      expect(commits[1]).not.toBe(commits[2]);
+      // The retry reuses the original receipt instead of appending a second entry.
+      expect(await store.all("SELECT count(*) AS count FROM core_commits")).toEqual([{ count: 2 }]);
+    } finally {
+      await worker?.terminate();
+      await store.close();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  },
+  20_000,
+);

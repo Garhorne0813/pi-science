@@ -24,7 +24,7 @@ import { EventEmitter } from "node:events";
 import { runtimeApprovalQueue } from "./approval-queue.js";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { SqliteAdmissionError } from "../../storage/sqlite/errors.js";
+import { SqliteAdmissionError, SqliteStateError } from "../../storage/sqlite/errors.js";
 import { bindBashExecutions } from "./bash-execution-handler.js";
 import {
   executionRepository,
@@ -199,6 +199,17 @@ export function workerEnvironment(
     PI_SCIENCE_MCP_EXECUTABLE_PATH:
       process.env.PI_SCIENCE_MCP_EXECUTABLE_PATH ?? process.env.PATH ?? "",
   };
+}
+
+/** A native commit failure can be returned after SQLite wrote the WAL commit
+ *  frame, so the write may already be durable. The Worker resolves this by
+ *  retrying with the same request ID, which the commit receipt deduplicates. */
+export function coreCommitOutcomeIsUnknown(
+  error: unknown,
+  store: Pick<SqliteStateStore, "diagnostics">,
+): boolean {
+  if (store.diagnostics().status !== "ready") return true;
+  return error instanceof SqliteStateError && error.code === "SQLITE_IOERR";
 }
 
 /** One IPC connection and one OS child for an AgentHarness session. */
@@ -641,9 +652,11 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       try {
         return { value: await core.store.core(this.cwd, command) };
       } catch (error) {
-        if (command.action === "commit" && core.store.diagnostics().status !== "ready") {
+        if (command.action === "commit" && coreCommitOutcomeIsUnknown(error, core.store)) {
           return {
-            error: "Core writer became unavailable; commit outcome unknown",
+            error: `Core commit outcome is unknown${
+              error instanceof SqliteStateError ? ` (${error.code})` : ""
+            }; retry with the same request ID`,
             outcomeUnknown: true,
           };
         }

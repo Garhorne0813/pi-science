@@ -1,12 +1,15 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import type { Write } from "@earendil-works/pi-agent-core";
+import type { CoreCommand } from "./core-session-command.js";
 import { SqliteStateStore } from "./state-store.js";
+import { workspaceIdentity } from "../../support/workspace-identity.js";
 
 const roots: string[] = [];
 const stores: SqliteStateStore[] = [];
@@ -17,9 +20,11 @@ afterEach(async () => {
 });
 
 describe.skipIf(process.platform !== "linux")("SQLite native I/O failures", () => {
-  it("surfaces SQLITE_IOERR and keeps the committed revision across reopen", async () => {
+  it("treats a commit-sync I/O error as an unknown outcome and reconciles it by request ID", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "pi-science-io-error-")));
     roots.push(root);
+    const cwd = join(root, "workspace");
+    await mkdir(cwd);
     const databasePath = join(root, "state.sqlite");
     const trigger = join(root, "fail-sync");
     const library = join(root, "io-error.so");
@@ -36,21 +41,41 @@ describe.skipIf(process.platform !== "linux")("SQLite native I/O failures", () =
       ],
       { stdio: "pipe" },
     );
+    const sessionId = "io-session";
+    const baselineRequestId = "11111111-1111-4111-8111-111111111111";
+    const uncertainRequestId = "22222222-2222-4222-8222-222222222222";
 
     const childScript = `
         import { existsSync, writeSync } from "node:fs";
         import { setTimeout as delay } from "node:timers/promises";
         import { SqliteStateStore } from ${JSON.stringify(new URL("./state-store.ts", import.meta.url).href)};
-        const [path, trigger] = process.argv.slice(1);
+        import { workspaceIdentity } from ${JSON.stringify(new URL("../../support/workspace-identity.ts", import.meta.url).href)};
+        const [path, cwd, trigger, sessionId, baselineRequestId, uncertainRequestId] =
+          process.argv.slice(1);
         const store = new SqliteStateStore({ path });
         await store.start();
-        await store.run("CREATE TABLE io_fixture (id INTEGER PRIMARY KEY, value TEXT NOT NULL)");
-        await store.run("INSERT INTO io_fixture VALUES (1, 'committed')");
+        const workspace = workspaceIdentity(cwd);
+        await store.core(workspace, {
+          action: "create",
+          sessionId,
+          ownership: { purpose: "conversation" },
+        });
+        await store.core(workspace, {
+          action: "commit",
+          sessionId,
+          requestId: baselineRequestId,
+          writes: [{ kind: "list", op: "append", namespace: "fixture", key: "items", value: "committed" }],
+        });
         writeSync(1, "ready\\n");
         while (!existsSync(trigger)) await delay(5);
         let result;
         try {
-          await store.run("INSERT INTO io_fixture VALUES (2, 'uncommitted')");
+          await store.core(workspace, {
+            action: "commit",
+            sessionId,
+            requestId: uncertainRequestId,
+            writes: [{ kind: "list", op: "append", namespace: "fixture", key: "items", value: "uncertain" }],
+          });
           result = { ok: true };
         } catch (error) {
           result = { ok: false, code: error?.code, message: error?.message };
@@ -60,7 +85,19 @@ describe.skipIf(process.platform !== "linux")("SQLite native I/O failures", () =
       `;
     const child = spawn(
       process.execPath,
-      ["--import", "tsx", "--input-type=module", "-e", childScript, databasePath, trigger],
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        childScript,
+        databasePath,
+        cwd,
+        trigger,
+        sessionId,
+        baselineRequestId,
+        uncertainRequestId,
+      ],
       {
         stdio: ["ignore", "pipe", "pipe"],
         env: { ...process.env, LD_PRELOAD: library, PI_SCIENCE_EIO_TRIGGER: trigger },
@@ -98,13 +135,51 @@ describe.skipIf(process.platform !== "linux")("SQLite native I/O failures", () =
       }
     }
 
-    const reopened = new SqliteStateStore({ path: databasePath });
-    stores.push(reopened);
-    await reopened.start();
-    expect(await reopened.all("SELECT id, value FROM io_fixture ORDER BY id")).toEqual([
-      { id: 1, value: "committed" },
-    ]);
-    expect(await reopened.all("PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
-    expect(await reopened.all("PRAGMA foreign_key_check")).toEqual([]);
+    const store = new SqliteStateStore({ path: databasePath, separateReader: true });
+    stores.push(store);
+    await store.start();
+    const workspace = workspaceIdentity(cwd);
+    const values = async () =>
+      (
+        await store.all<{ payload_json: string }>(
+          `SELECT payload_json FROM core_list_elements
+              WHERE workspace_path = ? AND session_id = ?
+                AND namespace = 'fixture' AND key = 'items' ORDER BY seq`,
+          [workspace, sessionId],
+        )
+      ).map((row) => JSON.parse(row.payload_json) as string);
+
+    // A deterministic precommit rejection is covered by the Core commit
+    // rollback test in sqlite-core-session-repo.test.ts. A sync failure after
+    // the WAL commit frame is ambiguous: the uncertain write may be visible.
+    expect((await values()).filter((value) => value === "committed")).toHaveLength(1);
+    const uncertainBefore = (await values()).filter((value) => value === "uncertain").length;
+    expect([0, 1]).toContain(uncertainBefore);
+    expect(await store.all("PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
+    expect(await store.all("PRAGMA foreign_key_check")).toEqual([]);
+
+    const writes: Write[] = [
+      { kind: "list", op: "append", namespace: "fixture", key: "items", value: "uncertain" },
+    ];
+    const commit: CoreCommand = {
+      action: "commit",
+      sessionId,
+      requestId: uncertainRequestId,
+      writes,
+    };
+    const first = await store.core<unknown>(workspace, commit);
+    expect((await values()).filter((value) => value === "uncertain")).toHaveLength(1);
+    const second = await store.core<unknown>(workspace, commit);
+    expect(second).toEqual(first);
+    expect((await values()).filter((value) => value === "uncertain")).toHaveLength(1);
+    expect(
+      await store.get(
+        `SELECT count(*) AS count FROM core_commits
+            WHERE workspace_path = ? AND session_id = ? AND request_id = ?`,
+        [workspace, sessionId, uncertainRequestId],
+      ),
+    ).toEqual({ count: 1 });
+    expect(await store.all("PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
+    expect(await store.all("PRAGMA foreign_key_check")).toEqual([]);
   }, 60_000);
 });

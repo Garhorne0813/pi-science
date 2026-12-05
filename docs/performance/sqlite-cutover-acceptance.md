@@ -41,6 +41,11 @@ The full performance gate requires the legacy repository comparison, repeated wi
 Server kill without redispatching it, and `src/app/workspace-retirement-crash.test.ts` resumes a
 retirement and preserves a replacement at the original path. Storage I/O errors are covered on Linux
 by `src/storage/sqlite/state-io-error.test.ts`, which injects `fsync`/`fdatasync` failures through an
-`LD_PRELOAD` shim and verifies the committed revision, integrity and foreign keys after reopen. Real
-power loss and the full performance gate (legacy comparison, repeated windows, scale, burst and a
-60-minute run on the target machine) remain manual acceptance work.
+`LD_PRELOAD` shim. A commit-sync failure is treated as an unknown outcome: the acknowledged write,
+integrity and foreign keys survive, the uncertain commit is retried with its original request ID,
+and the commit receipt applies it exactly once. The Server classification of a native `SQLITE_IOERR`
+commit is covered by `apps/server/src/runtime/agent/agent-runtime-client.test.ts`, and the IPC
+receipt recovery by `apps/server/src/runtime/agent/sqlite-core-session-repo.test.ts`. Deterministic
+precommit rejections remain covered by the Core commit rollback tests. Real power loss and the full
+performance gate (legacy comparison, repeated windows, scale, burst and a 60-minute run on the
+target machine) remain manual acceptance work.
