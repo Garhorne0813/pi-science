@@ -31,11 +31,15 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 async function makeWorkspace(): Promise<string> {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-prompt-request-")));
   cleanup.push(cwd);
+  // Legacy AgentSessionRepository instances fall back to a Store in the config
+  // home. Keep that away from a running app's instance lock.
+  vi.stubEnv("PI_SCIENCE_HOME", join(cwd, "state"));
   await writeSessionFixture(cwd, sessionId, []);
   return cwd;
 }
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await store.close();
   await Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });

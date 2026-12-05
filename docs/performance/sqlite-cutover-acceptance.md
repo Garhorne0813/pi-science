@@ -36,4 +36,11 @@ P99 writer queue time was 5.736 ms, writer processing was 1.629 ms, and arrival 
 
 The remaining file-backed authority includes model provider configuration, execution budgets and approvals, citation evidence and verification claims, and workspace compute definitions, bookmarks and review records. The database snapshot excludes independent secrets and files. Whole-home recovery at the registered workspace paths is covered by the drill. A portable single-project export and import across homes still needs explicit conflict handling for project identity and workspace paths.
 
-The full performance gate requires the legacy repository comparison, repeated windows at each required rate, scale and burst cases, and a 60-minute run on the target machine. The remaining scenarios include storage I/O errors and process termination during delivery and cleanup.
+The full performance gate requires the legacy repository comparison, repeated windows at each required rate, scale and burst cases, and a 60-minute run on the target machine. Process termination during delivery and cleanup is covered by committed cross-process SIGKILL tests:
+`src/runtime/node/prompt-delivery-crash.test.ts` reconciles a prompt whose Worker commit survived the
+Server kill without redispatching it, and `src/app/workspace-retirement-crash.test.ts` resumes a
+retirement and preserves a replacement at the original path. Storage I/O errors are covered on Linux
+by `src/storage/sqlite/state-io-error.test.ts`, which injects `fsync`/`fdatasync` failures through an
+`LD_PRELOAD` shim and verifies the committed revision, integrity and foreign keys after reopen. Real
+power loss and the full performance gate (legacy comparison, repeated windows, scale, burst and a
+60-minute run on the target machine) remain manual acceptance work.
