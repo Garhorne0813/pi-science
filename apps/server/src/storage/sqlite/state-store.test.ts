@@ -37,6 +37,7 @@ import type { JobRecord } from "../../runtime/jobs/job-coordinator.js";
 import { JobRepository } from "./repositories/job-repository.js";
 import { WorkspaceRepository } from "./repositories/workspace-repository.js";
 import { loadMigrations } from "./migrations.js";
+import type { CoreCommand } from "./core-session-command.js";
 import { InMemorySqliteStateStore, SqliteStateStore } from "./state-store.js";
 
 const stores: SqliteStateStore[] = [];
@@ -95,7 +96,7 @@ function runningJob(cwd: string): JobRecord {
 }
 
 describe("SQLite state store", () => {
-  it("preserves dev 0011 Memory history without replaying legacy transcripts into 0020", async () => {
+  it("preserves dev 0011 Memory history without replaying legacy transcripts during upgrade", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "pi-science-memory-upgrade-"));
     directories.push(cwd);
     // The legacy repository falls back to a standalone Store in the config home.
@@ -221,7 +222,7 @@ describe("SQLite state store", () => {
     await original.close();
 
     await upgraded.start();
-    expect(upgraded.diagnostics()).toMatchObject({ schema_version: 20, journal_mode: "wal" });
+    expect(upgraded.diagnostics()).toMatchObject({ schema_version: 21, journal_mode: "wal" });
     expect((await read(upgraded)).slice(0, 11)).toEqual(originals);
     expect(await upgraded.all("PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
     expect(await upgraded.all("PRAGMA foreign_key_check")).toEqual([]);
@@ -245,6 +246,41 @@ describe("SQLite state store", () => {
     expect(await upgraded.get("SELECT count(*) AS count FROM core_entries")).toEqual({ count: 0 });
     expect(await readFile(transcript.path)).toEqual(bytes);
   }, 20_000);
+
+  it("replays a 0020 commit receipt durably after upgrading to 0021", async () => {
+    const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-science-replay-migration-")));
+    directories.push(cwd);
+    const path = join(cwd, "state.sqlite");
+    const migrations = await loadMigrations();
+    const original = new SqliteStateStore({ path, migrations: migrations.slice(0, -1) });
+    const upgraded = new SqliteStateStore({ path });
+    stores.push(original, upgraded);
+    await original.start();
+    expect(original.diagnostics().schema_version).toBe(20);
+    const sessionId = "legacy-receipt";
+    await original.core(cwd, {
+      action: "create",
+      sessionId,
+      ownership: { purpose: "conversation" },
+    });
+    const commit: CoreCommand = {
+      action: "commit",
+      sessionId,
+      requestId: "11111111-1111-4111-8111-111111111111",
+      writes: [{ kind: "list", op: "append", namespace: "fixture", key: "items", value: "once" }],
+    };
+    const saved = await original.core(cwd, commit);
+    await original.close();
+    await upgraded.start();
+    expect(upgraded.diagnostics().schema_version).toBe(21);
+    expect(await upgraded.core(cwd, commit)).toEqual(saved);
+    expect(await upgraded.all("SELECT replay_sync FROM core_commits")).toEqual([
+      { replay_sync: 1 },
+    ]);
+    expect(await upgraded.all("SELECT payload_json FROM core_list_elements")).toEqual([
+      { payload_json: '"once"' },
+    ]);
+  });
 
   it("routes disk queries to a read-only connection after migrations", async () => {
     const directory = await mkdtemp(join(tmpdir(), "pi-science-sqlite-readers-"));
@@ -495,7 +531,7 @@ describe("SQLite state store", () => {
 
   it("starts the worker, applies migrations, and rolls back a failed batch", async () => {
     const state = await store();
-    expect(state.diagnostics()).toMatchObject({ status: "ready", schema_version: 20 });
+    expect(state.diagnostics()).toMatchObject({ status: "ready", schema_version: 21 });
     expect(
       await state.get("SELECT name FROM sqlite_master WHERE name = 'legacy_imports'"),
     ).toBeNull();

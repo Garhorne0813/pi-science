@@ -42,8 +42,11 @@ Server kill without redispatching it, and `src/app/workspace-retirement-crash.te
 retirement and preserves a replacement at the original path. Storage I/O errors are covered on Linux
 by `src/storage/sqlite/state-io-error.test.ts`, which injects `fsync`/`fdatasync` failures through an
 `LD_PRELOAD` shim. A commit-sync failure is treated as an unknown outcome: the acknowledged write,
-integrity and foreign keys survive, the uncertain commit is retried with its original request ID,
-and the commit receipt applies it exactly once. The Server classification of a native `SQLITE_IOERR`
+integrity and foreign keys survive, and the uncertain commit is retried with its original request ID.
+A visible receipt may still be unsynced. Migration `0021` lets Core replay change a receipt marker
+inside the writer transaction so WAL `synchronous=FULL` must sync before the replay is acknowledged.
+With the fault still armed after reopening the database, replay fails with `SQLITE_IOERR`. Once
+sync succeeds, the original request resolves with one mutation and one receipt. The Server classification of a native `SQLITE_IOERR`
 commit is covered by `apps/server/src/runtime/agent/agent-runtime-client.test.ts`, and the IPC
 receipt recovery by `apps/server/src/runtime/agent/sqlite-core-session-repo.test.ts`. Deterministic
 precommit rejections remain covered by the Core commit rollback tests. Real power loss and the full

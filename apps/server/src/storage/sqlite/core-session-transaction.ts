@@ -191,6 +191,13 @@ function commit(db: DatabaseSync, key: Key, request: Extract<CoreMutation, { act
   if (receipt) {
     if (receipt.fingerprint !== fingerprint)
       throw new Error("Core commit request ID has different writes");
+    // A commit whose WAL sync failed can still be visible after reopening.
+    // Change the receipt's bytes so COMMIT with synchronous=FULL must sync the
+    // WAL before acknowledging this replay, without reapplying the Core writes.
+    db.prepare(
+      `UPDATE core_commits SET replay_sync = 1 - replay_sync
+        WHERE ${sessionKey} AND request_id = ?`,
+    ).run(...key, request.requestId);
     return JSON.parse(receipt.result_json) as CommitResult;
   }
   const now = Date.now();
@@ -213,12 +220,9 @@ function commit(db: DatabaseSync, key: Key, request: Extract<CoreMutation, { act
       WHERE ${sessionKey}`,
     ).run(row.next_seq + prepared.writes.length, now, json(stats), ...key);
   }
-  db.prepare("INSERT INTO core_commits VALUES (?, ?, ?, ?, ?)").run(
-    ...key,
-    request.requestId,
-    fingerprint,
-    json(result),
-  );
+  db.prepare(
+    "INSERT INTO core_commits (workspace_path, session_id, request_id, fingerprint, result_json) VALUES (?, ?, ?, ?, ?)",
+  ).run(...key, request.requestId, fingerprint, json(result));
   return result;
 }
 

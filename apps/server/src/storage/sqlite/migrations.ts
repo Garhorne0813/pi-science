@@ -104,6 +104,11 @@ const migrationFiles = [
     name: "0020_workspace_retirements.sql",
     url: new URL("./migrations/0020_workspace_retirements.sql", import.meta.url),
   },
+  {
+    version: 21,
+    name: "0021_core_commit_replay_sync.sql",
+    url: new URL("./migrations/0021_core_commit_replay_sync.sql", import.meta.url),
+  },
 ] as const;
 
 export async function loadMigrations(): Promise<Migration[]> {
