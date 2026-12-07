@@ -11,7 +11,11 @@ async function withRegularFile<T>(
   maximum: number,
   consume: (handle: FileHandle, size: number) => Promise<T>,
 ): Promise<T> {
-  if (!isAbsolute(path) || resolve(path) !== path)
+  const normalized = resolve(path);
+  if (
+    !isAbsolute(path) ||
+    normalized !== (process.platform === "win32" ? path.replaceAll("/", "\\") : path)
+  )
     throw new Error("File reads require canonical absolute paths");
   const parts = relative(parse(path).root, path).split("/");
   const handles: FileHandle[] = [];
@@ -29,9 +33,8 @@ async function withRegularFile<T>(
       }
       target = `/proc/self/fd/${parent.fd}/${parts.at(-1)}`;
     } else {
-      // Open the spelling approved by the sandbox directory policy. On macOS,
-      // this maps the system /var and /tmp aliases to /private before the
-      // descriptor is opened with O_NOFOLLOW_ANY.
+      // Open the spelling approved by the sandbox directory policy. It
+      // expands verified Windows short names and macOS system aliases.
       target = join(await canonicalDirectory(dirname(path)), basename(path));
     }
     const entry = process.platform === "linux" ? undefined : await lstat(target, { bigint: true });

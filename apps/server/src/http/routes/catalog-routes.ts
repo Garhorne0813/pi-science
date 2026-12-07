@@ -10,13 +10,14 @@ import {
 } from "../../runtime/workspace/workspace-catalog.js";
 export { expandUserPath } from "../../runtime/workspace/workspace-catalog.js";
 import { workspaceErrorHandler } from "../error-handler.js";
+import { queryString } from "../request-input.js";
 import { requireQueryWorkspace } from "../workspace-context.js";
 import { realpath, stat } from "node:fs/promises";
 import {
   probeComputeMachine,
   type ComputeProbeInput,
 } from "../../runtime/workspace/compute-probe.js";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { configPath, readJson, workspaceFile, writeJsonAtomic } from "../../storage/persistence.js";
 import { SettingsStore } from "../../storage/settings-store.js";
@@ -145,7 +146,13 @@ function registerRoutes(
         : resolve(root, pathValue)
       : join(root, ".pi", "skills");
     if (!pathIsInside(root, target, true)) {
-      return reply.code(403).send({ error: "Skill path must remain inside the workspace" });
+      // The requested cwd was already validated against the workspace. A
+      // client may still use that spelling for its absolute paths.
+      const requestedRoot = resolve(queryString(request.query, "cwd", "."));
+      if (!pathIsInside(requestedRoot, target, true)) {
+        return reply.code(403).send({ error: "Skill path must remain inside the workspace" });
+      }
+      target = join(root, relative(requestedRoot, target));
     }
     try {
       const info = await stat(target);

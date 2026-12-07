@@ -1,9 +1,12 @@
 import { lstat, readdir } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { debuglog } from "node:util";
 import { fileURLToPath } from "node:url";
 import { loadSkills, ok, err, type NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
 import { pathIsInside, userHome } from "../support/platform-utils.js";
 import { readRegularFile } from "../runtime/sandbox/file-read.js";
+
+const debug = debuglog("pi-science:skills");
 
 export const MAX_SKILL_BYTES = 2 * 1024 * 1024;
 export const INSTALL_MARKER = ".pi-science-skill-install";
@@ -153,8 +156,10 @@ export async function loadSkillRoot(
           if (pathIsInside(root.path, path)) {
             try {
               return ok((await readRegularFile(path, MAX_SKILL_BYTES)).toString("utf8"));
-            } catch {
-              // Discovery skips inaccessible or oversized files.
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+                debug("Unable to read skill file %s: %s", path, error);
+              }
             }
           }
           return err({ code: "not_found", message: "Skill file is unavailable", path });

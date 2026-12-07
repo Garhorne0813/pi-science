@@ -6,6 +6,7 @@
  * sources with precedence-based deduplication.
  */
 
+import { debuglog } from "node:util";
 import { createHash } from "node:crypto";
 import { lstat, readdir, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -33,6 +34,7 @@ import { readRegularFile } from "../runtime/sandbox/file-read.js";
 import { canonicalDirectory } from "../runtime/sandbox/policy.js";
 import { pathIsInside } from "../support/platform-utils.js";
 
+const debug = debuglog("pi-science:skills");
 const FRONT_MATTER = /^---\s*\n([\s\S]*?)\n---\s*(?:\n|$)/;
 const MAX_REFERENCE_BYTES = 512 * 1024;
 // Claude Code Agent Skills top-level fields that pi-science parses but does
@@ -69,7 +71,10 @@ async function readSkillDirectory(root: string, dir: string) {
     const suffix = relative(boundary, directory);
     if (suffix === ".." || suffix.startsWith(".." + sep) || isAbsolute(suffix)) return [];
     return await readdir(directory, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      debug("Unable to scan skill directory %s: %s", dir, error);
+    }
     return [];
   }
 }

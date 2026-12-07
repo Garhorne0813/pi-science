@@ -1,5 +1,6 @@
-import { mkdir, mkdtemp, writeFile, link, symlink, rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, mkdtemp, writeFile, link, symlink, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import { readRegularFile } from "./file-read.js";
@@ -41,6 +42,28 @@ it.skipIf(process.platform !== "darwin")(
     const linked = join(root, "linked");
     await symlink(root, linked, "dir");
     await expect(readRegularFile(join(linked, "file.txt"), 7)).rejects.toThrow();
+  },
+);
+
+it.skipIf(process.platform !== "win32")(
+  "reads through the native Windows temporary-directory spelling and rejects junctions",
+  async () => {
+    // Hosted runners can supply TEMP through an NTFS short name. Keep the
+    // original spelling so this also tests the path the service receives.
+    root = await mkdtemp(join(tmpdir(), "pi-skill-temp-"));
+    const canonical = await realpath(root);
+    if (relative(root, canonical))
+      console.info("Windows TEMP directory spelling: %s → %s", root, canonical);
+    const file = join(root, "SKILL.md");
+    await writeFile(file, "fixture");
+    const read = await readRegularFile(file, 7);
+    expect(read.toString(), `${root} resolves to ${canonical}`).toBe("fixture");
+    expect(await readRegularFile(file.replaceAll("\\", "/"), 7)).toEqual(read);
+    expect(await readRegularFile(join(canonical, "SKILL.md"), 7)).toEqual(read);
+
+    const linked = join(canonical, "linked");
+    await symlink(canonical, linked, "junction");
+    await expect(readRegularFile(join(linked, "SKILL.md"), 7)).rejects.toThrow();
   },
 );
 

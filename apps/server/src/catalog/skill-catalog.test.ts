@@ -1,8 +1,14 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseSkill, catalog, validateDirectory } from "./skill-catalog.js";
+import {
+  parseSkill,
+  catalog,
+  discoverRaw,
+  getSkillContent,
+  validateDirectory,
+} from "./skill-catalog.js";
 
 describe("skill-catalog", () => {
   let tempDir: string;
@@ -96,6 +102,48 @@ describe("skill-catalog", () => {
     expect(same).toBeDefined();
     expect(same?.source).toBe("project");
     expect(same?.description).toBe("Project copy");
+  });
+
+  it("discovers all skill sources from native temporary paths and keeps project precedence", async () => {
+    const workspace = join(tempDir, "project");
+    const home = join(tempDir, "user-profile");
+    const builtin = join(tempDir, "packaged");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_SCIENCE_SKILLS_DIR", builtin);
+    try {
+      for (const [root, description] of [
+        [join(workspace, ".pi", "skills"), "Project skill"],
+        [join(home, ".pi", "agent", "skills"), "User skill"],
+        [builtin, "Built-in skill"],
+      ] as const) {
+        const directory = join(root, "native-path-example");
+        await mkdir(directory, { recursive: true });
+        await writeFile(
+          join(directory, "SKILL.md"),
+          `---\nname: native-path-example\ndescription: ${description}\nlicense: MIT\n---\n${description}`,
+        );
+      }
+      const matches = (await discoverRaw(workspace)).filter(
+        ({ metadata }) => metadata.name === "native-path-example",
+      );
+      expect(
+        matches.map(({ source, runtimeDiscoverable }) => [source, runtimeDiscoverable]),
+      ).toEqual([
+        ["project", true],
+        ["user", true],
+        ["builtin", true],
+      ]);
+      expect(await getSkillContent("native-path-example", workspace)).toMatchObject({
+        ok: true,
+        content: { source: "project" },
+      });
+      expect(await getSkillContent(matches[1]!.skillId, workspace)).toMatchObject({
+        ok: true,
+        content: { source: "user" },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("validates a directory with a valid skill", async () => {
