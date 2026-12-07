@@ -34,6 +34,41 @@ export async function reloadConfiguration(context: SessionLifecycleContext): Pro
   }
 }
 
+export async function retireIdleWorker(
+  context: SessionLifecycleContext,
+  runtime: Live["runtime"],
+  retireIfIdle: (beforeShutdown: () => boolean) => Promise<void>,
+): Promise<void> {
+  const { cwd, sessionId } = runtime;
+  const key = identity(cwd, sessionId);
+  await context.withMutation(cwd, sessionId, async () => {
+    const item = context.live.get(key);
+    if (
+      context.stopping ||
+      context.opening.has(key) ||
+      context.approvalRetirements.has(key) ||
+      item?.runtime !== runtime ||
+      item.idlePhase !== "ready" ||
+      item.busy ||
+      item.expectedOperationId
+    )
+      return;
+    await retireIfIdle(() => {
+      if (
+        context.stopping ||
+        context.live.get(key) !== item ||
+        item.busy ||
+        item.expectedOperationId
+      )
+        return false;
+      item.idlePhase = "retiring";
+      item.suppressRecovery = true;
+      context.events.expectExit(runtime);
+      return true;
+    });
+  });
+}
+
 export async function stopForReload(context: SessionLifecycleContext, item: Live): Promise<void> {
   if (context.live.get(identity(item.runtime.cwd, item.runtime.sessionId)) !== item) return;
   item.restartPending = false;
@@ -63,7 +98,7 @@ export async function state(
   if ((await context.registry.get(cwd, sessionId))?.state === "deleted")
     return { error: "session was deleted", code: "not_found" };
   const current = context.live.get(identity(cwd, sessionId));
-  if (!current || current.runtime.isClosed) {
+  if (!current || current.runtime.isClosed || current.idlePhase === "retiring") {
     if (!(await context.repository.findPath(cwd, sessionId)))
       return { error: "session not found in this workspace", code: "not_found" };
     const saved = await context.repository.configuration(cwd, sessionId);

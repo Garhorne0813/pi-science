@@ -64,6 +64,11 @@ export async function closeIdleWorkspaceRuntimes(cwd: string): Promise<void> {
   }
 }
 
+type IdleRetirementHandler = (
+  runtime: AgentCoreRuntimeClient,
+  retireIfIdle: (beforeShutdown?: () => boolean) => Promise<void>,
+) => Promise<void>;
+
 /** Owns one child process per durable session and deduplicates concurrent opens. */
 export class AgentRuntimeManager {
   constructor(
@@ -73,7 +78,7 @@ export class AgentRuntimeManager {
   ) {}
   private readonly retirements = new Map<
     string,
-    { runtime: AgentCoreRuntimeClient; drain?: () => Promise<void> }
+    { runtime: AgentCoreRuntimeClient; drain?: () => Promise<void>; idle?: boolean }
   >();
   private readonly pendingStops = new Map<string, Promise<void>>();
   private readonly runtimes = new Map<string, AgentCoreRuntimeClient>();
@@ -81,6 +86,22 @@ export class AgentRuntimeManager {
   private readonly owners = new Map<string, string>();
   private readonly idleTimers = new Map<string, NodeJS.Timeout>();
   private readonly dispatchDrains = new Map<AgentCoreRuntimeClient, () => Promise<void>>();
+
+  private idleRetirementHandler?: IdleRetirementHandler;
+
+  configureIdleRetirement(handler: IdleRetirementHandler): void {
+    this.idleRetirementHandler = handler;
+  }
+
+  // Reopening must wait until the old worker's capabilities are revoked, even
+  // after the exit listener has removed it from the live session map.
+  finishIdleRetirement(cwd: string, sessionId: string): Promise<void> | undefined {
+    if (!this.retirements.size) return;
+    const identity = sessionKey(workspaceIdentity(cwd), sessionId);
+    for (const [key, { idle, runtime }] of this.retirements) {
+      if (idle && sessionKey(runtime.cwd, runtime.sessionId) === identity) return this.stop(key);
+    }
+  }
 
   async start(key: string, options: AgentRuntimeStartOptions): Promise<AgentCoreRuntimeClient> {
     return withWorkspaceAdmission(options.cwd, () => this.startAdmitted(key, options));
@@ -133,14 +154,16 @@ export class AgentRuntimeManager {
     return runtime && !runtime.isClosed ? runtime : undefined;
   }
 
-  async stop(key: string): Promise<void> {
+  async stop(key: string, reason?: "idle"): Promise<void> {
     const pending = this.pendingStops.get(key);
     if (pending) return pending;
     const retirement =
       this.retirements.get(key) ??
       (() => {
         const runtime = this.runtimes.get(key);
-        return runtime ? { runtime, drain: this.dispatchDrains.get(runtime) } : undefined;
+        return runtime
+          ? { runtime, drain: this.dispatchDrains.get(runtime), idle: reason === "idle" }
+          : undefined;
       })();
     if (!retirement) return;
     this.retirements.set(key, retirement);
@@ -289,33 +312,53 @@ export class AgentRuntimeManager {
     const prior = this.idleTimers.get(key);
     if (prior) clearTimeout(prior);
     const delay = idleTimeoutMs();
-    if (delay <= 0 || runtime.isClosed) return;
-    const timer = setTimeout(() => void this.evictIfIdle(key, runtime), delay);
+    if (delay <= 0 || runtime.isClosed) {
+      this.idleTimers.delete(key);
+      return;
+    }
+    const timer = setTimeout(() => void this.evictIfIdle(key, runtime, timer), delay);
     timer.unref?.();
     this.idleTimers.set(key, timer);
   }
 
-  private async evictIfIdle(key: string, runtime: AgentCoreRuntimeClient): Promise<void> {
-    if (this.runtimes.get(key) !== runtime) return;
-    this.idleTimers.delete(key);
-    try {
+  private async evictIfIdle(
+    key: string,
+    runtime: AgentCoreRuntimeClient,
+    timer: NodeJS.Timeout,
+  ): Promise<void> {
+    const stillCandidate = () =>
+      this.runtimes.get(key) === runtime &&
+      !runtime.isClosed &&
+      !this.retirements.has(key) &&
+      this.idleTimers.get(key) === timer;
+    const retireIfIdle = async (beforeShutdown?: () => boolean) => {
+      const activity = runtime.idleCheckToken;
+      if (!stillCandidate() || activity === undefined) return;
       const state = await runtime.sendCommand("get_state");
       const data = state.data;
-      const queued = Array.isArray(data?.queues) && data?.queues.length > 0;
       if (
+        !stillCandidate() ||
+        activity !== runtime.idleCheckToken ||
         !state.success ||
         !data ||
         data.busy ||
-        queued ||
-        data?.pendingInteraction ||
-        workspaceRuntimes.get(runtime)?.hasActiveTasks()
-      ) {
-        this.scheduleIdleCheck(key, runtime);
+        (Array.isArray(data.queues) && data.queues.length > 0) ||
+        data.pendingInteraction ||
+        this.hasActiveTasks(runtime) ||
+        beforeShutdown?.() === false
+      )
         return;
-      }
-      await this.stop(key);
+      await this.stop(key, "idle");
+    };
+    if (!stillCandidate()) return;
+    try {
+      if (this.idleRetirementHandler) await this.idleRetirementHandler(runtime, retireIfIdle);
+      else await retireIfIdle();
     } catch {
-      if (!runtime.isClosed) this.scheduleIdleCheck(key, runtime);
+      // If cleanup failed after exit, keep the retirement record for the next
+      // open to retry. The replacement must not inherit the old capabilities.
+    } finally {
+      if (stillCandidate()) this.scheduleIdleCheck(key, runtime);
     }
   }
 }

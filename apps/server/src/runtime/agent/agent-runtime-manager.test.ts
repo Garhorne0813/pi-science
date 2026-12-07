@@ -34,6 +34,46 @@ describe("AgentRuntimeManager", () => {
     expect(await hasActiveWorkspaceRuntimes(cwd)).toBe(false);
   }, 20_000);
 
+  it("keeps workers with active operations, queued messages, pending interactions, or active tasks", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "pi-science-idle-guards-"));
+    roots.push(cwd);
+    const sessionsRoot = join(cwd, ".pi-science", "agent-sessions");
+    await mkdir(sessionsRoot, { recursive: true });
+    vi.stubEnv("PI_SCIENCE_IDLE_RUNTIME_MS", "100");
+    const manager = new AgentRuntimeManager();
+    managers.push(manager);
+    const runtime = await manager.start("guarded", {
+      cwd,
+      sessionsRoot,
+      model: { provider: "openai", modelId: "gpt-4.1-mini" },
+    });
+    const idle = await runtime.sendCommand("get_state");
+    expect(idle.success).toBe(true);
+    const probe = vi.spyOn(runtime, "sendCommand");
+    const activeTasks = vi.spyOn(manager, "hasActiveTasks").mockReturnValue(false);
+    try {
+      for (const [protectedState, hasActiveTasks] of [
+        [{ busy: true }, false],
+        [{ queues: [{}] }, false],
+        [{ pendingInteraction: true }, false],
+        [{}, true],
+      ] as const) {
+        activeTasks.mockReturnValue(hasActiveTasks);
+        probe.mockClear().mockResolvedValue({
+          success: true,
+          data: { ...idle.data, ...protectedState },
+        });
+        // A second probe proves the first check completed without eviction.
+        await vi.waitFor(() => expect(probe.mock.calls.length).toBeGreaterThanOrEqual(2));
+        expect(runtime.isClosed).toBe(false);
+      }
+    } finally {
+      probe.mockRestore();
+      activeTasks.mockRestore();
+    }
+    await vi.waitFor(() => expect(runtime.isClosed).toBe(true), { timeout: 5_000 });
+  }, 20_000);
+
   it("shares capacity and excludes duplicate owners across managers", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "pi-science-agent-capacity-")); roots.push(cwd);
     await mkdir(join(cwd, ".pi-science"));

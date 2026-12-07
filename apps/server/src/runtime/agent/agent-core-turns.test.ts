@@ -7,6 +7,7 @@ import { ModelConfigService } from "../../model-config/model-config-service.js";
 import { ConversationEventHub } from "../events/conversation-event-hub.js";
 import { NodeSessionService } from "../node/node-session-service.js";
 import { AgentSessionRepository } from "./agent-session-repository.js";
+import type { SessionServerOptions } from "./session/types.js";
 import type { AgentCoreSessionService } from "./agent-core-session-service.js";
 import { ExecutionBudgetLedger } from "../executions/execution-budget.js";
 import { turnArtifactRepository } from "../artifacts/turn-artifact-repository.js";
@@ -53,6 +54,7 @@ function response(stream: ServerResponse, tools = false): void {
 async function fixture(
   mode: "reply" | "write" | "hold-first" | "stall-stream" | "stall-until-released" = "write",
   files: { skills?: Record<string, string>; prompts?: Record<string, string> } = {},
+  sessionServer?: SessionServerOptions,
 ) {
   const cwd = await mkdtemp(join(tmpdir(), "pi-science-core-turns-"));
   cleanup.push(() => rm(cwd, { recursive: true, force: true }));
@@ -130,9 +132,13 @@ async function fixture(
     await publish(...args);
   });
   const review = { run: vi.fn().mockResolvedValue({}) };
-  const service = new NodeSessionService(hub, new AgentSessionRepository(), {
-    environment: async () => ({}),
-  });
+  const service = new NodeSessionService(
+    hub,
+    new AgentSessionRepository(),
+    { environment: async () => ({}) },
+    undefined,
+    sessionServer,
+  );
   service.configureScienceReview(review.run);
   cleanup.push(() => service.shutdownAll());
   const created = await service.create({
@@ -146,6 +152,7 @@ async function fixture(
     id: created.id,
     service,
     core,
+    hub,
     events,
     review,
     requests,
@@ -157,6 +164,85 @@ async function fixture(
 }
 
 describe("agent-core product turns", () => {
+  it("silently retires an idle worker and admits a concurrent prompt once after cleanup", async () => {
+    let releaseCleanup!: () => void;
+    const cleanupGate = new Promise<void>((resolve) => {
+      releaseCleanup = resolve;
+    });
+    const onWorkerExit = vi.fn().mockImplementationOnce(() => cleanupGate).mockResolvedValue(undefined);
+    const { cwd, id, service, core, hub, events, requests } =
+      await fixture("reply", {}, { onWorkerExit });
+    const original = core.liveRuntime(cwd)!;
+    vi.stubEnv("PI_SCIENCE_IDLE_RUNTIME_MS", "100");
+    const first = await service.command(id, cwd, "prompt", {
+      message: "remember this context",
+      client_message_id: "before-idle",
+    });
+    expect(first.success).toBe(true);
+    try {
+      await vi.waitFor(() => expect(onWorkerExit).toHaveBeenCalledOnce(), { timeout: 10_000 });
+      expect(original.isClosed).toBe(true);
+      expect(core.processCount).toBe(0);
+      await hub.flush();
+      expect(events).toContainEqual(
+        expect.objectContaining({ type: "operation.settled", runId: first.operationId }),
+      );
+      expect(events.filter(({ type }) => type === "error" || type === "runtime.paused")).toEqual([]);
+
+      vi.stubEnv("PI_SCIENCE_IDLE_RUNTIME_MS", "0");
+      const waitForMutation = vi.spyOn(core, "waitForMutation");
+      const concurrent = service.command(id, cwd, "prompt", {
+        message: "continue with that context",
+        client_message_id: "during-idle",
+      });
+      // Cleanup still owns the previous runtime even though the child has exited.
+      await vi.waitFor(() => expect(waitForMutation).toHaveBeenCalledWith(cwd, id));
+      const beforeCleanup = await Promise.race([
+        concurrent,
+        new Promise((resolve) => setTimeout(resolve, 50, "waiting")),
+      ]);
+      expect(beforeCleanup).toBe("waiting");
+      releaseCleanup();
+      const second = await concurrent;
+      expect(second.success).toBe(true);
+      expect(core.liveRuntime(cwd)).not.toBe(original);
+      expect(core.liveRuntime(cwd)?.sessionId).toBe(id);
+      await vi.waitFor(
+        () =>
+          expect(events).toContainEqual(
+            expect.objectContaining({ type: "operation.settled", runId: second.operationId }),
+          ),
+        { timeout: 10_000 },
+      );
+      expect(requests).toHaveLength(2);
+      const modelContext = JSON.stringify(requests[1]?.messages);
+      expect(modelContext).toContain("remember this context");
+      expect(modelContext).toContain("continue with that context");
+      const history = await new AgentSessionRepository().messages(cwd, id);
+      expect(
+        history.filter(({ role }) => role === "user").map(({ client_message_id }) => client_message_id),
+      ).toEqual(["before-idle", "during-idle"]);
+      expect(events.filter(({ type }) => type === "error" || type === "runtime.paused")).toEqual([]);
+    } finally {
+      releaseCleanup();
+    }
+  }, 30_000);
+
+  it("reports an unexpected worker exit with code zero", async () => {
+    const { cwd, core, hub, events } = await fixture("reply");
+    // Bypass the manager so the same graceful OS exit carries no retirement intent.
+    await core.liveRuntime(cwd)!.shutdown();
+    await hub.flush();
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "error",
+        message: "Agent worker exited with code 0.",
+        terminal: true,
+      }),
+    );
+    expect(events).toContainEqual(expect.objectContaining({ type: "runtime.paused" }));
+  }, 15_000);
+
   it("allows research continuation after aborting one operation", async () => {
     const { cwd, id, service, requests, events } = await fixture("hold-first");
     const log = vi.fn();
