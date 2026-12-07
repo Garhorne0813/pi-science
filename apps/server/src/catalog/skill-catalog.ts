@@ -8,7 +8,7 @@
 
 import { createHash } from "node:crypto";
 import { lstat, readdir, stat } from "node:fs/promises";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { BACKGROUND_CONTEXT, NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
 import {
   effectiveSkills,
@@ -65,8 +65,9 @@ async function readSkillDirectory(root: string, dir: string) {
   try {
     const boundary = await canonicalDirectory(root);
     const directory = await canonicalDirectory(dir);
-    const prefix = boundary.endsWith(sep) ? boundary : boundary + sep;
-    if (directory !== boundary && !directory.startsWith(prefix)) return [];
+    // Check the canonical paths, including Windows paths on different drives.
+    const suffix = relative(boundary, directory);
+    if (suffix === ".." || suffix.startsWith(".." + sep) || isAbsolute(suffix)) return [];
     return await readdir(directory, { withFileTypes: true });
   } catch {
     return [];
