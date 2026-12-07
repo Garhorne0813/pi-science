@@ -317,7 +317,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run == 'true'
     name: macOS launcher smoke
-    runs-on: macos-latest
+    # Match the macOS image used by the production install smoke test.
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -352,7 +353,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run == 'true'
     name: production install (${{ matrix.os }})
-    # Use the macOS 15 ARM64 runner for fresh installs. Launcher smoke still covers macos-latest.
+    # Use macOS 15 ARM64 while keeping the matrix check name stable.
     runs-on: ${{ matrix.os == 'macos-latest' && 'macos-15' || matrix.os }}
     timeout-minutes: 20
     strategy:
