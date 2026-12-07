@@ -118,11 +118,20 @@ export async function processSettings(
     }
   const literal = (path: string) => ({ path, literal: true as const });
   const permissionRoot = dirname(networkGrantsPath());
+  const allowedRoots = [...new Set([...policy.readPaths, ...policy.writePaths])];
+  const databasePaths = [
+    "state.sqlite",
+    "state.sqlite-wal",
+    "state.sqlite-shm",
+    "state.sqlite-journal",
+  ]
+    .map((name) => join(dirname(permissionRoot), name))
+    .filter((path) => allowedRoots.some((root) => isWithin(root, path)));
   const credentials = (
     await expandCredentialDenies(
-      [...new Set([...policy.readPaths, ...policy.writePaths])],
+      allowedRoots,
       CREDENTIAL_NAMES,
-      [permissionRoot, ...readPolicy.protectedRoots, ...policy.denyPaths],
+      [permissionRoot, ...databasePaths, ...readPolicy.protectedRoots, ...policy.denyPaths],
       { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : undefined },
     )
   ).paths.map(literal);
@@ -138,7 +147,13 @@ export async function processSettings(
     },
     filesystem: {
       denyRead: [
-        ...["/", permissionRoot, ...readPolicy.protectedRoots, ...policy.denyPaths].map(literal),
+        ...[
+          "/",
+          permissionRoot,
+          ...databasePaths,
+          ...readPolicy.protectedRoots,
+          ...policy.denyPaths,
+        ].map(literal),
         ...credentials,
       ],
       allowRead: [
@@ -153,6 +168,7 @@ export async function processSettings(
       denyWrite: [
         ...[
           permissionRoot,
+          ...databasePaths,
           ...readPolicy.protectedRoots,
           ...policy.denyPaths,
           ...(policy.writeDenyPaths ?? []),

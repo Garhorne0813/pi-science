@@ -1,3 +1,16 @@
+import { egressAuditRecordSchema } from "../../../security/egress-audit-transport.js";
+import {
+  coreStorageRequestSchema,
+  coreStorageResponseSchema,
+  type CoreStorageRequest,
+  type CoreStorageResponse,
+} from "./core-storage-bridge.js";
+import {
+  executionRequestSchema,
+  executionResponseSchema,
+  type ExecutionRequest,
+  type ExecutionResponse,
+} from "./execution-contract.js";
 import { productInputSchema } from "../../events/product-input.js";
 import type { PromptConfiguration } from "../prompts/compose.js";
 import { z } from "zod";
@@ -36,10 +49,11 @@ export interface AgentRuntimeStartOptions {
   /** Opaque service-issued authority, never a model tool parameter. */
   executionGrantId?: string;
   sessionsRoot: string;
-  executionDatabasePath?: string;
+  coreSessionId?: string;
   model: { provider: string; modelId: string };
   thinking?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   settings?: RuntimeSettings;
+  applicationSettings?: { web_access?: unknown; allow_private_providers?: boolean };
   /** Interactive roles share application rules; isolated background tasks replace them. */
   prompt?: PromptConfiguration;
   skillPaths?: string[];
@@ -83,7 +97,9 @@ export type EnvironmentOperation = z.infer<typeof environmentOperationSchema>;
 export type EnvironmentResponse = z.infer<typeof environmentResponseSchema>;
 
 export type WorkerCommand =
+  | CoreStorageResponse
   | EnvironmentResponse
+  | ExecutionResponse
   | { type: "approval_granted"; id: string }
   | { type: "initialize"; requestId: string; options: AgentRuntimeStartOptions }
   | ({ type: "command"; requestId: string } & RuntimeCommand)
@@ -91,6 +107,9 @@ export type WorkerCommand =
   | { type: "shutdown" };
 
 export type WorkerEvent =
+  | { type: "egress_audit"; entry: z.infer<typeof egressAuditRecordSchema> }
+  | CoreStorageRequest
+  | ExecutionRequest
   | { type: "environment_request"; id: string; operation: EnvironmentOperation }
   | { type: "environment_cancel"; id: string }
   | { type: "approval_acquire"; id: string; key: string }
@@ -104,6 +123,7 @@ const startOptionsSchema = z
   .object({
     cwd: z.string().min(1),
     sessionsRoot: z.string().min(1),
+    coreSessionId: z.string().min(1).optional(),
     sessionId: z.string().min(1).optional(),
     parentSessionId: z.string().optional(),
     depth: z.number().int().nonnegative().optional(),
@@ -122,6 +142,13 @@ const startOptionsSchema = z
     delegatedAgent: z.string().min(1).optional(),
     model: z.object({ provider: z.string().min(1), modelId: z.string().min(1) }).strict(),
     thinking: z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]).optional(),
+    applicationSettings: z
+      .object({
+        web_access: z.unknown().optional(),
+        allow_private_providers: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
     settings: z
       .object({
         compaction_enabled: z.boolean().optional(),
@@ -142,14 +169,15 @@ const startOptionsSchema = z
     skillPolicy: skillPolicySchema.optional(),
     env: z.record(z.string(), z.string()).optional(),
     credentialEnvNames: z.array(z.string()).optional(),
-    executionDatabasePath: z.string().min(1).optional(),
     deferActivation: z.boolean().optional(),
     environmentOperations: z.boolean().optional(),
     initialApproval: initialSessionApprovalSchema.optional(),
   })
   .strict();
 export const workerRequestSchema = z.discriminatedUnion("type", [
+  coreStorageResponseSchema,
   environmentResponseSchema,
+  executionResponseSchema,
   z.object({ type: z.literal("approval_granted"), id: z.string().uuid() }).strict(),
   z
     .object({
@@ -177,6 +205,9 @@ export const workerRequestSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("shutdown") }).strict(),
 ]);
 export const workerEventSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("egress_audit"), entry: egressAuditRecordSchema }).strict(),
+  coreStorageRequestSchema,
+  executionRequestSchema,
   z
     .object({
       type: z.literal("environment_request"),

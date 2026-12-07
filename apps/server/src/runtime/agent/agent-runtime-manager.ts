@@ -1,3 +1,6 @@
+import type { CoreCreationReceipt } from "../../storage/sqlite/core-session-command.js";
+import type { SqliteStateStore } from "../../storage/sqlite/state-store.js";
+import { AgentSessionRegistry } from "./agent-session-registry.js";
 import { workspaceIdentity } from "./workspace-session-identity.js";
 import { pathIsInside } from "../../support/platform-utils.js";
 import {
@@ -7,6 +10,7 @@ import {
 import { join, resolve } from "node:path";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
 import { metadataRoot } from "../../storage/persistence.js";
+import type { ExecutionRepository } from "../executions/execution-repository.js";
 import { AgentCoreRuntimeClient, type HandleEnvironmentOperation } from "./agent-runtime-client.js";
 import { AgentRuntimeCapacityError } from "./agent-runtime-errors.js";
 import type { AgentRuntimeStartOptions } from "./worker/protocol.js";
@@ -68,8 +72,10 @@ export async function closeIdleWorkspaceRuntimes(cwd: string): Promise<void> {
 export class AgentRuntimeManager {
   constructor(
     private readonly onWorkerExit?: (cwd: string, sessionId: string) => Promise<void>,
-    private readonly executionDatabasePath?: string,
+    private readonly executions?: ExecutionRepository,
     private readonly handleEnvironment?: HandleEnvironmentOperation,
+    readonly registry = new AgentSessionRegistry(),
+    readonly coreStore?: SqliteStateStore,
   ) {}
   private readonly retirements = new Map<
     string,
@@ -82,13 +88,20 @@ export class AgentRuntimeManager {
   private readonly idleTimers = new Map<string, NodeJS.Timeout>();
   private readonly dispatchDrains = new Map<AgentCoreRuntimeClient, () => Promise<void>>();
 
-  async start(key: string, options: AgentRuntimeStartOptions): Promise<AgentCoreRuntimeClient> {
-    return withWorkspaceAdmission(options.cwd, () => this.startAdmitted(key, options));
+  async start(
+    key: string,
+    options: AgentRuntimeStartOptions,
+    creationReceipt?: CoreCreationReceipt,
+  ): Promise<AgentCoreRuntimeClient> {
+    return withWorkspaceAdmission(options.cwd, () =>
+      this.startAdmitted(key, options, creationReceipt),
+    );
   }
 
   private async startAdmitted(
     key: string,
     options: AgentRuntimeStartOptions,
+    creationReceipt?: CoreCreationReceipt,
   ): Promise<AgentCoreRuntimeClient> {
     const cwd = await validateWorkspaceCwd(options.cwd);
     if (
@@ -119,6 +132,7 @@ export class AgentRuntimeManager {
       key,
       { ...options, cwd, sessionsRoot: join(metadataRoot(cwd), "agent-sessions") },
       ownerKey,
+      creationReceipt,
     );
     this.pendingStarts.set(ownerKey, started);
     try {
@@ -184,6 +198,7 @@ export class AgentRuntimeManager {
     key: string,
     options: AgentRuntimeStartOptions,
     ownerKey: string,
+    creationReceipt?: CoreCreationReceipt,
   ): Promise<AgentCoreRuntimeClient> {
     // Typed so the caller can tell a definite pre-dispatch rejection from an
     // ambiguous transport failure. The two need opposite retry treatment.
@@ -204,13 +219,13 @@ export class AgentRuntimeManager {
       runtime = await AgentCoreRuntimeClient.start(
         {
           ...options,
-          executionDatabasePath: this.executionDatabasePath
-            ? resolve(this.executionDatabasePath)
-            : undefined,
           deferActivation: true,
         },
         undefined,
         this.handleEnvironment,
+        this.executions,
+        this.coreStore,
+        creationReceipt,
       );
     } catch (error) {
       capacity.delete(slot);
@@ -222,11 +237,14 @@ export class AgentRuntimeManager {
       for (const [identity, owner] of processOwners)
         if (owner === slot) processOwners.delete(identity);
     };
-    runtime.once("exit", release);
+    runtime.once("exit", () => {
+      void runtime.drainExecutionRequests().then(release);
+    });
     const dispatchDrain = bindSubagentDispatch(this, runtime, options);
     let drained: Promise<void> | undefined;
     const drain = () =>
       (drained ??= (async () => {
+        await runtime.drainExecutionRequests();
         await dispatchDrain();
         await this.onWorkerExit?.(options.cwd, runtime.sessionId);
       })().catch((error) => {

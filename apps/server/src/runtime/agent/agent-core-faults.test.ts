@@ -1,3 +1,10 @@
+import { AgentRuntimeManager } from "./agent-runtime-manager.js";
+import { DurableTurnLifecycle } from "../artifacts/turn-lifecycle.js";
+import { ExecutionRepository } from "../executions/execution-repository.js";
+import { PromptRequestRepository } from "../node/prompt-request-repository.js";
+import { PromptSubmissionService } from "../node/session-use-cases.js";
+import { SqliteStateStore } from "../../storage/sqlite/state-store.js";
+import { SessionTitleRepository } from "../node/session-titles.js";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,6 +22,7 @@ import { AgentSessionRegistry } from "./agent-session-registry.js";
 
 const roots: string[] = [];
 const services: NodeSessionService[] = [];
+const stores: SqliteStateStore[] = [];
 const initialConfig = { model: "openai/gpt-4.1-mini", thinking: "low", skills: [], extensions: [] };
 
 async function workspace() {
@@ -29,7 +37,17 @@ async function workspace() {
   return cwd;
 }
 
-function service() {
+async function openStore(cwd: string) {
+  const store = new SqliteStateStore({
+    path: join(cwd, "home", "state.sqlite"),
+    separateReader: true,
+  });
+  stores.push(store);
+  await store.start();
+  return store;
+}
+
+function service(store?: SqliteStateStore) {
   const events: Array<Record<string, unknown>> = [];
   const hub = new ConversationEventHub({
     append: async (_cwd, _id, event) => {
@@ -37,16 +55,30 @@ function service() {
     },
     readAfter: async () => [],
   });
-  const instance = new NodeSessionService(hub, new AgentSessionRepository(), {
-    environment: async () => ({}),
-  });
+  const registry = new AgentSessionRegistry(store);
+  const repository = new AgentSessionRepository(registry, store);
+  const environment = { environment: async () => ({}) };
+  const executions = new ExecutionRepository(store);
+  const core = new AgentCoreSessionService(
+    hub,
+    environment,
+    {},
+    {
+      manager: new AgentRuntimeManager(undefined, executions, undefined, registry, store),
+      repository,
+      turns: new DurableTurnLifecycle(hub, store),
+      executions,
+    },
+  );
+  const instance = new NodeSessionService(hub, repository, environment, undefined, {}, core);
   services.push(instance);
-  return { instance, events };
+  return { instance, events, repository, registry };
 }
 
 afterEach(async () => {
   vi.restoreAllMocks();
   await Promise.allSettled(services.splice(0).map((instance) => instance.shutdownAll()));
+  await Promise.all(stores.splice(0).map((store) => store.close()));
   await Promise.all(
     roots
       .splice(0)
@@ -58,7 +90,8 @@ afterEach(async () => {
 describe("agent-core fault recovery", () => {
   it("does not admit the same prompt again after losing its acknowledgement and restarting", async () => {
     const cwd = await workspace();
-    const { instance, events } = service();
+    const store = await openStore(cwd);
+    const { instance, events, repository } = service(store);
     const created = await instance.create({ cwd, config: initialConfig });
     if (!("id" in created)) throw new Error(String(created.error));
     const core = (instance as unknown as { agentCore: AgentCoreSessionService }).agentCore;
@@ -74,8 +107,21 @@ describe("agent-core fault recovery", () => {
       return result;
     });
     const app = Fastify();
-    const repository = new AgentSessionRepository();
-    registerNodeSessionRoutes(app, instance, repository);
+    registerNodeSessionRoutes(
+      app,
+      instance,
+      repository,
+      undefined,
+      new SessionTitleRepository(store),
+      undefined,
+      {
+        promptSubmissions: new PromptSubmissionService(
+          instance,
+          repository,
+          new PromptRequestRepository(repository, "before", store),
+        ),
+      },
+    );
     const requestId = "8d3e4e4d-0b7c-4f0d-b6b6-8791b098a164";
     const url = `/api/sessions/${created.id}/prompts?cwd=${encodeURIComponent(cwd)}`;
     try {
@@ -103,9 +149,25 @@ describe("agent-core fault recovery", () => {
       await app.close();
     }
 
-    const restarted = service().instance;
+    await store.close();
+    const reopened = await openStore(cwd);
+    const { instance: restarted, repository: history } = service(reopened);
     const secondApp = Fastify();
-    registerNodeSessionRoutes(secondApp, restarted, new AgentSessionRepository());
+    registerNodeSessionRoutes(
+      secondApp,
+      restarted,
+      history,
+      undefined,
+      new SessionTitleRepository(reopened),
+      undefined,
+      {
+        promptSubmissions: new PromptSubmissionService(
+          restarted,
+          history,
+          new PromptRequestRepository(history, "after", reopened),
+        ),
+      },
+    );
     try {
       const retry = await secondApp.inject({
         method: "POST",
@@ -115,7 +177,7 @@ describe("agent-core fault recovery", () => {
       expect(retry.json()).toMatchObject({ status: "persisted" });
       expect(restarted.processCount).toBe(0); // Durable reconciliation needs no new admission.
       expect(
-        (await repository.messages(cwd, created.id)).filter(
+        (await history.messages(cwd, created.id)).filter(
           (message) => message.client_message_id === requestId,
         ),
       ).toHaveLength(1);
@@ -126,7 +188,8 @@ describe("agent-core fault recovery", () => {
 
   it("uses durable configuration after concurrent changes and ignores stale sidecar model values", async () => {
     const cwd = await workspace();
-    const first = service().instance;
+    const store = await openStore(cwd);
+    const first = service(store).instance;
     const created = await first.create({ cwd, config: initialConfig });
     if (!("id" in created)) throw new Error(String(created.error));
     const committed: Array<{ model: unknown; thinking: unknown }> = [];
@@ -158,7 +221,9 @@ describe("agent-core fault recovery", () => {
       JSON.stringify({ model: "openai/not-a-real-model", thinking: "off", skills: [] }),
     );
     await first.shutdownAll();
-    const second = service().instance;
+    await store.close();
+    const reopened = await openStore(cwd);
+    const second = service(reopened).instance;
     expect(await second.state(created.id, cwd)).toMatchObject(last);
     expect(second.processCount).toBe(0);
     expect(await second.resume(created.id, cwd)).toMatchObject({ success: true });
@@ -167,27 +232,28 @@ describe("agent-core fault recovery", () => {
 
   it("keeps current sessions deleted after list, restart, reopen, and another delete", async () => {
     const cwd = await workspace();
-    const first = service().instance;
+    const store = await openStore(cwd);
+    const { instance: first, registry, repository } = service(store);
     const created = await first.create({ cwd, config: initialConfig });
     if (!("id" in created)) throw new Error(String(created.error));
     const { id } = created;
-    const registry = new AgentSessionRegistry();
     expect(await registry.get(cwd, id)).toMatchObject({
       backend: "agent-core",
       state: "active",
     });
     expect(await first.delete(id, cwd)).toMatchObject({ success: true });
-    const repository = new AgentSessionRepository();
     expect((await repository.list(cwd)).map((row) => row.id)).not.toContain(id);
-    expect(await repository.findPath(cwd, id)).toBeNull();
+    expect(await repository.findSession(cwd, id)).toBeNull();
     expect(await repository.messages(cwd, id)).toEqual([]);
     expect(await repository.messagesPage(cwd, id)).toMatchObject({ messages: [] });
     await first.shutdownAll();
-    const second = service().instance;
+    await store.close();
+    const reopened = await openStore(cwd);
+    const { instance: second, repository: after, registry: afterRegistry } = service(reopened);
     expect(await second.resume(id, cwd)).toMatchObject({ success: false, code: "not_found" });
     expect(await second.delete(id, cwd)).toMatchObject({ success: true });
-    expect((await new AgentSessionRepository().list(cwd)).map((row) => row.id)).not.toContain(id);
-    expect(await registry.get(cwd, id)).toMatchObject({ state: "deleted" });
+    expect((await after.list(cwd)).map((row) => row.id)).not.toContain(id);
+    expect(await afterRegistry.get(cwd, id)).toMatchObject({ state: "deleted" });
   }, 20_000);
 
   it("persists deletion before failed file cleanup and lets a restarted service finish cleanup", async () => {

@@ -1,6 +1,4 @@
 import { pathIsInside } from "../../support/platform-utils.js";
-import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
 import {
   BACKGROUND_CONTEXT,
   type JsonlSessionRepo,
@@ -8,15 +6,8 @@ import {
   type NodeExecutionEnv,
 } from "@earendil-works/pi-agent-core/node";
 
-/** Use the filesystem's spelling, including Windows casing and directory aliases. */
-export function workspaceIdentity(cwd: string): string {
-  const path = resolve(cwd);
-  try {
-    return realpathSync.native(path);
-  } catch {
-    return path;
-  }
-}
+import { workspaceIdentity } from "../../support/workspace-identity.js";
+export { workspaceIdentity };
 
 /** Core lists then lstats entries before session creation too. A vanished
  * atomic-write temporary file is safe to retry; other failures propagate. */

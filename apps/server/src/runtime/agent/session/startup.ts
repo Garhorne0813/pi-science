@@ -1,3 +1,5 @@
+import { readSessionApproval, saveSessionApproval } from "../../sandbox/session-approval.js";
+import type { CoreCreationReceipt } from "../../../storage/sqlite/core-session-command.js";
 import { sessionApprovalPath } from "../../sandbox/session-approval.js";
 import type { CreateSessionRequest } from "@pi-science/contracts";
 import {
@@ -56,10 +58,11 @@ export async function create(
   cwd: string,
   config: PiConfig,
   initialApproval?: CreateSessionRequest["initialApproval"],
+  creationReceipt?: CoreCreationReceipt,
 ): Promise<{ id: string } | { error: string; code: string }> {
   try {
     return await withWorkspaceAdmission(cwd, () =>
-      createAdmitted(context, cwd, config, initialApproval),
+      createAdmitted(context, cwd, config, initialApproval, creationReceipt),
     );
   } catch (error) {
     if (error instanceof WorkspaceLifecycleBusyError) return { error: error.message, code: "busy" };
@@ -72,6 +75,7 @@ export async function createAdmitted(
   cwd: string,
   config: PiConfig,
   initialApproval?: CreateSessionRequest["initialApproval"],
+  creationReceipt?: CoreCreationReceipt,
 ): Promise<{ id: string } | { error: string; code: string }> {
   const model = splitModel(config.model);
   if (!model)
@@ -82,38 +86,63 @@ export async function createAdmitted(
   try {
     await context.beforeStart?.(cwd);
     seedWorkspaceAssets(cwd);
+    const resumeSessionId = creationReceipt?.resumeSessionId;
+    if (resumeSessionId && initialApproval) {
+      const previous = await readSessionApproval(cwd, resumeSessionId);
+      if (previous.mode !== initialApproval.mode) {
+        if (previous.revision !== 0)
+          throw new Error("Session approval changed before initialization could be recovered");
+        await saveSessionApproval(cwd, resumeSessionId, initialApproval.mode, 0);
+      }
+    }
+    if (resumeSessionId) {
+      const attached = context.live.get(identity(cwd, resumeSessionId));
+      if (attached && !attached.runtime.isClosed) return { id: resumeSessionId };
+    }
     const key = randomUUID();
-    const runtime = await context.manager.start(key, {
-      cwd,
-      sessionsRoot: join(metadataRoot(cwd), "agent-sessions"),
-      initialApproval,
-      model,
-      thinking: thinking(config.thinking),
-      settings: config,
-      prompt: { mode: "interactive" },
-      skillPaths: config.skills,
-      skillPolicy: await globalSkillPolicy(),
-      env: await context.workerEnvironment(cwd),
-      credentialEnvNames: await context.credentialEnvNames(cwd),
-      deferActivation: true,
-    });
+    const runtime = await context.manager.start(
+      key,
+      {
+        cwd,
+        sessionsRoot: join(metadataRoot(cwd), "agent-sessions"),
+        sessionId: resumeSessionId,
+        initialApproval: resumeSessionId ? undefined : initialApproval,
+        model,
+        thinking: thinking(config.thinking),
+        settings: config,
+        prompt: { mode: "interactive" },
+        skillPaths: config.skills,
+        skillPolicy: await globalSkillPolicy(),
+        env: await context.workerEnvironment(cwd),
+        credentialEnvNames: await context.credentialEnvNames(cwd),
+        deferActivation: true,
+      },
+      creationReceipt,
+    );
     try {
       await writeJsonAtomic(configPath(cwd, runtime.sessionId), {
         skills: config.skills,
         model_context_window_override: config.model_context_window_override,
       });
-      const path = await context.repository.findPath(cwd, runtime.sessionId);
-      if (!path) throw new Error("created agent session has no durable transcript");
-      await context.registry.register(cwd, runtime.sessionId, path);
+      const locator = await context.repository.findSession(cwd, runtime.sessionId, {
+        includeInitializing: true,
+      });
+      if (!locator) throw new Error("created agent session has no durable transcript");
+      if (locator.kind === "file")
+        await context.registry.register(cwd, runtime.sessionId, locator.path);
       await context.attach(key, runtime, config.model!, config.thinking ?? null, config);
       return { id: runtime.sessionId };
     } catch (error) {
       await context.manager.stop(key);
       context.live.delete(identity(cwd, runtime.sessionId));
-      const path = await context.repository.findPath(cwd, runtime.sessionId);
-      if (path) {
-        await context.registry.markDeleted(cwd, runtime.sessionId, path);
-        await unlink(path);
+      if (resumeSessionId) throw error;
+      const locator = await context.repository.findSession(cwd, runtime.sessionId, {
+        includeInitializing: true,
+      });
+      if (locator?.kind === "sqlite") await context.repository.deleteCore(cwd, runtime.sessionId);
+      if (locator?.kind === "file") {
+        await context.registry.markDeleted(cwd, runtime.sessionId, locator.path);
+        await unlink(locator.path);
       }
       await unlink(configPath(cwd, runtime.sessionId)).catch((failure: NodeJS.ErrnoException) => {
         if (failure.code !== "ENOENT") throw failure;
@@ -329,8 +358,8 @@ export async function openOnce(
   config: PiConfig,
 ): Promise<Live | RuntimeResult> {
   const key = identity(cwd, sessionId);
-  const path = await context.repository.findPath(cwd, sessionId);
-  if (!path)
+  const locator = await context.repository.findSession(cwd, sessionId);
+  if (!locator)
     return { success: false, code: "not_found", error: "session not found in this workspace" };
   const saved = await readJson<Pick<PiConfig, "skills" | "model_context_window_override"> | null>(
     configPath(cwd, sessionId),
@@ -351,7 +380,7 @@ export async function openOnce(
   try {
     await context.beforeStart?.(cwd);
     seedWorkspaceAssets(cwd);
-    await context.registry.register(cwd, sessionId, path);
+    if (locator.kind === "file") await context.registry.register(cwd, sessionId, locator.path);
     const runtime = await context.manager.start(key, {
       cwd,
       sessionId,

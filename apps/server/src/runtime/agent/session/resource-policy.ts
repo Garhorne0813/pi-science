@@ -1,11 +1,8 @@
-import { configPath as globalConfigPath, readJson } from "../../../storage/persistence.js";
+import { SettingsStore } from "../../../storage/settings-store.js";
 import type { RuntimeSkillPolicy } from "../agent-runtime-types.js";
 
 export async function globalSkillPolicy(): Promise<RuntimeSkillPolicy> {
-  const settings = await readJson<{ skill_policy?: RuntimeSkillPolicy }>(
-    globalConfigPath("config.json"),
-    {},
-  );
+  const settings = await new SettingsStore().read();
   const policy = settings.skill_policy;
   if (policy?.mode === "inherit" || policy?.mode === "none") return { mode: policy.mode };
   if (

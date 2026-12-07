@@ -1,3 +1,4 @@
+import { workspaceIdentity } from "../../../support/workspace-identity.js";
 import { pathIsInside } from "../../../support/platform-utils.js";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
@@ -7,7 +8,7 @@ import { MAX_TEXT_CHUNK_BYTES } from "./limits.js";
 import { splitUtf8, safeValue } from "./text.js";
 
 export function streamKey(cwd: string, sessionId: string): string {
-  return `${resolve(cwd)}\0${sessionId}`;
+  return `${workspaceIdentity(cwd)}\0${sessionId}`;
 }
 
 export function recordKey(record: SseEventRecord): string {

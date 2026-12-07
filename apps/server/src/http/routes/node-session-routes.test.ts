@@ -1,3 +1,7 @@
+import { DurableEventStore } from "../../runtime/events/event-store.js";
+import { SqliteAdmissionError } from "../../storage/sqlite/errors.js";
+import { defaultErrorHandler } from "../error-handler.js";
+import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { createHash } from "node:crypto";
 import { PromptRequestRepository } from "../../runtime/node/prompt-request-repository.js";
 import { PromptSubmissionService } from "../../runtime/node/session-use-cases.js";
@@ -8,23 +12,83 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workspaceFile } from "../../storage/persistence.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { registerNodeSessionRoutes } from "./node-session-routes.js";
+import { registerNodeSessionRoutes as registerNodeRoutesWithTitles } from "./node-session-routes.js";
 import { NodeSessionService } from "../../runtime/node/node-session-service.js";
-import { registerSessionReadRoutes } from "./session-routes.js";
-import { sessionRepository } from "../../runtime/agent/agent-session-repository.js";
+import { registerSessionReadRoutes as registerReadRoutesWithTitles } from "./session-routes.js";
+import { AgentSessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import { SessionTitleRepository } from "../../runtime/node/session-titles.js";
+import { AgentCoreSessionService } from "../../runtime/agent/agent-core-session-service.js";
+import { AgentRuntimeManager } from "../../runtime/agent/agent-runtime-manager.js";
+import { ConversationEventHub } from "../../runtime/events/conversation-event-hub.js";
+import { DurableTurnLifecycle } from "../../runtime/artifacts/turn-lifecycle.js";
 import { AgentSessionRegistry } from "../../runtime/agent/agent-session-registry.js";
 import { AI_TITLE_PROMPT_INSTRUCTION } from "../../runtime/title/title-prompt.js";
 
 const cleanup: string[] = [];
-const nodeSessionService = new NodeSessionService(undefined, undefined, {
+let nodeSessionService: NodeSessionService;
+let sessionRepository: AgentSessionRepository;
+let registry: AgentSessionRegistry;
+const environmentFixture = {
   async environment(_cwd: string, inherited: NodeJS.ProcessEnv = process.env) {
     return { ...inherited };
   },
-});
+};
 const original = { home: process.env.PI_SCIENCE_HOME };
 
+let titleStore: InMemorySqliteStateStore;
+let titleRepository: SessionTitleRepository;
+
+function registerNodeSessionRoutes(
+  app: Parameters<typeof registerNodeRoutesWithTitles>[0],
+  sessions: Parameters<typeof registerNodeRoutesWithTitles>[1],
+  repository: Parameters<typeof registerNodeRoutesWithTitles>[2],
+  ai?: Parameters<typeof registerNodeRoutesWithTitles>[3],
+  titles = titleRepository,
+  approvals?: Parameters<typeof registerNodeRoutesWithTitles>[5],
+  useCases?: Parameters<typeof registerNodeRoutesWithTitles>[6],
+): void {
+  registerNodeRoutesWithTitles(app, sessions, repository, ai, titles, approvals, {
+    ...useCases,
+    promptSubmissions:
+      useCases?.promptSubmissions ??
+      new PromptSubmissionService(
+        sessions,
+        repository,
+        new PromptRequestRepository(repository, undefined, titleStore),
+      ),
+  });
+}
+
+function registerSessionReadRoutes(
+  app: Parameters<typeof registerReadRoutesWithTitles>[0],
+  repository: Parameters<typeof registerReadRoutesWithTitles>[1],
+  sessions: Parameters<typeof registerReadRoutesWithTitles>[2],
+): void {
+  registerReadRoutesWithTitles(app, repository, sessions, titleRepository);
+}
+
+function makeSessionService(environment: typeof environmentFixture): NodeSessionService {
+  const events = new ConversationEventHub(new DurableEventStore({}, titleStore));
+  const agentCore = new AgentCoreSessionService(
+    events,
+    environment,
+    {},
+    {
+      manager: new AgentRuntimeManager(undefined, undefined, undefined, registry),
+      repository: sessionRepository,
+      turns: new DurableTurnLifecycle(events, titleStore),
+    },
+  );
+  return new NodeSessionService(events, sessionRepository, environment, undefined, {}, agentCore);
+}
+
 beforeEach(async () => {
+  titleStore = new InMemorySqliteStateStore();
+  await titleStore.start();
+  titleRepository = new SessionTitleRepository(titleStore);
+  registry = new AgentSessionRegistry(titleStore);
+  sessionRepository = new AgentSessionRepository(registry);
+  nodeSessionService = makeSessionService(environmentFixture);
   const root = join(
     tmpdir(),
     `pi-science-node-routes-${Date.now()}-${Math.random().toString(16).slice(2)}`,
@@ -42,6 +106,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   await nodeSessionService.shutdownAll();
+  await titleStore.close();
   for (const [key, value] of Object.entries(original)) {
     const environmentKey = key === "home" ? "PI_SCIENCE_HOME" : key;
     if (value === undefined) delete process.env[environmentKey];
@@ -154,7 +219,7 @@ describe("native Node conversation routes", () => {
     const environment = vi
       .fn()
       .mockRejectedValue(new Error("A metadata request must not start a worker"));
-    const service = new NodeSessionService(undefined, sessionRepository, { environment });
+    const service = makeSessionService({ environment });
     const beforeStart = vi.fn();
     service.configureBeforeRuntimeStart(beforeStart);
     const server = Fastify();
@@ -183,7 +248,7 @@ describe("native Node conversation routes", () => {
       expect(invalid.statusCode).not.toBe(200);
       expect(environment).not.toHaveBeenCalled();
       expect(beforeStart).not.toHaveBeenCalled();
-      expect(service.liveSessions(cwd)).toEqual([]);
+      expect(await service.liveSessions(cwd)).toEqual([]);
       expect(await service.command("catalogue-session", cwd, "get_state")).toMatchObject({
         success: false,
         code: "runtime_command_failed",
@@ -347,7 +412,11 @@ describe("native Node conversation routes", () => {
     const cwd = await workspaceWithSessions(sessionId);
     const oldId = "8fd824aa-51d3-4f63-839c-09e021b7970b";
     const newId = "91d824aa-51d3-4f63-839c-09e021b7970b";
-    const beforeCrash = new PromptRequestRepository(sessionRepository, "server-before-crash");
+    const beforeCrash = new PromptRequestRepository(
+      sessionRepository,
+      "server-before-crash",
+      titleStore,
+    );
     await beforeCrash.withSessionMutationLock(cwd, sessionId, () =>
       beforeCrash.prepare(cwd, sessionId, oldId, "original"),
     );
@@ -356,7 +425,11 @@ describe("native Node conversation routes", () => {
       .mockResolvedValueOnce({ success: false, code: "busy", error: "Worker still busy" })
       .mockResolvedValueOnce({ success: true });
     const service = { command, liveSessions: () => [] } as unknown as NodeSessionService;
-    const restarted = new PromptRequestRepository(sessionRepository, "server-after-crash");
+    const restarted = new PromptRequestRepository(
+      sessionRepository,
+      "server-after-crash",
+      titleStore,
+    );
     const server = Fastify({ logger: false });
     registerNodeSessionRoutes(server, service, sessionRepository, undefined, undefined, undefined, {
       promptSubmissions: new PromptSubmissionService(service, sessionRepository, restarted),
@@ -484,9 +557,10 @@ describe("native Node conversation routes", () => {
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ ok: true, title: "AI 自动标题", revision: 1 });
     // No client PUT involved: the title is already on disk and in the list.
-    const raw = await readFile(join(cwd, ".pi-science", "session-titles.jsonl"), "utf8");
-    expect(raw).toContain('"session_id":"session-title-persist"');
-    expect(raw).toContain("AI 自动标题");
+    expect(await titleRepository.getTitleEntry(cwd, "session-title-persist")).toEqual({
+      title: "AI 自动标题",
+      revision: 1,
+    });
     const listed = await server.inject({
       method: "GET",
       url: `/api/sessions?cwd=${encodeURIComponent(cwd)}`,
@@ -519,9 +593,7 @@ describe("native Node conversation routes", () => {
     });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ ok: true, title: null });
-    await expect(
-      readFile(join(cwd, ".pi-science", "session-titles.jsonl"), "utf8"),
-    ).rejects.toThrow();
+    expect(await titleRepository.getTitleEntry(cwd, "session-title-null")).toBeNull();
     await server.close();
   });
 
@@ -549,13 +621,10 @@ describe("native Node conversation routes", () => {
       expect(put.statusCode).toBe(200);
       release("生成的标题");
       expect((await slow).json()).toEqual({ ok: true, title: null, superseded: true });
-      const raw = await readFile(join(cwd, ".pi-science", "session-titles.jsonl"), "utf8");
-      expect(JSON.parse(raw.trim())).toMatchObject({
-        session_id: "session-title-race",
+      expect(await titleRepository.getTitleEntry(cwd, "session-title-race")).toEqual({
         title: "用户标题",
         revision: 1,
       });
-      expect(raw).not.toContain("生成的标题");
     } finally {
       await server.close();
     }
@@ -622,7 +691,7 @@ describe("native Node conversation routes", () => {
         return super.commitGeneratedTitle(...args);
       }
     }
-    const titles = new DeleteLandsBeforeWrite();
+    const titles = new DeleteLandsBeforeWrite(titleStore);
     const server = Fastify({ logger: false });
     registerNodeSessionRoutes(
       server,
@@ -642,9 +711,7 @@ describe("native Node conversation routes", () => {
       });
       expect(response.statusCode).toBe(200);
       expect(response.json()).toEqual({ ok: true, title: null, deleted: true });
-      await expect(
-        readFile(join(cwd, ".pi-science", "session-titles.jsonl"), "utf8"),
-      ).rejects.toThrow();
+      expect(await titleRepository.getTitleEntry(cwd, "session-delete-race")).toBeNull();
     } finally {
       await server.close();
     }
@@ -712,8 +779,10 @@ describe("native Node conversation routes", () => {
       expect((await automatic).json()).toEqual({ ok: true, title: null, superseded: true });
       releases[1]!("手动标题");
       expect((await manual).json()).toEqual({ ok: true, title: "手动标题", revision: 1 });
-      const raw = await readFile(join(cwd, ".pi-science", "session-titles.jsonl"), "utf8");
-      expect(JSON.parse(raw.trim())).toMatchObject({ title: "手动标题", revision: 1 });
+      expect(await titleRepository.getTitleEntry(cwd, "session-title-priority")).toMatchObject({
+        title: "手动标题",
+        revision: 1,
+      });
     } finally {
       for (const release of releases) release("");
       await server.close();
@@ -742,9 +811,7 @@ describe("native Node conversation routes", () => {
       });
       expect(response.statusCode).toBe(200);
       expect(response.json()).toEqual({ ok: true, title: null, deleted: true });
-      await expect(
-        readFile(join(cwd, ".pi-science", "session-titles.jsonl"), "utf8"),
-      ).rejects.toThrow();
+      expect(await titleRepository.getTitleEntry(cwd, "session-vanished")).toBeNull();
     } finally {
       await server.close();
     }
@@ -772,8 +839,10 @@ describe("native Node conversation routes", () => {
       const response = await server.inject({ method: "POST", url, payload: { manual: true } });
       expect(response.statusCode).toBe(200);
       expect(response.json()).toEqual({ ok: true, title: "AI 新标题", revision: 2 });
-      const raw = await readFile(join(cwd, ".pi-science", "session-titles.jsonl"), "utf8");
-      expect(JSON.parse(raw.trim())).toMatchObject({ title: "AI 新标题", revision: 2 });
+      expect(await titleRepository.getTitleEntry(cwd, "session-manual")).toMatchObject({
+        title: "AI 新标题",
+        revision: 2,
+      });
     } finally {
       await server.close();
     }
@@ -785,9 +854,9 @@ describe("native Node conversation routes", () => {
     const created = await server.inject({ method: "POST", url: "/api/sessions", payload: { cwd } });
     expect(created.statusCode).toBe(201);
     const sessionId = created.json().id as string;
-    expect(nodeSessionService.liveSessions(cwd).some((session) => session.id === sessionId)).toBe(
-      true,
-    );
+    expect(
+      (await nodeSessionService.liveSessions(cwd)).some((session) => session.id === sessionId),
+    ).toBe(true);
     const put = await server.inject({
       method: "PUT",
       url: `/api/sessions/${sessionId}/title?cwd=${encodeURIComponent(cwd)}`,
@@ -992,7 +1061,7 @@ describe("native Node conversation routes", () => {
         },
       },
     ]);
-    await new AgentSessionRegistry().register(cwd, sessionId, sessionFixturePath(cwd, sessionId), {
+    await registry.register(cwd, sessionId, sessionFixturePath(cwd, sessionId), {
       purpose: "subagent",
     });
     const server = app();
@@ -1002,7 +1071,9 @@ describe("native Node conversation routes", () => {
       url: `/api/sessions/${sessionId}/resume?cwd=${encodeURIComponent(cwd)}`,
     });
     expect(resumed.statusCode).toBe(200);
-    expect(nodeSessionService.liveSessions(cwd).map((session) => session.id)).toContain(sessionId);
+    expect((await nodeSessionService.liveSessions(cwd)).map((session) => session.id)).toContain(
+      sessionId,
+    );
 
     const listed = await server.inject({
       method: "GET",
@@ -1410,6 +1481,52 @@ describe("native Node conversation routes", () => {
     await server.close();
   });
 
+  it("rejects a late title PUT after Core deletion even if SQLite rejected the tombstone", async () => {
+    const sessionId = "session-title-overload";
+    const cwd = await workspaceWithSessions(sessionId);
+    await titleRepository.setTitle(cwd, sessionId, "original");
+    const server = app();
+    server.setErrorHandler(defaultErrorHandler);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const remove = vi.spyOn(nodeSessionService, "delete").mockImplementationOnce(async () => {
+      await gate;
+      return { success: true };
+    });
+    const put = vi.spyOn(titleRepository, "setTitle");
+    vi.spyOn(titleStore, "run").mockRejectedValueOnce(
+      new SqliteAdmissionError("SQLITE_OVERLOADED"),
+    );
+    const query = new URLSearchParams({ cwd });
+    const deletion = Promise.resolve(
+      server.inject({
+        method: "DELETE",
+        url: `/api/sessions/${sessionId}?${query}`,
+      }),
+    );
+    try {
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
+      const rename = Promise.resolve(
+        server.inject({
+          method: "PUT",
+          url: `/api/sessions/${sessionId}/title?${query}`,
+          payload: { title: "late PUT" },
+        }),
+      );
+      await vi.waitFor(() => expect(put).toHaveBeenCalledOnce());
+      release();
+      expect((await deletion).statusCode).toBe(503);
+      expect((await rename).statusCode).toBe(404);
+      expect(await titleRepository.getTitleEntry(cwd, sessionId)).toBeNull();
+    } finally {
+      release();
+      await deletion;
+      await server.close();
+    }
+  });
+
   it("clears the persisted title when the session is deleted", async () => {
     const cwd = await workspaceWithSessions("session-a");
     const server = app();
@@ -1430,12 +1547,7 @@ describe("native Node conversation routes", () => {
     const sessions = list.json() as Array<{ id: string; name: string | null }>;
     expect(sessions.some((s) => s.id === "session-a" && s.name === "gone soon")).toBe(false);
 
-    // The title file no longer references the deleted session.
-    const { readFile } = await import("node:fs/promises");
-    const raw = await readFile(join(cwd, ".pi-science", "session-titles.jsonl"), "utf8").catch(
-      () => "",
-    );
-    expect(raw.includes("gone soon")).toBe(false);
+    expect(await titleRepository.getTitleEntry(cwd, "session-a")).toBeNull();
     await server.close();
   });
 });
@@ -1476,14 +1588,14 @@ describe("session create idempotency", () => {
       const replay = await create(server, { cwd, idempotencyKey: "retry-key-1" });
       expect(replay.statusCode).toBe(200);
       expect(replay.json()).toEqual({ id: first.json().id, cwd });
-      expect(nodeSessionService.liveSessions(cwd).map((session) => session.id)).toEqual([
+      expect((await nodeSessionService.liveSessions(cwd)).map((session) => session.id)).toEqual([
         first.json().id,
       ]);
 
       const different = await create(server, { cwd, idempotencyKey: "retry-key-2" });
       expect(different.statusCode).toBe(201);
       expect(different.json().id).not.toBe(first.json().id);
-      expect(nodeSessionService.liveSessions(cwd)).toHaveLength(2);
+      expect(await nodeSessionService.liveSessions(cwd)).toHaveLength(2);
     } finally {
       await server.close();
     }
@@ -1499,7 +1611,7 @@ describe("session create idempotency", () => {
       ]);
       expect([left.statusCode, right.statusCode].sort()).toEqual([200, 201]);
       expect(left.json().id).toBe(right.json().id);
-      expect(nodeSessionService.liveSessions(cwd).map((session) => session.id)).toEqual([
+      expect((await nodeSessionService.liveSessions(cwd)).map((session) => session.id)).toEqual([
         left.json().id,
       ]);
     } finally {

@@ -25,9 +25,10 @@ it("wires permission changes to independent kernel resource revocation", async (
   const { join } = await import("node:path");
   const root = await mkdtemp(join(tmpdir(), "pi-science-module-approval-"));
   vi.stubEnv("PI_SCIENCE_HOME", join(root, "private"));
+  const modules = createServerModules();
   try {
     await mkdir(join(root, ".pi-science"));
-    const modules = createServerModules();
+    await modules.stateStore.start();
     const { AgentSessionRepository } = await import("../runtime/agent/agent-session-repository.js");
     vi.spyOn(AgentSessionRepository.prototype, "findPath").mockResolvedValue(
       join(root, "session.jsonl"),
@@ -45,6 +46,8 @@ it("wires permission changes to independent kernel resource revocation", async (
     });
     expect(revoke).toHaveBeenCalledWith(expect.any(String), "session-a");
   } finally {
+    await modules.sessions.shutdownAll();
+    await modules.stateStore.close();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
@@ -61,11 +64,11 @@ it("uses the app-owned repositories for Memory validation and respects injected 
   try {
     await mkdir(join(root, ".pi-science"));
     expect(modules.memory.sessions).toBe(modules.sessionRepository);
-    const sessions = vi.spyOn(modules.sessionRepository, "findPath").mockResolvedValue(null);
+    const sessions = vi.spyOn(modules.sessionRepository, "findSession").mockResolvedValue(null);
     await expect(modules.memory.context(root, "user", "missing")).rejects.toMatchObject({
       kind: "not_found",
     });
-    sessions.mockResolvedValue(join(root, "session.jsonl"));
+    sessions.mockResolvedValue({ kind: "sqlite", id: "session" });
     const { context } = await modules.memory.context(root, "user", "session");
     const executions = vi.spyOn(modules.executions, "get").mockResolvedValue(null);
     const content = {

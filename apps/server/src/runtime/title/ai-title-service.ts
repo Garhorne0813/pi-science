@@ -1,7 +1,10 @@
 import { withWorkspaceAdmission } from "../workspace/workspace-lifecycle.js";
 import { canonicalRuntimeModelRef } from "../agent/model-ref.js";
 import { loadDefaultPiConfig } from "../agent/runtime-config.js";
-import { sessionRepository } from "../agent/agent-session-repository.js";
+import {
+  type AgentSessionRepository,
+  sessionRepository,
+} from "../agent/agent-session-repository.js";
 import { ModelConfigService } from "../../model-config/model-config-service.js";
 import { ModelRegistryService } from "../../model-config/model-registry-service.js";
 import { AI_TITLE_PROMPT_INSTRUCTION } from "./title-prompt.js";
@@ -64,8 +67,12 @@ function messageText(record: { role: string; content: Array<Record<string, unkno
   return text.length > MAX_MESSAGE_CHARS ? `${text.slice(0, MAX_MESSAGE_CHARS)}…` : text;
 }
 
-async function excerpt(cwd: string, sessionId: string): Promise<string | null> {
-  const page = await sessionRepository.messagesPage(cwd, sessionId, { limit: MAX_HISTORY_PAGE });
+async function excerpt(
+  repository: Pick<AgentSessionRepository, "messagesPage">,
+  cwd: string,
+  sessionId: string,
+): Promise<string | null> {
+  const page = await repository.messagesPage(cwd, sessionId, { limit: MAX_HISTORY_PAGE });
   const rows = page.messages ?? [];
   const taken: string[] = [];
   for (let index = rows.length - 1; index >= 0 && taken.length < MAX_HISTORY_MESSAGES; index -= 1) {
@@ -76,12 +83,6 @@ async function excerpt(cwd: string, sessionId: string): Promise<string | null> {
     taken.unshift(`${row.role}: ${text}`);
   }
   return taken.length > 0 ? taken.join("\n") : null;
-}
-
-async function buildPrompt(cwd: string, sessionId: string): Promise<string | null> {
-  const history = await excerpt(cwd, sessionId);
-  if (!history) return null;
-  return [AI_TITLE_PROMPT_INSTRUCTION, "", "Conversation:", history].join("\n");
 }
 
 export function cleanTitle(raw: string): string | null {
@@ -103,6 +104,7 @@ export class AiTitleService {
     private readonly generator: TitleGenerator = new DirectTitleGenerator(),
     private readonly enabled: boolean = aiTitlesEnabled(),
     private readonly timeoutMs: number = REQUEST_TIMEOUT_MS,
+    private readonly repository: Pick<AgentSessionRepository, "messagesPage"> = sessionRepository,
   ) {}
 
   generateTitle(cwd: string, sessionId: string): Promise<string | null> {
@@ -118,8 +120,9 @@ export class AiTitleService {
 
   private async generateTitleUnlocked(cwd: string, sessionId: string): Promise<string | null> {
     if (!this.enabled) return null;
-    const prompt = await buildPrompt(cwd, sessionId);
-    if (!prompt) return null;
+    const history = await excerpt(this.repository, cwd, sessionId);
+    if (!history) return null;
+    const prompt = [AI_TITLE_PROMPT_INSTRUCTION, "", "Conversation:", history].join("\n");
     try {
       return cleanTitle(await this.generator.generate(prompt, AbortSignal.timeout(this.timeoutMs)));
     } catch {

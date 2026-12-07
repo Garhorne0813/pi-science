@@ -1,3 +1,4 @@
+import type { AgentSessionRegistry } from "./agent-session-registry.js";
 import { withWorkspaceMutation } from "../workspace/workspace-lifecycle.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -508,6 +509,10 @@ describe("agent-core session configuration", () => {
       });
       const runtime = { cwd, sessionId, isClosed: false, sendCommand };
       const service = new AgentCoreSessionService({} as never, {} as never);
+      vi.spyOn(
+        (service as unknown as { registry: AgentSessionRegistry }).registry,
+        "get",
+      ).mockResolvedValue(undefined);
       const live = {
         key: "test",
         runtime,

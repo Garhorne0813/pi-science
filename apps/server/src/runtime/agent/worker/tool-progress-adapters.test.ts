@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   BACKGROUND_CONTEXT,
   NodeExecutionEnv,
@@ -15,6 +15,7 @@ import { sandboxBashTool } from "./sandbox-bash.js";
 const posix = process.platform !== "win32";
 const roots: string[] = [];
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
 const invocation: AgentHarnessToolInvocation = {
@@ -26,6 +27,9 @@ const invocation: AgentHarnessToolInvocation = {
 };
 
 async function run(command: string, timeout = 60) {
+  const home = await mkdtemp(join(tmpdir(), "pi-progress-adapters-home-"));
+  roots.push(home);
+  vi.stubEnv("PI_SCIENCE_HOME", home);
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-progress-adapters-")));
   roots.push(cwd);
   await mkdir(join(cwd, ".pi-science"));

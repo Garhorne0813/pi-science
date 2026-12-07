@@ -1,3 +1,17 @@
+import type { CoreCreationReceipt } from "../../storage/sqlite/core-session-command.js";
+import { workspaceIdentity } from "../../support/workspace-identity.js";
+import { applicationState, withApplicationState } from "../../storage/application-state-scope.js";
+import { SettingsStore } from "../../storage/settings-store.js";
+import { recordSanitizedEgress } from "../../security/egress-audit.js";
+import { readRegisteredProject } from "../../storage/sqlite/repositories/project-storage.js";
+import { uuidv7 } from "@earendil-works/pi-agent-core";
+import type { SqliteStateStore } from "../../storage/sqlite/state-store.js";
+import {
+  parseCoreStorageCommand,
+  MAX_CORE_IPC_PENDING,
+  type CoreStorageRequest,
+  type CoreStorageResponse,
+} from "./worker/core-storage-bridge.js";
 import { modelConfigSnapshotSchema } from "@pi-science/contracts";
 import {
   ModelConfigService,
@@ -10,7 +24,21 @@ import { EventEmitter } from "node:events";
 import { runtimeApprovalQueue } from "./approval-queue.js";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { configPath } from "../../storage/persistence.js";
+import { SqliteAdmissionError, SqliteStateError } from "../../storage/sqlite/errors.js";
+import { bindBashExecutions } from "./bash-execution-handler.js";
+import {
+  executionRepository,
+  type ExecutionRepository,
+} from "../executions/execution-repository.js";
+import {
+  checkExecutionRequestSize,
+  MAX_EXECUTION_REQUESTS,
+  ExecutionRequestError,
+  type BashExecutionOperation,
+  type ExecutionRequest,
+  type ExecutionResponse,
+  type RequestBashExecution,
+} from "./worker/execution-contract.js";
 import { AgentRuntimeExitedError, AgentRuntimeTimeoutError } from "./agent-runtime-errors.js";
 import type { AgentRuntime, RuntimeResult, RuntimeSkillPolicy } from "./agent-runtime-types.js";
 import {
@@ -173,6 +201,17 @@ export function workerEnvironment(
   };
 }
 
+/** A native commit failure can be returned after SQLite wrote the WAL commit
+ *  frame, so the write may already be durable. The Worker resolves this by
+ *  retrying with the same request ID, which the commit receipt deduplicates. */
+export function coreCommitOutcomeIsUnknown(
+  error: unknown,
+  store: Pick<SqliteStateStore, "diagnostics">,
+): boolean {
+  if (store.diagnostics().status !== "ready") return true;
+  return error instanceof SqliteStateError && error.code === "SQLITE_IOERR";
+}
+
 /** One IPC connection and one OS child for an AgentHarness session. */
 export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime {
   private readonly pending = new Map<string, Pending>();
@@ -180,22 +219,37 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   private closed = false;
   private currentSessionId = "";
   private stderrTail = "";
+  private handleExecution?: RequestBashExecution;
+  private readonly coreRequests = new Map<string, Promise<CoreStorageResponse["result"]>>();
+  private readonly executionRequests = new Map<string, Promise<ExecutionResponse["result"]>>();
   private readonly environmentRequests = new Map<string, AbortController>();
   private readonly approvalLeases = new Map<
     string,
     { controller: AbortController; release?: () => void }
   >();
+  private auditQueueWarning = false;
+  private readonly auditWrites = new Set<Promise<void>>();
   private startupMsValue: number | null = null;
 
   private constructor(
     readonly child: ChildProcess,
     readonly cwd: string,
     timeoutMs: number,
-    private readonly handleEnvironment?: HandleEnvironmentOperation,
+    private readonly handleEnvironment: HandleEnvironmentOperation | undefined,
+    private readonly appStore: SqliteStateStore | undefined,
+    private readonly core?: {
+      store: SqliteStateStore;
+      sessionId: string;
+      existing: boolean;
+      parentSessionId?: string;
+      creationReceipt?: CoreCreationReceipt;
+    },
   ) {
     super();
     this.timeoutMs = timeoutMs;
-    child.on("message", (message: unknown) => this.handleMessage(message));
+    child.on("message", (message: unknown) =>
+      withApplicationState(this.appStore, () => this.handleMessage(message)),
+    );
     child.stderr?.on("data", (chunk: Buffer) => {
       const text = chunk.toString("utf8");
       this.stderrTail = `${this.stderrTail}${text}`.slice(-4_000);
@@ -209,6 +263,9 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     options: AgentRuntimeStartOptions,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     handleEnvironment?: HandleEnvironmentOperation,
+    executions: ExecutionRepository = executionRepository,
+    coreStore?: SqliteStateStore,
+    creationReceipt?: CoreCreationReceipt,
   ): Promise<AgentCoreRuntimeClient> {
     // Bind all Worker callers (sessions, titles, research and subagents) at one
     // trusted boundary. Parent tasks may retain their already validated revision.
@@ -232,10 +289,17 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       !options.parentSessionId &&
       !options.budgetNodeId;
     const environmentOperations = workspaceOwner ? handleEnvironment : undefined;
+    const coreSessionId = coreStore ? (options.sessionId ?? uuidv7()) : undefined;
+    const appStore = applicationState();
+    const appSettings = appStore ? await new SettingsStore(appStore).read() : undefined;
     const launch = {
       ...options,
+      applicationSettings: appSettings && {
+        web_access: appSettings.web_access,
+        allow_private_providers: appSettings.allow_private_providers,
+      },
+      coreSessionId,
       environmentOperations: !!environmentOperations,
-      executionDatabasePath: options.executionDatabasePath ?? configPath("state.sqlite"),
       settings: {
         ...options.settings,
         modelConfigBackend: backend,
@@ -257,7 +321,22 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       execArgv: entry.execArgv,
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
-    const client = new AgentCoreRuntimeClient(child, options.cwd, timeoutMs, environmentOperations);
+    const client = new AgentCoreRuntimeClient(
+      child,
+      options.cwd,
+      timeoutMs,
+      environmentOperations,
+      appStore,
+      coreStore && coreSessionId
+        ? {
+            store: coreStore,
+            sessionId: coreSessionId,
+            existing: !!options.sessionId,
+            parentSessionId: options.parentSessionId,
+            creationReceipt,
+          }
+        : undefined,
+    );
     try {
       const result = await client.request(
         { type: "initialize", options: { ...launch, env: env as Record<string, string> } },
@@ -270,7 +349,19 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
           : undefined;
       if (typeof sessionId !== "string" || !sessionId)
         throw new Error("agent runtime returned no session ID");
+      if (
+        (coreSessionId ?? options.sessionId) &&
+        (coreSessionId ?? options.sessionId) !== sessionId
+      )
+        throw new Error("agent runtime returned an unexpected session ID");
       client.currentSessionId = sessionId;
+      if (!options.allowedTools || options.allowedTools.includes("bash")) {
+        client.handleExecution = bindBashExecutions(executions, {
+          cwd: client.cwd,
+          sessionId,
+          candidateId: options.sandboxCandidateId,
+        });
+      }
       client.startupMsValue = Date.now() - forkedAt;
       if (!options.deferActivation) {
         const activated = await client.sendCommand("activate");
@@ -280,6 +371,11 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       return client;
     } catch (error) {
       await client.shutdown();
+      if (coreStore && coreSessionId && !options.sessionId) {
+        await coreStore
+          .core(options.cwd, { action: "delete", sessionId: coreSessionId })
+          .catch(() => undefined);
+      }
       throw error;
     }
   }
@@ -337,7 +433,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   }
 
   async shutdown(): Promise<void> {
-    if (this.closed) return;
+    if (this.closed) return this.drainExecutionRequests();
     const child = this.child;
     const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
     this.send({ type: "shutdown" }).catch(() => child.kill("SIGTERM"));
@@ -347,6 +443,16 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     } finally {
       clearTimeout(timer);
     }
+    await this.drainExecutionRequests();
+  }
+
+  /** After exit no new requests are admitted, but accepted repository work may still commit. */
+  async drainExecutionRequests(): Promise<void> {
+    await Promise.allSettled([
+      ...this.executionRequests.values(),
+      ...this.coreRequests.values(),
+      ...this.auditWrites,
+    ]);
   }
 
   private request(
@@ -412,6 +518,31 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       return;
     }
     const value = decoded.data;
+    if (value.type === "egress_audit") {
+      if (!this.appStore || this.closed) return;
+      if (this.auditWrites.size >= 16) {
+        if (!this.auditQueueWarning) console.warn("[pi-science] egress audit queue is full");
+        this.auditQueueWarning = true;
+        return;
+      }
+      this.auditQueueWarning = false;
+      const write = readRegisteredProject(this.appStore, workspaceIdentity(this.cwd))
+        .then((project) =>
+          recordSanitizedEgress({ ...value.entry, project_id: project?.id ?? null }),
+        )
+        .catch(() => console.warn("[pi-science] egress audit project lookup failed"))
+        .finally(() => this.auditWrites.delete(write));
+      this.auditWrites.add(write);
+      return;
+    }
+    if (value.type === "core_storage_request") {
+      void this.handleCoreRequest(value);
+      return;
+    }
+    if (value.type === "execution_request") {
+      void this.handleExecutionRequest(value);
+      return;
+    }
     if (value.type === "environment_cancel") {
       this.environmentRequests.get(value.id)?.abort();
       return;
@@ -473,7 +604,6 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     }
     if (value.type === "runtime_event") this.emit("event", value.event);
     if (value.type === "fatal") this.emit("stderr", value.error);
-    if (value.type === "ready") this.currentSessionId = value.sessionId;
     if (value.type !== "result") return;
     const pending = this.pending.get(value.requestId);
     if (!pending) return;
@@ -483,6 +613,104 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       this.emit("malformed", `invalid result for ${pending.command}`);
       pending.reject(new Error(`invalid agent worker result for ${pending.command}`));
     } else pending.resolve(value.result);
+  }
+
+  private async handleCoreRequest({ id, command }: CoreStorageRequest): Promise<void> {
+    if (this.closed || this.coreRequests.has(id)) return;
+    let result: CoreStorageResponse["result"];
+    if (this.coreRequests.size >= MAX_CORE_IPC_PENDING) {
+      result = { error: "Core storage IPC overloaded" };
+    } else {
+      const task = this.executeCoreRequest(command);
+      this.coreRequests.set(id, task);
+      try {
+        result = await task;
+      } finally {
+        this.coreRequests.delete(id);
+      }
+    }
+    if (!this.closed)
+      await this.send({ type: "core_storage_result", id, result }).catch(() => undefined);
+  }
+
+  private async executeCoreRequest(input: unknown): Promise<CoreStorageResponse["result"]> {
+    try {
+      const command = parseCoreStorageCommand(input);
+      const core = this.core;
+      if (!core || command.sessionId !== core.sessionId)
+        throw new Error("Core storage is unavailable for this session");
+      if (command.action === "create" || command.action === "delete") {
+        if (core.existing || this.currentSessionId)
+          throw new Error("Worker cannot create or delete an established session");
+        if (command.action === "create") {
+          command.ownership = { purpose: "conversation", parentSessionId: core.parentSessionId };
+          command.creationReceipt = core.creationReceipt;
+        }
+      }
+      if (command.action === "fork" && (!this.currentSessionId || core.parentSessionId))
+        throw new Error("Worker cannot fork this session");
+      try {
+        return { value: await core.store.core(this.cwd, command) };
+      } catch (error) {
+        if (command.action === "commit" && coreCommitOutcomeIsUnknown(error, core.store)) {
+          return {
+            error: `Core commit outcome is unknown${
+              error instanceof SqliteStateError ? ` (${error.code})` : ""
+            }; retry with the same request ID`,
+            outcomeUnknown: true,
+          };
+        }
+        throw error;
+      }
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  private async handleExecutionRequest({ id, operation }: ExecutionRequest): Promise<void> {
+    if (this.closed || this.executionRequests.has(id)) return;
+    let result: ExecutionResponse["result"];
+    if (this.executionRequests.size >= MAX_EXECUTION_REQUESTS) {
+      result = { code: "OVERLOADED", error: "Execution storage is overloaded" };
+    } else {
+      const task = this.executeBashOperation(operation);
+      this.executionRequests.set(id, task);
+      try {
+        result = await task;
+      } finally {
+        this.executionRequests.delete(id);
+      }
+    }
+    if (!this.closed)
+      await this.send({ type: "execution_result", id, result }).catch(() => undefined);
+  }
+
+  private async executeBashOperation(
+    operation: BashExecutionOperation,
+  ): Promise<ExecutionResponse["result"]> {
+    let dispatched = false;
+    try {
+      if (!this.handleExecution)
+        throw new ExecutionRequestError(
+          "REJECTED",
+          "Execution storage is unavailable for this session",
+        );
+      checkExecutionRequestSize(operation);
+      dispatched = true;
+      return { value: await this.handleExecution(operation) };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (error instanceof ExecutionRequestError) return { code: error.code, error: message };
+      if (error instanceof SqliteAdmissionError)
+        return {
+          code: error.code === "SQLITE_OVERLOADED" ? "OVERLOADED" : "PAYLOAD_TOO_LARGE",
+          error: message,
+        };
+      if (dispatched && (operation.action === "start" || operation.action === "finish")) {
+        return { code: "OUTCOME_UNKNOWN", error: `${message}; outcome unknown` };
+      }
+      return { code: "REJECTED", error: message };
+    }
   }
 
   private handleExit(code: number | null, signal: NodeJS.Signals | null, cause?: Error): void {
