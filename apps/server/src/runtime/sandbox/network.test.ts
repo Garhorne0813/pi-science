@@ -75,7 +75,7 @@ afterEach(async () => {
   await proxy?.close();
   proxy = undefined;
 });
-const exchange = (port: number, data: string | Buffer) =>
+const exchange = (port: number, data: string | Buffer, { waitForClose = false } = {}) =>
   new Promise<Buffer>((resolve, reject) => {
     const socket = connect(port, "127.0.0.1");
     const output: Buffer[] = [];
@@ -83,7 +83,7 @@ const exchange = (port: number, data: string | Buffer) =>
     socket.on("error", reject);
     socket.on("data", (chunk) => {
       output.push(chunk);
-      socket.destroy();
+      if (!waitForClose) socket.destroy();
     });
     socket.on("close", () => resolve(Buffer.concat(output)));
     socket.once("connect", () => socket.write(data));
@@ -725,9 +725,9 @@ it.skipIf(!privateHost)(
   },
 );
 
-it.skipIf(!privateHost)(
-  "blocks HTTP headers and body when an IP deny is added while TCP connects",
-  async () => {
+it.skipIf(!privateHost).each(["HTTP", "CONNECT", "SOCKS"])(
+  "blocks %s payloads when an IP deny is added while TCP connects",
+  async (proxyProtocol) => {
     const host = "nas.company.local";
     let acceptConnection!: () => void;
     const accepted = new Promise<void>((resolve) => {
@@ -742,7 +742,7 @@ it.skipIf(!privateHost)(
     const target = tcpServer((socket) => {
       deny = true;
       acceptConnection();
-      socket.on("data", (data) => {
+      socket.once("data", (data) => {
         bytesReceived += data.length;
         socket.end("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
       });
@@ -751,6 +751,7 @@ it.skipIf(!privateHost)(
     target.listen(0, privateHost!);
     await once(target, "listening");
     const { port } = target.address() as { port: number };
+    const transport = proxyProtocol === "HTTP" ? "http" : "https";
     let lookedUp = false;
     let checkedDns = false;
     try {
@@ -767,7 +768,7 @@ it.skipIf(!privateHost)(
             mode: "allowlist",
             allowedDomains: [],
             deniedDomains: deny ? [`${privateHost}:${port}`] : [],
-            urlRules: [{ host, port, transport: "http", decision: "allow" }],
+            urlRules: [{ host, port, transport, decision: "allow" }],
           };
         },
         undefined,
@@ -779,11 +780,31 @@ it.skipIf(!privateHost)(
           },
         },
       );
+      const httpRequest = `POST http://${host}:${port}/ HTTP/1.1\r\nHost: ${host}\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata`;
+      const authority = `${host}:${port}`;
+      const connectRequest = Buffer.concat([
+        Buffer.from(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`),
+        hello(host),
+      ]);
+      const socksRequest = Buffer.concat([
+        Buffer.from([5, 1, 0, 5, 1, 0, 3, host.length]),
+        Buffer.from(host),
+        Buffer.from([port >> 8, port & 255]),
+        hello(host),
+      ]);
       const response = await exchange(
-        proxy.httpPort,
-        `POST http://${host}:${port}/ HTTP/1.1\r\nHost: ${host}\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata`,
+        proxyProtocol === "SOCKS" ? proxy.socksPort : proxy.httpPort,
+        proxyProtocol === "HTTP"
+          ? httpRequest
+          : proxyProtocol === "CONNECT"
+            ? connectRequest
+            : socksRequest,
+        { waitForClose: true },
       );
-      expect(response.toString()).toContain("502");
+      if (proxyProtocol === "HTTP") expect(response.toString()).toContain("502");
+      else if (proxyProtocol === "CONNECT")
+        expect(response.toString()).toContain("200 Connection Established");
+      else expect(response.subarray(0, 6)).toEqual(Buffer.from([5, 0, 5, 0, 0, 1]));
       await disconnected;
       expect(bytesReceived).toBe(0);
     } finally {

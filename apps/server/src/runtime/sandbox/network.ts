@@ -246,9 +246,10 @@ export async function startSandboxNetwork(
       }
     });
     refreshing = next;
-    void next.finally(() => {
+    const clear = () => {
       if (refreshing === next) refreshing = undefined;
-    });
+    };
+    void next.then(clear, clear);
     return next;
   };
   await refresh();
@@ -285,6 +286,32 @@ export async function startSandboxNetwork(
       bindings.delete(socket);
     });
     socket.setTimeout(120_000, () => socket.destroy());
+  };
+  const authorizeConnectedPeer = async (
+    socket: Socket,
+    client: Socket,
+    host: string,
+    port: number,
+    transport: NetworkTransport,
+  ) => {
+    const connected = await new Promise<boolean>((resolve) => {
+      socket.once("connect", () => resolve(true));
+      socket.once("close", () => resolve(false));
+    });
+    const address = socket.remoteAddress;
+    if (!connected || !address || closed || socket.destroyed || client.destroyed) return false;
+
+    // Register the actual peer before refreshing. Both HTTP and tunnels
+    // must wait for the latest decision before handing any data to the socket.
+    bindings.set(socket, { host, port, transport, address });
+    await refresh();
+    return (
+      !closed &&
+      !socket.destroyed &&
+      !client.destroyed &&
+      domainAllowed(host, port, network, transport) &&
+      sandboxAddressGuard(network, resolver, transport).permits(host, address, port)
+    );
   };
   const authorize = async (
     client: Socket,
@@ -355,7 +382,6 @@ export async function startSandboxNetwork(
     initial: Buffer = Buffer.alloc(0),
   ) => {
     let buffered: Buffer = initial;
-    let upstream: Socket | undefined;
     client.setTimeout(10_000, () => client.destroy());
     const received = async (chunk: Buffer) => {
       buffered = Buffer.concat([buffered, chunk]);
@@ -365,7 +391,7 @@ export async function startSandboxNetwork(
       }
       const sni = clientHelloServerName(buffered);
       if (sni === undefined) return;
-      client.off("data", received);
+      client.off("data", onData);
       client.pause();
       if (!(isIP(host) && sni === "") && sni !== normalizeHost(host)) {
         client.destroy();
@@ -376,39 +402,30 @@ export async function startSandboxNetwork(
         client.destroy();
         return;
       }
-      upstream = connect({ host: destination.address, port });
+      const upstream = connect({ host: destination.address, port });
       watch(upstream);
       upstream.once("error", () => client.destroy());
       upstream.once("close", () => client.destroy());
-      client.once("close", () => upstream?.destroy());
-      upstream.once("connect", () => {
-        if (
-          client.destroyed ||
-          !domainAllowed(host, port, network) ||
-          !sandboxAddressGuard(network, resolver, "https").permits(host, destination.address, port)
-        ) {
-          upstream!.destroy();
-          return;
-        }
-        bindings.set(upstream!, {
-          host,
-          port,
-          transport: "https",
-          address: upstream!.remoteAddress,
-        });
-        // This is a destination-bounded TCP tunnel after ClientHello inspection.
-        // The proxy does not terminate TLS or verify the subsequent handshake.
-        client.setTimeout(120_000);
-        upstream!.write(buffered);
-        upstream!.pipe(client);
-        client.pipe(upstream!);
-        client.resume();
-      });
+      client.once("close", () => upstream.destroy());
+      if (!(await authorizeConnectedPeer(upstream, client, host, port, "https"))) {
+        upstream.destroy();
+        return;
+      }
+      // This is a destination-bounded TCP tunnel after ClientHello inspection.
+      // The proxy does not terminate TLS or verify the subsequent handshake.
+      client.setTimeout(120_000);
+      upstream.write(buffered);
+      upstream.pipe(client);
+      client.pipe(upstream);
+      client.resume();
     };
-    client.on("data", received);
+    const onData = (chunk: Buffer) => {
+      void received(chunk).catch(() => client.destroy());
+    };
+    client.on("data", onData);
     if (initial.length) {
       buffered = Buffer.alloc(0);
-      void received(initial).catch(() => client.destroy());
+      onData(initial);
     }
   };
   const http = httpServer(async (req, res) => {
@@ -448,26 +465,7 @@ export async function startSandboxNetwork(
       watch(socket);
       socket.setTimeout(30_000);
       res.once("close", () => socket.destroy());
-      const connected = await new Promise<boolean>((resolve) => {
-        socket.once("connect", () => resolve(true));
-        socket.once("close", () => resolve(false));
-      });
-      const address = socket.remoteAddress;
-      if (connected && address && !socket.destroyed) {
-        bindings.set(socket, { host, port, transport: "http", address });
-        // Recheck the connected peer before giving the socket to ClientRequest,
-        // which can flush buffered headers and body as soon as it has a socket.
-        await refresh();
-      }
-      if (
-        !connected ||
-        !address ||
-        closed ||
-        socket.destroyed ||
-        req.socket.destroyed ||
-        !domainAllowed(host, port, network, "http") ||
-        !sandboxAddressGuard(network, resolver, "http").permits(host, address, port)
-      ) {
+      if (!(await authorizeConnectedPeer(socket, req.socket, host, port, "http"))) {
         socket.destroy();
         if (!res.destroyed) res.writeHead(502).end("Sandbox upstream connection failed");
         return;
