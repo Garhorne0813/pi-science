@@ -56,6 +56,7 @@ export function registerSettingsRoutes(
   nodeSessionService: NodeSessionService,
   settingsStore: SettingsStore,
   runtimeCatalog?: Pick<RuntimeCatalogService, "getCatalog">,
+  listWorkspaces?: () => Promise<string[]>,
 ): void {
   registerNetworkGrantRoutes(app);
   app.get<{ Querystring: { cwd?: string } }>(
@@ -285,7 +286,7 @@ export function registerSettingsRoutes(
     });
   });
 
-  registerSettingsSkillRoutes(app, nodeSessionService, settingsStore);
+  registerSettingsSkillRoutes(app, nodeSessionService, settingsStore, listWorkspaces);
   app.get("/api/settings/subagents/discovery", async (request, reply) => {
     let cwd: string;
     try {

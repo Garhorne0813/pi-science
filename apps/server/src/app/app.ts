@@ -235,7 +235,9 @@ export function buildApp(
   if (config.nodeArtifacts !== false) registerArtifactRoutes(app);
   if (config.nodeArtifacts !== false) registerTurnArtifactRoutes(app);
   if (config.nodeSettings !== false)
-    registerSettingsRoutes(app, nodeSessionService, settings, runtimeCatalog);
+    registerSettingsRoutes(app, nodeSessionService, settings, runtimeCatalog, () =>
+      knownWorkspacePaths(sqliteEnabled ? workspaces : undefined),
+    );
   if (sqliteEnabled) registerMcpRoutes(app, mcp, config.nodeSettings !== false);
   if (config.nodeSettings !== false) {
     registerModelRoutes(app, nodeSessionService, settings);

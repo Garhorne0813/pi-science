@@ -1,8 +1,37 @@
-import { catalog as skillCatalog } from "./skill-catalog.js";
+import { discoverRaw, toSkillInfo } from "./skill-catalog.js";
 
-export async function unifiedSkillCatalog(workspaces: string[]) {
-  const catalogs = await Promise.all([process.cwd(), ...workspaces].map((cwd) => skillCatalog(cwd)));
-  const byName = new Map<string, Awaited<ReturnType<typeof skillCatalog>>[number]>();
-  for (const catalog of catalogs) for (const skill of catalog) if (!byName.has(skill.name)) byName.set(skill.name, skill);
-  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+/**
+ * Global Settings show every project installation, plus shared installations.
+ * Shared status there describes the global baseline. Workspace Settings show
+ * which installation wins in that workspace.
+ */
+export async function unifiedSkillCatalog(
+  workspaces: string[],
+  configured?: string[],
+  cwd?: string,
+) {
+  const shared = await discoverRaw(cwd, configured);
+  const projects = cwd
+    ? []
+    : (
+        await Promise.all(
+          [...new Set(workspaces)].map((workspace) => discoverRaw(workspace, undefined, true)),
+        )
+      ).flat();
+  const winners = new Map<string, string>();
+  return [...shared, ...projects]
+    .map((record) => {
+      const key = JSON.stringify([
+        cwd ? null : (record.root?.workspace ?? null),
+        record.metadata.name,
+      ]);
+      const winner = winners.get(key);
+      if (record.runtimeDiscoverable && !winner) winners.set(key, record.skillId);
+      return {
+        ...toSkillInfo(record),
+        effective: record.runtimeDiscoverable && !winner,
+        shadowed_by: record.runtimeDiscoverable ? winner : undefined,
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name) || a.skill_id.localeCompare(b.skill_id));
 }

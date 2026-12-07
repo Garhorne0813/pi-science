@@ -8,7 +8,7 @@ import {
   childToolAllowance,
   childExecutionScope,
 } from "./agent-definitions.js";
-import { packagedSkillsRoot } from "./runtime-config.js";
+import { packagedSkillsRoot } from "../../catalog/skill-sources.js";
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));

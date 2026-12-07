@@ -1,260 +1,74 @@
-import { mkdirSync, readdirSync, readFileSync, existsSync, lstatSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import * as nodeFs from "node:fs";
+import { cp, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { packagedSkillsRoot } from "../../catalog/skill-sources.js";
+import { discoverRaw } from "../../catalog/skill-catalog.js";
 import { seedWorkspaceAssets } from "../agent/runtime-config.js";
 
-const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../../..");
-const sourceSkills = join(projectRoot, "skills");
-const dirLinkType = process.platform === "win32" ? "junction" : "dir";
+const roots: string[] = [];
 
-const cleanups: string[] = [];
-
-afterEach(() => {
-  for (const path of cleanups.splice(0)) rmSync(path, { recursive: true, force: true });
-});
-
-function tempCwd(): string {
-  const cwd = join(tmpdir(), `pi-seed-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`);
-  mkdirSync(cwd, { recursive: true });
-  cleanups.push(cwd);
+async function workspace() {
+  const cwd = await mkdtemp(join(tmpdir(), "pi-skill-seed-"));
+  roots.push(cwd);
   return cwd;
 }
 
-function tempExternal(): string {
-  const dir = join(tmpdir(), `pi-seed-ext-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`);
-  mkdirSync(dir, { recursive: true });
-  cleanups.push(dir);
-  return dir;
-}
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
 
-function skillNames(): string[] {
-  return readdirSync(sourceSkills, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .filter((name) => existsSync(join(sourceSkills, name, "SKILL.md")));
-}
-
-/** First builtin skill that carries at least one subdirectory upstream. */
-function firstSkillWithSubdir(): { name: string; subdir: string } {
-  for (const name of skillNames()) {
-    for (const entry of readdirSync(join(sourceSkills, name), { withFileTypes: true })) {
-      if (entry.isDirectory()) return { name, subdir: entry.name };
-    }
-  }
-  throw new Error("no builtin skill with a subdirectory found");
-}
-
-describe("seedWorkspaceAssets", () => {
-  it("ships canonical research modules and roles with inherited tools and explicit scopes", () => {
-    const cwd = tempCwd(); seedWorkspaceAssets(cwd);
-    const root = join(cwd, ".pi/skills/auto-research");
-    for (const path of ["references/research-protocol.md", "references/experimental-research.md", "references/experiment-safety.md", "scripts/validate-manifest.mjs", "templates/research-manifest.json"])
-      expect(existsSync(join(root, path))).toBe(true);
-    for (const role of ["researcher", "reviewer", "experimenter"]) {
-      const text = readFileSync(join(root, `agents/${role}.md`), "utf8");
-      expect(text).not.toMatch(/^tools:/m);
-      expect(text).toContain(`execution_scope: ${role === "experimenter" ? "confined" : "workspace"}`);
-    }
-  });
-  it("refuses a symlink at the skill tree root and never deletes through it", () => {
-    const cwd = tempCwd();
-    const external = tempExternal();
-    writeFileSync(join(external, "keep.txt"), "do not delete", "utf8");
-    const name = skillNames()[0]!;
-    mkdirSync(join(cwd, ".pi", "skills"), { recursive: true });
-    symlinkSync(external, join(cwd, ".pi", "skills", name), dirLinkType);
-
-    const seeded = seedWorkspaceAssets(cwd);
-
-    expect(seeded).toContain(join(cwd, ".pi", "skills", name));
-    const info = lstatSync(join(cwd, ".pi", "skills", name));
-    expect(info.isSymbolicLink()).toBe(false);
-    expect(info.isDirectory()).toBe(true);
-    expect(existsSync(join(cwd, ".pi", "skills", name, "SKILL.md"))).toBe(true);
-    // The external directory the link pointed at is untouched.
-    expect(readFileSync(join(external, "keep.txt"), "utf8")).toBe("do not delete");
-  });
-
-  it("removes a nested symlink before writing and never writes through it", () => {
-    const cwd = tempCwd();
-    const external = tempExternal();
-    const { name, subdir } = firstSkillWithSubdir();
-    mkdirSync(join(cwd, ".pi", "skills", name), { recursive: true });
-    symlinkSync(external, join(cwd, ".pi", "skills", name, subdir), dirLinkType);
-
+describe("workspace initialization and legacy skill discovery", () => {
+  it("does not copy packaged skills or create AGENTS.md", async () => {
+    const cwd = await workspace();
     seedWorkspaceAssets(cwd);
-
-    const target = join(cwd, ".pi", "skills", name, subdir);
-    const info = lstatSync(target);
-    expect(info.isSymbolicLink()).toBe(false);
-    expect(info.isDirectory()).toBe(true);
-    // Nothing was written into the external directory through the link.
-    expect(readdirSync(external)).toEqual([]);
-  });
-
-  it("removes stale entries that no longer exist upstream", () => {
-    const cwd = tempCwd();
-    const name = skillNames()[0]!;
-    mkdirSync(join(cwd, ".pi", "skills", name), { recursive: true });
-    writeFileSync(join(cwd, ".pi", "skills", name, "stale-helper.py"), "print('stale')\n", "utf8");
-
-    seedWorkspaceAssets(cwd);
-
-    expect(existsSync(join(cwd, ".pi", "skills", name, "stale-helper.py"))).toBe(false);
-    expect(existsSync(join(cwd, ".pi", "skills", name, "SKILL.md"))).toBe(true);
-  });
-
-  it("mirrors the full skill directory including helpers and tests", () => {
-    const cwd = tempCwd();
-    const { name, subdir } = firstSkillWithSubdir();
-    const upstreamFiles = readdirSync(join(sourceSkills, name, subdir));
-
-    seedWorkspaceAssets(cwd);
-
-    const mirrored = join(cwd, ".pi", "skills", name, subdir);
-    expect(lstatSync(mirrored).isDirectory()).toBe(true);
-    expect(readdirSync(mirrored).sort()).toEqual(upstreamFiles.sort());
-    expect(readFileSync(join(cwd, ".pi", "skills", name, "SKILL.md"), "utf8")).toBe(
-      readFileSync(join(sourceSkills, name, "SKILL.md"), "utf8"),
+    expect((await lstat(join(cwd, ".pi-science"))).isDirectory()).toBe(true);
+    await expect(lstat(join(cwd, ".pi"))).rejects.toHaveProperty("code", "ENOENT");
+    await expect(lstat(join(cwd, "AGENTS.md"))).rejects.toHaveProperty("code", "ENOENT");
+    const records = await discoverRaw(cwd);
+    expect(records.find((skill) => skill.metadata.name === "auto-research")?.source).toBe(
+      "builtin",
     );
   });
 
-  it("self-heals a file blocking a directory entry (type mismatch)", () => {
-    const cwd = tempCwd();
-    const { name, subdir } = firstSkillWithSubdir();
-    mkdirSync(join(cwd, ".pi", "skills", name), { recursive: true });
-    writeFileSync(join(cwd, ".pi", "skills", name, subdir), "i am a file", "utf8");
+  it("ignores verified legacy mirrors and preserves every byte across repeated initialization", async () => {
+    const cwd = await workspace();
+    const source = join(packagedSkillsRoot(), "auto-research");
+    const copy = join(cwd, ".pi/skills/auto-research");
+    await cp(source, copy, { recursive: true });
+    const sameName = async () =>
+      (await discoverRaw(cwd)).filter((record) => record.metadata.name === "auto-research");
+    expect((await sameName()).map((record) => record.source)).toEqual(["builtin"]);
 
+    const custom = join(copy, "references/custom.md");
+    await writeFile(custom, "Workspace notes");
+    seedWorkspaceAssets(cwd);
     seedWorkspaceAssets(cwd);
 
-    const target = join(cwd, ".pi", "skills", name, subdir);
-    expect(lstatSync(target).isDirectory()).toBe(true);
-    expect(readdirSync(target).sort()).toEqual(readdirSync(join(sourceSkills, name, subdir)).sort());
+    expect(await readFile(custom, "utf8")).toBe("Workspace notes");
+    expect(await readFile(join(copy, "SKILL.md"))).toEqual(
+      await readFile(join(source, "SKILL.md")),
+    );
+    expect((await sameName()).map((record) => record.source)).toEqual(["project", "builtin"]);
   });
 
-  it("seeds every builtin skill with its SKILL.md", () => {
-    const cwd = tempCwd();
+  it.skipIf(process.platform === "win32")(
+    "leaves .pi untouched and retains the legacy metadata guard",
+    async () => {
+      const cwd = await workspace();
+      const outside = await workspace();
+      await mkdir(join(outside, "skills"));
+      await writeFile(join(outside, "skills", "keep.txt"), "External data");
+      await symlink(outside, join(cwd, ".pi"));
+      await symlink(outside, join(cwd, ".pi-science"));
+      await writeFile(join(cwd, "AGENTS.md"), "Project instructions");
 
-    const seeded = seedWorkspaceAssets(cwd);
-
-    expect(seeded.length).toBe(skillNames().length);
-    for (const name of skillNames()) {
-      expect(existsSync(join(cwd, ".pi", "skills", name, "SKILL.md"))).toBe(true);
-    }
-  });
-
-  it("is idempotent across repeated seeds", () => {
-    const cwd = tempCwd();
-    seedWorkspaceAssets(cwd);
-    const name = skillNames()[0]!;
-    const first = readFileSync(join(cwd, ".pi", "skills", name, "SKILL.md"), "utf8");
-
-    seedWorkspaceAssets(cwd);
-
-    expect(readFileSync(join(cwd, ".pi", "skills", name, "SKILL.md"), "utf8")).toBe(first);
-    expect(seededCount(cwd)).toBe(skillNames().length);
-  });
-
-  it("replaces a symlink at cwd/.pi and never writes or deletes through it", () => {
-    const cwd = tempCwd();
-    const external = tempExternal();
-    writeFileSync(join(external, "keep.txt"), "do not delete", "utf8");
-    mkdirSync(join(external, "skills"), { recursive: true });
-    symlinkSync(external, join(cwd, ".pi"), dirLinkType);
-
-    const seeded = seedWorkspaceAssets(cwd);
-
-    const piInfo = lstatSync(join(cwd, ".pi"));
-    expect(piInfo.isSymbolicLink()).toBe(false);
-    expect(piInfo.isDirectory()).toBe(true);
-    expect(seeded).toContain(join(cwd, ".pi", "skills", skillNames()[0]!));
-    expect(existsSync(join(cwd, ".pi", "skills", skillNames()[0]!, "SKILL.md"))).toBe(true);
-    // The external directory the link pointed at is untouched.
-    expect(readFileSync(join(external, "keep.txt"), "utf8")).toBe("do not delete");
-  });
-
-  it("replaces a symlink at cwd/.pi-science and never writes through it", () => {
-    const cwd = tempCwd();
-    const external = tempExternal();
-    writeFileSync(join(external, "keep.txt"), "do not delete", "utf8");
-    symlinkSync(external, join(cwd, ".pi-science"), dirLinkType);
-
-    seedWorkspaceAssets(cwd);
-
-    const info = lstatSync(join(cwd, ".pi-science"));
-    expect(info.isSymbolicLink()).toBe(false);
-    expect(info.isDirectory()).toBe(true);
-    expect(readFileSync(join(external, "keep.txt"), "utf8")).toBe("do not delete");
-  });
-
-  it("does not create a workspace AGENTS.md", () => {
-    const cwd = tempCwd();
-
-    seedWorkspaceAssets(cwd);
-
-    expect(existsSync(join(cwd, "AGENTS.md"))).toBe(false);
-  });
-
-  it("preserves a user-owned workspace AGENTS.md", () => {
-    const cwd = tempCwd();
-    writeFileSync(join(cwd, "AGENTS.md"), "# Project instructions\n", "utf8");
-
-    seedWorkspaceAssets(cwd);
-
-    expect(readFileSync(join(cwd, "AGENTS.md"), "utf8")).toBe("# Project instructions\n");
-  });
-
-  it("logs a warning when removing stale entries", () => {
-    const cwd = tempCwd();
-    const name = skillNames()[0]!;
-    mkdirSync(join(cwd, ".pi", "skills", name), { recursive: true });
-    writeFileSync(join(cwd, ".pi", "skills", name, "stale-helper.py"), "print('stale')\n", "utf8");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-    try {
       seedWorkspaceAssets(cwd);
-      expect(warn).toHaveBeenCalled();
-      const message = String(
-        warn.mock.calls.flat().find((arg) => typeof arg === "string" && arg.includes("removing stale seeded entry")) ?? "",
-      );
-      expect(message).toContain("stale-helper.py");
-    } finally {
-      warn.mockRestore();
-    }
-    expect(existsSync(join(cwd, ".pi", "skills", name, "stale-helper.py"))).toBe(false);
-  });
 
-  it("tolerates a packaged checkout without a skills directory", async () => {
-    const cwd = tempCwd();
-    vi.doMock("node:fs", async (importOriginal) => {
-      const actual = await importOriginal<typeof import("node:fs")>();
-      return {
-        ...actual,
-        existsSync: (target: nodeFs.PathLike) => (String(target) === sourceSkills ? false : actual.existsSync(target)),
-      };
-    });
-    // pi-runtime-launch.js is statically imported at the top of this file, so
-    // its module instance (and its node:fs bindings) are already cached;
-    // reset the registry so the dynamic import re-executes against the mock.
-    vi.resetModules();
-    try {
-      const { seedWorkspaceAssets: seedMissingSkills } = await import("../agent/runtime-config.js");
-      // Assert the observation point that distinguishes guarded vs unguarded
-      // code: with the source skills/ mocked away, the guarded implementation
-      // mirrors nothing ([]), while a guard-less readdirSync would still read
-      // the real directory and return a non-empty list.
-      expect(seedMissingSkills(cwd)).toEqual([]);
-      // The managed tree root is still created; only the mirror loop is skipped.
-      expect(existsSync(join(cwd, ".pi", "skills"))).toBe(true);
-    } finally {
-      vi.doUnmock("node:fs");
-    }
-  });
+      expect((await lstat(join(cwd, ".pi"))).isSymbolicLink()).toBe(true);
+      expect((await lstat(join(cwd, ".pi-science"))).isDirectory()).toBe(true);
+      expect(await readFile(join(outside, "skills", "keep.txt"), "utf8")).toBe("External data");
+      expect(await readFile(join(cwd, "AGENTS.md"), "utf8")).toBe("Project instructions");
+    },
+  );
 });
-
-function seededCount(cwd: string): number {
-  return readdirSync(join(cwd, ".pi", "skills")).length;
-}

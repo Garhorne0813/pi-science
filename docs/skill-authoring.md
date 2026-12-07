@@ -1,6 +1,6 @@
 # Pi-Science 技能作者指南
 
-内置技能位于仓库 `skills/<name>/`，随每个工作区自动 seed 到 `.pi/skills/`（整个技能目录，含脚本、引用与资产）。本指南定义作者契约；CI 通过 `pnpm test:skills`（`skills/skill-contract.test.ts` + 各技能 `tests/`）强制校验。
+内置技能位于仓库 `skills/<name>/`，Runtime 直接读取安装包中的完整技能目录（含脚本、引用与资产）。本指南定义作者契约；CI 通过 `pnpm test:skills`（`skills/skill-contract.test.ts` + 各技能 `tests/`）强制校验。
 
 ## 目录结构
 
@@ -54,6 +54,9 @@ license: Apache-2.0       # 必须显式声明（内置技能缺失 = 校验失�
 
 ## 运行时行为
 
-- 技能目录由 `seedWorkspaceAssets` 完整镜像到工作区 `.pi/skills/<name>/`；源树中的符号链接不会被复制；目标侧残留的符号链接或类型不匹配条目（树根或任意嵌套层级）会被先移除再重建，绝不穿透链接写入或删除外部位置；失效/过期文件会被清理
-- **警告：内置技能目录（`.pi/skills/<builtin>/`）是完全托管区**。seed 会清理其中所有无上游对应的文件（每次清理都会输出 `removing stale seeded entry` 日志）；请勿在其中放置自定义文件，自定义技能请放在独立目录（不随 seed 管理的位置）
-- 技能通过 Pi 的 `--skill` 注入；MCP 工具优先时在正文写明探测/回退策略（参考 `literature-review`）
+- **内置（Built-in）** 随安装包分发，在所有工作区可用。Settings 支持查看与按名称启停。Agent 从技能所在目录解析脚本、引用与资产，沿用沙箱的技能资源只读授权。
+- **用户（User）** 安装到 `~/.pi/agent/skills/<name>/`，跨工作区共享。`~/.agents/skills/` 用于兼容发现，在 Settings 中可查看。显式配置的技能目录仍参与发现，优先级低于这两个用户目录。
+- **项目（Project）** 安装到 `<workspace>/.pi/skills/<name>/`。从 GitHub 导入、上传或手工创建时可选择安装范围。用户级安装无需工作区，项目级安装需要有效的工作区。同一范围里已有同名安装时，Settings 会拒绝覆盖。
+- Settings 保留安装实例。工作区中按 Project → User → Built-in 选出同名技能的有效实例，Agent 和 slash commands 使用同一规则。全局 Settings 显示共享默认选择和各个项目的安装。启停策略按技能名称应用到所有工作区中的同名实例。
+- 旧版项目里的官方副本缺少来源标记。与随包发布版本完整一致的目录会从项目发现中排除，磁盘文件原样保留。有内容差异、额外文件或其他来源不明的目录仍作为项目技能显示，可在 Settings 中检查同名覆盖关系。工作区初始化不再写入项目技能目录。若用户主动在项目范围内安装同名技能，确认过的旧镜像会先归档到 `.pi/skills/.legacy-*/`，再发布新安装。
+- 对话中可以起草或审阅技能，安装由用户在 Settings 中选择范围并确认。对话产生的草稿文件遵循当前会话的工作区写入权限。

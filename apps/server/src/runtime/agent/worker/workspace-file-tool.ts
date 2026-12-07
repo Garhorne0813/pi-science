@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, rename, unlink, type FileHandle } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, relative, resolve, sep } from "node:path";
 import {
   ok,
   type AgentHarnessTool,
@@ -51,10 +51,7 @@ export function workspaceFileTool(
       const skillFiles = await currentSkillFiles?.();
       const readableSkills = skillFiles
         ? skillFiles
-            .filter(
-              (file) =>
-                basename(file) === "SKILL.md" && dirname(file) !== join(cwd, ".pi", "skills"),
-            )
+            .filter((file) => basename(file) === "SKILL.md" && !skillRoots.includes(dirname(file)))
             .map(dirname)
         : skillRoots;
       const authorizeRead = await workspaceReadBoundary();

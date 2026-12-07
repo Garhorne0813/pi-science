@@ -5,13 +5,12 @@ import {
   BACKGROUND_CONTEXT,
   NodeExecutionEnv,
   loadPromptTemplates,
-  loadSkills,
 } from "@earendil-works/pi-agent-core/node";
 import type { RuntimeSkillPolicy } from "../agent-runtime-types.js";
-import { packagedSkillsRoot } from "../runtime-config.js";
+import { runtimeSkills, skillRoots } from "../../../catalog/skill-sources.js";
 import { CredentialStore } from "../../../credentials/credential-store.js";
 import { projectedEnvironmentNames } from "../../shared/extensions/pi-science-mcp.js";
-import { globalSkillPolicy, applySkillPolicy, overrideByName } from "./resource-policy.js";
+import { globalSkillPolicy, applySkillPolicy } from "./resource-policy.js";
 import type { SessionContext } from "./context.js";
 
 export type SessionResourceContext = Pick<SessionContext, "environments" | "live" | "server">;
@@ -39,14 +38,13 @@ export async function composerCommands(
   revision: string;
 }> {
   const executionEnv = new NodeExecutionEnv({ cwd, shellEnv: {} });
-  const skillPaths = [packagedSkillsRoot(), join(cwd, ".pi", "skills"), ...(config.skills ?? [])];
   const [discovered, templates, policy] = await Promise.all([
-    loadSkills(executionEnv, skillPaths, BACKGROUND_CONTEXT),
+    runtimeSkills(executionEnv, skillRoots(cwd, config.skills), BACKGROUND_CONTEXT),
     loadPromptTemplates(executionEnv, join(cwd, ".pi", "prompts"), BACKGROUND_CONTEXT),
     globalSkillPolicy(),
   ]);
   const commands = [
-    ...applySkillPolicy(overrideByName(discovered.skills), policy).map((skill) => ({
+    ...applySkillPolicy(discovered, policy).map((skill) => ({
       name: `skill:${skill.name}`,
       description: skill.description,
       source: "skill",
@@ -93,8 +91,13 @@ export async function setGlobalSkillPolicy(
 }
 
 export async function refreshAllSkills(context: SessionResourceContext): Promise<void> {
-  for (const item of context.live.values()) {
-    const result = await item.runtime.refreshSkills();
-    if (!result.success) throw new Error(String(result.error ?? "unable to refresh agent skills"));
-  }
+  const results = await Promise.allSettled(
+    [...context.live.values()].map(async (item) => {
+      const result = await item.runtime.refreshSkills();
+      if (!result.success)
+        throw new Error(String(result.error ?? "unable to refresh agent skills"));
+    }),
+  );
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
 }
