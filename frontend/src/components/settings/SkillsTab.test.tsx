@@ -167,6 +167,50 @@ describe("SkillsTab", () => {
     expect(screen.getByRole("switch", { name: "Enable builtin" })).toBeChecked();
   });
 
+  it("reorders and rolls back all copies of a skill when its shared setting changes", async () => {
+    const skills = [
+      { name: "alpha", skill_id: "user-alpha", source: "user" },
+      { name: "beta", skill_id: "user-beta", source: "user" },
+      { name: "alpha", skill_id: "project-alpha", source: "project" },
+      { name: "beta", skill_id: "project-beta", source: "project" },
+    ];
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    fetchMock.mockImplementation((input, init = {}) => {
+      const url = String(input);
+      if (url.startsWith("/api/settings/skills?cwd=")) return Promise.resolve(jsonResponse({ skills }));
+      if (url === "/api/settings/skills/toggle") return pending;
+      return defaultFetch(url, init);
+    });
+
+    renderTab("/tmp/ws");
+    const regions = [
+      await screen.findByRole("region", { name: "User Skills" }),
+      screen.getByRole("region", { name: "Project Skills" }),
+    ];
+    const orderedSwitches = () => regions.map((region) => within(region).getAllByRole("switch"));
+    const userCopy = within(regions[0]).getByRole("switch", { name: "Enable alpha" });
+    expect(screen.getByText(/Skills with the same name share one setting/)).toBeVisible();
+    fireEvent.click(userCopy);
+    await waitFor(() => {
+      for (const [first, second] of orderedSwitches()) {
+        expect(first).toHaveAccessibleName("Enable beta");
+        expect(second).toHaveAccessibleName("Enable alpha");
+        expect(second).not.toBeChecked();
+      }
+    });
+    expect(fetchMock).toHaveBeenCalledWith("/api/settings/skills/toggle", expect.objectContaining({
+      method: "PUT", body: JSON.stringify({ name: "alpha", enabled: false }),
+    }));
+
+    await act(async () => finish(jsonResponse({ error: "Update failed" }, 409)));
+    expect(await screen.findByText("Update failed")).toBeVisible();
+    for (const [first] of orderedSwitches()) {
+      expect(first).toHaveAccessibleName("Enable alpha");
+      expect(first).toBeChecked();
+    }
+  });
+
   it("reports a missing requirement after the dependency check", async () => {
     fetchMock.mockImplementation(async (input, init = {}) => {
       const url = String(input);

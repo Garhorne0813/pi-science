@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "../../lib/client/query-client";
 import i18n from "../../i18n";
+import { mcpConnectorsKey } from "../../lib/settings";
 import { MCPTab } from "./MCPTab";
 import { SettingsDraftProvider } from "./settings-draft";
 
@@ -196,7 +197,7 @@ describe("MCPTab", () => {
     await user.click(await screen.findByRole("button", { name: "Show details for Paper Search" }));
     expect(fetchMock).not.toHaveBeenCalledWith(probeUrl, expect.anything());
     await user.click(screen.getByRole("button", { name: "Test connection" }));
-    expect(await screen.findByText("Connection timed out", { selector: "p" })).toHaveAttribute("role", "alert");
+    expect(await screen.findByText("Last connection test failed")).toHaveAttribute("role", "status");
     expect(fetchMock).toHaveBeenCalledWith(probeUrl, expect.objectContaining({ method: "POST" }));
     expect(screen.getByText("Connection timed out", { selector: "dd" })).not.toBeVisible();
 
@@ -204,6 +205,67 @@ describe("MCPTab", () => {
     expect(screen.getByText("Last connection test")).toBeVisible();
     expect(screen.getByText("Connection timed out", { selector: "dd" })).toBeVisible();
   });
+
+  it.each(["newer tool discovery", "re-enable", "credential update"] as const)(
+    "keeps the latest server state after a failed test and retires the old result on %s",
+    async (change) => {
+      const user = userEvent.setup();
+      const [base] = (await (await defaultFetch("/api/mcp/connectors")).json()).connectors;
+      let connector = { ...base, runtime_state: "unknown" };
+      let cachedAt: number | null = null;
+      fetchMock.mockImplementation(async (input, init) => {
+        const url = String(input);
+        if (url === "/api/mcp/connectors") return jsonResponse({ connectors: [connector] });
+        if (url.endsWith("/probe")) return jsonResponse({
+          runtime_state: "error", auth_state: "needs-auth", error: "Authorization failed", checked_at: 1000,
+        });
+        if (url.endsWith("/tools")) return jsonResponse({ tools: [], cached_at: cachedAt });
+        if (url.endsWith("/settings") && init?.method === "PUT") {
+          const { enabled } = JSON.parse(String(init.body));
+          connector = {
+            ...connector, runtime_state: enabled ? "ready" : "disabled",
+            settings: { ...connector.settings, enabled, revision: connector.settings.revision + 1 },
+          };
+          return jsonResponse(connector);
+        }
+        if (url.endsWith("/credential") && init?.method === "PUT") {
+          connector = { ...connector, revision: connector.revision + 1, auth_state: "configured", runtime_state: "ready" };
+        }
+        return defaultFetch(input, init);
+      });
+
+      renderTab(null);
+      await user.click(await screen.findByRole("button", { name: "Show details for Paper Search" }));
+      const test = screen.getByRole("button", { name: "Test connection" });
+      await user.click(test);
+      expect(await screen.findByText("Last connection test failed")).toBeVisible();
+      expect(screen.getByText("Starts on demand", { selector: "p" })).toBeVisible();
+      expect(screen.queryByText("Authentication needed")).not.toBeInTheDocument();
+      await waitFor(() => expect(test).toBeEnabled());
+
+      if (change === "re-enable") {
+        const toggle = screen.getByRole("switch", { name: "Enable Paper Search" });
+        await user.click(toggle);
+        await waitFor(() => expect(toggle).not.toHaveAttribute("aria-disabled"));
+        expect(screen.queryByText("Last connection test failed")).not.toBeInTheDocument();
+        await user.click(toggle);
+      } else if (change === "credential update") {
+        await user.click(screen.getByText("Optional access credential"));
+        await user.type(screen.getByLabelText("API key or token"), "replacement");
+        await user.click(screen.getByRole("button", { name: "Save authentication" }));
+      } else {
+        connector = { ...connector, runtime_state: "ready" };
+        cachedAt = 2000;
+        await act(() => queryClient.invalidateQueries({ queryKey: mcpConnectorsKey }));
+      }
+
+      expect(await screen.findByText("Ready", { selector: "p" })).toBeVisible();
+      await waitFor(() => expect(screen.queryByText("Last connection test failed")).not.toBeInTheDocument());
+      await waitFor(() => expect(test).toBeEnabled());
+      await pickMenu("Filter connectors", "Connected / Ready");
+      expect(screen.getByRole("switch", { name: "Enable Paper Search" })).toBeChecked();
+    },
+  );
 
   it("moves an expanded connector immediately and rolls back the same row and focus on failure", async () => {
     const user = userEvent.setup();
@@ -437,6 +499,47 @@ describe("MCPTab", () => {
     expect(screen.getByLabelText("Name")).toHaveValue("Paper Search");
     expect(screen.getByLabelText("Command")).toHaveValue("node");
     expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+  });
+
+  it.each([false, true])("preserves advanced settings when editing a connector (change endpoint: %s)", async (changeEndpoint) => {
+    const [base] = (await (await defaultFetch("/api/mcp/connectors")).json()).connectors;
+    const connector = {
+      ...base, transport: "streamable_http", endpoint_url: "https://example.com/mcp", command: null, args: [],
+      runtime_config: {
+        ...base.runtime_config, lifecycle: "keep-alive", request_timeout_ms: 25000, idle_timeout_minutes: 0,
+        headers: { "X-Token": { kind: "literal", value: "" } }, auth: "oauth", oauth_client_id: "lab", oauth_scope: "read",
+      },
+    };
+    const url = "/api/mcp/connectors/mcp-paper-search";
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input) === "/api/mcp/connectors") return jsonResponse({ connectors: [connector] });
+      if (String(input) === url && init?.method === "PATCH") return jsonResponse({ ...connector, revision: 2 });
+      if (String(input) === `${url}/probe`) return jsonResponse({ checked_at: 1000, error: null });
+      return defaultFetch(input, init);
+    });
+    renderTab(null);
+    fireEvent.click(await screen.findByRole("button", { name: "Show details for Paper Search" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const advanced = screen.getByRole("button", { name: "Advanced settings", expanded: false });
+    expect(screen.queryByLabelText("OAuth client ID")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Endpoint URL")).toHaveValue("https://example.com/mcp");
+    fireEvent.click(advanced);
+    expect(screen.getByLabelText("OAuth client ID")).toHaveValue("lab");
+    expect(screen.getByLabelText("Request timeout (ms)")).toHaveValue("25000");
+    fireEvent.click(advanced);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Research Search" } });
+    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Updated description" } });
+    if (changeEndpoint) {
+      fireEvent.change(screen.getByLabelText("Endpoint URL"), { target: { value: "https://example.com/v2/mcp" } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(url, expect.objectContaining({
+      method: "PATCH",
+      body: JSON.stringify({
+        revision: 1, display_name: "Research Search", description: "Updated description",
+        ...(changeEndpoint ? { endpoint_url: "https://example.com/v2/mcp" } : {}),
+      }),
+    })));
   });
 
   it("preserves quoted and escaped local command arguments", async () => {

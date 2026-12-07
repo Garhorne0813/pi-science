@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Loader2, Plus, Search } from "lucide-react";
-import type { McpConnector, McpConnectorCreate, McpProbeResult, McpRuntimeConfig } from "@pi-science/contracts";
+import type { McpConnector, McpConnectorCreate, McpConnectorUpdate, McpProbeResult, McpRuntimeConfig } from "@pi-science/contracts";
 import { useTranslation } from "react-i18next";
 import { mcpConnectorsKey, mcpConnectorsQuery, settingsApi } from "../../lib/settings";
 import { McpRow } from "./McpRow";
@@ -26,12 +26,13 @@ const blank: FormState = {
 };
 
 const mcpMutation = { mutationKey: [...mcpConnectorsKey, "write"], exact: true, status: "pending" } as const;
+type ConnectionTest = { revision: number; settingsRevision: number; result: McpProbeResult };
 type ConnectorMutation = { id: string; action: () => Promise<void> };
 
 export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string | null; active?: boolean }) {
   const { t } = useTranslation();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [probes, setProbes] = useState<Record<string, { revision: number; result: McpProbeResult }>>({});
+  const [probes, setProbes] = useState<Record<string, ConnectionTest>>({});
   const [form, setForm] = useState<FormState>(blank);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<McpConnector | null>(null);
@@ -70,11 +71,14 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
   };
 
   const connectorRead = useQuery(mcpConnectorsQuery(t("settings.mcpPage.loadError")));
-  const connectors = (connectorRead.data?.connectors ?? []).map((connector) => {
-    const probe = probes[connector.connector_id];
-    if (!connector.settings.enabled || probe?.revision !== connector.revision || !probe.result.error) return connector;
-    return { ...connector, runtime_state: probe.result.runtime_state, auth_state: probe.result.auth_state, error: probe.result.error };
-  });
+  const connectors = connectorRead.data?.connectors ?? [];
+
+  const recordProbe = (connector: McpConnector, result: McpProbeResult) => {
+    setProbes((current) => ({
+      ...current,
+      [connector.connector_id]: { revision: connector.revision, settingsRevision: connector.settings.revision, result },
+    }));
+  };
   const toolsKey = (id: string | null) => [...mcpConnectorsKey, "tools", id, workspaceCwd];
   const refreshTools = (id: string) => queryClient.invalidateQueries({ queryKey: toolsKey(id) });
   const toolsRead = useQuery({
@@ -128,17 +132,22 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
   });
 
   const saveConnector = async () => {
-    let body: McpConnectorCreate;
-    try { body = buildConnector(form, editing, t); }
+    let save: () => Promise<McpConnector>;
+    try {
+      if (editing) {
+        const patch = buildConnectorPatch(form, editing, t);
+        save = () => settingsApi.updateMcp(editing.connector_id, patch);
+      } else {
+        const body = buildConnector(form, null, t);
+        save = () => settingsApi.createMcp(body);
+      }
+    }
     catch (cause) { setFieldError(message(cause)); return; }
     await runMutation(editing?.connector_id ?? "new", async () => {
       setFieldError(null);
       let saved: McpConnector;
       try {
-        if (editing) {
-          const { enabled: _enabled, ...definition } = body;
-          saved = await settingsApi.updateMcp(editing.connector_id, { ...definition, revision: editing.revision });
-        } else saved = await settingsApi.createMcp(body);
+        saved = await save();
       } catch (cause) {
         setError(specificMessage(cause));
         return;
@@ -149,7 +158,7 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
       await refreshConnectors();
       try {
         const probe = await settingsApi.probeMcp(saved.connector_id);
-        setProbes((current) => ({ ...current, [saved.connector_id]: { revision: saved.revision, result: probe } }));
+        recordProbe(saved, probe);
         if (probe.error) throw new Error(probe.error);
       } catch (cause) {
         setError(t("settings.mcpPage.probeAfterSaveFailed", { error: message(cause) }));
@@ -163,9 +172,8 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
 
   const testConnection = (connector: McpConnector) => runMutation(connector.connector_id, async () => {
     const result = await settingsApi.probeMcp(connector.connector_id);
-    setProbes((current) => ({ ...current, [connector.connector_id]: { revision: connector.revision, result } }));
+    recordProbe(connector, result);
     await Promise.all([refreshConnectors(), refreshTools(connector.connector_id)]);
-    if (result.error) throw new Error(result.error);
   });
 
   const beginEdit = (connector: McpConnector) => {
@@ -173,7 +181,7 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
     setEditing(connector);
     setAdding(false);
     setForm(formFor(connector));
-    setAdvanced(true);
+    setAdvanced(false);
     setError(null);
     setFieldError(null);
   };
@@ -209,7 +217,13 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
           })).map((connector) => {
             const id = connector.connector_id;
             const selected = selectedId === id;
-            const probe = probes[id]?.revision === connector.revision ? probes[id].result : undefined;
+            const test = probes[id];
+            // A probe describes a specific definition and enablement configuration.
+            // Newer successful tool discovery also supersedes a test from this tab.
+            const probe = test && test.revision === connector.revision
+              && test.settingsRevision === connector.settings.revision
+              && (toolsRead.data?.cached_at ?? 0) <= test.result.checked_at
+              ? test.result : undefined;
             return (
               <McpRow
                 key={id}
@@ -326,11 +340,48 @@ function buildConnector(form: FormState, editing: McpConnector | null, t: (key: 
   };
 }
 
+function buildConnectorPatch(form: FormState, connector: McpConnector, t: (key: string) => string): McpConnectorUpdate {
+  const initial = formFor(connector);
+  const { name, display_name, description, transport, location, args, ...runtime } = form;
+  if (name !== initial.name && !/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(name)) {
+    throw new Error(t("settings.mcpPage.validationId"));
+  }
+  const patch: McpConnectorUpdate = {
+    revision: connector.revision,
+    ...(name !== initial.name ? { name } : {}),
+    ...(display_name !== initial.display_name ? { display_name: display_name.trim() } : {}),
+    ...(description !== initial.description ? { description: description.trim() } : {}),
+  };
+  const {
+    name: _name, display_name: _displayName, description: _description,
+    transport: initialTransport, location: initialLocation, args: initialArgs, ...initialRuntime
+  } = initial;
+  if (transport !== initialTransport || JSON.stringify(runtime) !== JSON.stringify(initialRuntime)) {
+    const { enabled: _enabled, ...definition } = buildConnector(form, connector, t);
+    return { ...definition, revision: connector.revision };
+  }
+
+  // The API redacts literal bindings. Omitting untouched runtime configuration
+  // preserves the original stored values on the server.
+  if (location !== initialLocation) {
+    if (transport === "stdio") patch.command = location.trim();
+    else if (transport === "socket") patch.socket_path = location.trim();
+    else {
+      validateHttpUrl(location, t("settings.mcpPage.validationEndpoint"));
+      patch.endpoint_url = location.trim();
+    }
+  }
+  if (transport === "stdio" && args !== initialArgs) {
+    patch.args = splitArguments(args, t("settings.mcpPage.validationArguments"));
+  }
+  return patch;
+}
+
 function formFor(connector: McpConnector): FormState {
   const runtime = connector.runtime_config;
   return {
     name: connector.name, display_name: connector.display_name, description: connector.description, transport: connector.transport,
-    location: connector.endpoint_url ?? connector.command ?? connector.socket_path ?? "", args: connector.args.join(" "), lifecycle: runtime.lifecycle,
+    location: connector.endpoint_url ?? connector.command ?? connector.socket_path ?? "", args: connector.args.map((arg) => `'${arg.replaceAll("'", "'\\''")}'`).join(" "), lifecycle: runtime.lifecycle,
     request_timeout_ms: runtime.request_timeout_ms?.toString() ?? "", idle_timeout_minutes: runtime.idle_timeout_minutes?.toString() ?? "", cwd: runtime.cwd ?? "",
     include_tools: runtime.include_tools.join(", "), exclude_tools: runtime.exclude_tools.join(", "), expose_resources: runtime.expose_resources, auth: runtime.auth,
     oauth_client_id: runtime.oauth_client_id ?? "", oauth_scope: runtime.oauth_scope ?? "", terms_url: runtime.terms_url ?? "", privacy_url: runtime.privacy_url ?? "",

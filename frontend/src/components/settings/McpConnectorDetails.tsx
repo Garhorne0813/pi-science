@@ -213,6 +213,9 @@ export function McpConnectorDetails({
         </div>
       </div>
 
+      {probe && <p role="status" className={probe.error ? "text-error-text" : "text-settings-secondary"}>
+        {t(probe.error ? "settings.mcpPage.lastTestFailed" : "settings.mcpPage.lastTestPassed")}
+      </p>}
       {oauth && <p className="text-settings-secondary">{t("settings.mcpPage.oauthHint")}</p>}
       {autoNeedsAuth && <p className="text-settings-secondary">{t("settings.mcpPage.autoAuthHint")}</p>}
       {credentialError && (
@@ -316,13 +319,14 @@ export function McpConnectorDetails({
             <Info label={t("settings.mcpPage.fieldArguments")} value={connector.args.length ? JSON.stringify(connector.args) : undefined} />
             <Info label={t("settings.mcpPage.fieldSocketPath")} value={connector.socket_path} />
             <Info label={t("settings.mcpPage.fieldLifecycle")} value={t(`settings.mcpPage.lifecycle.${runtime.lifecycle}`)} />
-            <Info label={t("settings.mcpPage.connection")} value={t(`settings.mcpPage.runtimeState.${probe?.runtime_state ?? connector.runtime_state}`)} />
+            <Info label={t("settings.mcpPage.connection")} value={t(`settings.mcpPage.runtimeState.${connector.runtime_state}`)} />
             <Info label={t("settings.mcpPage.configStatus")} value={t(`settings.mcpPage.configState.${connector.config_state}`)} />
-            <Info label={t("settings.mcpPage.auth")} value={t(`settings.mcpPage.authState.${probe?.auth_state ?? connector.auth_state}`)} />
+            <Info label={t("settings.mcpPage.auth")} value={t(`settings.mcpPage.authState.${connector.auth_state}`)} />
             <Info label={t("settings.mcpPage.authMethod")} value={runtime.auth} />
             <Info label={t("settings.mcpPage.lastTest")} value={lastTest == null ? undefined : formatDateTime(lastTest)} />
             <Info label={t("settings.mcpPage.metadataUpdated")} value={toolsCachedAt == null ? undefined : formatDateTime(toolsCachedAt)} />
-            <Info label={t("settings.mcpPage.diagnostics")} value={probe?.error ?? connector.error} />
+            <Info label={t("settings.mcpPage.diagnostics")} value={connector.error} />
+            <Info label={t("settings.mcpPage.testDiagnostics")} value={probe?.error} />
           </dl>
           {credentialOptions}
         </div>
