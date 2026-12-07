@@ -319,8 +319,8 @@ function buildConnector(form: FormState, editing: McpConnector | null, t: (key: 
   if (remote) validateHttpUrl(form.location, t("settings.mcpPage.validationEndpoint"));
   if (form.terms_url) validateHttpUrl(form.terms_url, t("settings.mcpPage.validationTerms"));
   if (form.privacy_url) validateHttpUrl(form.privacy_url, t("settings.mcpPage.validationPrivacy"));
-  const requestTimeout = optionalNumber(form.request_timeout_ms, t("settings.mcpPage.validationTimeout"));
-  const idleTimeout = optionalNumber(form.idle_timeout_minutes, t("settings.mcpPage.validationIdleTimeout"));
+  const requestTimeout = optionalNumber(form.request_timeout_ms, t("settings.mcpPage.validationTimeout"), (value) => Number.isInteger(value) && value > 0);
+  const idleTimeout = optionalNumber(form.idle_timeout_minutes, t("settings.mcpPage.validationIdleTimeout"), (value) => value >= 0);
   const preserve = (bindings: Record<string, Binding> | undefined) => Object.fromEntries(Object.entries(bindings ?? {}).filter(([, binding]) => binding.kind !== "environment"));
   return {
     name: form.name, display_name: form.display_name.trim(), description: form.description.trim(), transport: form.transport,
@@ -406,7 +406,12 @@ function splitArguments(value: string, validationMessage: string): string[] {
   if (started) result.push(current);
   return result;
 }
-function optionalNumber(value: string, validationMessage: string): number | null { if (!value.trim()) return null; const number = Number(value); if (!Number.isFinite(number) || number <= 0) throw new Error(validationMessage); return number; }
+function optionalNumber(value: string, validationMessage: string, isValid: (number: number) => boolean): number | null {
+  if (!value.trim()) return null;
+  const number = Number(value);
+  if (!Number.isFinite(number) || !isValid(number)) throw new Error(validationMessage);
+  return number;
+}
 function isHttpUrl(value: string): boolean { try { const url = new URL(value); return url.protocol === "http:" || url.protocol === "https:"; } catch { return false; } }
 function validateHttpUrl(value: string, validationMessage: string): void { if (!isHttpUrl(value)) throw new Error(validationMessage); }
 function specificMessage(error: unknown): string { if (error && typeof error === "object" && "detail" in error) { const detail = (error as { detail?: { issues?: Array<{ path?: Array<string | number>; message?: string }> } }).detail; const issue = detail?.issues?.[0]; if (issue?.message) return `${issue.path?.join(".") || "request"}: ${issue.message}`; } return message(error); }

@@ -542,6 +542,47 @@ describe("MCPTab", () => {
     })));
   });
 
+  it("saves another advanced setting when the idle timeout is zero", async () => {
+    const [base] = (await (await defaultFetch("/api/mcp/connectors")).json()).connectors;
+    const connector = {
+      ...base,
+      runtime_config: { ...base.runtime_config, lifecycle: "keep-alive", request_timeout_ms: 25000, idle_timeout_minutes: 0 },
+    };
+    const url = "/api/mcp/connectors/mcp-paper-search";
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input) === "/api/mcp/connectors") return jsonResponse({ connectors: [connector] });
+      if (String(input) === url && init?.method === "PATCH") return jsonResponse({ ...connector, revision: 2 });
+      if (String(input) === `${url}/probe`) return jsonResponse({ checked_at: 1000, error: null });
+      return defaultFetch(input, init);
+    });
+
+    renderTab(null);
+    fireEvent.click(await screen.findByRole("button", { name: "Show details for Paper Search" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Advanced settings", expanded: false }));
+    expect(screen.getByLabelText("Idle timeout (minutes)")).toHaveValue("0");
+    const requestTimeout = screen.getByLabelText("Request timeout (ms)");
+    const save = screen.getByRole("button", { name: "Save changes" });
+
+    for (const invalid of ["0", "1.5"]) {
+      fireEvent.change(requestTimeout, { target: { value: invalid } });
+      fireEvent.click(save);
+      expect(screen.getByText(/Request timeout must be a positive/)).toBeVisible();
+      expect(fetchMock).not.toHaveBeenCalledWith(url, expect.objectContaining({ method: "PATCH" }));
+    }
+
+    fireEvent.change(requestTimeout, { target: { value: "30000" } });
+    fireEvent.click(save);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(url, expect.objectContaining({
+      method: "PATCH",
+      body: expect.stringContaining('"idle_timeout_minutes":0'),
+    })));
+    const [, request] = fetchMock.mock.calls.find(([input, init]) => input === url && init?.method === "PATCH")!;
+    expect(JSON.parse(String(request?.body)).runtime_config).toMatchObject({
+      lifecycle: "keep-alive", request_timeout_ms: 30000, idle_timeout_minutes: 0,
+    });
+  });
+
   it("preserves quoted and escaped local command arguments", async () => {
     renderTab("/tmp/ws");
     fireEvent.click(await screen.findByRole("button", { name: "Add connector" }));
