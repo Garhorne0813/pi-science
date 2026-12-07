@@ -107,6 +107,35 @@ function registerRoutes(
   const load = () => settingsStore.read();
   const mutate = <T>(operation: (config: Settings) => T | Promise<T>) =>
     settingsStore.update(operation, { skipUnchanged: true });
+  let policyQueue: Promise<unknown> = Promise.resolve();
+  let policySyncPending = false;
+  function withPolicyQueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = policyQueue.then(operation, operation);
+    policyQueue = result;
+    return result;
+  }
+
+  async function syncPolicy(policy: RuntimeSkillPolicy) {
+    const failures: unknown[] = [];
+    await nodeSessionService.refreshAllRuntimeSkills().catch((error) => failures.push(error));
+    await nodeSessionService.setGlobalSkillPolicy(policy).catch((error) => failures.push(error));
+    policySyncPending = failures.length > 0;
+    if (policySyncPending) throw failures[0];
+  }
+
+  async function syncSavedPolicy(policy: RuntimeSkillPolicy) {
+    try {
+      await syncPolicy(policy);
+      return {};
+    } catch (error) {
+      app.log.warn(
+        { err: error },
+        "Skill policy saved but active sessions still need synchronization",
+      );
+      return { runtime_refresh_pending: true };
+    }
+  }
+
   async function workspacePaths(): Promise<string[]> {
     const paths = await Promise.all(
       (await listWorkspaces()).map((cwd) => realpath(cwd).catch(() => null)),
@@ -125,7 +154,13 @@ function registerRoutes(
       ...skill,
       enabled: skillEnabled(policy, skill.name),
     }));
-    return { skills, workspaces, policy, configured: policy.mode !== "inherit" };
+    return {
+      skills,
+      workspaces,
+      policy,
+      configured: policy.mode !== "inherit",
+      runtime_refresh_pending: policySyncPending,
+    };
   });
   app.get<{ Params: { skill_id: string } }>(
     "/api/settings/skills/:skill_id/content",
@@ -160,26 +195,32 @@ function registerRoutes(
         error: `Unknown runtime skill: ${name || "(empty)"}`,
       });
     try {
-      const policy = await mutate(async (config) => {
-        const next = toggledSkillPolicy(storedSkillPolicy(config), name, body.enabled === true);
-        await nodeSessionService.refreshAllRuntimeSkills();
-        await nodeSessionService.setGlobalSkillPolicy(next);
-        config.skill_policy = next;
-        delete config.skill_policies;
-        delete config.skills_configured;
-        return next;
+      return await withPolicyQueue(async () => {
+        const policy = await mutate((config) => {
+          const next = toggledSkillPolicy(storedSkillPolicy(config), name, body.enabled === true);
+          config.skill_policy = next;
+          delete config.skill_policies;
+          delete config.skills_configured;
+          return next;
+        });
+        return {
+          ok: true,
+          policy,
+          configured: policy.mode !== "inherit",
+          ...(await syncSavedPolicy(policy)),
+        };
       });
-      return { ok: true, policy, configured: policy.mode !== "inherit" };
     } catch (error) {
       return runtimeSkillFailure(reply, error);
     }
   });
   app.post("/api/settings/skills/refresh", async (_request, reply) => {
-    const policy = storedSkillPolicy(await load());
     try {
-      await nodeSessionService.refreshAllRuntimeSkills();
-      await nodeSessionService.setGlobalSkillPolicy(policy);
-      return { ok: true, policy, configured: policy.mode !== "inherit" };
+      return await withPolicyQueue(async () => {
+        const policy = storedSkillPolicy(await load());
+        await syncPolicy(policy);
+        return { ok: true, policy, configured: policy.mode !== "inherit" };
+      });
     } catch (error) {
       return runtimeSkillFailure(reply, error);
     }
@@ -187,14 +228,20 @@ function registerRoutes(
   app.delete("/api/settings/skills", async (_request, reply) => {
     const policy: RuntimeSkillPolicy = { mode: "inherit" };
     try {
-      await mutate(async (config) => {
-        await nodeSessionService.refreshAllRuntimeSkills();
-        await nodeSessionService.setGlobalSkillPolicy(policy);
-        delete config.skill_policy;
-        delete config.skill_policies;
-        delete config.skills_configured;
+      return await withPolicyQueue(async () => {
+        await mutate((config) => {
+          delete config.skill_policy;
+          delete config.skill_policies;
+          delete config.skills_configured;
+        });
+        return {
+          ok: true,
+          policy,
+          configured: false,
+          message: "Skills reset to auto-discover mode",
+          ...(await syncSavedPolicy(policy)),
+        };
       });
-      return { ok: true, policy, configured: false, message: "Skills reset to auto-discover mode" };
     } catch (error) {
       return runtimeSkillFailure(reply, error);
     }

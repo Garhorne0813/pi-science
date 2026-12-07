@@ -84,10 +84,14 @@ export async function setGlobalSkillPolicy(
   context: SessionResourceContext,
   policy: RuntimeSkillPolicy,
 ): Promise<void> {
-  for (const item of context.live.values()) {
-    const result = await item.runtime.setSkillPolicy(policy);
-    if (!result.success) throw new Error(String(result.error ?? "unable to update agent skills"));
-  }
+  const results = await Promise.allSettled(
+    [...context.live.values()].map(async (item) => {
+      const result = await item.runtime.setSkillPolicy(policy);
+      if (!result.success) throw new Error(String(result.error ?? "unable to update agent skills"));
+    }),
+  );
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 export async function refreshAllSkills(context: SessionResourceContext): Promise<void> {

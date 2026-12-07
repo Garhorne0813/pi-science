@@ -219,7 +219,12 @@ export function bindSubagentDispatch(
         const policy = resources.success
           ? (resources.data?.policy ?? options.skillPolicy)
           : options.skillPolicy;
-        const definition = await resolveAgentDefinition(options.cwd, item.agent, policy);
+        const definition = await resolveAgentDefinition(
+          options.cwd,
+          item.agent,
+          policy,
+          options.skillPaths,
+        );
         const prompt = definition.prompt;
         const state = await parent.sendCommand("get_state");
         if (!state.success || !state.data)
@@ -338,6 +343,7 @@ export function bindSubagentDispatch(
                 options.cwd,
                 item.agent,
                 resources.data?.policy,
+                options.skillPaths,
               );
               const tool = String(request.tool);
               if (
@@ -634,6 +640,7 @@ export function bindSubagentDispatch(
             options.cwd,
             item.agent,
             resources.data?.policy,
+            options.skillPaths,
           );
           const declaredScope = childExecutionScope(
             definition,

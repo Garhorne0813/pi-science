@@ -1355,6 +1355,8 @@
   "skills.scopeProject": "项目级 · 所选工作区",
   "skills.unavailableToRuntime": "Agent 无法加载",
   "skills.disabled": "已停用",
+  "skills.builtinConflict": "与内置技能同名",
+  "skills.instanceVersion": "版本 {{version}}",
   "skills.effective": "优先生效",
   "skills.shadowed": "被优先级更高的安装覆盖",
   "skills.view": "查看 {{name}}",

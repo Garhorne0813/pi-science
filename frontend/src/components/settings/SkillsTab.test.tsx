@@ -188,6 +188,29 @@ describe("SkillsTab", () => {
     unmount();
   });
 
+  it("keeps the saved policy visible while a live refresh is pending", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      if (url.startsWith("/api/settings/skills/toggle")) {
+        return jsonResponse({ ok: true, configured: true, runtime_refresh_pending: true });
+      }
+      if (url === "/api/settings/skills/refresh") return jsonResponse({ ok: true, configured: true });
+      return defaultFetch(url, init);
+    });
+    try {
+      renderTab("/tmp/ws");
+      const checkbox = await screen.findByRole("checkbox", { name: "Enable alpha" });
+      fireEvent.click(checkbox);
+      const retry = await screen.findByRole("button", { name: i18n.t("skills.retryRefresh") });
+      expect(checkbox).not.toBeChecked();
+      expect(screen.getByText(i18n.t("skills.refreshPending"))).toBeInTheDocument();
+      fireEvent.click(retry);
+      await waitFor(() => expect(screen.queryByText(i18n.t("skills.refreshPending"))).not.toBeInTheDocument());
+    } finally {
+      fetchMock.mockImplementation(async (input, init = {}) => defaultFetch(String(input), init));
+    }
+  });
+
   it("refetches every workspace catalogue when the global policy changes", async () => {
     renderTab("/tmp/ws");
     await screen.findByText("beta");

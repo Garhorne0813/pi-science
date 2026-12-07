@@ -130,6 +130,9 @@ function registerRoutes(
         ? expandUserPath(pathValue)
         : resolve(root, pathValue)
       : join(root, ".pi", "skills");
+    if (!pathIsInside(root, target, true)) {
+      return reply.code(403).send({ error: "Skill path must remain inside the workspace" });
+    }
     try {
       const info = await stat(target);
       target = info.isFile() ? dirname(await realpath(target)) : await realpath(target);
@@ -142,7 +145,7 @@ function registerRoutes(
     ) {
       return reply.code(403).send({ error: "Skill path must remain inside the workspace" });
     }
-    const validations = await validateSkillDir(target);
+    const validations = await validateSkillDir(target, root);
     return {
       valid: validations.length > 0 && validations.every((v) => v.valid),
       validations,

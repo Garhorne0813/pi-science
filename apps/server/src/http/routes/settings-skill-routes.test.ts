@@ -1,9 +1,14 @@
 import Fastify from "fastify";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultErrorHandler } from "../error-handler.js";
+import type { RuntimeSkillPolicy } from "../../runtime/agent/agent-runtime-types.js";
+import {
+  setGlobalSkillPolicy as applyRuntimePolicy,
+  type SessionResourceContext,
+} from "../../runtime/agent/session/resources.js";
 import { SettingsStore } from "../../storage/settings-store.js";
 import { registerSettingsSkillRoutes } from "./settings-skill-routes.js";
 
@@ -12,11 +17,11 @@ let root: string;
 let workspaces: string[];
 let settings: SettingsStore;
 const refreshAllRuntimeSkills = vi.fn(async () => undefined);
-const setGlobalSkillPolicy = vi.fn(async () => undefined);
+const setGlobalSkillPolicy = vi.fn(async (_policy: RuntimeSkillPolicy): Promise<void> => {});
 const skill = { name: "sample-skill", description: "Global sample" };
 
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), "pi-settings-skills-"));
+  root = await realpath(await mkdtemp(join(tmpdir(), "pi-settings-skills-")));
   vi.stubEnv("HOME", root);
   vi.stubEnv("PI_SCIENCE_HOME", join(root, "config"));
   vi.stubEnv("PI_SCIENCE_SKILLS_DIR", join(root, "packaged"));
@@ -181,6 +186,72 @@ describe("Settings skill installation scopes", () => {
       (await server.inject({ method: "DELETE", url: `${url}/${project.skill_id}${cwdQuery(cwd)}` }))
         .statusCode,
     ).toBe(200);
+  });
+
+  it("keeps older and edited project copies and identifies the installed version after an upgrade", async () => {
+    const server = app();
+    const skillMarkdown = (version: string, description: string) =>
+      `---\nname: sample-skill\ndescription: ${description}\nversion: ${version}\nlicense: MIT\n---\n${description}`;
+    await writeFile(
+      join(root, "packaged", skill.name, "SKILL.md"),
+      skillMarkdown("2.0.0", "Shipped release"),
+    );
+    for (const [index, detail] of ["Older mirror", "Edited project copy"].entries()) {
+      const cwd = workspaces[index]!;
+      const folder = join(cwd, ".pi", "skills", skill.name);
+      await mkdir(folder, { recursive: true });
+      const file = join(folder, "SKILL.md");
+      const original = skillMarkdown("1.0.0", detail);
+      await writeFile(file, original);
+      const { skills } = (await server.inject(url + cwdQuery(cwd))).json();
+      const project = skills.find((record: { source: string }) => record.source === "project");
+      expect(project).toMatchObject({ version: "1.0.0", effective: true, builtin_conflict: true });
+      expect(skills).toContainEqual(
+        expect.objectContaining({
+          source: "builtin",
+          version: "2.0.0",
+          effective: false,
+          shadowed_by: project.skill_id,
+        }),
+      );
+      expect(await readFile(file, "utf8")).toBe(original);
+    }
+  });
+
+  it("persists the policy, reports a partial live update and retries all sessions from settings", async () => {
+    const server = app();
+    const first = vi.fn(async () => ({ success: true }));
+    const busy = vi
+      .fn(async () => ({ success: true }))
+      .mockRejectedValueOnce(new Error("Worker busy"));
+    const last = vi.fn(async () => ({ success: true }));
+    const context = {
+      live: new Map(
+        [first, busy, last].map((setSkillPolicy, index) => [
+          index,
+          { runtime: { setSkillPolicy } },
+        ]),
+      ),
+    } as unknown as SessionResourceContext;
+    setGlobalSkillPolicy.mockImplementation((policy) => applyRuntimePolicy(context, policy));
+    const next = { mode: "denylist", skills: [skill.name] };
+    const attempt = await server.inject({
+      method: "PUT",
+      url: `${url}/toggle`,
+      payload: { name: skill.name, enabled: false },
+    });
+    expect(attempt.statusCode).toBe(200);
+    expect(attempt.json()).toMatchObject({ ok: true, policy: next, runtime_refresh_pending: true });
+    expect(await new SettingsStore().read()).toMatchObject({ skill_policy: next });
+    expect((await server.inject(url)).json()).toMatchObject({
+      policy: next,
+      runtime_refresh_pending: true,
+    });
+    for (const worker of [first, busy, last]) expect(worker).toHaveBeenCalledWith(next);
+    const retry = await server.inject({ method: "POST", url: `${url}/refresh` });
+    expect(retry.statusCode).toBe(200);
+    expect((await server.inject(url)).json().runtime_refresh_pending).toBe(false);
+    for (const worker of [first, busy, last]) expect(worker.mock.calls).toEqual([[next], [next]]);
   });
 
   it("reports a committed install separately from a pending live refresh", async () => {

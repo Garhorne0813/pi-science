@@ -21,12 +21,14 @@ type Skill = {
   workspace?: string;
   writable?: boolean;
   effective?: boolean;
+  builtin_conflict?: boolean;
+  version?: string;
   runtime_discoverable?: boolean;
   validation?: { valid: boolean };
   requirements?: Array<{ name: string; optional?: boolean; version?: string | null }>;
 };
 
-type SkillsResponse = { skills?: Skill[]; configured?: boolean; workspaces?: string[] };
+type SkillsResponse = { skills?: Skill[]; configured?: boolean; workspaces?: string[]; runtime_refresh_pending?: boolean };
 
 function invalidateSkills() {
   void queryClient.invalidateQueries({ queryKey: slashCommandsRoot });
@@ -92,6 +94,7 @@ function SkillTable({
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-baseline gap-2 text-ui-body font-medium text-text">
                               <span className="truncate">{skill.name}</span>
+                              {skill.version && <span className="text-ui-caption text-muted">{t("skills.instanceVersion", { version: skill.version })}</span>}
                             </div>
                             {skill.workspace && <p className="break-all text-ui-caption text-muted">{skill.workspace}</p>}
                             {!!skill.requirements?.length && <p className="mt-1 text-[13px] text-settings-secondary">{t("skills.requirements")}: {skill.requirements.map((item) => `${item.name}${item.version ? ` ${item.version}` : ""}`).join(", ")}</p>}
@@ -107,6 +110,7 @@ function SkillTable({
                         ) : (
                           <span className="inline-flex items-center gap-1.5 text-xs text-error-text"><AlertTriangle size={13} />{t("skills.needsAttention")}</span>
                         )}
+                        {skill.builtin_conflict && <p className="mt-1 text-ui-caption text-muted">{t("skills.builtinConflict")}</p>}
                         {skill.effective !== undefined && <p className="mt-1 text-ui-caption text-muted">{t(skill.runtime_discoverable === false ? "skills.unavailableToRuntime" : skill.effective ? (skill.enabled === false ? "skills.disabled" : "skills.effective") : "skills.shadowed")}</p>}
                       </td>
                       <td className="px-4 py-3">
@@ -170,6 +174,7 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
       setSkills(response.skills ?? []);
       setWorkspaces(response.workspaces ?? []);
       setConfigured(response.configured === true);
+      if (response.runtime_refresh_pending) setRefreshPending(true);
     }).catch((cause) => {
       if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));
     }).finally(() => {
@@ -184,6 +189,7 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
       setSkills(response.skills ?? []);
       setWorkspaces(response.workspaces ?? []);
       setConfigured(response.configured === true);
+      if (response.runtime_refresh_pending) setRefreshPending(true);
       setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -195,12 +201,13 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
     setError(null);
     setSkills((current) => current.map((item) => item.name === skill.name ? { ...item, enabled } : item));
     try {
-      const response = await apiRequest<{ configured?: boolean }>(`/api/settings/skills/toggle${workspaceCwd ? `?cwd=${encodeURIComponent(workspaceCwd)}` : ""}`, {
+      const response = await apiRequest<{ configured?: boolean; runtime_refresh_pending?: boolean }>(`/api/settings/skills/toggle${workspaceCwd ? `?cwd=${encodeURIComponent(workspaceCwd)}` : ""}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: skill.name, enabled }),
       });
       setConfigured(response.configured === true);
+      if (response.runtime_refresh_pending) setRefreshPending(true);
       invalidateSkills();
     } catch (cause) {
       setSkills((current) => current.map((item) => item.name === skill.name ? { ...item, enabled: skill.enabled } : item));
@@ -214,7 +221,8 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
     setSaving("reset");
     setError(null);
     try {
-      await apiRequest("/api/settings/skills", { method: "DELETE" });
+      const response = await apiRequest<{ runtime_refresh_pending?: boolean }>("/api/settings/skills", { method: "DELETE" });
+      setRefreshPending(response.runtime_refresh_pending === true);
       setSkills((current) => current.map((skill) => ({ ...skill, enabled: true })));
       setConfigured(false);
       invalidateSkills();

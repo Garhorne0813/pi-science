@@ -1355,6 +1355,8 @@
   "skills.scopeProject": "Project · selected workspace",
   "skills.unavailableToRuntime": "Unavailable to Agent",
   "skills.disabled": "Disabled",
+  "skills.builtinConflict": "Same name as a built-in skill",
+  "skills.instanceVersion": "Version {{version}}",
   "skills.effective": "Effective",
   "skills.shadowed": "Shadowed by a higher-priority installation",
   "skills.view": "View {{name}}",

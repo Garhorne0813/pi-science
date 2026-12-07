@@ -18,6 +18,9 @@ export async function unifiedSkillCatalog(
           [...new Set(workspaces)].map((workspace) => discoverRaw(workspace, undefined, true)),
         )
       ).flat();
+  const builtinNames = new Set(
+    shared.filter((record) => record.source === "builtin").map((record) => record.metadata.name),
+  );
   const winners = new Map<string, string>();
   return [...shared, ...projects]
     .map((record) => {
@@ -31,6 +34,7 @@ export async function unifiedSkillCatalog(
         ...toSkillInfo(record),
         effective: record.runtimeDiscoverable && !winner,
         shadowed_by: record.runtimeDiscoverable ? winner : undefined,
+        builtin_conflict: record.source === "project" && builtinNames.has(record.metadata.name),
       };
     })
     .sort((a, b) => a.name.localeCompare(b.name) || a.skill_id.localeCompare(b.skill_id));

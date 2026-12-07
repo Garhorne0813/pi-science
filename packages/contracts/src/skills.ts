@@ -87,6 +87,7 @@ export const skillInfoSchema = z
     workspace: z.string().optional(),
     writable: z.boolean().optional(),
     effective: z.boolean().optional(),
+    builtin_conflict: z.boolean().optional(),
     runtime_discoverable: z.boolean().optional(),
     shadowed_by: z.string().optional(),
     requirements: z.array(skillRequirementSchema).default([]),

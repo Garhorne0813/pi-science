@@ -8,7 +8,7 @@
 
 import { createHash } from "node:crypto";
 import { lstat, readdir, stat } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { BACKGROUND_CONTEXT, NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
 import {
   effectiveSkills,
@@ -30,6 +30,8 @@ import {
   type SkillValidation,
 } from "@pi-science/contracts";
 import { readRegularFile } from "../runtime/sandbox/file-read.js";
+import { canonicalDirectory } from "../runtime/sandbox/policy.js";
+import { pathIsInside } from "../support/platform-utils.js";
 
 const FRONT_MATTER = /^---\s*\n([\s\S]*?)\n---\s*(?:\n|$)/;
 const MAX_REFERENCE_BYTES = 512 * 1024;
@@ -58,12 +60,25 @@ function now(): string {
   return new Date().toISOString();
 }
 
-async function collectFiles(dir: string): Promise<string[]> {
+async function readSkillDirectory(root: string, dir: string) {
+  if (!pathIsInside(root, dir, true)) return [];
+  try {
+    const boundary = await canonicalDirectory(root);
+    const directory = await canonicalDirectory(dir);
+    const prefix = boundary.endsWith(sep) ? boundary : boundary + sep;
+    if (directory !== boundary && !directory.startsWith(prefix)) return [];
+    return await readdir(directory, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+}
+
+async function collectFiles(root: string, dir: string): Promise<string[]> {
   const result: string[] = [];
-  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  const entries = await readSkillDirectory(root, dir);
   for (const entry of entries) {
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) result.push(...(await collectFiles(path)));
+    if (entry.isDirectory()) result.push(...(await collectFiles(root, path)));
     else if (entry.isFile() && entry.name !== INSTALL_MARKER) result.push(path);
   }
   return result;
@@ -270,13 +285,15 @@ export async function parseSkill(
       typeof payload.name === "string"
         ? payload.name
         : (dirname(path).split(sep).at(-1) ?? "invalid-skill");
-    const fallbackName =
-      rawName
-        .toLowerCase()
-        .replace(/[^a-z0-9._-]+/g, "-")
-        .replace(/^[^a-z0-9]+|-+$/g, "") || "invalid-skill";
+    const normalized = rawName
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^[^a-z0-9]+/, "");
+    let end = normalized.length;
+    while (end > 0 && normalized[end - 1] === "-") end--;
+    const fallbackName = normalized.slice(0, Math.min(end, 80)) || "invalid-skill";
     metadata = skillMetadataSchema.parse({
-      name: fallbackName.slice(0, 80),
+      name: fallbackName,
       description:
         (typeof payload.description === "string" && payload.description.slice(0, 4000)) ||
         "Invalid skill metadata",
@@ -286,7 +303,7 @@ export async function parseSkill(
     );
   }
 
-  const paths = standalone ? [path] : (await collectFiles(dirname(path))).sort();
+  const paths = standalone ? [path] : (await collectFiles(sourceRoot, dirname(path))).sort();
   const files = await skillFiles(paths, sourceRoot);
   if (
     source === "builtin" &&
@@ -317,18 +334,10 @@ export async function parseSkill(
 async function scanDir(
   directory: string,
   source: string,
-  sourceRoot?: string,
+  root: string,
 ): Promise<DiscoveredSkill[]> {
-  let isDir: boolean;
-  try {
-    isDir = (await stat(directory)).isDirectory();
-  } catch {
-    return [];
-  }
-  if (!isDir) return [];
-  const root = sourceRoot ?? directory;
   const result: DiscoveredSkill[] = [];
-  const allFiles = (await collectFiles(directory)).sort();
+  const allFiles = (await collectFiles(root, directory)).sort();
   const skillFiles = allFiles.filter((f) => f.split(sep).at(-1) === "SKILL.md");
   for (const path of skillFiles) {
     try {
@@ -340,19 +349,30 @@ async function scanDir(
   return result;
 }
 
-async function declaredSkillPaths(dir: string, ignored: Set<string>): Promise<string[]> {
-  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+async function declaredSkillPaths(
+  root: string,
+  dir: string,
+  ignored: Set<string>,
+  unavailableNames?: Set<string>,
+): Promise<string[]> {
+  const entries = await readSkillDirectory(root, dir);
   const paths: string[] = [];
   for (const entry of entries) {
     const path = join(dir, entry.name);
-    if (entry.isFile() && entry.name === "SKILL.md") paths.push(path);
+    if (entry.name === "SKILL.md") {
+      if (entry.isFile()) paths.push(path);
+      // Remember direct-child linked declarations without following the link.
+      if (entry.isSymbolicLink() && dirname(dir) === root) {
+        unavailableNames?.add(basename(dir));
+      }
+    }
     if (
       entry.isDirectory() &&
       !entry.name.startsWith(".") &&
       entry.name !== "node_modules" &&
       !ignored.has(path)
     ) {
-      paths.push(...(await declaredSkillPaths(path, ignored)));
+      paths.push(...(await declaredSkillPaths(root, path, ignored, unavailableNames)));
     }
   }
   return paths;
@@ -362,6 +382,7 @@ export async function discoverRaw(
   cwd?: string,
   configured?: string[],
   onlyProject = false,
+  unavailableNames?: Set<string>,
 ): Promise<DiscoveredSkill[]> {
   const env = new NodeExecutionEnv({ cwd: cwd ?? process.cwd(), shellEnv: {} });
   const roots = skillRoots(cwd, configured).filter(
@@ -373,7 +394,7 @@ export async function discoverRaw(
       const mirrors = root.source === "project" ? await legacyMirrorRoots(root.path) : [];
       const [skills, declared] = await Promise.all([
         loadSkillRoot(env, root, BACKGROUND_CONTEXT, mirrors),
-        declaredSkillPaths(root.path, new Set(mirrors)),
+        declaredSkillPaths(root.path, root.path, new Set(mirrors), unavailableNames),
       ]);
       const loaded = new Map(skills.map((skill) => [skill.filePath, skill]));
       const paths = new Set([...loaded.keys(), ...declared]);
@@ -407,8 +428,11 @@ function resolveEffective(records: DiscoveredSkill[]): DiscoveredSkill[] {
   );
 }
 
-export async function discover(cwd: string = "."): Promise<DiscoveredSkill[]> {
-  return resolveEffective(await discoverRaw(cwd));
+export async function discover(
+  cwd: string = ".",
+  configured?: string[],
+): Promise<DiscoveredSkill[]> {
+  return resolveEffective(await discoverRaw(cwd, configured));
 }
 
 export function toSkillInfo(
@@ -475,7 +499,10 @@ export async function findSkill(
   cwd?: string,
   configured?: string[],
 ): Promise<DiscoveredSkill | undefined> {
-  const records = await discoverRaw(cwd, configured);
+  return selectSkill(await discoverRaw(cwd, configured), skillId);
+}
+
+function selectSkill(records: DiscoveredSkill[], skillId: string): DiscoveredSkill | undefined {
   return (
     records.find((record) => record.skillId === skillId) ??
     resolveEffective(records).find(
@@ -502,20 +529,11 @@ export async function getSkillContent(
   cwd?: string,
   configured?: string[],
 ): Promise<SkillContentResult> {
-  const record = await findSkill(skillId, cwd, configured);
+  const unavailableNames = new Set<string>();
+  const records = await discoverRaw(cwd, configured, false, unavailableNames);
+  const record = selectSkill(records, skillId);
   if (!record?.root) {
-    // Keep the legacy content errors for named entries excluded by discovery.
-    if (/^[a-z0-9][a-z0-9._-]*$/.test(skillId)) {
-      for (const root of skillRoots(cwd, configured)) {
-        const directory = join(root.path, skillId);
-        if (!(await isSkillPathSafe(root.anchor, directory))) continue;
-        const entry = await lstat(join(directory, "SKILL.md")).catch(() => null);
-        if (entry?.isSymbolicLink()) return { ok: false, error: "unavailable" };
-        if (entry?.isFile() && entry.size > MAX_SKILL_BYTES)
-          return { ok: false, error: "too-large" };
-      }
-    }
-    return { ok: false, error: "not-found" };
+    return { ok: false, error: unavailableNames.has(skillId) ? "unavailable" : "not-found" };
   }
   let content: string;
   try {
@@ -540,9 +558,12 @@ export async function getSkillContent(
   };
 }
 
-export async function validateDirectory(directory: string): Promise<SkillValidation[]> {
+export async function validateDirectory(
+  directory: string,
+  workspace: string = directory,
+): Promise<SkillValidation[]> {
   const path = resolve(directory);
-  const records = await scanDir(path, "project", path);
+  const records = await scanDir(path, "project", resolve(workspace));
   if (records.length === 0) {
     return [
       {
