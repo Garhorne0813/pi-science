@@ -166,12 +166,15 @@ async function fixture(
 
 describe("agent-core product turns", () => {
   it("silently retires an idle worker and admits a concurrent prompt once after cleanup", async () => {
-    const probeGate = Promise.withResolvers<void>();
-    const cleanupGate = Promise.withResolvers<void>();
-    const onWorkerExit = vi
-      .fn()
-      .mockReturnValueOnce(cleanupGate.promise)
-      .mockResolvedValue(undefined);
+    let releaseProbe!: () => void;
+    const probeGate = new Promise<void>((resolve) => {
+      releaseProbe = resolve;
+    });
+    let releaseCleanup!: () => void;
+    const cleanupGate = new Promise<void>((resolve) => {
+      releaseCleanup = resolve;
+    });
+    const onWorkerExit = vi.fn().mockReturnValueOnce(cleanupGate).mockResolvedValue(undefined);
     let concurrent: ReturnType<NodeSessionService["command"]> | undefined;
     try {
       const { cwd, id, service, core, hub, events, requests } = await fixture(
@@ -186,7 +189,7 @@ describe("agent-core product turns", () => {
         const result = await sendCommand(...args);
         if (args[0] === "get_state") {
           idleProbeWaiting = true;
-          await probeGate.promise;
+          await probeGate;
         }
         return result;
       });
@@ -208,7 +211,7 @@ describe("agent-core product turns", () => {
       });
       // Admission begins while the idle snapshot is still in flight.
       await vi.waitFor(() => expect(waitForMutation).toHaveBeenCalledWith(canonicalCwd, id));
-      probeGate.resolve();
+      releaseProbe();
       await vi.waitFor(() => expect(onWorkerExit).toHaveBeenCalledOnce(), { timeout: 10_000 });
       expect(original.isClosed).toBe(true);
       expect(core.processCount).toBe(0);
@@ -227,7 +230,7 @@ describe("agent-core product turns", () => {
         new Promise((resolve) => setTimeout(resolve, 50, "waiting")),
       ]);
       expect(beforeCleanup).toBe("waiting");
-      cleanupGate.resolve();
+      releaseCleanup();
       const second = await concurrent;
       expect(second.success).toBe(true);
       expect(core.liveRuntime(cwd)).not.toBe(original);
@@ -253,8 +256,8 @@ describe("agent-core product turns", () => {
         [],
       );
     } finally {
-      probeGate.resolve();
-      cleanupGate.resolve();
+      releaseProbe();
+      releaseCleanup();
       await concurrent?.catch(() => undefined);
     }
   }, 30_000);
