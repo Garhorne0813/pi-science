@@ -327,7 +327,9 @@ export function ProjectsLayout() {
               </button>
               <IconButton icon={ChevronsLeft} label={t("shell.collapseContextPanel")} title={t("shell.collapseContextPanel")} aria-controls="workspace-context-panel" aria-expanded={!contextPanelCollapsed} onClick={closeContextPanel} className="hover:bg-surface-hover" />
             </header>
-            <Suspense fallback={<div role="status" className="min-h-0 flex-1 p-2 text-ui-label text-muted">{t("inspector.loading")}</div>}><SidebarMainArea key={activeCwd} cwd={activeCwd} /></Suspense>
+            <Suspense fallback={<div role="status" className="min-h-0 flex-1 p-2 text-ui-label text-muted">{t("inspector.loading")}</div>}>
+              <SidebarMainArea key={activeCwd} cwd={activeCwd} supportsFileTree={supportsFileTree} />
+            </Suspense>
           </div>
             <div
               role="separator"

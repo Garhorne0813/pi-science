@@ -104,6 +104,79 @@ describe("single workspace sidebar", () => {
     expect(screen.getByTestId("path").textContent).toBe(path);
   });
 
+  it("toggles the file tree and closes the maximized pane when there are no preview tabs", async () => {
+    renderWorkspaceShell();
+    const files = await screen.findByRole("button", { name: "Files" });
+    const tree = { name: "Workspace file tree" };
+
+    expect(files).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(files);
+    expect(await screen.findByRole("region", tree)).toBeInTheDocument();
+    expect(files).toHaveAttribute("aria-pressed", "true");
+
+    act(() => useUiStore.getState().setInspectorMaximized(true));
+    await userEvent.click(files);
+    expect(screen.queryByRole("region", tree)).not.toBeInTheDocument();
+    expect(screen.queryByRole("separator", { name: "Resize preview panel" })).not.toBeInTheDocument();
+    expect(files).toHaveAttribute("aria-pressed", "false");
+    expect(useUiStore.getState()).toMatchObject({ inspectorOpen: false, inspectorMaximized: false });
+
+    await userEvent.click(files);
+    expect(await screen.findByRole("region", tree)).toBeInTheDocument();
+    expect(files).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("keeps the active preview mounted when the sidebar Files button closes the tree", async () => {
+    renderWorkspaceShell();
+    const files = await screen.findByRole("button", { name: "Files" });
+    await userEvent.click(files);
+    await screen.findByRole("region", { name: "Workspace file tree" });
+    act(() => useUiStore.getState().openInspector({
+      variant: "file", path: "notes.md", filename: "notes.md", root: "workspace", cwd: "proj", content: "# Notes",
+    }));
+    const preview = await screen.findByRole("button", { name: "Inspector control" });
+    const { inspectorTabs, activeInspectorTabId } = useUiStore.getState();
+
+    await userEvent.click(files);
+
+    expect(screen.queryByRole("region", { name: "Workspace file tree" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Inspector control" })).toBe(preview);
+    expect(useUiStore.getState()).toMatchObject({ inspectorOpen: true, inspectorTabs, activeInspectorTabId });
+  });
+
+  it("reopens the file tree on the first sidebar click after hiding the inspector", async () => {
+    renderWorkspaceShell();
+    const files = await screen.findByRole("button", { name: "Files" });
+    const tree = { name: "Workspace file tree" };
+    await userEvent.click(files);
+    await screen.findByRole("region", tree);
+
+    await userEvent.click(screen.getByRole("button", { name: "Hide preview panel" }));
+    expect(useUiStore.getState().fileTreeOpen).toBe(true);
+    expect(screen.queryByRole("region", tree)).not.toBeInTheDocument();
+    expect(files).toHaveAttribute("aria-pressed", "false");
+    expect(files).not.toHaveClass("bg-surface-raised");
+
+    await userEvent.click(files);
+    expect(await screen.findByRole("region", tree)).toBeInTheDocument();
+    expect(files).toHaveAttribute("aria-pressed", "true");
+    expect(files).toHaveClass("bg-surface-raised");
+  });
+
+  it("keeps the embedded tree hidden on the standalone Files route", async () => {
+    renderWorkspaceShell("/workspace/proj/files");
+    const files = await screen.findByRole("button", { name: "Files" });
+    await userEvent.click(files);
+    await userEvent.click(files);
+
+    expect(files).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByRole("region", { name: "Workspace file tree" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/files");
+
+    await userEvent.click(screen.getByRole("link", { name: "Run history" }));
+    expect(await screen.findByRole("region", { name: "Workspace file tree" })).toBeInTheDocument();
+  });
+
   it.each([
     ["/new", "proj\0\0default"],
     ["/session/s1", "s1"],
@@ -394,33 +467,46 @@ describe("WorkspaceSessionList", () => {
     expect(search.closest("label")).toHaveClass("bg-surface-2");
   });
 
-  it("keeps the conversation list mounted while opening the file tree", async () => {
+  it("keeps the conversation list and search mounted while toggling the file tree", async () => {
     const loadSessions = vi.fn(async () => []);
     useRuntimeStore.setState({ sessions: [session("s1", "Protein study"), session("s2", "Genome study")], activeSessionId: "s1", sessionsHasMore: true, loadSessions });
-    renderList();
-    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Protein" } });
+    renderWorkspaceShell("/workspace/proj/session/s1");
+    fireEvent.change(await screen.findByRole("searchbox"), { target: { value: "Protein" } });
     expect(screen.queryByRole("button", { name: "Genome study" })).not.toBeInTheDocument();
     expect(screen.getAllByText(/Search covers loaded conversations only;/)).toHaveLength(2);
     const row = screen.getByRole("button", { name: "Protein study" });
-    await userEvent.click(screen.getByRole("button", { name: "Files" }));
+    const files = screen.getByRole("button", { name: "Files" });
+    await userEvent.click(files);
     expect(row).toBeInTheDocument();
     expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/session/s1");
     expect(useUiStore.getState()).toMatchObject({ fileTreeOpen: true, inspectorOpen: true });
     expect(screen.getByRole("searchbox")).toHaveValue("Protein");
     expect(screen.getByRole("button", { name: "Protein study" })).toBe(row);
+    await userEvent.click(files);
+    expect(useUiStore.getState().fileTreeOpen).toBe(false);
+    expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/session/s1");
+    expect(screen.getByRole("searchbox")).toHaveValue("Protein");
+    expect(screen.getByRole("button", { name: "Protein study" })).toBe(row);
+    expect(screen.queryByRole("button", { name: "Genome study" })).not.toBeInTheDocument();
     expect(loadSessions).not.toHaveBeenCalled();
     act(() => useRuntimeStore.setState({ sessions: [...useRuntimeStore.getState().sessions, session("s3", "Protein follow-up")] }));
     expect(screen.getByRole("button", { name: "Protein follow-up" })).toBeInTheDocument();
   });
 
-  it("opens the file tree preview and closes the narrow drawer", async () => {
+  it("closes the narrow drawer when opening or closing the file tree", async () => {
     vi.stubGlobal("innerWidth", 375);
     useUiStore.setState({ contextPanelCollapsed: false });
     renderList();
-    await userEvent.click(screen.getByRole("button", { name: "Files" }));
+    const files = screen.getByRole("button", { name: "Files" });
+    await userEvent.click(files);
     expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/session/s1");
     expect(useUiStore.getState().fileTreeOpen).toBe(true);
     expect(useUiStore.getState().contextPanelCollapsed).toBe(true);
+
+    act(() => useUiStore.getState().setContextPanelCollapsed(false));
+    await userEvent.click(files);
+    expect(useUiStore.getState()).toMatchObject({ fileTreeOpen: false, contextPanelCollapsed: true });
+    expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/session/s1");
   });
 
   it("supports keyboard menu navigation, Escape focus return, and fork", async () => {

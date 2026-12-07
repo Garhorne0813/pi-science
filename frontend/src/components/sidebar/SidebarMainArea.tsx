@@ -9,13 +9,17 @@ import { useMemorySummary } from "../../lib/memory";
 import { WorkspaceSessionList } from "./WorkspaceSessionList";
 import { closeSidebarOnNarrow, useNewWorkspaceConversation, useWorkspaceSidebar } from "./workspace-navigation";
 
-export function SidebarMainArea({ cwd, renderSessions }: { cwd: string; renderSessions?: (query: string) => ReactNode }) {
+export function SidebarMainArea({ cwd, supportsFileTree = true, renderSessions }: {
+  cwd: string;
+  supportsFileTree?: boolean;
+  renderSessions?: (query: string) => ReactNode;
+}) {
   const { t } = useTranslation();
   const location = useLocation();
   const query = useWorkspaceSidebar(state => state.cwd === cwd ? state.query : "");
   const setQuery = useWorkspaceSidebar(state => state.setQuery);
   const settingsOpen = useUiStore(state => state.settingsOpen);
-  const fileTreeOpen = useUiStore(state => state.fileTreeOpen);
+  const fileTreeVisible = useUiStore(state => supportsFileTree && state.inspectorOpen && state.fileTreeOpen);
   const setFileTreeOpen = useUiStore(state => state.setFileTreeOpen);
   const newConversation = useNewWorkspaceConversation(cwd);
   const { data: memorySummary } = useMemorySummary(cwd);
@@ -59,9 +63,9 @@ export function SidebarMainArea({ cwd, renderSessions }: { cwd: string; renderSe
     <nav aria-label={t("shell.primaryNav")} className="mb-2.5 flex shrink-0 flex-col gap-0.5 border-b border-faint pb-2.5">
       <button
         type="button"
-        aria-pressed={fileTreeOpen}
-        onClick={() => { setFileTreeOpen(true); closeSidebarOnNarrow(); }}
-        className={`${linkClass} relative w-full text-left ${fileTreeOpen ? "bg-surface-raised font-medium text-text shadow-sm before:absolute before:left-0 before:h-4 before:w-[3px] before:rounded-r-full before:bg-accent before:content-[''] [&_svg]:text-accent" : ""}`}
+        aria-pressed={fileTreeVisible}
+        onClick={() => { setFileTreeOpen(!fileTreeVisible); closeSidebarOnNarrow(); }}
+        className={`${linkClass} relative w-full text-left ${fileTreeVisible ? "bg-surface-raised font-medium text-text shadow-sm before:absolute before:left-0 before:h-4 before:w-[3px] before:rounded-r-full before:bg-accent before:content-[''] [&_svg]:text-accent" : ""}`}
       >
         <FileText size={15} /><span className="min-w-0 flex-1 truncate">{t("nav.files")}</span>
       </button>
