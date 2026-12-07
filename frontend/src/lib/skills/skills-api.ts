@@ -33,6 +33,11 @@ const listQuery = <T,>(cwd: string) => ({ queryKey: skillsKey("list", cwd), quer
 /** Skill dependency readiness — cached per skill id + workspace. */
 export const skillReadinessKey = (skillId: string, cwd: string | null) => skillsKey("readiness", skillId, cwd);
 
+export const skillReadinessQuery = <T = SkillReadiness,>(skillId: string, cwd?: string) => ({
+  queryKey: skillReadinessKey(skillId, cwd ?? null),
+  queryFn: () => apiRequest<T>(`/api/skills/${encodeURIComponent(skillId)}/readiness${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`),
+});
+
 /** SKILL.md preview content — cached per skill id + workspace. */
 export const skillContentKey = (skillId: string, cwd: string | null) => skillsKey("content", skillId, cwd);
 
@@ -49,11 +54,7 @@ export const skillsApi = {
 
   /** Dependency readiness for one skill (blocked/ready + per-requirement probes). */
   readiness<T = SkillReadiness>(skillId: string, cwd?: string): Promise<T> {
-    const cwdPart = cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";
-    return queryClient.fetchQuery({
-      queryKey: skillReadinessKey(skillId, cwd ?? null),
-      queryFn: () => apiRequest<T>(`/api/skills/${encodeURIComponent(skillId)}/readiness${cwdPart}`),
-    });
+    return queryClient.fetchQuery(skillReadinessQuery<T>(skillId, cwd));
   },
 
   /** Read-only SKILL.md content for the preview (project > user > builtin). */

@@ -186,16 +186,16 @@ describe("SettingsContent", () => {
     expect(screen.getByText("All projects")).toBeInTheDocument();
   });
 
-  it("shows separate Built-in and User Skills tables inside Settings", async () => {
+  it("shows separate Built-in and User Skills sections inside Settings", async () => {
     renderContent(null);
     await screen.findByRole("tablist", { name: "Settings" });
     fireEvent.click(screen.getByRole("tab", { name: "Skills" }));
-    expect(await screen.findByText("Analyze alpha data")).toBeInTheDocument();
-    expect(screen.getByLabelText("Enable alpha")).toBeChecked();
+    expect(await screen.findByRole("switch", { name: "Enable alpha" })).toBeChecked();
     expect(screen.getByRole("heading", { name: "Built-in Skills" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "User Skills" })).toBeInTheDocument();
-    expect(screen.getAllByRole("table")).toHaveLength(2);
-    expect(screen.queryByRole("columnheader", { name: "Actions" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Analyze alpha data")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show details for alpha" }));
+    expect(screen.getByText("Analyze alpha data")).toBeVisible();
     expect(screen.queryByText("Scientific Environment")).not.toBeInTheDocument();
     expect(screen.queryByText("Project Skills")).not.toBeInTheDocument();
   });
@@ -313,7 +313,7 @@ describe("SettingsContent", () => {
     expect(useUiStore.getState().theme).toBe("dark");
     expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Skills" }));
-    expect(await screen.findByText("Analyze alpha data")).toBeInTheDocument();
+    expect(await screen.findByRole("switch", { name: "Enable alpha" })).toBeChecked();
     await act(async () => resolveModel(jsonResponse(nativeSnapshot)));
   });
 

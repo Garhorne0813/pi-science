@@ -1,11 +1,12 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Loader2, Plus, Search } from "lucide-react";
-import type { McpConnector, McpConnectorCreate, McpRuntimeConfig, McpToolSummary } from "@pi-science/contracts";
+import type { McpConnector, McpConnectorCreate, McpProbeResult, McpRuntimeConfig } from "@pi-science/contracts";
 import { useTranslation } from "react-i18next";
 import { mcpConnectorsKey, mcpConnectorsQuery, settingsApi } from "../../lib/settings";
 import { McpRow } from "./McpRow";
 import { McpConnectorDetails } from "./McpConnectorDetails";
+import { orderSettingsItems } from "./settings-list-order";
 import { SettingsSelectMenu } from "./SettingsSelectMenu";
 
 type Transport = McpConnectorCreate["transport"];
@@ -30,8 +31,7 @@ type ConnectorMutation = { id: string; action: () => Promise<void> };
 export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string | null; active?: boolean }) {
   const { t } = useTranslation();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [tools, setTools] = useState<McpToolSummary[]>([]);
-  const [toolsCachedAt, setToolsCachedAt] = useState<number | null>(null);
+  const [probes, setProbes] = useState<Record<string, { revision: number; result: McpProbeResult }>>({});
   const [form, setForm] = useState<FormState>(blank);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<McpConnector | null>(null);
@@ -40,7 +40,7 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
-  const toolRequest = useRef(0);
+  const searchInput = useRef<HTMLInputElement>(null);
   const queryClient = useQueryClient();
   const { mutateAsync, reset } = useMutation({
     mutationKey: mcpMutation.mutationKey,
@@ -55,6 +55,7 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
   const actionsEnabled = active && busy === null;
   const refreshConnectors = () => queryClient.invalidateQueries({
     queryKey: mcpConnectorsKey,
+    exact: true,
     refetchType: "all",
   });
 
@@ -69,11 +70,23 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
   };
 
   const connectorRead = useQuery(mcpConnectorsQuery(t("settings.mcpPage.loadError")));
-  const connectors = connectorRead.data?.connectors ?? [];
+  const connectors = (connectorRead.data?.connectors ?? []).map((connector) => {
+    const probe = probes[connector.connector_id];
+    if (!connector.settings.enabled || probe?.revision !== connector.revision || !probe.result.error) return connector;
+    return { ...connector, runtime_state: probe.result.runtime_state, auth_state: probe.result.auth_state, error: probe.result.error };
+  });
+  const toolsKey = (id: string | null) => [...mcpConnectorsKey, "tools", id, workspaceCwd];
+  const refreshTools = (id: string) => queryClient.invalidateQueries({ queryKey: toolsKey(id) });
+  const toolsRead = useQuery({
+    queryKey: toolsKey(selectedId),
+    queryFn: () => settingsApi.mcpTools(selectedId!, workspaceCwd),
+    enabled: selectedId !== null,
+    retry: false,
+  });
   const formDirty = JSON.stringify(form) !== JSON.stringify(editing ? formFor(editing) : blank);
+  const query = search.trim().toLowerCase();
   const filtered = connectors.filter((connector) => {
-    const query = search.trim().toLowerCase();
-    const matchesSearch = !query || `${connector.display_name} ${connector.name} ${connector.description}`.toLowerCase().includes(query);
+    const matchesSearch = !query || `${connector.display_name} ${connector.name} ${connector.description} ${connector.source === "builtin" && connector.name === "paper-search" ? t("settings.mcpPage.paperSearchDescription") : ""}`.toLowerCase().includes(query);
     const matchesFilter = filter === "all"
       || (filter === "enabled" && connector.settings.enabled)
       || (filter === "ready" && ["ready", "connected"].includes(connector.runtime_state))
@@ -83,6 +96,11 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
       || (filter === "imported" && connector.source === "imported");
     return matchesSearch && matchesFilter;
   });
+
+  const groups = [
+    { id: "builtin", label: t("settings.mcpPage.builtinServers"), connectors: filtered.filter((connector) => connector.source === "builtin") },
+    { id: "user", label: t("settings.mcpPage.userServers"), connectors: filtered.filter((connector) => connector.source !== "builtin") },
+  ];
 
   useEffect(() => {
     const guard = (event: BeforeUnloadEvent) => { if (!(adding || editing) || !formDirty) return; event.preventDefault(); };
@@ -96,6 +114,8 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
   const updateForm = (patch: Partial<FormState>) => { setForm((current) => ({ ...current, ...patch })); setError(null); setFieldError(null); };
   const closeForm = () => { setAdding(false); setEditing(null); setAdvanced(false); setForm(blank); setFieldError(null); };
   const toggle = (connector: McpConnector, enabled: boolean) => runMutation(connector.connector_id, async () => {
+    if (!enabled && filter === "enabled") searchInput.current?.focus({ preventScroll: true });
+    await queryClient.cancelQueries({ queryKey: mcpConnectorsKey, exact: true });
     const previous = queryClient.getQueryData(mcpConnectorsKey);
     queryClient.setQueryData<{ connectors: McpConnector[] }>(mcpConnectorsKey, (current) => current ? { ...current, connectors: current.connectors.map((item) => item.connector_id === connector.connector_id ? { ...item, settings: { ...item.settings, enabled } } : item) } : current);
     try {
@@ -129,36 +149,40 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
       await refreshConnectors();
       try {
         const probe = await settingsApi.probeMcp(saved.connector_id);
+        setProbes((current) => ({ ...current, [saved.connector_id]: { revision: saved.revision, result: probe } }));
         if (probe.error) throw new Error(probe.error);
       } catch (cause) {
         setError(t("settings.mcpPage.probeAfterSaveFailed", { error: message(cause) }));
       } finally {
-        await refreshConnectors();
+        await Promise.all([refreshConnectors(), refreshTools(saved.connector_id)]);
       }
     });
   };
 
-  const select = useCallback(async (connector: McpConnector) => {
-    const request = ++toolRequest.current;
-    setSelectedId(connector.connector_id);
-    try {
-      const result = await settingsApi.mcpTools(connector.connector_id, workspaceCwd);
-      if (request === toolRequest.current) { setTools(result.tools); setToolsCachedAt(result.cached_at); }
-    } catch { if (request === toolRequest.current) { setTools([]); setToolsCachedAt(null); } }
-  }, [workspaceCwd]);
-  const toggleDetails = (connector: McpConnector) => {
-    if (selectedId === connector.connector_id) { toolRequest.current += 1; setSelectedId(null); setTools([]); setToolsCachedAt(null); return; }
-    void select(connector);
-  };
-  useEffect(() => { toolRequest.current += 1; setSelectedId(null); setTools([]); setToolsCachedAt(null); }, [workspaceCwd]);
+  useEffect(() => { setSelectedId(null); }, [workspaceCwd]);
 
-  const beginEdit = (connector: McpConnector) => { setEditing(connector); setAdding(false); setForm(formFor(connector)); setAdvanced(true); setError(null); setFieldError(null); };
+  const testConnection = (connector: McpConnector) => runMutation(connector.connector_id, async () => {
+    const result = await settingsApi.probeMcp(connector.connector_id);
+    setProbes((current) => ({ ...current, [connector.connector_id]: { revision: connector.revision, result } }));
+    await Promise.all([refreshConnectors(), refreshTools(connector.connector_id)]);
+    if (result.error) throw new Error(result.error);
+  });
+
+  const beginEdit = (connector: McpConnector) => {
+    if (connector.source === "builtin") return;
+    setEditing(connector);
+    setAdding(false);
+    setForm(formFor(connector));
+    setAdvanced(true);
+    setError(null);
+    setFieldError(null);
+  };
   if (connectorRead.isLoading) return <div className="flex min-h-[240px] items-center justify-center text-sm text-muted"><Loader2 size={18} className="mr-2 animate-spin" />{t("settings.mcpPage.loading")}</div>;
 
   return <div className="space-y-card pt-card">
     <div><p className="text-ui-body text-settings-secondary">{t("settings.mcpPage.canonicalDescription")}</p><p className="mt-1 text-[13px] text-settings-secondary">{t("settings.mcpPage.stateHint")}</p></div>
     <div className="flex flex-wrap items-center gap-2">
-      <label className="relative min-w-52 flex-1"><span className="sr-only">{t("settings.mcpPage.search")}</span><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input type="search" disabled={!actionsEnabled} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("settings.mcpPage.searchPlaceholder")} className="h-10 w-full rounded-input bg-surface-raised pl-9 pr-3 text-ui-label text-text shadow-sm outline-none transition-shadow focus:ring-2 focus:ring-accent/25" /></label>
+      <label className="relative min-w-0 flex-[1_1_13rem]"><span className="sr-only">{t("settings.mcpPage.search")}</span><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input ref={searchInput} type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("settings.mcpPage.searchPlaceholder")} className="h-10 w-full rounded-input bg-surface-raised pl-9 pr-3 text-ui-label text-text shadow-sm outline-none transition-shadow focus:ring-2 focus:ring-accent/25" /></label>
       <SettingsSelectMenu
         variant="compact"
         disabled={!actionsEnabled}
@@ -170,9 +194,75 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
       />
       <button type="button" disabled={!actionsEnabled} onClick={() => { if (adding) closeForm(); else { setEditing(null); setAdding(true); setForm(blank); setError(null); } }} className="inline-flex min-h-10 items-center gap-1.5 rounded-input bg-accent-fill px-3.5 text-ui-caption font-medium text-accent-fg shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"><Plus size={14} />{t("settings.mcpPage.addConnector")}</button>
     </div>
-    {error && <p role="alert" className="rounded-input bg-error/10 px-3 py-2 text-ui-caption text-error-text">{error}</p>}
+    {(error || connectorRead.error) && (
+      <p role="alert" className="rounded-input bg-error/10 px-3 py-2 text-ui-caption text-error-text [overflow-wrap:anywhere]">
+        {error ?? connectorRead.error?.message}
+      </p>
+    )}
     {(adding || editing) && <ConnectorForm form={form} advanced={advanced} editing={Boolean(editing)} busy={!actionsEnabled} error={fieldError} onChange={updateForm} onAdvanced={() => setAdvanced((value) => !value)} onCancel={() => { if (!formDirty || window.confirm(t("settings.mcpPage.discardConfirm"))) closeForm(); }} onSave={() => void saveConnector()} />}
-    <section className="settings-studio-card overflow-hidden rounded-card"><table className="w-full table-fixed text-left"><thead className="border-b border-faint bg-surface"><tr><th className="w-[30%] px-4 py-3 text-ui-caption font-medium text-muted">{t("settings.mcpPage.tableName")}</th><th className="hidden w-[30%] px-4 py-3 text-ui-caption font-medium text-muted md:table-cell">{t("settings.mcpPage.tableDescription")}</th><th className="w-[24%] px-4 py-3 text-ui-caption font-medium text-muted">{t("settings.mcpPage.tableStatus")}</th><th className="w-[16%] px-4 py-3 text-ui-caption font-medium text-muted">{t("settings.mcpPage.tableActions")}</th></tr></thead><tbody className="divide-y divide-faint">{filtered.length ? filtered.map((connector) => <Fragment key={connector.connector_id}><McpRow connector={connector} selected={selectedId === connector.connector_id} busy={busy === connector.connector_id} actionsEnabled={actionsEnabled} onSelect={() => toggleDetails(connector)} onProbe={() => void mutate(connector.connector_id, async () => { const result = await settingsApi.probeMcp(connector.connector_id); if (result.error) throw new Error(result.error); if (selectedId === connector.connector_id) await select(connector); })} onToggle={(enabled) => void toggle(connector, enabled)} />{selectedId === connector.connector_id && <McpConnectorDetails connector={connector} tools={tools} toolsCachedAt={toolsCachedAt} workspaceCwd={workspaceCwd} actionsEnabled={actionsEnabled} onRefresh={() => void select(connector)} onProbe={() => void mutate(connector.connector_id, async () => { const result = await settingsApi.probeMcp(connector.connector_id); if (result.error) throw new Error(result.error); await select(connector); })} onEdit={() => beginEdit(connector)} onCredentialMutation={(action) => mutate(connector.connector_id, action)} onDelete={() => { if (window.confirm(t("settings.mcpPage.deleteConfirm", { name: connector.display_name }))) void mutate(connector.connector_id, async () => { await settingsApi.deleteMcp(connector.connector_id); setSelectedId(null); }); }} onSetDecision={(tool, decision) => void mutate(connector.connector_id, async () => { if (workspaceCwd && decision === "inherit") await settingsApi.clearMcpToolDecision(connector.connector_id, tool.name, workspaceCwd); else await settingsApi.setMcpToolDecision(connector.connector_id, tool.name, decision as "allow" | "ask" | "deny", workspaceCwd); await select(connector); })} />}</Fragment>) : <tr><td colSpan={4} className="px-4 py-8 text-center text-sm text-muted">{connectors.length ? t("settings.mcpPage.noMatches") : t("settings.mcpPage.empty")}</td></tr>}</tbody></table></section>
+    {groups.filter((group) => group.connectors.length).map((group) => (
+      <section key={group.id} aria-labelledby={`mcp-${group.id}-heading`} className="space-y-2">
+        <h2 id={`mcp-${group.id}-heading`} className="px-1 text-ui-body font-semibold text-text">{group.label}</h2>
+        <ul role="list" className="settings-studio-card divide-y divide-faint rounded-card">
+          {orderSettingsItems(group.connectors, (connector) => ({
+            name: connector.display_name, id: connector.connector_id, enabled: connector.settings.enabled,
+          })).map((connector) => {
+            const id = connector.connector_id;
+            const selected = selectedId === id;
+            const probe = probes[id]?.revision === connector.revision ? probes[id].result : undefined;
+            return (
+              <McpRow
+                key={id}
+                connector={connector}
+                selected={selected}
+                busy={busy === id}
+                actionsEnabled={actionsEnabled}
+                onSelect={() => setSelectedId(selected ? null : id)}
+                onToggle={(enabled) => void toggle(connector, enabled)}
+              >
+                {selected && (
+                  <McpConnectorDetails
+                    connector={connector}
+                    tools={toolsRead.data?.tools ?? []}
+                    toolsCachedAt={toolsRead.data?.cached_at ?? null}
+                    toolsLoading={toolsRead.isFetching}
+                    toolsError={toolsRead.error?.message}
+                    probe={probe}
+                    workspaceCwd={workspaceCwd}
+                    actionsEnabled={actionsEnabled}
+                    onRefresh={() => void toolsRead.refetch()}
+                    onProbe={() => void testConnection(connector)}
+                    onEdit={() => beginEdit(connector)}
+                    onCredentialMutation={(action) => mutate(id, action)}
+                    onDelete={() => {
+                      if (window.confirm(t("settings.mcpPage.deleteConfirm", { name: connector.display_name }))) {
+                        void mutate(id, async () => {
+                          await settingsApi.deleteMcp(id);
+                          setSelectedId(null);
+                        });
+                      }
+                    }}
+                    onSetDecision={(tool, decision) => void mutate(id, async () => {
+                      if (workspaceCwd && decision === "inherit") {
+                        await settingsApi.clearMcpToolDecision(id, tool.name, workspaceCwd);
+                      } else if (decision !== "inherit") {
+                        await settingsApi.setMcpToolDecision(id, tool.name, decision, workspaceCwd);
+                      }
+                      await refreshTools(id);
+                    })}
+                  />
+                )}
+              </McpRow>
+            );
+          })}
+        </ul>
+      </section>
+    ))}
+    {!filtered.length && (connectors.length > 0 || !connectorRead.isError) && (
+      <p className="settings-studio-card rounded-card px-4 py-8 text-center text-sm text-muted">
+        {t(connectors.length ? "settings.mcpPage.noMatches" : "settings.mcpPage.empty")}
+      </p>
+    )}
   </div>;
 }
 

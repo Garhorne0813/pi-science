@@ -398,6 +398,7 @@ describe("settings host across the drawer/dialog breakpoint", () => {
     act(() => useUiStore.getState().openSettings(null, "mcp"));
     const firstDialog = await screen.findByRole("dialog", { name: "Settings" });
     fireEvent.click(await screen.findByRole("button", { name: "Show details for Lab connector" }));
+    fireEvent.click(await screen.findByText("Optional access credential"));
     fireEvent.change(await screen.findByLabelText("API key or token"), { target: { value: "test-secret" } });
     fireEvent.click(screen.getByRole("button", { name: "Save authentication" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(credentialUrl, expect.objectContaining({ method: "PUT" })));
@@ -407,20 +408,20 @@ describe("settings host across the drawer/dialog breakpoint", () => {
       expect(firstDialog).not.toBeInTheDocument();
     }
     act(() => useUiStore.getState().openSettings(transition === "reopen" ? null : "project", "mcp"));
-    const toggle = await screen.findByRole("checkbox", { name: "Enable Lab connector" });
+    const toggle = await screen.findByRole("switch", { name: "Enable Lab connector" });
     expect(screen.getByRole("dialog", { name: "Settings" })).not.toBe(firstDialog);
     expect(screen.getByRole("button", { name: "Add connector" })).toBeDisabled();
-    expect(toggle).toBeDisabled();
+    expect(toggle).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(toggle);
     expect(fetchMock.mock.calls.some(([url]) => url === settingsUrl)).toBe(false);
 
     await act(async () => finishSave());
-    await waitFor(() => expect(toggle).toBeEnabled());
+    await waitFor(() => expect(toggle).not.toHaveAttribute("aria-disabled"));
     fireEvent.click(toggle);
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(settingsUrl, expect.objectContaining({
       method: "PUT", body: expect.stringContaining('"revision":2'),
     })));
-    await waitFor(() => expect(toggle).toBeEnabled());
+    await waitFor(() => expect(toggle).not.toHaveAttribute("aria-disabled"));
   });
 
   it("moves to an externally requested section in place without remounting the open dialog", async () => {
