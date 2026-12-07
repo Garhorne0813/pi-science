@@ -1,4 +1,5 @@
 import { get } from "node:https";
+import { isIP } from "node:net";
 import { request } from "node:http";
 import { checkServerIdentity, connect } from "node:tls";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
@@ -30,13 +31,13 @@ function read(url: string, ca?: string) {
   });
 }
 
-async function fixture() {
+async function fixture(hostname?: string) {
   root = await realpath(await mkdtemp(join(tmpdir(), "sandbox-tls-fixture-")));
   const control = join(root, "control"),
     workspace = join(root, "workspace");
   await mkdir(control);
   await mkdir(workspace);
-  upstream = await httpsUpstream(control, workspace);
+  upstream = await httpsUpstream(control, workspace, hostname);
   return upstream;
 }
 
@@ -63,6 +64,7 @@ function throughProxy(port: number, host: string, endpoint: string, ca?: string)
       const secure = connect({
         socket,
         ca,
+        servername: isIP(host) ? undefined : host,
         rejectUnauthorized: true,
         checkServerIdentity: (_name, certificate) => checkServerIdentity(host, certificate),
       });
@@ -111,5 +113,50 @@ it.skipIf(!["linux", "darwin"].includes(process.platform))(
     await expect(readTarget(target.deniedEndpoint)).rejects.toMatchObject({ statusCode: 403 });
     allowed = false;
     await expect(readTarget()).rejects.toMatchObject({ statusCode: 403 });
+  },
+);
+
+it.skipIf(!["linux", "darwin"].includes(process.platform))(
+  "connects an HTTPS URL grant to an RFC1918 DNS answer with matching TLS identity",
+  async () => {
+    const host = "api.company.internal";
+    const target = await fixture(host);
+    const endpoint = `${host}:${target.port}`;
+    let lookups = 0;
+    proxy = await startSandboxNetwork(
+      {
+        mode: "allowlist",
+        allowedDomains: [],
+        deniedDomains: [],
+        urlRules: [{ host, port: target.port, transport: "https", decision: "allow" }],
+      },
+      undefined,
+      undefined,
+      {
+        localAddresses: () => [],
+        resolve: (name, _options, callback) => {
+          expect(name).toBe(host);
+          lookups++;
+          callback(null, [{ address: target.host, family: 4 }]);
+        },
+      },
+    );
+
+    await expect(
+      throughProxy(proxy.httpPort, host, endpoint, target.certificate),
+    ).resolves.toContain("sandbox-fixture-ok");
+    expect(lookups).toBe(1);
+    await expect(
+      throughProxy(proxy.httpPort, target.host, target.endpoint, target.certificate),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    await expect(
+      throughProxy(
+        proxy.httpPort,
+        host,
+        `${host}:${target.deniedEndpoint.split(":")[1]}`,
+        target.certificate,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect(lookups).toBe(1);
   },
 );

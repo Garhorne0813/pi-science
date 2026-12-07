@@ -228,3 +228,13 @@ it("still asks for an unapproved private IP in auto mode", async () => {
   item.bridge.notify("extension_ui_response", { id: item.events[0]!.id, value: "deny_once" });
   expect(await result).toMatchObject({ details: { status: "denied" } });
 });
+
+it("honors a matching HTTPS URL denial before opening a hostname approval", async () => {
+  await changeNetworkGrant(
+    { profile: "analysis", domain: "https://api.example.org/v1", decision: "deny" },
+    "settings",
+  );
+  const { run, events } = request();
+  expect(await run()).toMatchObject({ details: { status: "denied" } });
+  expect(events).toHaveLength(0);
+});

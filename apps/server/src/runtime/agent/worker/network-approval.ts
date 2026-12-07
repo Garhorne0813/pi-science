@@ -39,7 +39,12 @@ export async function requestNetworkAccess(
     const before = await readNetworkGrants();
     const decision = before.rules.some(
       (rule) =>
-        rule.profile === profile && rule.decision === "deny" && domainMatches(domain, rule.domain),
+        rule.profile === profile &&
+        rule.decision === "deny" &&
+        (domainMatches(domain, rule.domain) ||
+          // The proxy checks the requested transport before prompting for a
+          // legacy IP grant. A hostname prompt is always for HTTPS on 443.
+          (!target && rule.domain === `https://${domain}:443`)),
     )
       ? "deny"
       : before.rules.find((rule) => rule.profile === profile && rule.domain === domain)?.decision;

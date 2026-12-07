@@ -1,28 +1,111 @@
+import { lookup, type LookupAddress } from "node:dns";
 import {
   createServer as httpServer,
   request as httpRequest,
   type IncomingHttpHeaders,
 } from "node:http";
-import { connect, createServer, isIP, type Socket } from "node:net";
+import { BlockList, connect, createServer, isIP, type Socket } from "node:net";
 import {
   createResolvedAddressGuard,
+  ResolvedAddressDeniedError,
   type ResolvedAddressGuardOptions,
 } from "@anthropic-ai/sandbox-runtime/dist/sandbox/resolved-address-guard.js";
+import type { NetworkTransport } from "./network-grant-state.js";
 import type { SandboxPolicy } from "./policy.js";
 
-/** SRT leaves RFC1918 DNS answers enabled by default. Require an explicit
- * IP:port allowance for them, both on lookup and when rechecking open sockets. */
-export function sandboxAddressGuard(
-  network: SandboxPolicy["network"],
-  resolver: Pick<ResolvedAddressGuardOptions, "resolve" | "localAddresses"> = {},
-) {
-  return createResolvedAddressGuard({
-    ...resolver,
-    ...(network.mode === "allowlist"
-      ? { allowedDomains: network.allowedDomains, deniedDomains: network.deniedDomains }
-      : {}),
-    deniedResolvedAddresses: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
+const rfc1918 = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
+const privateIPv4 = new BlockList();
+for (const cidr of rfc1918) {
+  const [range, prefix] = cidr.split("/");
+  privateIPv4.addSubnet(range!, Number(prefix));
+}
+
+const normalizeHost = (host: string) => host.toLowerCase().replace(/\.$/, "");
+type Network = SandboxPolicy["network"];
+
+function hasLiteralAllow(host: string, port: number, allowed: readonly string[]) {
+  return allowed.some((pattern) => {
+    const [name, rawPort] = pattern.split(":");
+    return name === host && (!rawPort || Number(rawPort) === port);
   });
+}
+
+function urlRuleMatches(
+  rule: { host: string; port: number; transport: NetworkTransport },
+  host: string,
+  port: number,
+  transport: NetworkTransport,
+) {
+  return rule.host === normalizeHost(host) && rule.port === port && rule.transport === transport;
+}
+
+/** The URL exception applies only to RFC1918 IPv4 answers for the approved
+ * endpoint. The second SRT guard still enforces address denies and protects
+ * loopback, link-local, metadata and this host's own interfaces. */
+export function sandboxAddressGuard(
+  network: Network,
+  resolver: Pick<ResolvedAddressGuardOptions, "resolve" | "localAddresses"> = {},
+  transport: NetworkTransport = "https",
+) {
+  const urlRules = network.mode === "allowlist" ? (network.urlRules ?? []) : [];
+  const deniedDomains =
+    network.mode === "allowlist"
+      ? [
+          ...network.deniedDomains,
+          ...urlRules
+            .filter((rule) => rule.decision === "deny" && rule.transport === transport)
+            .map((rule) => `${rule.host}:${rule.port}`),
+        ]
+      : [];
+  const allowedDomains = network.mode === "allowlist" ? network.allowedDomains : [];
+  const base = createResolvedAddressGuard({
+    ...resolver,
+    allowedDomains,
+    deniedDomains,
+    deniedResolvedAddresses: rfc1918,
+  });
+  if (!urlRules.some((rule) => rule.decision === "allow" && rule.transport === transport))
+    return base;
+  const urlGuard = createResolvedAddressGuard({ ...resolver, deniedDomains });
+  const hasUrlAllow = (host: string, port: number) =>
+    urlRules.some(
+      (rule) => rule.decision === "allow" && urlRuleMatches(rule, host, port, transport),
+    );
+  const permits = (host: string, address: string, port: number) => {
+    if (!hasUrlAllow(host, port)) return base.permits(host, address, port);
+    // Legacy IP grants keep their existing behavior. URL-only literals
+    // pass the hard address guard even though they skip DNS.
+    const literal = normalizeHost(host);
+    if (isIP(literal) && !hasLiteralAllow(literal, port, allowedDomains))
+      return urlGuard.permits("url-target.invalid", address, port);
+    return (
+      base.permits(host, address, port) ||
+      (isIP(address) === 4 && privateIPv4.check(address) && urlGuard.permits(host, address, port))
+    );
+  };
+  const lookupFor =
+    (port: number): ReturnType<typeof base.lookupFor> =>
+    (host, options, callback) => {
+      if (!hasUrlAllow(host, port)) return base.lookupFor(port)(host, options, callback);
+      (resolver.resolve ?? lookup)(host, { ...options, all: true }, (error, addresses) => {
+        if (error) return callback(error, []);
+        const checked = addresses.filter(({ address }) => permits(host, address, port));
+        const first = checked[0];
+        if (!first) {
+          return callback(
+            new ResolvedAddressDeniedError(
+              host,
+              "no permitted address",
+              addresses.map(({ address }) => address),
+            ),
+            [],
+          );
+        }
+        if (options.all) callback(null, checked);
+        else callback(null, first.address, first.family);
+      });
+    };
+  return { permits, lookupFor };
 }
 
 /** TLS ClientHello parser. Fragmented records are assembled before parsing;
@@ -88,11 +171,11 @@ export function clientHelloServerName(records: Buffer): string | null | undefine
 export function domainAllowed(
   host: string,
   port: number,
-  network: SandboxPolicy["network"],
-  transport: "http" | "https" = "https",
+  network: Network,
+  transport: NetworkTransport = "https",
 ): boolean {
   if (network.mode !== "allowlist") return false;
-  host = host.toLowerCase().replace(/\.$/, "");
+  host = normalizeHost(host);
   if (!/^[a-z0-9.-]+$/.test(host) || !host.includes(".")) return false;
   const matches = (pattern: string) => {
     const [name, rawPort] = pattern.split(":");
@@ -103,30 +186,32 @@ export function domainAllowed(
       (name?.startsWith("*.") && host.endsWith(name.slice(1)) && host !== name.slice(2))
     );
   };
-  // Broad public HTTPS grants never implicitly authorize private literal endpoints.
-  if (
-    isIP(host) &&
-    !network.allowedDomains.some((pattern) => pattern.split(":")[0] === host && matches(pattern))
-  )
+  const rules = (network.urlRules ?? []).filter((rule) =>
+    urlRuleMatches(rule, host, port, transport),
+  );
+  if (network.deniedDomains.some(matches) || rules.some((rule) => rule.decision === "deny"))
     return false;
+  if (rules.some((rule) => rule.decision === "allow")) return true;
+  // Wildcards and legacy HTTPS grants never authorize literal endpoints.
+  if (isIP(host)) return hasLiteralAllow(host, port, network.allowedDomains);
   return (
-    !network.deniedDomains.some(matches) &&
-    (network.allowedDomains.some(matches) ||
-      (transport === "https" && (network.httpsOnlyDomains ?? []).some(matches)))
+    network.allowedDomains.some(matches) ||
+    (transport === "https" && (network.httpsOnlyDomains ?? []).some(matches))
   );
 }
 
 /** Per-launch proxies: no shared mutable global policy and no host proxy inheritance.
  * SRT exposes only these ports (or their socat bridges) to the workload. */
 export async function startSandboxNetwork(
-  network: SandboxPolicy["network"],
-  source?: () => Promise<SandboxPolicy["network"]>,
+  network: Network,
+  source?: () => Promise<Network>,
   approve?: (
     host: string,
     port: number,
-    transport: "http" | "https",
+    transport: NetworkTransport,
     signal: AbortSignal,
   ) => Promise<boolean>,
+  resolver?: Pick<ResolvedAddressGuardOptions, "resolve" | "localAddresses">,
 ) {
   // Reads precede every new connection. Polling also tears down already-open
   // tunnels on revocation without killing the owning Python/R kernel.
@@ -134,7 +219,7 @@ export async function startSandboxNetwork(
   let policyValid = true;
   const bindings = new Map<
     Socket,
-    { host: string; port: number; transport: "http" | "https"; address?: string }
+    { host: string; port: number; transport: NetworkTransport; address?: string }
   >();
   let closed = false;
   const refresh = () => {
@@ -147,11 +232,15 @@ export async function startSandboxNetwork(
         network = { mode: "none" };
         policyValid = false;
       } // Corrupt/unreadable state never widens access.
-      const guard = sandboxAddressGuard(network);
+      const guards = {
+        http: sandboxAddressGuard(network, resolver, "http"),
+        https: sandboxAddressGuard(network, resolver, "https"),
+      };
       for (const [socket, target] of bindings) {
         if (
           !domainAllowed(target.host, target.port, network, target.transport) ||
-          (target.address && !guard.permits(target.host, target.address, target.port))
+          (target.address &&
+            !guards[target.transport].permits(target.host, target.address, target.port))
         )
           socket.destroy();
       }
@@ -169,7 +258,24 @@ export async function startSandboxNetwork(
       }, 200)
     : undefined;
   timer?.unref();
-  const lookupFor = (port: number) => sandboxAddressGuard(network).lookupFor(port);
+  const addressesFor = async (host: string, port: number, transport: NetworkTransport) => {
+    const guard = sandboxAddressGuard(network, resolver, transport);
+    const family = isIP(host);
+    const addresses = family
+      ? [{ address: host, family }]
+      : await new Promise<LookupAddress[]>((resolve, reject) => {
+          guard.lookupFor(port)(host, { all: true }, (error, result) => {
+            if (error) reject(error);
+            else resolve(result as LookupAddress[]);
+          });
+        });
+    // DNS can finish after a grant is revoked. Recheck the same numeric
+    // addresses against the latest decision before giving them to the socket.
+    await refresh();
+    if (closed || !domainAllowed(host, port, network, transport)) return [];
+    const current = sandboxAddressGuard(network, resolver, transport);
+    return addresses.filter(({ address }) => current.permits(host, address, port));
+  };
   const sockets = new Set<Socket>();
   const watch = (socket: Socket) => {
     sockets.add(socket);
@@ -184,7 +290,7 @@ export async function startSandboxNetwork(
     client: Socket,
     host: string,
     port: number,
-    transport: "http" | "https",
+    transport: NetworkTransport,
   ) => {
     await refresh();
     if (
@@ -222,7 +328,7 @@ export async function startSandboxNetwork(
     client.once("end", onClose);
     try {
       const granted = await approve(
-        host.toLowerCase().replace(/\.$/, ""),
+        normalizeHost(host),
         port,
         transport,
         AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]),
@@ -261,22 +367,26 @@ export async function startSandboxNetwork(
       if (sni === undefined) return;
       client.off("data", received);
       client.pause();
-      if (!(isIP(host) && sni === "") && sni !== host.toLowerCase().replace(/\.$/, "")) {
+      if (!(isIP(host) && sni === "") && sni !== normalizeHost(host)) {
         client.destroy();
         return;
       }
-      await refresh();
-      if (client.destroyed || !domainAllowed(host, port, network)) {
+      const [destination] = await addressesFor(host, port, "https").catch(() => []);
+      if (client.destroyed || !destination) {
         client.destroy();
         return;
       }
-      upstream = connect({ host, port, lookup: lookupFor(port), autoSelectFamily: false });
+      upstream = connect({ host: destination.address, port });
       watch(upstream);
       upstream.once("error", () => client.destroy());
       upstream.once("close", () => client.destroy());
       client.once("close", () => upstream?.destroy());
       upstream.once("connect", () => {
-        if (client.destroyed || !domainAllowed(host, port, network)) {
+        if (
+          client.destroyed ||
+          !domainAllowed(host, port, network) ||
+          !sandboxAddressGuard(network, resolver, "https").permits(host, destination.address, port)
+        ) {
           upstream!.destroy();
           return;
         }
@@ -316,7 +426,14 @@ export async function startSandboxNetwork(
         res.writeHead(403).end("Blocked by sandbox network policy");
         return;
       }
-      bindings.set(req.socket, { host: url.hostname, port, transport: "http" });
+      const host = url.hostname;
+      bindings.set(req.socket, { host, port, transport: "http" });
+      const addresses = await addressesFor(host, port, "http").catch(() => []);
+      if (req.socket.destroyed) return;
+      if (!addresses.length) {
+        res.writeHead(502).end("Sandbox upstream connection failed");
+        return;
+      }
       const headers: IncomingHttpHeaders = { ...req.headers, host: url.host };
       for (const key of Object.keys(headers))
         if (
@@ -327,12 +444,18 @@ export async function startSandboxNetwork(
           delete headers[key];
       const upstream = httpRequest(
         {
-          hostname: url.hostname,
+          hostname: host,
           port,
+          agent: false,
           method: req.method,
           path: url.pathname + url.search,
           headers,
-          lookup: lookupFor(port),
+          // Keep Node's fallback across checked IPv4/IPv6 answers without a
+          // second DNS lookup or a pooled socket from an earlier decision.
+          lookup: (_hostname, options, callback) => {
+            if (options.all) callback(null, addresses);
+            else callback(null, addresses[0]!.address, addresses[0]!.family);
+          },
           timeout: 30_000,
         },
         (response) => {

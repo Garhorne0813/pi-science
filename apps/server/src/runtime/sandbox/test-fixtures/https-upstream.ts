@@ -8,7 +8,7 @@ import { privateNetworkTarget } from "../network-grant-state.js";
 
 /** Real TLS endpoints on an explicitly grantable private interface. Only the
  * public test CA enters the workload; private keys stay outside its read grant. */
-export async function httpsUpstream(control: string, workspace: string) {
+export async function httpsUpstream(control: string, workspace: string, hostname?: string) {
   const host = Object.values(networkInterfaces())
     .flat()
     .find(
@@ -26,7 +26,7 @@ export async function httpsUpstream(control: string, workspace: string) {
   // -addext option is not available in every supported platform executable.
   await writeFile(
     config,
-    `[req]\nprompt=no\ndistinguished_name=subject\nx509_extensions=server\n[subject]\nCN=pi-science-acceptance\n[server]\nsubjectAltName=IP:${host}\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,digitalSignature,keyEncipherment,keyCertSign\nextendedKeyUsage=serverAuth\n`,
+    `[req]\nprompt=no\ndistinguished_name=subject\nx509_extensions=server\n[subject]\nCN=pi-science-acceptance\n[server]\nsubjectAltName=IP:${host}${hostname ? `,DNS:${hostname}` : ""}\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,digitalSignature,keyEncipherment,keyCertSign\nextendedKeyUsage=serverAuth\n`,
   );
   execFileSync(
     "openssl",
