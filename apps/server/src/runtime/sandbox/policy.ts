@@ -62,8 +62,13 @@ export async function canonicalDirectory(path: string): Promise<string> {
   if (aliased && !systemAlias(path, canonical))
     throw new Error("Sandbox directory aliases and symlinks are forbidden");
   const resolved = aliased ? canonical : path;
-  for (let current = resolved; dirname(current) !== current; current = dirname(current))
+  const volume = parse(resolved).root;
+  for (let current = resolved; dirname(current) !== current; current = dirname(current)) {
+    const member = relative(volume, current);
+    if (member === ".." || member.startsWith(".." + sep) || isAbsolute(member))
+      throw new Error("Sandbox directory aliases and symlinks are forbidden");
     if (!(await lstat(current)).isDirectory()) throw new Error("Sandbox requires real directories");
+  }
   return resolved;
 }
 /** Windows can expand DOS short names in realpath. Accept a different
