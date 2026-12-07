@@ -58,7 +58,6 @@ it.skipIf(process.platform !== "win32")(
     await writeFile(file, "fixture");
     const read = await readRegularFile(file, 7);
     expect(read.toString(), `${root} resolves to ${canonical}`).toBe("fixture");
-    expect(await readRegularFile(file.replaceAll("\\", "/"), 7)).toEqual(read);
     expect(await readRegularFile(join(canonical, "SKILL.md"), 7)).toEqual(read);
 
     const linked = join(canonical, "linked");

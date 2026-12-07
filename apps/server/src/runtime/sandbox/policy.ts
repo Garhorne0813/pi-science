@@ -78,18 +78,10 @@ async function checkedWindowsDirectoryAlias(path: string, canonical: string): Pr
   let expanded = canonical;
   while (directory !== lexicalRoot && expanded !== canonicalRoot) {
     const [entry, target] = await Promise.all([
-      lstat(directory, { bigint: true }),
-      lstat(expanded, { bigint: true }),
+      windowsDirectoryIdentity(lexicalRoot, directory),
+      windowsDirectoryIdentity(canonicalRoot, expanded),
     ]);
-    if (
-      !entry.isDirectory() ||
-      entry.isSymbolicLink() ||
-      !target.isDirectory() ||
-      target.isSymbolicLink() ||
-      entry.ino === 0n ||
-      entry.dev !== target.dev ||
-      entry.ino !== target.ino
-    )
+    if (entry.dev !== target.dev || entry.ino !== target.ino)
       throw new Error("Sandbox directory aliases and symlinks are forbidden");
     directory = dirname(directory);
     expanded = dirname(expanded);
@@ -97,6 +89,16 @@ async function checkedWindowsDirectoryAlias(path: string, canonical: string): Pr
   if (directory !== lexicalRoot || expanded !== canonicalRoot)
     throw new Error("Sandbox directory aliases and symlinks are forbidden");
   return canonical;
+}
+
+async function windowsDirectoryIdentity(volume: string, path: string) {
+  const member = relative(volume, path);
+  if (!member || member === ".." || member.startsWith(".." + sep) || isAbsolute(member))
+    throw new Error("Sandbox directory aliases and symlinks are forbidden");
+  const entry = await lstat(path, { bigint: true });
+  if (!entry.isDirectory() || entry.isSymbolicLink() || entry.ino === 0n)
+    throw new Error("Sandbox directory aliases and symlinks are forbidden");
+  return entry;
 }
 
 export const isSensitiveWorkspaceName = (name: string) =>

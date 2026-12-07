@@ -1,5 +1,5 @@
 import { lstat, readdir } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { debuglog } from "node:util";
 import { fileURLToPath } from "node:url";
 import { loadSkills, ok, err, type NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
@@ -153,7 +153,8 @@ export async function loadSkillRoot(
     get(target, key, receiver) {
       if (key === "readTextFile")
         return async (path: string) => {
-          if (pathIsInside(root.path, path)) {
+          const member = relative(root.path, path);
+          if (member && member !== ".." && !member.startsWith(".." + sep) && !isAbsolute(member)) {
             try {
               return ok((await readRegularFile(path, MAX_SKILL_BYTES)).toString("utf8"));
             } catch (error) {
