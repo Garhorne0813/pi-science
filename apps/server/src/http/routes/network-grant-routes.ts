@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import {
   changeNetworkGrant,
-  networkDomain,
+  networkSettingsTarget,
   networkGrantProfile,
   networkRuleInput,
   readNetworkGrants,
@@ -48,7 +48,7 @@ export function registerNetworkGrantRoutes(app: FastifyInstance) {
   app.delete("/api/settings/network", async (request, reply) => {
     try {
       const value = z
-        .object({ profile: networkGrantProfile, domain: networkDomain })
+        .object({ profile: networkGrantProfile, domain: networkSettingsTarget })
         .strict()
         .parse(request.body);
       return await revokeNetworkGrant(value.profile, value.domain);

@@ -1,3 +1,4 @@
+import type { NetworkTransport } from "./network-grant-state.js";
 import { sessionPolicy } from "./session-approval.js";
 import { createHash } from "node:crypto";
 import { lstat, opendir, realpath } from "node:fs/promises";
@@ -22,6 +23,12 @@ export interface SandboxPolicy {
         allowedDomains: string[];
         httpsOnlyDomains?: string[];
         deniedDomains: string[];
+        urlRules?: Array<{
+          host: string;
+          port: number;
+          transport: NetworkTransport;
+          decision: "allow" | "deny";
+        }>;
       };
   profile?: SandboxProfile;
   profilePolicyId?: string;
