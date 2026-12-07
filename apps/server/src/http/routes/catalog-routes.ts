@@ -19,6 +19,7 @@ import {
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { configPath, readJson, workspaceFile, writeJsonAtomic } from "../../storage/persistence.js";
+import { SettingsStore } from "../../storage/settings-store.js";
 import { sessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import {
   catalog as skillCatalog,
@@ -60,15 +61,17 @@ export function registerCatalogRoutes(
   jobs?: JobCoordinator,
   workspaceRepository?: WorkspaceRepository,
   sessions?: Pick<NodeSessionService, "hasActiveOperations" | "closeIdleWorkspace">,
+  settings: Pick<SettingsStore, "read"> = new SettingsStore(),
 ): void {
   void app.register(async (scope) => {
     scope.setErrorHandler(workspaceErrorHandler);
-    registerRoutes(scope, jobs, workspaceRepository, sessions);
+    registerRoutes(scope, settings, jobs, workspaceRepository, sessions);
   });
 }
 
 function registerRoutes(
   app: FastifyInstance,
+  settings: Pick<SettingsStore, "read">,
   jobs?: JobCoordinator,
   workspaceRepository?: WorkspaceRepository,
   sessions?: Pick<NodeSessionService, "hasActiveOperations" | "closeIdleWorkspace">,
@@ -82,30 +85,41 @@ function registerRoutes(
   // ── Skills (delegated to skill-catalog service) ──
   app.get("/api/skills", async (request) => {
     const root = await requireQueryWorkspace(request.query);
-    return skillCatalog(root);
+    return skillCatalog(root, undefined, (await settings.read()).skill_paths);
   });
   app.get<{ Params: { skill_id: string } }>("/api/skills/:skill_id", async (request, reply) => {
     const root = await requireQueryWorkspace(request.query);
-    const item = await getSkillInfo(request.params.skill_id, root);
+    const item = await getSkillInfo(
+      request.params.skill_id,
+      root,
+      (await settings.read()).skill_paths,
+    );
     return item ?? reply.code(404).send({ error: "Skill not found" });
   });
   app.get<{ Params: { skill_id: string } }>(
     "/api/skills/:skill_id/readiness",
     async (request, reply) => {
       const root = await requireQueryWorkspace(request.query);
-      const item = await getSkillInfo(request.params.skill_id, root);
+      const item = await getSkillInfo(
+        request.params.skill_id,
+        root,
+        (await settings.read()).skill_paths,
+      );
       if (!item) return reply.code(404).send({ error: "Skill not found" });
       return probeRequirements(item.skill_id, item.requirements);
     },
   );
-  // Read-only preview of the effective SKILL.md (project > user > builtin).
-  // The path is never client-supplied: the winning discovery record is
-  // resolved with realpath containment inside its source root.
+  // Names select the effective skill. IDs select a specific installation.
+  // Both resolve through discovery and the same source-root checks.
   app.get<{ Params: { skill_id: string } }>(
     "/api/skills/:skill_id/content",
     async (request, reply) => {
       const root = await requireQueryWorkspace(request.query);
-      const result = await getSkillContent(request.params.skill_id, root);
+      const result = await getSkillContent(
+        request.params.skill_id,
+        root,
+        (await settings.read()).skill_paths,
+      );
       if (!result.ok) {
         if (result.error === "not-found") return reply.code(404).send({ error: "Skill not found" });
         if (result.error === "unavailable")

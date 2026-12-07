@@ -479,8 +479,12 @@ export function toSkillInfo(
   };
 }
 
-export async function catalog(cwd: string = ".", enabledPaths?: Set<string>): Promise<SkillInfo[]> {
-  const records = await discoverRaw(cwd);
+export async function catalog(
+  cwd: string = ".",
+  enabledPaths?: Set<string>,
+  configured?: string[],
+): Promise<SkillInfo[]> {
+  const records = await discoverRaw(cwd, configured);
   return resolveEffective(records).map((record) =>
     toSkillInfo(
       record,
@@ -515,8 +519,12 @@ function selectSkill(records: DiscoveredSkill[], skillId: string): DiscoveredSki
   );
 }
 
-export async function getSkillInfo(skillId: string, cwd: string = "."): Promise<SkillInfo | null> {
-  const record = await findSkill(skillId, cwd);
+export async function getSkillInfo(
+  skillId: string,
+  cwd: string = ".",
+  configured?: string[],
+): Promise<SkillInfo | null> {
+  const record = await findSkill(skillId, cwd, configured);
   return record ? toSkillInfo(record) : null;
 }
 

@@ -95,45 +95,77 @@ function registerRoutes(
   settingsStore: SettingsStore,
   listWorkspaces: () => Promise<string[]>,
 ): void {
-  async function refreshAfterMutation<T extends object>(result: T) {
-    try {
-      await nodeSessionService.refreshAllRuntimeSkills();
-      return { ok: true, ...result };
-    } catch (error) {
-      app.log.warn({ err: error }, "Skill files changed but refreshing active sessions failed");
-      return { ok: true, ...result, runtime_refresh_pending: true };
-    }
-  }
   const load = () => settingsStore.read();
   const mutate = <T>(operation: (config: Settings) => T | Promise<T>) =>
     settingsStore.update(operation, { skipUnchanged: true });
-  let policyQueue: Promise<unknown> = Promise.resolve();
+  let runtimeQueue: Promise<unknown> = Promise.resolve();
+  let queuedFileRefreshes = 0;
+  let fileSyncPending = false;
   let policySyncPending = false;
-  function withPolicyQueue<T>(operation: () => Promise<T>): Promise<T> {
-    const result = policyQueue.then(operation, operation);
-    policyQueue = result;
+
+  function withRuntimeQueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = runtimeQueue.then(operation, operation);
+    runtimeQueue = result;
     return result;
+  }
+
+  function isRuntimeRefreshPending(): boolean {
+    return queuedFileRefreshes > 0 || fileSyncPending || policySyncPending;
+  }
+
+  function pendingResponse() {
+    return isRuntimeRefreshPending() ? { runtime_refresh_pending: true } : {};
+  }
+
+  async function refreshRuntimeFiles() {
+    try {
+      await nodeSessionService.refreshAllRuntimeSkills();
+      fileSyncPending = false;
+    } catch (error) {
+      fileSyncPending = true;
+      throw error;
+    }
+  }
+
+  function refreshAfterMutation<T extends object>(result: T) {
+    // A write can finish while another refresh is already running. Count it
+    // before queuing so that the older attempt cannot clear its pending status.
+    queuedFileRefreshes++;
+    return withRuntimeQueue(async () => {
+      try {
+        await refreshRuntimeFiles();
+      } catch (error) {
+        app.log.warn({ err: error }, "Skill files changed but refreshing active sessions failed");
+      } finally {
+        queuedFileRefreshes--;
+      }
+      return { ok: true, ...result, ...pendingResponse() };
+    });
   }
 
   async function syncPolicy(policy: RuntimeSkillPolicy) {
     const failures: unknown[] = [];
-    await nodeSessionService.refreshAllRuntimeSkills().catch((error) => failures.push(error));
-    await nodeSessionService.setGlobalSkillPolicy(policy).catch((error) => failures.push(error));
-    policySyncPending = failures.length > 0;
-    if (policySyncPending) throw failures[0];
+    policySyncPending = true;
+    await refreshRuntimeFiles().catch((error) => failures.push(error));
+    try {
+      await nodeSessionService.setGlobalSkillPolicy(policy);
+      policySyncPending = false;
+    } catch (error) {
+      failures.push(error);
+    }
+    if (failures.length > 0) throw failures[0];
   }
 
   async function syncSavedPolicy(policy: RuntimeSkillPolicy) {
     try {
       await syncPolicy(policy);
-      return {};
     } catch (error) {
       app.log.warn(
         { err: error },
         "Skill policy saved but active sessions still need synchronization",
       );
-      return { runtime_refresh_pending: true };
     }
+    return pendingResponse();
   }
 
   async function workspacePaths(): Promise<string[]> {
@@ -159,7 +191,7 @@ function registerRoutes(
       workspaces,
       policy,
       configured: policy.mode !== "inherit",
-      runtime_refresh_pending: policySyncPending,
+      runtime_refresh_pending: isRuntimeRefreshPending(),
     };
   });
   app.get<{ Params: { skill_id: string } }>(
@@ -195,7 +227,7 @@ function registerRoutes(
         error: `Unknown runtime skill: ${name || "(empty)"}`,
       });
     try {
-      return await withPolicyQueue(async () => {
+      return await withRuntimeQueue(async () => {
         const policy = await mutate((config) => {
           const next = toggledSkillPolicy(storedSkillPolicy(config), name, body.enabled === true);
           config.skill_policy = next;
@@ -216,10 +248,10 @@ function registerRoutes(
   });
   app.post("/api/settings/skills/refresh", async (_request, reply) => {
     try {
-      return await withPolicyQueue(async () => {
+      return await withRuntimeQueue(async () => {
         const policy = storedSkillPolicy(await load());
         await syncPolicy(policy);
-        return { ok: true, policy, configured: policy.mode !== "inherit" };
+        return { ok: true, policy, configured: policy.mode !== "inherit", ...pendingResponse() };
       });
     } catch (error) {
       return runtimeSkillFailure(reply, error);
@@ -228,7 +260,7 @@ function registerRoutes(
   app.delete("/api/settings/skills", async (_request, reply) => {
     const policy: RuntimeSkillPolicy = { mode: "inherit" };
     try {
-      return await withPolicyQueue(async () => {
+      return await withRuntimeQueue(async () => {
         await mutate((config) => {
           delete config.skill_policy;
           delete config.skill_policies;

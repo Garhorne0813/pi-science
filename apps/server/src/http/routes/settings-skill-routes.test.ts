@@ -60,6 +60,14 @@ function app() {
 const url = "/api/settings/skills";
 const cwdQuery = (cwd: string) => `?cwd=${encodeURIComponent(cwd)}`;
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 describe("Settings skill installation scopes", () => {
   it("lists individual installations and resolves workspace precedence by stable instance id", async () => {
     const server = app();
@@ -254,7 +262,7 @@ describe("Settings skill installation scopes", () => {
     for (const worker of [first, busy, last]) expect(worker.mock.calls).toEqual([[next], [next]]);
   });
 
-  it("reports a committed install separately from a pending live refresh", async () => {
+  it("keeps a failed install refresh visible on GET until retry succeeds", async () => {
     const server = app();
     refreshAllRuntimeSkills.mockRejectedValueOnce(new Error("refresh failed"));
     const result = await server.inject({
@@ -264,7 +272,69 @@ describe("Settings skill installation scopes", () => {
     });
     expect(result.statusCode).toBe(200);
     expect(result.json()).toMatchObject({ ok: true, runtime_refresh_pending: true });
+    const reopened = (await server.inject(url)).json();
+    expect(reopened).toMatchObject({ runtime_refresh_pending: true });
+    expect(reopened.skills).toContainEqual(
+      expect.objectContaining({ name: skill.name, source: "user" }),
+    );
     expect((await server.inject({ method: "POST", url: `${url}/refresh` })).statusCode).toBe(200);
+    expect((await server.inject(url)).json()).toMatchObject({ runtime_refresh_pending: false });
+  });
+
+  it("keeps policy synchronization pending when a subsequent file refresh succeeds", async () => {
+    const server = app();
+    setGlobalSkillPolicy.mockRejectedValueOnce(new Error("Worker busy"));
+    const toggle = await server.inject({
+      method: "PUT",
+      url: `${url}/toggle`,
+      payload: { name: skill.name, enabled: false },
+    });
+    expect(toggle.json()).toMatchObject({ ok: true, runtime_refresh_pending: true });
+
+    const install = await server.inject({
+      method: "POST",
+      url,
+      payload: { ...skill, scope: "user" },
+    });
+    expect(install.json()).toMatchObject({ ok: true, runtime_refresh_pending: true });
+    expect((await server.inject(url)).json()).toMatchObject({ runtime_refresh_pending: true });
+
+    expect((await server.inject({ method: "POST", url: `${url}/refresh` })).statusCode).toBe(200);
+    expect((await server.inject(url)).json()).toMatchObject({ runtime_refresh_pending: false });
+  });
+
+  it("serializes file and policy refreshes and reports pending while a file refresh is running", async () => {
+    const server = app();
+    const started = deferred();
+    const finish = deferred();
+    const retryEntered = deferred();
+    server.addHook("onRequest", async (request) => {
+      if (request.url === `${url}/refresh`) retryEntered.resolve();
+    });
+    refreshAllRuntimeSkills.mockImplementationOnce(async () => {
+      started.resolve();
+      await finish.promise;
+      throw new Error("First refresh failed");
+    });
+    const install = Promise.resolve(
+      server.inject({ method: "POST", url, payload: { ...skill, scope: "user" } }),
+    );
+    let retry: typeof install | undefined;
+    try {
+      await started.promise;
+      expect((await server.inject(url)).json()).toMatchObject({ runtime_refresh_pending: true });
+      retry = Promise.resolve(server.inject({ method: "POST", url: `${url}/refresh` }));
+      await retryEntered.promise;
+      expect((await server.inject(url)).json()).toMatchObject({ runtime_refresh_pending: true });
+      expect(refreshAllRuntimeSkills).toHaveBeenCalledTimes(1);
+    } finally {
+      finish.resolve();
+    }
+
+    expect((await install).json()).toMatchObject({ ok: true, runtime_refresh_pending: true });
+    expect((await retry)?.statusCode).toBe(200);
+    expect(refreshAllRuntimeSkills).toHaveBeenCalledTimes(2);
+    expect((await server.inject(url)).json()).toMatchObject({ runtime_refresh_pending: false });
   });
 
   it.skipIf(process.platform === "win32")(

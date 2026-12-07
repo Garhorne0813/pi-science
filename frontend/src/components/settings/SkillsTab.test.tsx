@@ -211,6 +211,35 @@ describe("SkillsTab", () => {
     }
   });
 
+  it("restores the retry action when Settings reopen after a file refresh failure", async () => {
+    let pending = true;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      if (url === "/api/settings/skills/refresh") {
+        pending = false;
+        return jsonResponse({ ok: true });
+      }
+      const response = await defaultFetch(url, init);
+      if ((init.method ?? "GET") === "GET" && url.startsWith("/api/settings/skills?cwd=")) {
+        return jsonResponse({ ...await response.json(), runtime_refresh_pending: pending });
+      }
+      return response;
+    });
+    try {
+      const first = renderTab("/tmp/ws");
+      await screen.findByText(i18n.t("skills.refreshPending"));
+      first.unmount();
+
+      renderTab("/tmp/ws");
+      const retry = await screen.findByRole("button", { name: i18n.t("skills.retryRefresh") });
+      expect(screen.getByText(i18n.t("skills.refreshPending"))).toBeInTheDocument();
+      fireEvent.click(retry);
+      await waitFor(() => expect(screen.queryByText(i18n.t("skills.refreshPending"))).not.toBeInTheDocument());
+    } finally {
+      fetchMock.mockImplementation(async (input, init = {}) => defaultFetch(String(input), init));
+    }
+  });
+
   it("refetches every workspace catalogue when the global policy changes", async () => {
     renderTab("/tmp/ws");
     await screen.findByText("beta");

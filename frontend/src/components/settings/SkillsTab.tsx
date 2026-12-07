@@ -174,7 +174,7 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
       setSkills(response.skills ?? []);
       setWorkspaces(response.workspaces ?? []);
       setConfigured(response.configured === true);
-      if (response.runtime_refresh_pending) setRefreshPending(true);
+      setRefreshPending(response.runtime_refresh_pending === true);
     }).catch((cause) => {
       if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));
     }).finally(() => {
@@ -189,7 +189,7 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
       setSkills(response.skills ?? []);
       setWorkspaces(response.workspaces ?? []);
       setConfigured(response.configured === true);
-      if (response.runtime_refresh_pending) setRefreshPending(true);
+      setRefreshPending(response.runtime_refresh_pending === true);
       setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -207,7 +207,7 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
         body: JSON.stringify({ name: skill.name, enabled }),
       });
       setConfigured(response.configured === true);
-      if (response.runtime_refresh_pending) setRefreshPending(true);
+      setRefreshPending(response.runtime_refresh_pending === true);
       invalidateSkills();
     } catch (cause) {
       setSkills((current) => current.map((item) => item.name === skill.name ? { ...item, enabled: skill.enabled } : item));
@@ -259,8 +259,8 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
   const refresh = async () => {
     setSaving("refresh");
     try {
-      await apiRequest("/api/settings/skills/refresh", { method: "POST" });
-      setRefreshPending(false);
+      const response = await apiRequest<{ runtime_refresh_pending?: boolean }>("/api/settings/skills/refresh", { method: "POST" });
+      setRefreshPending(response.runtime_refresh_pending === true);
       invalidateSkills();
       await reload();
     } catch (cause) {
