@@ -176,6 +176,7 @@ export function workerEnvironment(
 /** One IPC connection and one OS child for an AgentHarness session. */
 export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime {
   private readonly pending = new Map<string, Pending>();
+  private commandSequence = 0;
   private readonly timeoutMs: number;
   private closed = false;
   private currentSessionId = "";
@@ -295,6 +296,11 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     return this.closed;
   }
 
+  /** An idle probe needs an empty IPC queue and no intervening command. */
+  get idleCheckToken(): number | undefined {
+    return this.pending.size === 0 ? this.commandSequence : undefined;
+  }
+
   sendCommand<K extends RuntimeCommandName>(
     type: K,
     params?: CommandParams<K>,
@@ -357,6 +363,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   ): Promise<RuntimeResult> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (this.closed) return Promise.reject(new AgentRuntimeExitedError("agent worker is closed"));
+    if (label !== "get_state") this.commandSequence += 1;
     const requestId = randomUUID();
     return new Promise<RuntimeResult>((resolve, reject) => {
       const finish = (callback: () => void) => {

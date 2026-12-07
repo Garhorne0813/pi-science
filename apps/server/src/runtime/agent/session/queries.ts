@@ -117,6 +117,7 @@ export function liveRuntime(
       (item) =>
         workspaceIdentity(item.runtime.cwd) === workspaceIdentity(cwd) &&
         !item.runtime.isClosed &&
+        item.idlePhase !== "retiring" &&
         (!expectedModel || item.model === expectedModel),
     )?.runtime ?? null
   );

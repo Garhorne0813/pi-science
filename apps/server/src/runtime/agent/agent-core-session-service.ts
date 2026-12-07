@@ -35,6 +35,7 @@ import { command, notify, configure } from "./session/commands.js";
 import { approvalTransitionPending, setApprovalMode } from "./session/approval.js";
 import {
   reloadConfiguration,
+  retireIdleWorker,
   stopForReload,
   resume,
   state,
@@ -138,6 +139,9 @@ export class AgentCoreSessionService {
         },
       },
     );
+    this.manager.configureIdleRetirement((runtime, retireIfIdle) =>
+      retireIdleWorker(this.context, runtime, retireIfIdle),
+    );
   }
   configureProductLifecycle(hooks: ProductHooks): void {
     this.hooks = hooks;
@@ -173,7 +177,8 @@ export class AgentCoreSessionService {
     signal?: AbortSignal,
   ): Promise<RuntimeResult> {
     const live = this.context.live.get(identity(cwd, sessionId));
-    if (!live || live.runtime.isClosed) return { success: false, code: "worker_unavailable" };
+    if (!live || live.runtime.isClosed || live.idlePhase === "retiring")
+      return { success: false, code: "worker_unavailable" };
     return live.runtime.sendCommand("delivery_status", params, 2_000, signal);
   }
 
