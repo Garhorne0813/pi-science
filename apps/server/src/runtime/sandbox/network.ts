@@ -412,6 +412,7 @@ export async function startSandboxNetwork(
     }
   };
   const http = httpServer(async (req, res) => {
+    let upstreamSocket: Socket | undefined;
     try {
       await refresh();
       if (closed || req.socket.destroyed) return;
@@ -434,6 +435,43 @@ export async function startSandboxNetwork(
         res.writeHead(502).end("Sandbox upstream connection failed");
         return;
       }
+      const socket = connect({
+        host,
+        port,
+        // Keep fallback across checked addresses without resolving the host again.
+        lookup: (_hostname, options, callback) => {
+          if (options.all) callback(null, addresses);
+          else callback(null, addresses[0]!.address, addresses[0]!.family);
+        },
+      });
+      upstreamSocket = socket;
+      watch(socket);
+      socket.setTimeout(30_000);
+      res.once("close", () => socket.destroy());
+      const connected = await new Promise<boolean>((resolve) => {
+        socket.once("connect", () => resolve(true));
+        socket.once("close", () => resolve(false));
+      });
+      const address = socket.remoteAddress;
+      if (connected && address && !socket.destroyed) {
+        bindings.set(socket, { host, port, transport: "http", address });
+        // Recheck the connected peer before giving the socket to ClientRequest,
+        // which can flush buffered headers and body as soon as it has a socket.
+        await refresh();
+      }
+      if (
+        !connected ||
+        !address ||
+        closed ||
+        socket.destroyed ||
+        req.socket.destroyed ||
+        !domainAllowed(host, port, network, "http") ||
+        !sandboxAddressGuard(network, resolver, "http").permits(host, address, port)
+      ) {
+        socket.destroy();
+        if (!res.destroyed) res.writeHead(502).end("Sandbox upstream connection failed");
+        return;
+      }
       const headers: IncomingHttpHeaders = { ...req.headers, host: url.host };
       for (const key of Object.keys(headers))
         if (
@@ -446,48 +484,27 @@ export async function startSandboxNetwork(
         {
           hostname: host,
           port,
-          agent: false,
+          createConnection: () => socket,
           method: req.method,
           path: url.pathname + url.search,
           headers,
-          // Keep Node's fallback across checked IPv4/IPv6 answers without a
-          // second DNS lookup or a pooled socket from an earlier decision.
-          lookup: (_hostname, options, callback) => {
-            if (options.all) callback(null, addresses);
-            else callback(null, addresses[0]!.address, addresses[0]!.family);
-          },
-          timeout: 30_000,
         },
         (response) => {
           res.writeHead(response.statusCode ?? 502, response.headers);
           response.pipe(res);
         },
       );
-      upstream.on("socket", (socket) => {
-        watch(socket);
-        bindings.set(socket, {
-          host: url.hostname,
-          port,
-          transport: "http",
-          address: socket.remoteAddress,
-        });
-        socket.once("connect", () => {
-          const target = bindings.get(socket);
-          if (target) target.address = socket.remoteAddress;
-        });
-        socket.once("close", () => {
-          if (!res.writableEnded) res.destroy();
-        });
+      socket.once("close", () => {
+        if (!res.writableEnded) res.destroy();
       });
-      upstream.on("timeout", () => upstream.destroy());
       upstream.on("error", () => {
         if (!res.headersSent) res.writeHead(502).end("Sandbox upstream connection failed");
         else res.destroy();
       });
-      res.once("close", () => upstream.destroy());
       req.pipe(upstream);
     } catch {
-      res.writeHead(400).end("Invalid proxy request");
+      upstreamSocket?.destroy();
+      if (!res.destroyed) res.writeHead(400).end("Invalid proxy request");
     }
   });
   http.on("connection", watch);

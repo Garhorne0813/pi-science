@@ -648,7 +648,11 @@ it.skipIf(!privateHost)(
   "proxies HTTP URL grants to checked addresses without granting direct IP access",
   async () => {
     const hostname = "nas.company.local";
-    const target = httpServer((req, res) => res.end(`upstream ${req.headers.host}${req.url}`));
+    const requests: Array<{ host?: string; path?: string }> = [];
+    const target = httpServer((req, res) => {
+      requests.push({ host: req.headers.host, path: req.url });
+      res.writeHead(200, { "content-type": "text/plain" }).end("upstream ok");
+    });
     target.listen(0, privateHost!);
     await once(target, "listening");
     const { port } = target.address() as { port: number };
@@ -684,7 +688,8 @@ it.skipIf(!privateHost)(
             `GET http://${host}:${targetPort}/another/path HTTP/1.1\r\nHost: ignored.example\r\nConnection: close\r\n\r\n`,
           )
         ).toString();
-      expect(await get(hostname)).toContain(`upstream ${hostname}:${port}/another/path`);
+      expect(await get(hostname)).toContain("200 OK");
+      expect(requests).toEqual([{ host: `${hostname}:${port}`, path: "/another/path" }]);
       expect(await get(privateHost!)).toContain("403");
       expect(await get("other.company.local")).toContain("403");
       expect(await get(hostname, port === 65535 ? port - 1 : port + 1)).toContain("403");
@@ -715,6 +720,76 @@ it.skipIf(!privateHost)(
       await proxy?.close();
       proxy = undefined;
       target.closeAllConnections();
+      await new Promise<void>((resolve) => target.close(() => resolve()));
+    }
+  },
+);
+
+it.skipIf(!privateHost)(
+  "blocks HTTP headers and body when an IP deny is added while TCP connects",
+  async () => {
+    const host = "nas.company.local";
+    let acceptConnection!: () => void;
+    const accepted = new Promise<void>((resolve) => {
+      acceptConnection = resolve;
+    });
+    let closeConnection!: () => void;
+    const disconnected = new Promise<void>((resolve) => {
+      closeConnection = resolve;
+    });
+    let deny = false;
+    let bytesReceived = 0;
+    const target = tcpServer((socket) => {
+      deny = true;
+      acceptConnection();
+      socket.on("data", (data) => {
+        bytesReceived += data.length;
+        socket.end("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+      });
+      socket.once("close", closeConnection);
+    });
+    target.listen(0, privateHost!);
+    await once(target, "listening");
+    const { port } = target.address() as { port: number };
+    let lookedUp = false;
+    let checkedDns = false;
+    try {
+      proxy = await startSandboxNetwork(
+        { mode: "none" },
+        async () => {
+          // Take the first post-DNS snapshot before dialing. The next check
+          // must see the deny even if the client observes connect first.
+          if (lookedUp) {
+            if (checkedDns) await accepted;
+            checkedDns = true;
+          }
+          return {
+            mode: "allowlist",
+            allowedDomains: [],
+            deniedDomains: deny ? [`${privateHost}:${port}`] : [],
+            urlRules: [{ host, port, transport: "http", decision: "allow" }],
+          };
+        },
+        undefined,
+        {
+          localAddresses: () => [],
+          resolve: (_host, _options, callback) => {
+            lookedUp = true;
+            callback(null, [{ address: privateHost!, family: 4 }]);
+          },
+        },
+      );
+      const response = await exchange(
+        proxy.httpPort,
+        `POST http://${host}:${port}/ HTTP/1.1\r\nHost: ${host}\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata`,
+      );
+      expect(response.toString()).toContain("502");
+      await disconnected;
+      expect(bytesReceived).toBe(0);
+    } finally {
+      acceptConnection();
+      await proxy?.close();
+      proxy = undefined;
       await new Promise<void>((resolve) => target.close(() => resolve()));
     }
   },

@@ -98,6 +98,8 @@ server. Entering a full HTTP(S) URL authorizes its scheme, hostname and port
 across all paths. HTTP defaults to port 80 and HTTPS to port 443. For example,
 `https://api.company.internal/v1` is stored as `https://api.company.internal:443`
 and `http://nas.company.local:9000/api` as `http://nas.company.local:9000`.
+Use a dotted DNS hostname or an RFC1918 IPv4 address. Expand short names such
+as `nas` with their DNS search suffix before adding the URL.
 A bare public hostname grants a ClientHello-inspected TCP tunnel on port 443.
 A bare RFC1918 IPv4 address allows HTTP and a tunnel on its specified port
 (default 443). A URL block applies to its scheme, host and port. Bare hostname

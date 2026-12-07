@@ -279,18 +279,18 @@ describe("settings host across the drawer/dialog breakpoint", () => {
     renderDialog();
     openSettings(null);
     fireEvent.click(await screen.findByRole("tab", { name: "Network access rules" }));
-    fireEvent.change(await screen.findByLabelText("Hostname or private IPv4 address"), { target: { value: "draft.example.org" } });
+    fireEvent.change(await screen.findByLabelText("HTTP(S) URL, hostname or private IPv4 address"), { target: { value: "draft.example.org" } });
     const dialogNode = screen.getByRole("dialog", { name: "Settings" });
     const tablistNode = screen.getByRole("tablist");
 
     // The same host and the same subtree survive the breakpoint in both
     // directions: nothing remounts, so ordinary component state is enough.
     setCompact(true);
-    expect(await screen.findByLabelText("Hostname or private IPv4 address")).toHaveValue("draft.example.org");
+    expect(await screen.findByLabelText("HTTP(S) URL, hostname or private IPv4 address")).toHaveValue("draft.example.org");
     expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialogNode);
     expect(screen.getByRole("tablist")).toBe(tablistNode);
     setCompact(false);
-    expect(await screen.findByLabelText("Hostname or private IPv4 address")).toHaveValue("draft.example.org");
+    expect(await screen.findByLabelText("HTTP(S) URL, hostname or private IPv4 address")).toHaveValue("draft.example.org");
     expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialogNode);
     expect(screen.getByRole("tablist")).toBe(tablistNode);
 
@@ -299,12 +299,12 @@ describe("settings host across the drawer/dialog breakpoint", () => {
 
     // The in-flight save keeps its busy state and its draft across the swap.
     setCompact(true);
-    expect(await screen.findByLabelText("Hostname or private IPv4 address")).toHaveValue("draft.example.org");
+    expect(await screen.findByLabelText("HTTP(S) URL, hostname or private IPv4 address")).toHaveValue("draft.example.org");
     expect(screen.getByRole("button", { name: "Save permission" })).toBeDisabled();
 
     act(() => releasePost());
     expect(await screen.findByText("draft.example.org")).toBeInTheDocument();
-    expect(screen.getByLabelText("Hostname or private IPv4 address")).toHaveValue("");
+    expect(screen.getByLabelText("HTTP(S) URL, hostname or private IPv4 address")).toHaveValue("");
   });
 
   it("keeps a single in-flight settings config load across 768 -> 767 -> 768", async () => {
@@ -442,7 +442,7 @@ describe("settings host across the drawer/dialog breakpoint", () => {
     await screen.findByRole("heading", { name: "Context Management" });
 
     fireEvent.click(screen.getByRole("tab", { name: "Network access rules" }));
-    const hostname = await screen.findByLabelText("Hostname or private IPv4 address");
+    const hostname = await screen.findByLabelText("HTTP(S) URL, hostname or private IPv4 address");
     fireEvent.change(hostname, { target: { value: "draft.example.org" } });
     expect(useUiStore.getState().settingsSection).toBe("network");
 
@@ -452,7 +452,7 @@ describe("settings host across the drawer/dialog breakpoint", () => {
     expect(fetchMock.mock.calls.some(([input, init]) => String(input) === "/api/settings/network" && init?.method === "POST")).toBe(false);
 
     fireEvent.click(screen.getByRole("tab", { name: "Network access rules" }));
-    expect(await screen.findByLabelText("Hostname or private IPv4 address")).toHaveValue("");
+    expect(await screen.findByLabelText("HTTP(S) URL, hostname or private IPv4 address")).toHaveValue("");
 
     act(() => useUiStore.getState().openSettings(null, "web-search"));
     expect(await screen.findByRole("heading", { name: "Web access" })).toBeInTheDocument();
