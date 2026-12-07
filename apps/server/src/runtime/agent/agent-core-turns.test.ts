@@ -9,6 +9,7 @@ import { NodeSessionService } from "../node/node-session-service.js";
 import { AgentSessionRepository } from "./agent-session-repository.js";
 import type { SessionServerOptions } from "./session/types.js";
 import type { AgentCoreSessionService } from "./agent-core-session-service.js";
+import { workspaceIdentity } from "./workspace-session-identity.js";
 import { ExecutionBudgetLedger } from "../executions/execution-budget.js";
 import { turnArtifactRepository } from "../artifacts/turn-artifact-repository.js";
 
@@ -165,21 +166,49 @@ async function fixture(
 
 describe("agent-core product turns", () => {
   it("silently retires an idle worker and admits a concurrent prompt once after cleanup", async () => {
-    let releaseCleanup!: () => void;
-    const cleanupGate = new Promise<void>((resolve) => {
-      releaseCleanup = resolve;
-    });
-    const onWorkerExit = vi.fn().mockImplementationOnce(() => cleanupGate).mockResolvedValue(undefined);
-    const { cwd, id, service, core, hub, events, requests } =
-      await fixture("reply", {}, { onWorkerExit });
-    const original = core.liveRuntime(cwd)!;
-    vi.stubEnv("PI_SCIENCE_IDLE_RUNTIME_MS", "100");
-    const first = await service.command(id, cwd, "prompt", {
-      message: "remember this context",
-      client_message_id: "before-idle",
-    });
-    expect(first.success).toBe(true);
+    const probeGate = Promise.withResolvers<void>();
+    const cleanupGate = Promise.withResolvers<void>();
+    const onWorkerExit = vi
+      .fn()
+      .mockReturnValueOnce(cleanupGate.promise)
+      .mockResolvedValue(undefined);
+    let concurrent: ReturnType<NodeSessionService["command"]> | undefined;
     try {
+      const { cwd, id, service, core, hub, events, requests } = await fixture(
+        "reply",
+        {},
+        { onWorkerExit },
+      );
+      const original = core.liveRuntime(cwd)!;
+      const sendCommand = original.sendCommand.bind(original);
+      let idleProbeWaiting = false;
+      vi.spyOn(original, "sendCommand").mockImplementation(async (...args) => {
+        const result = await sendCommand(...args);
+        if (args[0] === "get_state") {
+          idleProbeWaiting = true;
+          await probeGate.promise;
+        }
+        return result;
+      });
+      vi.stubEnv("PI_SCIENCE_EVENT_WATCHDOG_MS", "0");
+      vi.stubEnv("PI_SCIENCE_IDLE_RUNTIME_MS", "100");
+      const first = await service.command(id, cwd, "prompt", {
+        message: "remember this context",
+        client_message_id: "before-idle",
+      });
+      expect(first.success).toBe(true);
+      await vi.waitFor(() => expect(idleProbeWaiting).toBe(true), { timeout: 10_000 });
+      expect(original.isClosed).toBe(false);
+
+      const canonicalCwd = workspaceIdentity(cwd);
+      const waitForMutation = vi.spyOn(core, "waitForMutation");
+      concurrent = service.command(id, cwd, "prompt", {
+        message: "continue with that context",
+        client_message_id: "during-idle",
+      });
+      // Admission begins while the idle snapshot is still in flight.
+      await vi.waitFor(() => expect(waitForMutation).toHaveBeenCalledWith(canonicalCwd, id));
+      probeGate.resolve();
       await vi.waitFor(() => expect(onWorkerExit).toHaveBeenCalledOnce(), { timeout: 10_000 });
       expect(original.isClosed).toBe(true);
       expect(core.processCount).toBe(0);
@@ -187,22 +216,18 @@ describe("agent-core product turns", () => {
       expect(events).toContainEqual(
         expect.objectContaining({ type: "operation.settled", runId: first.operationId }),
       );
-      expect(events.filter(({ type }) => type === "error" || type === "runtime.paused")).toEqual([]);
+      expect(events.filter(({ type }) => type === "error" || type === "runtime.paused")).toEqual(
+        [],
+      );
 
       vi.stubEnv("PI_SCIENCE_IDLE_RUNTIME_MS", "0");
-      const waitForMutation = vi.spyOn(core, "waitForMutation");
-      const concurrent = service.command(id, cwd, "prompt", {
-        message: "continue with that context",
-        client_message_id: "during-idle",
-      });
       // Cleanup still owns the previous runtime even though the child has exited.
-      await vi.waitFor(() => expect(waitForMutation).toHaveBeenCalledWith(cwd, id));
       const beforeCleanup = await Promise.race([
         concurrent,
         new Promise((resolve) => setTimeout(resolve, 50, "waiting")),
       ]);
       expect(beforeCleanup).toBe("waiting");
-      releaseCleanup();
+      cleanupGate.resolve();
       const second = await concurrent;
       expect(second.success).toBe(true);
       expect(core.liveRuntime(cwd)).not.toBe(original);
@@ -220,11 +245,17 @@ describe("agent-core product turns", () => {
       expect(modelContext).toContain("continue with that context");
       const history = await new AgentSessionRepository().messages(cwd, id);
       expect(
-        history.filter(({ role }) => role === "user").map(({ client_message_id }) => client_message_id),
+        history
+          .filter(({ role }) => role === "user")
+          .map(({ client_message_id }) => client_message_id),
       ).toEqual(["before-idle", "during-idle"]);
-      expect(events.filter(({ type }) => type === "error" || type === "runtime.paused")).toEqual([]);
+      expect(events.filter(({ type }) => type === "error" || type === "runtime.paused")).toEqual(
+        [],
+      );
     } finally {
-      releaseCleanup();
+      probeGate.resolve();
+      cleanupGate.resolve();
+      await concurrent?.catch(() => undefined);
     }
   }, 30_000);
 
