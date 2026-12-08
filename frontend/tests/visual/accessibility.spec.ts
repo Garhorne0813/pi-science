@@ -81,3 +81,53 @@ test("approval load errors remain readable @accessibility", async ({ page }) => 
   await expect(page.getByRole("alert").filter({ hasText: "Could not load approval mode" })).toBeVisible();
   await expectNoSeriousViolations(page, "approval mode load failure");
 });
+
+test("Memory editor and destructive confirmation remain readable @accessibility", async ({ page }, testInfo) => {
+  test.skip(!["desktop-light", "desktop-dark"].includes(testInfo.project.name), "checks both color schemes");
+  await page.goto(workspaceRoute(VISUAL_CWD, "/memory"));
+  await page.getByRole("button", { name: "New memory", exact: true }).click();
+  const body = page.getByRole("textbox", { name: "Body", exact: true });
+  const editor = page.locator("form").filter({ has: body });
+  await body.fill("Unsaved observation");
+  await expectNoSeriousViolations(page, "Memory editor");
+
+  await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Unsaved changes" });
+  const discard = dialog.getByRole("button", { name: "Discard changes", exact: true });
+  await expect(discard).toBeVisible();
+  await expectNoSeriousViolations(page, "destructive confirmation");
+
+  // Resolve the real button colors against the dialog's surface, including
+  // the translucent dark fill. This also covers contrast axe cannot resolve.
+  const ratio = await discard.evaluate((button) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext("2d")!;
+    const backgrounds: string[] = [];
+    for (let element: Element | null = button; element; element = element.parentElement) {
+      backgrounds.unshift(getComputedStyle(element).backgroundColor);
+    }
+    function paint(color: string) {
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+    }
+    function luminance() {
+      const channels = context.getImageData(0, 0, 1, 1).data.slice(0, 3);
+      const linear = Array.from(channels, (byte) => {
+        const value = byte / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
+    }
+    backgrounds.forEach(paint);
+    const background = luminance();
+    paint(getComputedStyle(button).color);
+    const foreground = luminance();
+    return (Math.max(background, foreground) + 0.05) / (Math.min(background, foreground) + 0.05);
+  });
+  expect(ratio, "discard button text contrast").toBeGreaterThanOrEqual(4.5);
+
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(body).toHaveValue("Unsaved observation");
+});

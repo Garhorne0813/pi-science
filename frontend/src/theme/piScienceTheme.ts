@@ -49,12 +49,11 @@ export const piScienceTheme = defineTheme({
     "--color-on-success": "#ffffff",
     "--color-on-warning": "#ffffff",
     "--color-on-error": "#ffffff",
+    // Keep Neutral's paired muted fills and on-muted colors. Status text
+    // colors below are for the regular workspace surfaces.
     "--color-text-success": ["#15743a", "#4ed17e"],
     "--color-text-warning": ["#a34b09", "#f7ad31"],
     "--color-text-error": ["#c81e1e", "#ff7878"],
-    "--color-on-success-muted": "var(--color-text-success)",
-    "--color-on-warning-muted": "var(--color-text-warning)",
-    "--color-on-error-muted": "var(--color-text-error)",
     "--color-border-error": "var(--color-text-error)",
     "--color-border-success": "var(--color-text-success)",
     "--color-border-warning": "var(--color-text-warning)",
