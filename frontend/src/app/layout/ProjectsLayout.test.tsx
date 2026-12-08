@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { createMemoryRouter, createRoutesFromElements, MemoryRouter, Route, RouterProvider, Routes, useLocation, useNavigate } from "react-router-dom";
 import { SidebarMainArea } from "../../components/sidebar/SidebarMainArea";
 import userEvent from "@testing-library/user-event";
 import { ProjectsLayout } from "./ProjectsLayout";
@@ -45,6 +45,7 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   cleanup();
+  useUiStore.getState().closeInspector();
   pendingKnowledge.count = 0;
   useWorkspaceSidebar.setState({ cwd: null, tab: "sessions", query: "" });
   useUiStore.setState({ settingsOpen: false, settingsScope: null, contextPanelCollapsed: false, sidebarWidth: 240, fileTreeOpen: false, inspectorOpen: false });
@@ -67,7 +68,18 @@ afterEach(() => {
 });
 
 function renderWorkspaceShell(initialEntry = "/workspace/proj/runs") {
-  return render(<FeedbackContext.Provider value={{ toast: vi.fn(), confirm: async () => true }}><MemoryRouter initialEntries={[initialEntry]}><Routes><Route path="/" element={<span data-testid="projects-home">Projects home</span>} /><Route path="/workspace/:cwd" element={<WorkspaceProvider><ProjectsLayout /></WorkspaceProvider>}><Route index element={<LocationProbe />} /><Route path="new" element={<LocationProbe />} /><Route path="session/:sessionId" element={<LocationProbe />} /><Route path="research" element={<LocationProbe />} /><Route path="runs" element={<LocationProbe />} /><Route path="memory" element={<LocationProbe />} /><Route path="files" element={<LocationProbe />} /></Route></Routes></MemoryRouter></FeedbackContext.Provider>);
+  const router = createMemoryRouter(createRoutesFromElements(
+    <>
+      <Route path="/" element={<span data-testid="projects-home">Projects home</span>} />
+      <Route path="/workspace/:cwd" element={<WorkspaceProvider><ProjectsLayout /></WorkspaceProvider>}>
+        <Route index element={<LocationProbe />} />
+        {["new", "session/:sessionId", "research", "runs", "memory", "files"].map((path) => (
+          <Route key={path} path={path} element={<LocationProbe />} />
+        ))}
+      </Route>
+    </>,
+  ), { initialEntries: [initialEntry] });
+  return render(<FeedbackContext.Provider value={{ toast: vi.fn(), confirm: async () => true }}><RouterProvider router={router} /></FeedbackContext.Provider>);
 }
 
 describe("single workspace sidebar", () => {
@@ -569,18 +581,15 @@ describe("WorkspaceSessionList", () => {
 describe("ProjectsLayout workbench navigation", () => {
   it("hides the sidebar on the home page and restores it when entering a workspace", async () => {
     useUiStore.setState({ contextPanelCollapsed: false, inspectorOpen: false, inspectorTabs: [] });
+    const router = createMemoryRouter(createRoutesFromElements(
+      <Route path="/" element={<WorkspaceProvider><ProjectsLayout /></WorkspaceProvider>}>
+        <Route index element={<NavigationButton to="/workspace/proj" label="Enter workspace" />} />
+        <Route path="workspace/:cwd" element={<NavigationButton to="/" label="Return home" />} />
+      </Route>,
+    ));
     const { container } = render(
       <FeedbackContext.Provider value={{ toast: vi.fn(), confirm: async () => true }}>
-        <MemoryRouter initialEntries={["/"]}>
-          <Routes>
-            <Route path="/" element={<WorkspaceProvider><ProjectsLayout /></WorkspaceProvider>}>
-              <Route index element={<NavigationButton to="/workspace/proj" label="Enter workspace" />} />
-            </Route>
-            <Route path="/workspace/:cwd" element={<WorkspaceProvider><ProjectsLayout /></WorkspaceProvider>}>
-              <Route index element={<NavigationButton to="/" label="Return home" />} />
-            </Route>
-          </Routes>
-        </MemoryRouter>
+        <RouterProvider router={router} />
       </FeedbackContext.Provider>,
     );
     expect(container.querySelector("aside")).toBeNull();
@@ -590,7 +599,7 @@ describe("ProjectsLayout workbench navigation", () => {
     expect(await screen.findByRole("button", { name: i18n.t("nav.files") })).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Primary navigation" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Return home" }));
-    expect(container.querySelector("aside")).toBeNull();
+    await waitFor(() => expect(container.querySelector("aside")).toBeNull());
     expect(screen.queryByRole("navigation", { name: "Primary navigation" })).toBeNull();
   });
 });

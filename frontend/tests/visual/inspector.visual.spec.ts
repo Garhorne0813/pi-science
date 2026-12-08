@@ -204,6 +204,39 @@ test("tab actions keep a hidden draft, preserve pins, and leave an open file tre
   await expect(tree).toBeVisible();
 });
 
+test("workspace switching waits for the preview draft confirmation", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "exercise the workspace picker once");
+  await page.route("**/api/workspaces", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: [...await response.json(), {
+      name: "Second workspace", path: VISUAL_LANDING_CWD, last_modified: "2026-08-15T10:00:00Z",
+    }] });
+  });
+  await openSidebarFile(page, testInfo);
+  const originalUrl = page.url();
+  await page.getByRole("button", { name: "Edit file", exact: true }).click();
+  const draft = page.getByRole("textbox", { name: "Edit report.md" });
+  await draft.fill("Draft from workspace A");
+
+  const switchWorkspace = async () => {
+    await page.getByRole("button", { name: "Switch project", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Second workspace", exact: true }).click();
+  };
+  const dialog = page.getByRole("dialog", { name: "Unsaved changes" });
+  await switchWorkspace();
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL(originalUrl);
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(draft).toHaveValue("Draft from workspace A");
+  await expect(page).toHaveURL(originalUrl);
+
+  await switchWorkspace();
+  await dialog.getByRole("button", { name: "Discard changes", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(workspaceRoute(VISUAL_LANDING_CWD)));
+  await expect(page.getByRole("tab", { name: "report.md", exact: true })).toHaveCount(0);
+});
+
 test("Chinese toolbar responds to pane width with a left preview and right file tree", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-light", "exercise both container breakpoints with a resized desktop preview");
   await page.addInitScript(() => {

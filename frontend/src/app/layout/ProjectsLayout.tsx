@@ -1,6 +1,6 @@
 import { blankComposerDraftKey } from "../../lib/client/session-key";
-import { Outlet, useLocation, useMatch } from "react-router-dom";
-import { lazy, Suspense, useState, useEffect, useRef, useCallback } from "react";
+import { matchPath, Outlet, useBlocker, useLocation, useMatch, type BlockerFunction } from "react-router-dom";
+import { lazy, Suspense, useState, useEffect, useRef, useCallback, useLayoutEffect } from "react";
 import { useUiStore } from "../../lib/ui";
 import { RightPane } from "../../components/inspector/RightPane";
 import { PreviewPaneControls } from "../../components/inspector/PreviewPaneControls";
@@ -110,6 +110,22 @@ import { rememberLastConversation } from "../../lib/conversation/last-conversati
 const SIDEBAR_MIN_WIDTH = 220;
 const SIDEBAR_MAX_WIDTH = 420;
 
+function workspaceForPath(pathname: string) {
+  const cwd = matchPath({ path: "/workspace/:cwd", end: false }, pathname)?.params.cwd;
+  if (!cwd) return null;
+  try {
+    return decodeURIComponent(cwd);
+  } catch {
+    return cwd;
+  }
+}
+
+const blockWorkspaceExit: BlockerFunction = ({ currentLocation, nextLocation }) => {
+  const { inspectorTabs, inspectorOpen, inspectorMaximized } = useUiStore.getState();
+  return (inspectorTabs.length > 0 || inspectorOpen || inspectorMaximized)
+    && workspaceForPath(currentLocation.pathname) !== workspaceForPath(nextLocation.pathname);
+};
+
 export function ProjectsLayout() {
   const { t } = useTranslation();
   const contextPanelCollapsed = useUiStore((s) => s.contextPanelCollapsed);
@@ -117,7 +133,7 @@ export function ProjectsLayout() {
   const previewPaneSide = useUiStore((s) => s.previewPaneSide);
   const setContextPanelCollapsed = useUiStore((s) => s.setContextPanelCollapsed);
   const inspectorOpen = useUiStore((s) => s.inspectorOpen);
-  const hasInspectorCloseRequest = useUiStore((s) => s.inspectorCloseRequest !== null);
+  const inspectorCloseRequest = useUiStore((s) => s.inspectorCloseRequest);
   const inspectorTabs = useUiStore((s) => s.inspectorTabs);
   const activeInspectorTabId = useUiStore((s) => s.activeInspectorTabId);
   const inspectorMaximized = useUiStore((s) => s.inspectorMaximized);
@@ -198,11 +214,29 @@ export function ProjectsLayout() {
     setSidebarDragging(false);
   };
 
-  // Close the inspector when switching workspaces — stale inspector
-  // data from workspace A makes no sense after navigating to workspace B.
-  useEffect(() => {
+  const workspaceExit = useBlocker(blockWorkspaceExit);
+  const settledWorkspaceExit = useRef<typeof workspaceExit | null>(null);
+  const cancelWorkspaceExit = () => {
+    if (workspaceExit.state !== "blocked") return;
+    settledWorkspaceExit.current = workspaceExit;
+    workspaceExit.reset();
+  };
+  // Keep the current route mounted until its inspector tabs have closed. A
+  // save already in flight keeps its original targets until it settles.
+  // Store updates can render before the router publishes reset or proceed.
+  useLayoutEffect(() => {
+    if (workspaceExit.state !== "blocked") {
+      settledWorkspaceExit.current = null;
+      return;
+    }
+    if (settledWorkspaceExit.current === workspaceExit || inspectorCloseRequest?.saving) return;
     closeInspector();
-  }, [activeCwd, closeInspector]);
+    const current = useUiStore.getState();
+    if (!current.inspectorCloseRequest && current.inspectorTabs.length === 0) {
+      settledWorkspaceExit.current = workspaceExit;
+      workspaceExit.proceed();
+    }
+  }, [workspaceExit, inspectorCloseRequest, inspectorTabs, closeInspector]);
 
   // Start fetching the preview shell as soon as a workspace opens. File
   // clicks can then render immediately instead of paying for the whole
@@ -445,7 +479,11 @@ export function ProjectsLayout() {
         </RightPane>
       )}
 
-      {hasInspectorCloseRequest && <Suspense fallback={null}><InspectorCloseDialog /></Suspense>}
+      {inspectorCloseRequest && (
+        <Suspense fallback={null}>
+          <InspectorCloseDialog onCancel={cancelWorkspaceExit} />
+        </Suspense>
+      )}
 
       {/* Settings dialog — floats above every page, one instance only */}
       {settingsOpen && (

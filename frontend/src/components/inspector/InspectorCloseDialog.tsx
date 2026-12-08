@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Dialog, DialogHeader } from "../ui/Dialog";
 import { useUiStore } from "@/lib/ui";
 
-export function InspectorCloseDialog() {
+export function InspectorCloseDialog({ onCancel }: { onCancel?: () => void }) {
   const { t } = useTranslation();
   const descriptionId = useId();
   const request = useUiStore((state) => state.inspectorCloseRequest);
@@ -16,6 +16,7 @@ export function InspectorCloseDialog() {
   const saving = request.saving || affected.some(({ id }) => edits[id]?.saving);
   const waitingForCells = affected.some(({ id }) => edits[id]?.dirty && !edits[id].canSave);
   const finish = async (action: Parameters<typeof resolve>[0]) => {
+    if (action === "cancel" && !useUiStore.getState().inspectorCloseRequest?.saving) onCancel?.();
     await resolve(action);
     if (useUiStore.getState().inspectorCloseRequest) return;
     requestAnimationFrame(() => {

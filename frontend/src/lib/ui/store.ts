@@ -232,8 +232,10 @@ function removeInspectorTabs(state: UiState, request: InspectorCloseRequest): Pa
 }
 
 function requestInspectorClose(state: UiState, ids: string[], hide = false): Partial<UiState> {
-  if (state.inspectorCloseRequest || (!ids.length && !hide)) return state;
-  const request = { ids, hide };
+  const pending = state.inspectorCloseRequest;
+  if (pending?.saving || (pending && !hide) || (!ids.length && !hide)) return state;
+  if (pending?.hide && ids.length === pending.ids.length && ids.every((id) => pending.ids.includes(id))) return state;
+  const request = { ids, hide, failed: pending?.failed };
   if (ids.some((id) => state.inspectorEdits[id]?.dirty || state.inspectorEdits[id]?.saving)) {
     return { inspectorCloseRequest: request };
   }
