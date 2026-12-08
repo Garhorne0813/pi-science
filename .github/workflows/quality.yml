@@ -313,46 +313,11 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
 
-  macos-launcher:
-    needs: changes
-    if: needs.changes.outputs.run == 'true'
-    name: macOS launcher smoke
-    runs-on: macos-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24.16.0
-          cache: pnpm
-
-      - name: Install JavaScript dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Test native macOS file read boundary
-        run: pnpm --filter @pi-science/server exec vitest run src/runtime/sandbox/file-read.test.ts src/runtime/agent/worker/workspace-file-tool.test.ts
-
-      - name: Test macOS launcher lifecycle
-        run: bash scripts/test-launcher.sh
-
-      - name: Verify native web development and compiled entries on macOS
-        run: |
-          pnpm --filter @pi-science/contracts build
-          pnpm --filter @pi-science/server exec vitest run src/web/tools.test.ts src/web/deepseek.test.ts src/http/routes/settings-web-access.test.ts
-          pnpm --filter @pi-science/server build
-          node apps/server/scripts/smoke-web-access.mjs
-
   production-install:
     needs: changes
     if: needs.changes.outputs.run == 'true'
     name: production install (${{ matrix.os }})
-    # Use the macOS 15 ARM64 runner for fresh installs. Launcher smoke still covers macos-latest.
+    # Use macOS 15 ARM64 while keeping the matrix check name stable.
     runs-on: ${{ matrix.os == 'macos-latest' && 'macos-15' || matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -383,9 +348,22 @@ jobs:
       - name: Test real production lifecycle
         run: node scripts/smoke-production.mjs
 
+      # Reuse the macOS runner and build from the fresh production install.
+      - name: Test native macOS file read boundary
+        if: runner.os == 'macOS'
+        run: node scripts/package-manager.mjs --filter @pi-science/server exec vitest run src/runtime/sandbox/file-read.test.ts src/runtime/agent/worker/workspace-file-tool.test.ts
+      - name: Test macOS launcher lifecycle
+        if: runner.os == 'macOS'
+        run: bash scripts/test-launcher.sh
+      - name: Verify native web development and compiled entries on macOS
+        if: runner.os == 'macOS'
+        run: |
+          node scripts/package-manager.mjs --filter @pi-science/server exec vitest run src/web/tools.test.ts src/web/deepseek.test.ts src/http/routes/settings-web-access.test.ts
+          node apps/server/scripts/smoke-web-access.mjs
+
   verify:
     name: verify (${{ matrix.os }})
-    needs: [changes, static-checks, tests, build, browser, macos-launcher, production-install]
+    needs: [changes, static-checks, tests, build, browser, production-install]
     if: always()
     runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     strategy:

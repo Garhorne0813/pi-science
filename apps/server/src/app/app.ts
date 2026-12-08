@@ -235,7 +235,9 @@ export function buildApp(
   if (config.nodeArtifacts !== false) registerArtifactRoutes(app);
   if (config.nodeArtifacts !== false) registerTurnArtifactRoutes(app);
   if (config.nodeSettings !== false)
-    registerSettingsRoutes(app, nodeSessionService, settings, runtimeCatalog);
+    registerSettingsRoutes(app, nodeSessionService, settings, runtimeCatalog, () =>
+      knownWorkspacePaths(sqliteEnabled ? workspaces : undefined),
+    );
   if (sqliteEnabled) registerMcpRoutes(app, mcp, config.nodeSettings !== false);
   if (config.nodeSettings !== false) {
     registerModelRoutes(app, nodeSessionService, settings);
@@ -246,7 +248,13 @@ export function buildApp(
   registerNotebookRoutes(app, notebooks, config.internalToken);
   if (config.nodeCatalog !== false) registerCitationRoutes(app);
   if (config.nodeCatalog !== false)
-    registerCatalogRoutes(app, jobs, sqliteEnabled ? workspaces : undefined, nodeSessionService);
+    registerCatalogRoutes(
+      app,
+      jobs,
+      sqliteEnabled ? workspaces : undefined,
+      nodeSessionService,
+      settings,
+    );
   if (config.nodeProject !== false) {
     registerProjectRoutes(app, memory, memoryBackground);
     registerMemoryRoutes(app, memory, memoryBackground, nodeSessionService, config.internalToken);

@@ -75,7 +75,7 @@ afterEach(async () => {
   await proxy?.close();
   proxy = undefined;
 });
-const exchange = (port: number, data: string | Buffer) =>
+const exchange = (port: number, data: string | Buffer, { waitForClose = false } = {}) =>
   new Promise<Buffer>((resolve, reject) => {
     const socket = connect(port, "127.0.0.1");
     const output: Buffer[] = [];
@@ -83,7 +83,7 @@ const exchange = (port: number, data: string | Buffer) =>
     socket.on("error", reject);
     socket.on("data", (chunk) => {
       output.push(chunk);
-      socket.destroy();
+      if (!waitForClose) socket.destroy();
     });
     socket.on("close", () => resolve(Buffer.concat(output)));
     socket.once("connect", () => socket.write(data));
@@ -572,3 +572,246 @@ it("cancels the pending approval when the original connection closes", async () 
   client.destroy();
   await aborted;
 });
+
+it("checks each fresh URL lookup and keeps its RFC1918 exception scoped to the exact endpoint", async () => {
+  const host = "nas.company.local";
+  const port = 9000;
+  let answers = [{ address: "192.168.1.10", family: 4 }];
+  const resolver = {
+    localAddresses: () => ["10.0.0.2"],
+    resolve: (
+      _host: string,
+      _options: unknown,
+      callback: (error: null, result: typeof answers) => void,
+    ) => callback(null, answers),
+  };
+  const network = {
+    mode: "allowlist" as const,
+    allowedDomains: [],
+    deniedDomains: ["192.168.1.20:9000"],
+    urlRules: [{ host, port, transport: "http", decision: "allow" }] as const,
+  };
+  const policy = { ...network, urlRules: [...network.urlRules] };
+  const guard = sandboxAddressGuard(policy, resolver, "http");
+  const resolve = (name = host, destinationPort = port, addressGuard = guard) =>
+    new Promise((accept, reject) => {
+      addressGuard.lookupFor(destinationPort)(name, { all: true }, (error, result) =>
+        error ? reject(error) : accept(result),
+      );
+    });
+  await expect(resolve()).resolves.toEqual(answers);
+  await expect(resolve("other.company.local")).rejects.toMatchObject({
+    code: "ERR_SRT_RESOLVED_ADDRESS_DENIED",
+  });
+  await expect(resolve(host, 9001)).rejects.toMatchObject({
+    code: "ERR_SRT_RESOLVED_ADDRESS_DENIED",
+  });
+  await expect(resolve(host, port, sandboxAddressGuard(policy, resolver))).rejects.toMatchObject({
+    code: "ERR_SRT_RESOLVED_ADDRESS_DENIED",
+  });
+
+  const newAddress = { address: "172.20.1.10", family: 4 };
+  answers = [
+    { address: "127.0.0.1", family: 4 },
+    { address: "169.254.169.254", family: 4 },
+    { address: "100.100.100.200", family: 4 },
+    { address: "168.63.129.16", family: 4 },
+    { address: "10.0.0.2", family: 4 },
+    { address: "192.168.1.20", family: 4 },
+    { address: "::ffff:192.168.1.10", family: 6 },
+    newAddress,
+  ];
+  await expect(resolve()).resolves.toEqual([newAddress]);
+  expect(answers.slice(0, -1).every(({ address }) => !guard.permits(host, address, port))).toBe(
+    true,
+  );
+  const addressDeniedForHttp = {
+    ...policy,
+    urlRules: [
+      ...policy.urlRules,
+      { host: newAddress.address, port, transport: "http", decision: "deny" } as const,
+    ],
+  };
+  await expect(
+    resolve(host, port, sandboxAddressGuard(addressDeniedForHttp, resolver, "http")),
+  ).rejects.toMatchObject({
+    code: "ERR_SRT_RESOLVED_ADDRESS_DENIED",
+  });
+  await expect(
+    resolve(host, port, sandboxAddressGuard({ ...policy, urlRules: [] }, resolver, "http")),
+  ).rejects.toMatchObject({
+    code: "ERR_SRT_RESOLVED_ADDRESS_DENIED",
+  });
+});
+
+it.skipIf(!privateHost)(
+  "proxies HTTP URL grants to checked addresses without granting direct IP access",
+  async () => {
+    const hostname = "nas.company.local";
+    const requests: Array<{ host?: string; path?: string }> = [];
+    const target = httpServer((req, res) => {
+      requests.push({ host: req.headers.host, path: req.url });
+      res.writeHead(200, { "content-type": "text/plain" }).end("upstream ok");
+    });
+    target.listen(0, privateHost!);
+    await once(target, "listening");
+    const { port } = target.address() as { port: number };
+    let allowed = true;
+    let baseline = false;
+    let lookups = 0;
+    let address = privateHost!;
+    let revokeOnLookup = false;
+    try {
+      proxy = await startSandboxNetwork(
+        { mode: "none" },
+        async () => ({
+          mode: "allowlist",
+          allowedDomains: baseline ? [`${hostname}:${port}`] : [],
+          deniedDomains: [],
+          urlRules: allowed ? [{ host: hostname, port, transport: "http", decision: "allow" }] : [],
+        }),
+        undefined,
+        {
+          localAddresses: () => [],
+          resolve: (host, _options, callback) => {
+            expect(host).toBe(hostname);
+            lookups++;
+            if (revokeOnLookup) allowed = false;
+            callback(null, [{ address, family: 4 }]);
+          },
+        },
+      );
+      const get = async (host: string, targetPort = port) =>
+        (
+          await exchange(
+            proxy!.httpPort,
+            `GET http://${host}:${targetPort}/another/path HTTP/1.1\r\nHost: ignored.example\r\nConnection: close\r\n\r\n`,
+          )
+        ).toString();
+      expect(await get(hostname)).toContain("200 OK");
+      expect(requests).toEqual([{ host: `${hostname}:${port}`, path: "/another/path" }]);
+      expect(await get(privateHost!)).toContain("403");
+      expect(await get("other.company.local")).toContain("403");
+      expect(await get(hostname, port === 65535 ? port - 1 : port + 1)).toContain("403");
+      expect(
+        (
+          await exchange(
+            proxy.httpPort,
+            `CONNECT ${hostname}:${port} HTTP/1.1\r\nHost: ${hostname}\r\n\r\n`,
+          )
+        ).toString(),
+      ).toContain("403");
+      expect(lookups).toBe(1);
+      address = "127.0.0.1";
+      expect(await get(hostname)).toContain("502");
+      address = privateHost!;
+      expect(await get(hostname)).toContain("200 OK");
+      expect(lookups).toBe(3);
+      allowed = false;
+      expect(await get(hostname)).toContain("403");
+
+      // Keep the ordinary hostname permission so only the DNS exception is
+      // revoked while the lookup is waiting for an answer.
+      allowed = baseline = true;
+      revokeOnLookup = true;
+      expect(await get(hostname)).toContain("502");
+      expect(lookups).toBe(4);
+    } finally {
+      await proxy?.close();
+      proxy = undefined;
+      target.closeAllConnections();
+      await new Promise<void>((resolve) => target.close(() => resolve()));
+    }
+  },
+);
+
+it.skipIf(!privateHost).each(["HTTP", "CONNECT", "SOCKS"])(
+  "blocks %s payloads when an IP deny is added while TCP connects",
+  async (proxyProtocol) => {
+    const host = "nas.company.local";
+    let acceptConnection!: () => void;
+    const accepted = new Promise<void>((resolve) => {
+      acceptConnection = resolve;
+    });
+    let closeConnection!: () => void;
+    const disconnected = new Promise<void>((resolve) => {
+      closeConnection = resolve;
+    });
+    let deny = false;
+    let bytesReceived = 0;
+    const target = tcpServer((socket) => {
+      deny = true;
+      acceptConnection();
+      socket.once("data", (data) => {
+        bytesReceived += data.length;
+        socket.end("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+      });
+      socket.once("close", closeConnection);
+    });
+    target.listen(0, privateHost!);
+    await once(target, "listening");
+    const { port } = target.address() as { port: number };
+    const transport = proxyProtocol === "HTTP" ? "http" : "https";
+    let lookedUp = false;
+    let checkedDns = false;
+    try {
+      proxy = await startSandboxNetwork(
+        { mode: "none" },
+        async () => {
+          // Take the first post-DNS snapshot before dialing. The next check
+          // must see the deny even if the client observes connect first.
+          if (lookedUp) {
+            if (checkedDns) await accepted;
+            checkedDns = true;
+          }
+          return {
+            mode: "allowlist",
+            allowedDomains: [],
+            deniedDomains: deny ? [`${privateHost}:${port}`] : [],
+            urlRules: [{ host, port, transport, decision: "allow" }],
+          };
+        },
+        undefined,
+        {
+          localAddresses: () => [],
+          resolve: (_host, _options, callback) => {
+            lookedUp = true;
+            callback(null, [{ address: privateHost!, family: 4 }]);
+          },
+        },
+      );
+      const httpRequest = `POST http://${host}:${port}/ HTTP/1.1\r\nHost: ${host}\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata`;
+      const authority = `${host}:${port}`;
+      const connectRequest = Buffer.concat([
+        Buffer.from(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`),
+        hello(host),
+      ]);
+      const socksRequest = Buffer.concat([
+        Buffer.from([5, 1, 0, 5, 1, 0, 3, host.length]),
+        Buffer.from(host),
+        Buffer.from([port >> 8, port & 255]),
+        hello(host),
+      ]);
+      const response = await exchange(
+        proxyProtocol === "SOCKS" ? proxy.socksPort : proxy.httpPort,
+        proxyProtocol === "HTTP"
+          ? httpRequest
+          : proxyProtocol === "CONNECT"
+            ? connectRequest
+            : socksRequest,
+        { waitForClose: true },
+      );
+      if (proxyProtocol === "HTTP") expect(response.toString()).toContain("502");
+      else if (proxyProtocol === "CONNECT")
+        expect(response.toString()).toContain("200 Connection Established");
+      else expect(response.subarray(0, 6)).toEqual(Buffer.from([5, 0, 5, 0, 0, 1]));
+      await disconnected;
+      expect(bytesReceived).toBe(0);
+    } finally {
+      acceptConnection();
+      await proxy?.close();
+      proxy = undefined;
+      await new Promise<void>((resolve) => target.close(() => resolve()));
+    }
+  },
+);

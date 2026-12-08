@@ -8,7 +8,7 @@ import {
   childToolAllowance,
   childExecutionScope,
 } from "./agent-definitions.js";
-import { packagedSkillsRoot } from "./runtime-config.js";
+import { packagedSkillsRoot } from "../../catalog/skill-sources.js";
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
@@ -53,6 +53,44 @@ it("discovers five builtins and rejects removed builtin names", async () => {
     prompt: "Project oracle",
     tools: ["read"],
   });
+});
+
+it("discovers configured skill roles and applies the project override and name policy", async () => {
+  const cwd = await workspace();
+  const configured = await workspace();
+  const skill = "---\nname: scoped-role\ndescription: Local role example\n---\nWorkflow";
+  await put(configured, "scoped-role/SKILL.md", skill);
+  await put(
+    configured,
+    "scoped-role/agents/reviewer.md",
+    "---\ntools: [read]\n---\nConfigured review",
+  );
+  const roots = [configured];
+  expect(await resolveAgentDefinition(cwd, "scoped-role/reviewer", undefined, roots)).toMatchObject(
+    { source: "skill", prompt: "Configured review" },
+  );
+
+  await put(
+    cwd,
+    ".pi/skills/scoped-role/SKILL.md",
+    skill.replace("Local role example", "Project workflow"),
+  );
+  await put(
+    cwd,
+    ".pi/skills/scoped-role/agents/reviewer.md",
+    "---\ntools: [read]\n---\nProject review",
+  );
+  expect(await resolveAgentDefinition(cwd, "scoped-role/reviewer", undefined, roots)).toMatchObject(
+    { source: "skill", prompt: "Project review" },
+  );
+  await expect(
+    resolveAgentDefinition(
+      cwd,
+      "scoped-role/reviewer",
+      { mode: "denylist", skills: ["scoped-role"] },
+      roots,
+    ),
+  ).rejects.toThrow("disabled");
 });
 
 it("resolves project aliases and skill namespaces without collisions, with project skill precedence", async () => {

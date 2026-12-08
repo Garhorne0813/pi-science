@@ -94,13 +94,20 @@ service-owned data.
 
 Settings → Network manages persistent domain decisions for `analysis` and local
 `mcp` independently. Decisions apply to every workspace served by this user’s
-server. Public hostname allows grant ClientHello-inspected TCP tunnels on port
-443. Exact RFC1918 IPv4 endpoints additionally allow HTTP on their specified
-port (default 443). A block without a port
-denies the destination on every port; a port-specific block denies that port.
-Blocks override configured allows. Removing a decision
-restores the operator baseline. Operator and built-in deny rules always win.
-Candidate, install, control and BYOC processes do not inherit these decisions.
+server. Entering a full HTTP(S) URL authorizes its scheme, hostname and port
+across all paths. HTTP defaults to port 80 and HTTPS to port 443. For example,
+`https://api.company.internal/v1` is stored as `https://api.company.internal:443`
+and `http://nas.company.local:9000/api` as `http://nas.company.local:9000`.
+Use a dotted DNS hostname or an RFC1918 IPv4 address. Expand short names such
+as `nas` with their DNS search suffix before adding the URL.
+A bare public hostname grants a ClientHello-inspected TCP tunnel on port 443.
+A bare RFC1918 IPv4 address allows HTTP and a tunnel on its specified port
+(default 443). A URL block applies to its scheme, host and port. Bare hostname
+blocks apply on all ports and operator port-specific blocks apply to both
+protocols on their specified port. Blocks override configured allows.
+Removing a decision restores the other applicable rules. Operator and built-in
+deny rules always win. Candidate, install, control and BYOC processes do not
+inherit these decisions.
 
 When a workspace Bash/kernel or local MCP process reaches an unapproved
 proxy destination, the trusted launcher sends an authenticated request to the
@@ -110,9 +117,9 @@ delegated workers have separate protected channels that forward requests to thei
 authenticated Parent session, including nested delegation. Parent approval does
 not inherit its filesystem grants or session approval mode into the child.
 Closing the Parent, stopping the child or aborting an MCP request cancels pending
-authorizations. Invalid targets, URLs,
-wildcards, non-RFC1918 IP literals, invalid ports and internal hostnames are rejected. DNS resolution
-is still checked by the existing resolved-address guard at connection time.
+authorizations. Permission cards accept bare public hostnames and exact RFC1918
+IPv4 endpoints. Add a full URL in Settings to grant access to an internal
+hostname or to select a specific scheme.
 
 MCP discovery begins before the first model generation of an admitted operation,
 after the session is registered and can receive browser responses. Admission and
@@ -153,7 +160,9 @@ changes still follow the restart rules above.
 The authenticated settings API exposes `GET /api/settings/network`,
 `POST /api/settings/network` with `{ profile, domain, decision: "allow" | "deny" }`,
 and `DELETE /api/settings/network` with `{ profile, domain }`. The GET response
-includes the read-only operator baseline as well as saved user decisions.
+includes the read-only operator baseline as well as saved user decisions. The
+`domain` field accepts a URL on writes. The response includes the normalized
+URL rule with an explicit port and no path.
 
 ## Network and credentials
 
@@ -331,8 +340,12 @@ metadata addresses and noncanonical IP spellings are not accepted as user grants
 
 An IP allowance is scoped to analysis or MCP, persists across projects, and
 can be revoked while kernels remain running. Denials take precedence. Broad
-public HTTPS access does not grant private IP access. A permitted hostname can
-resolve to a private address only when that exact IP and port are also allowed.
+public HTTPS access does not grant private IP access. A bare hostname allowance
+still requires an independent IP allowance to reach an RFC1918 address. A Settings URL allowance permits RFC1918 IPv4 DNS answers for
+that exact scheme, hostname and port, without creating an IP rule. New connections
+resolve the hostname and use the checked addresses, so changes in DNS take effect
+without editing the rule. URL rules retain explicit denies and protections for
+loopback, link-local, cloud metadata and the proxy host’s own addresses.
 The ClientHello prefix for an IP literal may omit SNI; hostname tunnels require
 matching SNI. After that check the proxy forwards raw TCP bytes without verifying
 a TLS handshake. These permissions therefore authorize TCP access to the exact

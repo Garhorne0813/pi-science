@@ -5,7 +5,7 @@ import { SettingsToggle } from "./SettingsToggle";
 
 export function SettingsListItem({
   name, icon: Icon, switchLabel, expanded, checked, disabled, pending,
-  issue, expandDisabled, onExpand, onToggle, children,
+  issue, summary, expandDisabled, onExpand, onToggle, children,
 }: {
   name: string;
   icon: LucideIcon;
@@ -15,6 +15,7 @@ export function SettingsListItem({
   disabled: boolean;
   pending: boolean;
   issue?: string;
+  summary?: ReactNode;
   expandDisabled?: boolean;
   onExpand: () => void;
   onToggle: (enabled: boolean) => void;
@@ -23,6 +24,7 @@ export function SettingsListItem({
   const { t } = useTranslation();
   const detailsId = useId();
   const issueId = `${detailsId}-issue`;
+  const summaryId = `${detailsId}-summary`;
   return (
     <li className="min-w-0">
       <div className="flex min-w-0 items-center gap-2 px-3 hover:bg-surface-2/30 sm:px-4">
@@ -31,7 +33,7 @@ export function SettingsListItem({
           disabled={expandDisabled}
           aria-expanded={expanded}
           aria-controls={detailsId}
-          aria-describedby={issue ? issueId : undefined}
+          aria-describedby={[summary && summaryId, issue && issueId].filter(Boolean).join(" ") || undefined}
           aria-label={t(expanded ? "settings.hideItemDetails" : "settings.showItemDetails", { name })}
           onClick={onExpand}
           className="flex min-h-11 min-w-0 flex-1 items-start gap-2 rounded-input py-2.5 text-left focus-visible:outline-2 focus-visible:outline-accent"
@@ -40,6 +42,7 @@ export function SettingsListItem({
           <Icon aria-hidden="true" size={16} className="mt-0.5 shrink-0 text-muted" />
           <span className="min-w-0">
             <span className="block text-ui-body font-medium text-text [overflow-wrap:anywhere]">{name}</span>
+            {summary && <span id={summaryId} className="flex flex-wrap gap-x-2 text-ui-caption text-muted [overflow-wrap:anywhere]">{summary}</span>}
             {issue && (
               <span id={issueId} className="mt-0.5 flex items-start gap-1 text-ui-caption text-error-text">
                 <AlertTriangle aria-hidden="true" size={13} className="mt-0.5 shrink-0" />

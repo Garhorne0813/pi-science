@@ -1,8 +1,14 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseSkill, catalog, validateDirectory } from "./skill-catalog.js";
+import {
+  parseSkill,
+  catalog,
+  discoverRaw,
+  getSkillContent,
+  validateDirectory,
+} from "./skill-catalog.js";
 
 describe("skill-catalog", () => {
   let tempDir: string;
@@ -20,7 +26,11 @@ describe("skill-catalog", () => {
   afterEach(async () => {
     if (oldSkillsDir === undefined) delete process.env.PI_SCIENCE_SKILLS_DIR;
     else process.env.PI_SCIENCE_SKILLS_DIR = oldSkillsDir;
-    await Promise.all(cleanupDirs.map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })));
+    await Promise.all(
+      cleanupDirs.map((dir) =>
+        rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
+      ),
+    );
     await rm(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
@@ -45,10 +55,24 @@ describe("skill-catalog", () => {
   it("reports invalid front matter without crashing", async () => {
     const skillDir = join(tempDir, "bad");
     await mkdir(skillDir, { recursive: true });
-    await writeFile(join(skillDir, "SKILL.md"), "---\nname: Bad Name\ndescription: [\n---\n", "utf8");
+    await writeFile(
+      join(skillDir, "SKILL.md"),
+      "---\nname: Bad Name\ndescription: [\n---\n",
+      "utf8",
+    );
     const record = await parseSkill(join(skillDir, "SKILL.md"), "project", tempDir);
     expect(record.validation.valid).toBe(false);
     expect(record.validation.errors.length).toBeGreaterThan(0);
+  });
+
+  it("preserves the fallback name rules for invalid metadata", async () => {
+    const skillDir = join(tempDir, "draft");
+    await mkdir(skillDir);
+    const path = join(skillDir, "SKILL.md");
+    await writeFile(path, "---\nname: ' _Draft report---'\ndescription: Draft workflow\n---\n");
+    const record = await parseSkill(path, "project", tempDir);
+    expect(record.validation.valid).toBe(false);
+    expect(record.metadata.name).toBe("draft-report");
   });
 
   it("catalog prefers project skill over duplicate builtin", async () => {
@@ -80,6 +104,48 @@ describe("skill-catalog", () => {
     expect(same?.description).toBe("Project copy");
   });
 
+  it("discovers all skill sources from native temporary paths and keeps project precedence", async () => {
+    const workspace = join(tempDir, "project");
+    const home = join(tempDir, "user-profile");
+    const builtin = join(tempDir, "packaged");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_SCIENCE_SKILLS_DIR", builtin);
+    try {
+      for (const [root, description] of [
+        [join(workspace, ".pi", "skills"), "Project skill"],
+        [join(home, ".pi", "agent", "skills"), "User skill"],
+        [builtin, "Built-in skill"],
+      ] as const) {
+        const directory = join(root, "native-path-example");
+        await mkdir(directory, { recursive: true });
+        await writeFile(
+          join(directory, "SKILL.md"),
+          `---\nname: native-path-example\ndescription: ${description}\nlicense: MIT\n---\n${description}`,
+        );
+      }
+      const matches = (await discoverRaw(workspace)).filter(
+        ({ metadata }) => metadata.name === "native-path-example",
+      );
+      expect(
+        matches.map(({ source, runtimeDiscoverable }) => [source, runtimeDiscoverable]),
+      ).toEqual([
+        ["project", true],
+        ["user", true],
+        ["builtin", true],
+      ]);
+      expect(await getSkillContent("native-path-example", workspace)).toMatchObject({
+        ok: true,
+        content: { source: "project" },
+      });
+      expect(await getSkillContent(matches[1]!.skillId, workspace)).toMatchObject({
+        ok: true,
+        content: { source: "user" },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("validates a directory with a valid skill", async () => {
     const skillDir = join(tempDir, "demo");
     await mkdir(skillDir, { recursive: true });
@@ -91,6 +157,19 @@ describe("skill-catalog", () => {
     const validations = await validateDirectory(skillDir);
     expect(validations).toHaveLength(1);
     expect(validations[0]?.valid).toBe(true);
+  });
+
+  it("only validates directories within the supplied workspace", async () => {
+    const workspace = join(tempDir, "workspace");
+    const other = join(tempDir, "other");
+    await mkdir(workspace);
+    await mkdir(other);
+    await writeFile(
+      join(other, "SKILL.md"),
+      "---\nname: example\ndescription: Example skill\n---\n",
+    );
+    const validations = await validateDirectory(other, workspace);
+    expect(validations).toMatchObject([{ valid: false }]);
   });
 
   it("validates a directory with no skills", async () => {
@@ -110,8 +189,6 @@ describe("skill-catalog", () => {
       "utf8",
     );
     const record = await parseSkill(join(skillDir, "SKILL.md"), "project", tempDir);
-    expect(record.validation.warnings).toContain(
-      "third_party entries do not declare a license",
-    );
+    expect(record.validation.warnings).toContain("third_party entries do not declare a license");
   });
 });

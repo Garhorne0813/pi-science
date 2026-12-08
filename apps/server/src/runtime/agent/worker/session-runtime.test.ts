@@ -4,7 +4,7 @@ import { startSandboxNetwork } from "../../sandbox/network.js";
 import { networkGrantSource } from "../../sandbox/network-grant-state.js";
 import { requestNetworkApproval } from "../../sandbox/network-approval-client.js";
 import { AgentMemoryClient } from "./memory-tools.js";
-import { loadPrompt } from "../prompts/compose.js";
+import { loadPrompt, PROMPT_VERSION } from "../prompts/compose.js";
 import * as mcpPolicy from "../../../mcp/runtime-policy.js";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1170,6 +1170,7 @@ describe("agent-core worker mutations", () => {
       }
       const { instance, parts } = await runtime(
         async (cwd) => {
+          vi.stubEnv("PI_SCIENCE_SKILLS_DIR", join(cwd, "packaged-test-fixture"));
           skillRoot = join(cwd, ".pi", "skills");
           await writeSkill("review", "Review evidence");
           await writeSkill(
@@ -1224,7 +1225,7 @@ describe("agent-core worker mutations", () => {
         });
         const prompt = requests.at(-1)!;
         expect(prompt.startsWith(base)).toBe(true);
-        expect(prompt).toContain('"prompt_version":"4"');
+        expect(prompt).toContain(`"prompt_version":"${PROMPT_VERSION}"`);
         expect(prompt).not.toContain("Explicit invocation only");
         expect(prompt).not.toContain("Private skill body.");
         if (names.length) {
@@ -1290,6 +1291,56 @@ describe("agent-core worker mutations", () => {
     },
     20_000,
   );
+
+  it("refreshes shared skills and invokes the winning instance for this workspace", async () => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), "pi-worker-shared-skills-")));
+    roots.push(home);
+    vi.stubEnv("HOME", home);
+    const name = "shared-fixture";
+    async function install(root: string, description: string) {
+      const directory = join(root, name);
+      await mkdir(directory, { recursive: true });
+      await writeFile(
+        join(directory, "SKILL.md"),
+        `---\nname: ${name}\ndescription: ${description}\n---\n${description} body.`,
+      );
+    }
+    await install(join(home, ".agents", "skills"), "Compatibility");
+    const first = await runtime();
+    const second = await runtime();
+    const firstProject = join(first.parts.executionEnv.cwd, ".pi", "skills");
+    await install(join(home, ".pi", "agent", "skills"), "User skill");
+    await install(firstProject, "Project skill");
+    for (const [current, expected] of [
+      [first, "Project skill"],
+      [second, "User skill"],
+    ] as const) {
+      expect(await current.instance.command("refresh_skills", {})).toMatchObject({ success: true });
+      expect(await current.instance.command("get_commands", {})).toMatchObject({
+        data: {
+          commands: expect.arrayContaining([
+            { name: `skill:${name}`, description: expected, source: "skill", group: "skill" },
+          ]),
+        },
+      });
+      const steer = vi
+        .spyOn(current.parts.lane, "steer")
+        .mockResolvedValue({ ok: true, value: { entryId: "mounted-skill" } });
+      expect(
+        await current.instance.command("steer", { message: `/skill:${name} review` }),
+      ).toMatchObject({ success: true });
+      expect(steer.mock.calls[0]?.[0]).toContain(`${expected} body.`);
+    }
+    await rm(join(home, ".pi", "agent", "skills", name), { recursive: true });
+    expect(await second.instance.command("refresh_skills", {})).toMatchObject({
+      success: true,
+      data: {
+        skills: expect.arrayContaining([
+          expect.objectContaining({ name, description: "Compatibility" }),
+        ]),
+      },
+    });
+  });
 
   it("derives Bash resource grants from current skills after policy changes and refresh", async () => {
     vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");

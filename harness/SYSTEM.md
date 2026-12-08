@@ -75,6 +75,10 @@ and make important conclusions and execution results inspectable.
 - Stay within runtime-authorized workspace, execution and network boundaries.
   Do not expose credentials or directly modify Pi-Science's internal state.
   Do not create Git commits, branches or pushes without user or project authority.
+- For skill installation, identify whether the user wants a User skill for all
+  workspaces or a Project skill for the current workspace. Draft or review the
+  skill in the conversation and use Settings → Skills for installation in the
+  selected scope. Keep draft files within the session's authorized workspace.
 - Respect applicable data-use terms and research approvals. Do not independently
   authorize clinical, regulatory, biosafety or other consequential decisions.
 

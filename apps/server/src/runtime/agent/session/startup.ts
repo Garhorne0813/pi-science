@@ -254,6 +254,7 @@ export async function attach(
     }
     const activated = await runtime.sendCommand("activate");
     if (!activated.success) throw new Error(String(activated.error));
+    item.idlePhase = "ready";
     context.scheduleWatchdog(item);
   } catch (error) {
     item.suppressRecovery = true;
@@ -280,6 +281,8 @@ export async function open(
       code: "permission_transition_failed",
       error: "Retry the approval change to finish revoking old capabilities",
     };
+  const retirement = context.manager.finishIdleRetirement(cwd, sessionId);
+  if (retirement) await retirement;
   // attach() exposes the live record while binding. Even abort must wait for
   // activation before it can change a recovered operation's lifecycle.
   const pending = context.opening.get(key);

@@ -10,6 +10,7 @@ import { EventEmitter } from "node:events";
 import { runtimeApprovalQueue } from "./approval-queue.js";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { packagedSkillsRoot } from "../../catalog/skill-sources.js";
 import { configPath } from "../../storage/persistence.js";
 import { AgentRuntimeExitedError, AgentRuntimeTimeoutError } from "./agent-runtime-errors.js";
 import type { AgentRuntime, RuntimeResult, RuntimeSkillPolicy } from "./agent-runtime-types.js";
@@ -161,6 +162,8 @@ export function workerEnvironment(
       ([name]) =>
         allowed.has(name) &&
         !windowsDirectoryKeys.has(name.toLowerCase()) &&
+        name.toUpperCase() !== "HOME" &&
+        name.toUpperCase() !== "PI_SCIENCE_SKILLS_DIR" &&
         name !== "PI_SCIENCE_EXECUTION_MODE" &&
         !name.startsWith("PI_SCIENCE_SANDBOX_"),
     ),
@@ -168,6 +171,7 @@ export function workerEnvironment(
   return {
     ...system,
     ...workspace,
+    PI_SCIENCE_SKILLS_DIR: packagedSkillsRoot(),
     PI_SCIENCE_MCP_EXECUTABLE_PATH:
       process.env.PI_SCIENCE_MCP_EXECUTABLE_PATH ?? process.env.PATH ?? "",
   };
@@ -176,6 +180,7 @@ export function workerEnvironment(
 /** One IPC connection and one OS child for an AgentHarness session. */
 export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime {
   private readonly pending = new Map<string, Pending>();
+  private commandSequence = 0;
   private readonly timeoutMs: number;
   private closed = false;
   private currentSessionId = "";
@@ -295,6 +300,11 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     return this.closed;
   }
 
+  /** An idle probe needs an empty IPC queue and no intervening command. */
+  get idleCheckToken(): number | undefined {
+    return this.pending.size === 0 ? this.commandSequence : undefined;
+  }
+
   sendCommand<K extends RuntimeCommandName>(
     type: K,
     params?: CommandParams<K>,
@@ -357,6 +367,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   ): Promise<RuntimeResult> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (this.closed) return Promise.reject(new AgentRuntimeExitedError("agent worker is closed"));
+    if (label !== "get_state") this.commandSequence += 1;
     const requestId = randomUUID();
     return new Promise<RuntimeResult>((resolve, reject) => {
       const finish = (callback: () => void) => {

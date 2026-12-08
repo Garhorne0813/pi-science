@@ -44,7 +44,7 @@ function defaultFetch(url: string, init: RequestInit): Promise<Response> {
   if (url === "/api/mcp/connectors") return Promise.resolve(jsonResponse({ connectors: [] }));
   if (url === "/api/settings/skills" || url.startsWith("/api/settings/skills?cwd=")) {
     return Promise.resolve(jsonResponse({
-      skills: [{ skill_id: "alpha", name: "alpha", description: "Analyze alpha data", enabled: true, validation: { valid: true } }],
+      skills: [{ skill_id: "alpha", name: "alpha", description: "Analyze alpha data", source: "builtin", enabled: true, validation: { valid: true } }],
       configured: false,
     }));
   }
@@ -186,7 +186,7 @@ describe("SettingsContent", () => {
     expect(screen.getByText("All projects")).toBeInTheDocument();
   });
 
-  it("shows separate Built-in and User Skills sections inside Settings", async () => {
+  it("shows separate Built-in, User and Project Skills sections inside Settings", async () => {
     renderContent(null);
     await screen.findByRole("tablist", { name: "Settings" });
     fireEvent.click(screen.getByRole("tab", { name: "Skills" }));
@@ -196,8 +196,10 @@ describe("SettingsContent", () => {
     expect(screen.queryByText("Analyze alpha data")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Show details for alpha" }));
     expect(screen.getByText("Analyze alpha data")).toBeVisible();
+    expect(screen.getByRole("button", { name: "View alpha" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Delete alpha" })).not.toBeInTheDocument();
     expect(screen.queryByText("Scientific Environment")).not.toBeInTheDocument();
-    expect(screen.queryByText("Project Skills")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Project Skills" })).toBeInTheDocument();
   });
 
   it("uses Core capabilities and links to MCP without obsolete extension requests", async () => {

@@ -5,6 +5,7 @@ export type Live = {
   key: string;
   runtime: AgentCoreRuntimeClient;
   busy: boolean;
+  idlePhase?: "ready" | "retiring";
   restartPending: boolean;
   model: string;
   thinking: string | null;

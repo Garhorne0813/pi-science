@@ -10,15 +10,17 @@ import {
 } from "../../runtime/workspace/workspace-catalog.js";
 export { expandUserPath } from "../../runtime/workspace/workspace-catalog.js";
 import { workspaceErrorHandler } from "../error-handler.js";
+import { queryString } from "../request-input.js";
 import { requireQueryWorkspace } from "../workspace-context.js";
 import { realpath, stat } from "node:fs/promises";
 import {
   probeComputeMachine,
   type ComputeProbeInput,
 } from "../../runtime/workspace/compute-probe.js";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { configPath, readJson, workspaceFile, writeJsonAtomic } from "../../storage/persistence.js";
+import { SettingsStore } from "../../storage/settings-store.js";
 import { sessionRepository } from "../../runtime/agent/agent-session-repository.js";
 import {
   catalog as skillCatalog,
@@ -60,15 +62,17 @@ export function registerCatalogRoutes(
   jobs?: JobCoordinator,
   workspaceRepository?: WorkspaceRepository,
   sessions?: Pick<NodeSessionService, "hasActiveOperations" | "closeIdleWorkspace">,
+  settings: Pick<SettingsStore, "read"> = new SettingsStore(),
 ): void {
   void app.register(async (scope) => {
     scope.setErrorHandler(workspaceErrorHandler);
-    registerRoutes(scope, jobs, workspaceRepository, sessions);
+    registerRoutes(scope, settings, jobs, workspaceRepository, sessions);
   });
 }
 
 function registerRoutes(
   app: FastifyInstance,
+  settings: Pick<SettingsStore, "read">,
   jobs?: JobCoordinator,
   workspaceRepository?: WorkspaceRepository,
   sessions?: Pick<NodeSessionService, "hasActiveOperations" | "closeIdleWorkspace">,
@@ -82,30 +86,41 @@ function registerRoutes(
   // ── Skills (delegated to skill-catalog service) ──
   app.get("/api/skills", async (request) => {
     const root = await requireQueryWorkspace(request.query);
-    return skillCatalog(root);
+    return skillCatalog(root, undefined, (await settings.read()).skill_paths);
   });
   app.get<{ Params: { skill_id: string } }>("/api/skills/:skill_id", async (request, reply) => {
     const root = await requireQueryWorkspace(request.query);
-    const item = await getSkillInfo(request.params.skill_id, root);
+    const item = await getSkillInfo(
+      request.params.skill_id,
+      root,
+      (await settings.read()).skill_paths,
+    );
     return item ?? reply.code(404).send({ error: "Skill not found" });
   });
   app.get<{ Params: { skill_id: string } }>(
     "/api/skills/:skill_id/readiness",
     async (request, reply) => {
       const root = await requireQueryWorkspace(request.query);
-      const item = await getSkillInfo(request.params.skill_id, root);
+      const item = await getSkillInfo(
+        request.params.skill_id,
+        root,
+        (await settings.read()).skill_paths,
+      );
       if (!item) return reply.code(404).send({ error: "Skill not found" });
       return probeRequirements(item.skill_id, item.requirements);
     },
   );
-  // Read-only preview of the effective SKILL.md (project > user > builtin).
-  // The path is never client-supplied: the winning discovery record is
-  // resolved with realpath containment inside its source root.
+  // Names select the effective skill. IDs select a specific installation.
+  // Both resolve through discovery and the same source-root checks.
   app.get<{ Params: { skill_id: string } }>(
     "/api/skills/:skill_id/content",
     async (request, reply) => {
       const root = await requireQueryWorkspace(request.query);
-      const result = await getSkillContent(request.params.skill_id, root);
+      const result = await getSkillContent(
+        request.params.skill_id,
+        root,
+        (await settings.read()).skill_paths,
+      );
       if (!result.ok) {
         if (result.error === "not-found") return reply.code(404).send({ error: "Skill not found" });
         if (result.error === "unavailable")
@@ -130,6 +145,15 @@ function registerRoutes(
         ? expandUserPath(pathValue)
         : resolve(root, pathValue)
       : join(root, ".pi", "skills");
+    if (!pathIsInside(root, target, true)) {
+      // The requested cwd was already validated against the workspace. A
+      // client may still use that spelling for its absolute paths.
+      const requestedRoot = resolve(queryString(request.query, "cwd", "."));
+      if (!pathIsInside(requestedRoot, target, true)) {
+        return reply.code(403).send({ error: "Skill path must remain inside the workspace" });
+      }
+      target = join(root, relative(requestedRoot, target));
+    }
     try {
       const info = await stat(target);
       target = info.isFile() ? dirname(await realpath(target)) : await realpath(target);
@@ -142,7 +166,7 @@ function registerRoutes(
     ) {
       return reply.code(403).send({ error: "Skill path must remain inside the workspace" });
     }
-    const validations = await validateSkillDir(target);
+    const validations = await validateSkillDir(target, root);
     return {
       valid: validations.length > 0 && validations.every((v) => v.valid),
       validations,

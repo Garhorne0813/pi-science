@@ -49,6 +49,7 @@ export interface AgentDefinition {
 export async function discoverAgentDefinitions(
   cwd: string,
   policy: RuntimeSkillPolicy = { mode: "inherit" },
+  configured?: string[],
 ): Promise<AgentDefinition[]> {
   const agents = new Map<string, AgentDefinition>(
     Object.entries(builtins).map(([name, role]) => [name, { name, source: "builtin", ...role }]),
@@ -139,7 +140,7 @@ export async function discoverAgentDefinitions(
   };
   await scan(join(cwd, ".pi", "agents"), cwd);
   if (policy.mode !== "none")
-    for (const skill of await discover(cwd)) {
+    for (const skill of await discover(cwd, configured)) {
       if (!skill.validation.valid) continue;
       const boundary = await realpath(skill.source === "project" ? cwd : skill.sourceRoot);
       if (!pathIsInside(boundary, await realpath(skill.sourcePath))) continue;
@@ -160,9 +161,10 @@ export async function resolveAgentDefinition(
   cwd: string,
   name: string,
   policy?: RuntimeSkillPolicy,
+  configured?: string[],
 ): Promise<AgentDefinition> {
   if (!AGENT_NAME_PATTERN.test(name)) throw new Error(`Invalid agent name: ${name}`);
-  const definitions = await discoverAgentDefinitions(cwd, policy);
+  const definitions = await discoverAgentDefinitions(cwd, policy, configured);
   const definition =
     definitions.find((agent) => agent.name === name && agent.source !== "builtin") ??
     definitions.find(
