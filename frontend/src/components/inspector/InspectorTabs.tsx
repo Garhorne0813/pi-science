@@ -15,7 +15,8 @@ import { PreviewLayoutMenu } from "./PreviewLayoutMenu";
 
 import { InspectorTabContextMenu, OpenInspectorFiles } from "./InspectorTabMenus";
 
-const openFileMenu = '[aria-haspopup="menu"][aria-expanded="true"]';
+// Astryx renders dropdowns with a header as dialog popovers.
+const openFileMenu = '[aria-expanded="true"]:is([aria-haspopup="menu"], [aria-haspopup="dialog"])';
 
 function tabTitle(data: Inspector, sessionKernelTitle: string): string {
   switch (data.variant) {
