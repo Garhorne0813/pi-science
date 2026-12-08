@@ -145,7 +145,7 @@ export const piScienceTheme = {
     "--color-on-info-muted": "light-dark(#003978, #a1caff)",
     "--color-on-success-muted": "light-dark(#00490b, #90ca90)",
     "--color-on-warning-muted": "light-dark(#4b3900, #eec448)",
-    "--color-on-error-muted": "light-dark(#76000c, #ffaea7)",
+    "--color-on-error-muted": "light-dark(#76000c, #ffdad5)",
     "--color-icon-accent": "var(--color-text-accent)",
     "--color-icon-primary": "var(--color-text-primary)",
     "--color-icon-secondary": "var(--color-text-secondary)",

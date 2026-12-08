@@ -49,11 +49,13 @@ export const piScienceTheme = defineTheme({
     "--color-on-success": "#ffffff",
     "--color-on-warning": "#ffffff",
     "--color-on-error": "#ffffff",
-    // Keep Neutral's paired muted fills and on-muted colors. Status text
-    // colors below are for the regular workspace surfaces.
+    // Status text colors are for the regular workspace surfaces.
     "--color-text-success": ["#15743a", "#4ed17e"],
     "--color-text-warning": ["#a34b09", "#f7ad31"],
     "--color-text-error": ["#c81e1e", "#ff7878"],
+    // Keep the light Neutral foreground and brighten dark destructive text
+    // so it still clears AA when the press overlay lightens the muted fill.
+    "--color-on-error-muted": ["#76000c", "#ffdad5"],
     "--color-border-error": "var(--color-text-error)",
     "--color-border-success": "var(--color-text-success)",
     "--color-border-warning": "var(--color-text-warning)",

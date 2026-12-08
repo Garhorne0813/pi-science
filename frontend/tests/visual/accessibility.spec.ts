@@ -98,8 +98,8 @@ test("Memory editor and destructive confirmation remain readable @accessibility"
   await expectNoSeriousViolations(page, "destructive confirmation");
 
   // Resolve the real button colors against the dialog's surface, including
-  // the translucent dark fill. This also covers contrast axe cannot resolve.
-  const ratio = await discard.evaluate((button) => {
+  // the translucent dark fill and Astryx's solid-color interaction overlay.
+  const readContrast = () => discard.evaluate((button) => {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 1;
     const context = canvas.getContext("2d")!;
@@ -120,12 +120,33 @@ test("Memory editor and destructive confirmation remain readable @accessibility"
       return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
     }
     backgrounds.forEach(paint);
+    const style = getComputedStyle(button);
+    const overlay = /^linear-gradient\((.+), \1\)$/.exec(style.backgroundImage)?.[1];
+    if (overlay) paint(overlay);
     const background = luminance();
-    paint(getComputedStyle(button).color);
+    paint(style.color);
     const foreground = luminance();
-    return (Math.max(background, foreground) + 0.05) / (Math.min(background, foreground) + 0.05);
+    return {
+      ratio: (Math.max(background, foreground) + 0.05) / (Math.min(background, foreground) + 0.05),
+      overlay,
+    };
   });
-  expect(ratio, "discard button text contrast").toBeGreaterThanOrEqual(4.5);
+  const rest = await readContrast();
+  expect(rest.ratio, "discard button text contrast at rest").toBeGreaterThanOrEqual(4.5);
+  await discard.hover();
+  const hover = await readContrast();
+  expect(hover.overlay).toBeDefined();
+  expect(hover.ratio, "discard button text contrast on hover").toBeGreaterThanOrEqual(4.5);
+  await page.mouse.down();
+  try {
+    const pressed = await readContrast();
+    expect(pressed.overlay).toBeDefined();
+    expect(pressed.overlay).not.toBe(hover.overlay);
+    expect(pressed.ratio, "discard button text contrast while pressed").toBeGreaterThanOrEqual(4.5);
+  } finally {
+    await page.mouse.move(0, 0);
+    await page.mouse.up();
+  }
 
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(dialog).toBeHidden();
