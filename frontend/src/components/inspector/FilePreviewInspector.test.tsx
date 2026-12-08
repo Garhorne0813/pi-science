@@ -84,7 +84,8 @@ afterEach(() => {
 describe("FilePreviewInspector edit capability", () => {
   it("reveals the previewed workspace file in the file tree", () => {
     renderInspector("reports/final.md", "final.md", "text", "done");
-    fireEvent.click(screen.getByRole("button", { name: "Reveal in file tree" }));
+    fireEvent.click(screen.getByRole("button", { name: "More file actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Reveal in file tree" }));
     expect(useUiStore.getState().fileTreeReveal).toMatchObject({ cwd: "proj", path: "reports/final.md" });
     expect(window.location.pathname).toBe("/workspace/proj/files");
   });
@@ -101,7 +102,9 @@ describe("FilePreviewInspector edit capability", () => {
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/api/files/x.txt?"))).toBe(false);
     expect(screen.getByText("Published v1")).toBeInTheDocument();
     expect(screen.queryByLabelText("Edit file")).toBeNull();
-    expect(screen.queryByTitle("Open externally")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "More file actions" }));
+    expect(screen.queryByRole("menuitem", { name: "Open externally" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Compare with previous version" })).toBeNull();
   });
 
   it("serves published image bytes by SHA", async () => {
@@ -169,7 +172,7 @@ describe("FilePreviewInspector edit capability", () => {
     expect((textarea as HTMLTextAreaElement).value).toContain("line1");
 
     fireEvent.change(textarea, { target: { value: "edited\ncontent" } });
-    fireEvent.click(screen.getByLabelText("Save"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(writeCalls).toHaveLength(1));
     expect(writeCalls[0]).toEqual({ path: "x.txt", content: "edited\ncontent" });
@@ -185,7 +188,7 @@ describe("FilePreviewInspector edit capability", () => {
     fireEvent.click(await screen.findByLabelText("Edit file"));
     const textarea = await screen.findByLabelText("Edit x.txt");
     fireEvent.change(textarea, { target: { value: "new" } });
-    fireEvent.click(screen.getByLabelText("Save"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(screen.getByText(/disk full/)).toBeTruthy());
   });
@@ -243,7 +246,7 @@ describe("FilePreviewInspector edit capability", () => {
     fireEvent.click(await screen.findByLabelText("Edit file"));
     const textarea = await screen.findByLabelText("Edit x.txt");
     fireEvent.change(textarea, { target: { value: "should be discarded" } });
-    fireEvent.click(screen.getByLabelText("Cancel"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(writeCalls).toHaveLength(0);
     expect(screen.queryByLabelText("Edit x.txt")).toBeNull();
   });
@@ -253,7 +256,7 @@ describe("FilePreviewInspector edit capability", () => {
     fireEvent.click(await screen.findByLabelText("Edit file"));
     const textarea = await screen.findByLabelText("Edit a.txt");
     fireEvent.change(textarea, { target: { value: "content from a.txt" } });
-    fireEvent.click(screen.getByLabelText("Save"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     // While the save request is in flight, open a different file in the same
     // inspector instance (the component is reused across files).
     unmount();

@@ -1,17 +1,21 @@
-import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Maximize2, Minimize2, X } from "lucide-react";
-import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
+import { useEffect, useId, useRef, useState } from "react";
+import { File, Minimize2, Pin, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { Inspector } from "../../types/thread";
 import { useUiStore, type InspectorTab } from "@/lib/ui";
 import { cn } from "@/lib/ui";
 import { notifyInspectorLayoutChange } from "@/lib/ui/inspector-layout";
-import { IconButton } from "../ui/Icon";
+import { Icon, IconButton } from "../ui/Icon";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { InspectorShell } from "./InspectorShell";
 import { previewFocusables, inertPreviewBackground, focusPreviewElement } from "./preview-focus";
 import { bindPreviewFrameEscape } from "./iframe-focus";
-import { PreviewPaneControls } from "./PreviewPaneControls";
+import { PreviewFileTreeToggle, PreviewPaneControls } from "./PreviewPaneControls";
+import { PreviewLayoutMenu } from "./PreviewLayoutMenu";
+
+import { InspectorTabContextMenu, OpenInspectorFiles } from "./InspectorTabMenus";
+
+const openFileMenu = '[aria-haspopup="menu"][aria-expanded="true"]';
 
 function tabTitle(data: Inspector, sessionKernelTitle: string): string {
   switch (data.variant) {
@@ -29,18 +33,23 @@ export function InspectorTabs({
   activeTabId,
   cwd,
   sessionId,
-  reserveControls = false,
+  visible = true,
   showFileTreeToggle = false,
 }: {
   tabs: InspectorTab[];
   activeTabId: string;
   cwd?: string;
   sessionId?: string;
-  /** Keep the fixed preview layout controls from covering the scroll viewport. */
-  reserveControls?: boolean;
+  visible?: boolean;
   showFileTreeToggle?: boolean;
 }) {
   const { t } = useTranslation();
+  const panelPrefix = useId();
+  const entries = tabs.map((tab) => ({ ...tab, title: tabTitle(tab.data, t("notebook.sessionKernel")) }));
+  const [contextTabId, setContextTabId] = useState<string | null>(null);
+  const contextTab = visible ? entries.find((tab) => tab.id === contextTabId) : undefined;
+  const contextAnchorRef = useRef<HTMLElement | null>(null);
+  const layoutRef = useRef<HTMLDivElement>(null);
   const activateTab = useUiStore((state) => state.activateInspectorTab);
   const closeTab = useUiStore((state) => state.closeInspectorTab);
   const [expandedTabId, setExpandedTabId] = useState<string | null>(null);
@@ -67,23 +76,25 @@ export function InspectorTabs({
 
   useEffect(() => {
     if (!expandedTabId) return;
-    if (expandedTabId !== activeTabId || !tabs.some((tab) => tab.id === expandedTabId)) {
+    if (!visible || expandedTabId !== activeTabId || !tabs.some((tab) => tab.id === expandedTabId)) {
       setExpandedTabId(null);
     }
-  }, [activeTabId, expandedTabId, tabs]);
+  }, [activeTabId, expandedTabId, tabs, visible]);
 
   useEffect(() => {
     notifyInspectorLayoutChange();
     if (!expandedTabId) return;
     // Remember where focus came from and move it into the expanded dialog.
-    lastFocusedRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const restoreBackground = expandedPanelRef.current ? inertPreviewBackground(expandedPanelRef.current) : undefined;
     expandedPanelRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Tab") reverseTabRef.current = event.shiftKey;
-      const nestedDialog = event.target instanceof HTMLElement ? event.target.closest('[role="dialog"]') : null;
-      if (nestedDialog && nestedDialog !== expandedPanelRef.current) return;
-      if (event.key === "Escape" && !event.defaultPrevented) {
+      const panel = expandedPanelRef.current;
+      // Escape from within the panel is handled during capture so a menu
+      // can close without also dismissing focus mode during the same event.
+      if (event.target instanceof Node && panel?.contains(event.target)) return;
+      if (event.target instanceof Element && event.target.closest('[role="dialog"], [popover], [role="menu"]')) return;
+      if (event.key === "Escape" && !event.defaultPrevented && !panel?.querySelector(openFileMenu)) {
         event.preventDefault();
         event.stopPropagation();
         setExpandedTabId(null);
@@ -91,7 +102,8 @@ export function InspectorTabs({
     };
     const onFocusIn = (event: FocusEvent) => {
       const panel = expandedPanelRef.current;
-      if (!panel || !(event.target instanceof Node) || panel.contains(event.target)) return;
+      if (!panel || !(event.target instanceof Element) || panel.contains(event.target)) return;
+      if (event.target.closest("[popover], dialog[open], [role=menu]")) return;
       // iframe key events do not bubble to React. Contain native focus when
       // Tab leaves a browsing context, including a browser-owned PDF viewer.
       const available = previewFocusables(panel);
@@ -129,23 +141,36 @@ export function InspectorTabs({
   }, []);
 
   useEffect(() => {
-    const activeEl = tabScrollRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    const tabItem = activeEl?.closest<HTMLElement>("[data-inspector-tab-item]") ?? activeEl;
-    tabItem?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [activeTabId, tabs.length]);
+    const scroller = tabScrollRef.current;
+    if (!scroller || !visible) return;
+    const reveal = () => scroller.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?.closest<HTMLElement>("[data-inspector-tab-item]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(scroller);
+    return () => observer.disconnect();
+  }, [activeTabId, tabs, visible]);
+
+  const handleExpandedPanelEscape = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    const target = event.target as HTMLElement;
+    const layer = target.closest?.('[role="dialog"], [popover], [role="menu"]');
+    if (layer !== event.currentTarget) return;
+    const openTrigger = event.currentTarget.querySelector<HTMLButtonElement>(openFileMenu);
+    if (openTrigger && openTrigger !== target) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (openTrigger) openTrigger.click();
+    else setExpandedTabId(null);
+  };
 
   // Keep Tab inside the expanded dialog so keyboard users cannot reach the
   // background while it is open.
   const handleExpandedPanelKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || !expandedPanelRef.current) return;
-    const nestedDialog = (event.target as HTMLElement).closest?.('[role="dialog"]');
-    if (nestedDialog && nestedDialog !== expandedPanelRef.current) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      setExpandedTabId(null);
-      return;
-    }
+    const nestedLayer = (event.target as HTMLElement).closest?.('[role="dialog"], [popover], [role="menu"]');
+    if (nestedLayer && nestedLayer !== expandedPanelRef.current) return;
     if (event.key !== "Tab") return;
     const available = previewFocusables(expandedPanelRef.current);
     if (available.length === 0) { event.preventDefault(); return; }
@@ -182,115 +207,93 @@ export function InspectorTabs({
     focusTabAt((index + direction + tabs.length) % tabs.length);
   };
 
+  const focusActiveTab = () => window.requestAnimationFrame(() => {
+    if (useUiStore.getState().inspectorCloseRequest) return;
+    const active = tabScrollRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    const fallback = document.querySelector<HTMLElement>("[data-preview-tree-toggle]") ?? document.getElementById("main-content");
+    (active ?? fallback)?.focus({ preventScroll: true });
+  });
+
+  const requestTabClose = (id: string) => {
+    closeTab(id);
+    focusActiveTab();
+  };
+
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="relative flex h-11 shrink-0 items-center border-b border-border bg-surface">
-        <div
-          className={cn(
-            "flex h-11 min-w-0 flex-1 items-center gap-0.5 border-b border-border pr-1",
-            // Reserve a real layout column for the floating layout controls.
-            reserveControls && (showFileTreeToggle ? "mr-28" : "mr-20"),
-          )}
-        >
-          <div
-            ref={tabScrollRef}
-            role="tablist"
-            aria-label={t("filePreview.openFiles")}
-            className="h-11 min-w-0 flex-1 overflow-x-auto overflow-y-hidden [container-type:inline-size] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          >
-            <div className="flex h-11 w-max min-w-full items-stretch px-1">
-              {tabs.map((tab, index) => {
-                const active = tab.id === activeTabId;
-                const title = tabTitle(tab.data, t("notebook.sessionKernel"));
-                return (
-                  <div
-                    key={tab.id}
-                    data-inspector-tab-item=""
-                    title={title}
-                    className={cn(
-                      "group relative flex h-full min-w-[min(7rem,100cqi)] max-w-[min(12rem,100cqi)] shrink-0 cursor-default items-center gap-1 pl-2.5 pr-1 outline-none transition-colors",
-                      active ? "bg-surface-raised text-text" : "text-muted hover:bg-surface-hover/70 hover:text-text",
-                    )}
-                  >
-                    {active && <span className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-accent" />}
-                    <button
-                      type="button"
-                      role="tab"
-                      tabIndex={active ? 0 : -1}
-                      data-tab-index={index}
-                      aria-selected={active}
-                      aria-controls={`inspector-panel-${index}`}
-                      className="min-w-0 flex-1 truncate text-left text-ui-label outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                      onClick={() => activateTab(tab.id)}
-                      onAuxClick={(event) => {
-                        if (event.button === 1) closeTab(tab.id);
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-                          event.preventDefault();
-                          focusSibling(tab.id, event.key === "ArrowLeft" ? -1 : 1);
-                        } else if (event.key === "Home") {
-                          event.preventDefault();
-                          focusTabAt(0);
-                        } else if (event.key === "End") {
-                          event.preventDefault();
-                          focusTabAt(tabs.length - 1);
-                        }
-                      }}
-                    >
-                      {title}
-                    </button>
-                    <IconButton
-                      icon={X}
-                      label={t("filePreview.closeTab", { filename: title })}
-                      size="compact"
-                      className={cn(
-                        "hover:bg-border hover:text-text",
-                        active ? "text-muted" : "text-transparent group-hover:text-muted group-focus-within:text-muted",
-                      )}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        closeTab(tab.id);
-                      }}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-          {tabs.length > 1 && (
-            <DropdownMenu
-              placement="below"
-              alignment="end"
-              menuWidth={240}
-              aria-label={t("filePreview.openFiles")}
-              renderTrigger={(triggerProps) => (
-                <button
-                  {...triggerProps}
-                  type="button"
-                  aria-label={t("filePreview.switchTab")}
-                  className="flex h-icon w-icon shrink-0 items-center justify-center rounded-input text-muted hover:bg-surface-hover hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                >
-                  <ChevronDown size={14} />
-                </button>
-              )}
-            >
-              {tabs.map((tab) => {
-                const title = tabTitle(tab.data, t("notebook.sessionKernel"));
-                const active = tab.id === activeTabId;
-                return (
-                  <DropdownMenuItem
-                    key={tab.id}
-                    label={title}
-                    endContent={active ? <Check size={14} className="shrink-0 text-accent" /> : undefined}
+      <div className="preview-tab-bar flex h-11 shrink-0 items-center border-b border-border bg-surface px-1">
+        {showFileTreeToggle && <PreviewFileTreeToggle />}
+        <div ref={tabScrollRef} role="tablist" aria-label={t("filePreview.openFiles")}
+          className="h-full min-w-0 flex-1 overflow-x-auto overflow-y-hidden [container-type:inline-size] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className="flex h-full w-max min-w-full items-stretch">
+            {entries.map((tab, index) => {
+              const active = tab.id === activeTabId;
+              return (
+                <div key={tab.id} data-inspector-tab-item="" title={"path" in tab.data ? tab.data.path : tab.title}
+                  className={cn("group relative flex h-full min-w-[min(7rem,100cqi)] max-w-[min(12rem,100cqi)] shrink-0 items-center gap-1 pl-2 pr-1",
+                    active ? "bg-surface-raised text-text" : "text-muted hover:bg-surface-hover hover:text-text")}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    contextAnchorRef.current = event.currentTarget.querySelector('[role="tab"]');
+                    setContextTabId(tab.id);
+                  }}
+                  onAuxClick={(event) => { if (event.button === 1) requestTabClose(tab.id); }}>
+                  {active && <span className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-accent" />}
+                  <Icon icon={tab.pinned ? Pin : File} size="sm" className={cn("shrink-0", tab.pinned && "text-accent")} />
+                  <button type="button" role="tab" tabIndex={active ? 0 : -1} data-tab-index={index}
+                    id={`${panelPrefix}-tab-${index}`} aria-selected={active} aria-controls={`${panelPrefix}-panel-${index}`}
+                    aria-label={tab.pinned ? t("inspector.pinnedTab", { title: tab.title }) : undefined}
+                    aria-haspopup="menu"
+                    className="min-w-0 flex-1 truncate text-left text-ui-label outline-none focus-visible:ring-2 focus-visible:ring-accent"
                     onClick={() => activateTab(tab.id)}
-                  />
-                );
-              })}
-            </DropdownMenu>
-          )}
+                    onKeyDown={(event) => {
+                      if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+                        event.preventDefault();
+                        contextAnchorRef.current = event.currentTarget;
+                        setContextTabId(tab.id);
+                      } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+                        event.preventDefault();
+                        focusSibling(tab.id, event.key === "ArrowLeft" ? -1 : 1);
+                      } else if (event.key === "Home" || event.key === "End") {
+                        event.preventDefault();
+                        focusTabAt(event.key === "Home" ? 0 : tabs.length - 1);
+                      } else if (event.key === "Delete") {
+                        event.preventDefault();
+                        requestTabClose(tab.id);
+                      }
+                    }}>
+                    {tab.title}
+                  </button>
+                  <IconButton icon={X} iconSize="xs" label={t("filePreview.closeTab", { filename: tab.title })}
+                    size="compact" tabIndex={active ? 0 : -1} className={cn("preview-tab-close hover:bg-border hover:text-text",
+                      !active && "text-transparent group-hover:text-muted group-focus-within:text-muted")}
+                    onClick={() => requestTabClose(tab.id)} />
+                </div>
+              );
+            })}
+          </div>
         </div>
-        {reserveControls && <PreviewPaneControls embedded showFileTreeToggle={showFileTreeToggle} />}
+        {tabs.length > 1 && <OpenInspectorFiles tabs={entries} activeId={activeTabId} onCloseTab={requestTabClose}
+          onActivate={(id) => { activateTab(id); focusActiveTab(); }}
+          onCloseMany={(action) => {
+            action();
+            if (useUiStore.getState().inspectorTabs.length < 2) focusActiveTab();
+          }} />}
+        <div ref={layoutRef} className="shrink-0">
+          <PreviewPaneControls embedded layoutControl={<PreviewLayoutMenu onFocusPreview={() => {
+            lastFocusedRef.current = layoutRef.current?.querySelector('button[aria-haspopup="menu"]') ?? null;
+            setExpandedTabId(activeTabId);
+          }} />} />
+        </div>
+        {contextTab && <InspectorTabContextMenu tab={contextTab} tabs={entries} anchorRef={contextAnchorRef} cwd={cwd}
+          onClose={(restoreFocus) => {
+            setContextTabId(null);
+            if (restoreFocus) window.requestAnimationFrame(() => {
+              if (useUiStore.getState().inspectorCloseRequest) return;
+              if (contextAnchorRef.current?.isConnected) contextAnchorRef.current.focus({ preventScroll: true });
+              else focusActiveTab();
+            });
+          }} />}
       </div>
 
       <div className="min-h-0 flex-1">
@@ -310,13 +313,15 @@ export function InspectorTabs({
             <div
               ref={expanded ? expandedPanelRef : undefined}
               key={tab.id}
-              id={`inspector-panel-${index}`}
+              id={`${panelPrefix}-panel-${index}`}
               role={expanded ? "dialog" : "tabpanel"}
               aria-modal={expanded || undefined}
               aria-label={expanded ? title : undefined}
+              aria-labelledby={expanded ? undefined : `${panelPrefix}-tab-${index}`}
               tabIndex={expanded ? -1 : undefined}
               hidden={!active}
               style={expanded ? { width: "92vw", height: "92vh", left: "4vw", top: "4vh" } : undefined}
+              onKeyDownCapture={expanded ? handleExpandedPanelEscape : undefined}
               onKeyDown={expanded ? handleExpandedPanelKeyDown : undefined}
               className={cn(
                 "h-full",
@@ -327,23 +332,15 @@ export function InspectorTabs({
                 <ErrorBoundary>
                   <InspectorShell
                     inspector={tab.data}
-                    onClose={() => closeTab(tab.id)}
+                    tabId={tab.id}
+                    onClose={() => requestTabClose(tab.id)}
                     cwd={cwd}
                     sessionId={sessionId}
                     focused={expanded}
                     compactHeader
-                    controls={["file", "pdf", "artifact", "notebook-file"].includes(tab.data.variant) ? (
-                      <IconButton
-                        icon={expanded ? Minimize2 : Maximize2}
-                        label={t(expanded ? "filePreview.exitFocus" : "filePreview.focus")}
-                        size="compact"
-                        className="hidden text-text lg:inline-flex"
-                        aria-pressed={expanded}
-                        onClick={() => {
-                          setExpandedTabId(expanded ? null : tab.id);
-                          notifyInspectorLayoutChange();
-                        }}
-                      />
+                    controls={expanded ? (
+                      <IconButton icon={Minimize2} label={t("filePreview.exitFocus")} size="standard"
+                        className="preview-touch-control" aria-pressed onClick={() => setExpandedTabId(null)} />
                     ) : undefined}
                   />
                 </ErrorBoundary>

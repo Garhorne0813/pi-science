@@ -29,6 +29,10 @@ const SidebarMainArea = lazy(() => import("../../components/sidebar/SidebarMainA
 // The settings bundle (dialog + tabs) only loads on first open.
 const SettingsDialog = lazy(() => import("../../components/settings/SettingsDialog").then((m) => ({ default: m.SettingsDialog })));
 
+const InspectorCloseDialog = lazy(() =>
+  import("../../components/inspector/InspectorCloseDialog").then((module) => ({ default: module.InspectorCloseDialog })),
+);
+
 type InspectorTabsComponent = typeof import("../../components/inspector/InspectorTabs").InspectorTabs;
 type InspectorTabsProps = React.ComponentProps<InspectorTabsComponent>;
 type InspectorTabsModule = { default: InspectorTabsComponent };
@@ -113,6 +117,7 @@ export function ProjectsLayout() {
   const previewPaneSide = useUiStore((s) => s.previewPaneSide);
   const setContextPanelCollapsed = useUiStore((s) => s.setContextPanelCollapsed);
   const inspectorOpen = useUiStore((s) => s.inspectorOpen);
+  const hasInspectorCloseRequest = useUiStore((s) => s.inspectorCloseRequest !== null);
   const inspectorTabs = useUiStore((s) => s.inspectorTabs);
   const activeInspectorTabId = useUiStore((s) => s.activeInspectorTabId);
   const inspectorMaximized = useUiStore((s) => s.inspectorMaximized);
@@ -160,7 +165,7 @@ export function ProjectsLayout() {
   const fileReferenceScope = activeConversationSessionId
     ?? (activeCwd && isBlankConversationRoute ? blankComposerDraftKey(activeCwd, location.key) : undefined);
   const supportsFileTree = isWorkspace && !isFilesPage;
-  const previewOnLeft = supportsFileTree && previewPaneSide === "left";
+  const previewOnLeft = isWorkspace && previewPaneSide === "left";
   const hasActivePreview = !!activeInspectorTabId && inspectorTabs.length > 0;
   const showFileTree = supportsFileTree && fileTreeOpen;
   const shouldLoadFileTree = isConversationRoute || showFileTree;
@@ -219,8 +224,8 @@ export function ProjectsLayout() {
   }, [fileTreeLoadAttempt, shouldLoadFileTree]);
 
   useEffect(() => {
-    if (!supportsFileTree && inspectorMaximized) setInspectorMaximized(false);
-  }, [inspectorMaximized, supportsFileTree, setInspectorMaximized]);
+    if (!isWorkspace && inspectorMaximized) setInspectorMaximized(false);
+  }, [inspectorMaximized, isWorkspace, setInspectorMaximized]);
 
   // A desktop sidebar left open becomes an overlay when the viewport crosses
   // the mobile breakpoint. Close it during that transition so it cannot cover
@@ -362,17 +367,18 @@ export function ProjectsLayout() {
       {/* Main */}
       <main id="main-content" tabIndex={-1} inert={drawerOpen} aria-hidden={drawerOpen || undefined} className={cn(
         "relative flex min-w-0 flex-1 flex-col overflow-hidden [container-type:inline-size]",
-        inspectorMaximized && "hidden",
+        showPreviewPane && inspectorMaximized && "hidden",
         previewOnLeft && "order-2",
       )}>
         <Outlet />
       </main>
 
-      {showPreviewControls && !showPreviewPane && <PreviewPaneControls inert={drawerOpen} showFileTreeToggle />}
+      {(showPreviewControls || (isWorkspace && hasActivePreview)) && !showPreviewPane && <PreviewPaneControls inert={drawerOpen} showFileTreeToggle={supportsFileTree} />}
 
       {/* Inspector — only in workspace context */}
-      {showPreviewPane && (
+      {(showPreviewPane || hasActivePreview || showFileTree) && (
         <RightPane
+          visible={showPreviewPane}
           inert={drawerOpen}
           side={previewOnLeft ? "left" : "right"}
           onMinimize={() => setInspectorVisible(false)}
@@ -429,7 +435,7 @@ export function ProjectsLayout() {
                     activeTabId={activeInspectorTabId}
                     cwd={activeCwd || undefined}
                     sessionId={activeConversationSessionId}
-                    reserveControls={showPreviewControls}
+                    visible={showPreviewPane}
                     showFileTreeToggle={supportsFileTree}
                   />
                 </ErrorBoundary>
@@ -438,6 +444,8 @@ export function ProjectsLayout() {
           </div>
         </RightPane>
       )}
+
+      {hasInspectorCloseRequest && <Suspense fallback={null}><InspectorCloseDialog /></Suspense>}
 
       {/* Settings dialog — floats above every page, one instance only */}
       {settingsOpen && (

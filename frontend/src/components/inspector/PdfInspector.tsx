@@ -4,6 +4,9 @@ import type { PdfInspector as PdfInspectorT } from "../../types/thread";
 import { previewUrl } from "@/lib/files";
 import { pathLeaf } from "@/lib/workspace";
 
+import { IconButton } from "../ui/Icon";
+import { FileToolbar, PreviewDownloadItem, PreviewMoreMenu } from "./PreviewFrame";
+
 export function PdfInspector({
   data,
   onClose,
@@ -27,14 +30,19 @@ export function PdfInspector({
   const url = baseUrl ? `${baseUrl}${page ? `#page=${page}` : ""}` : null;
   return (
     <div className="flex h-full flex-col">
-      <header className="preview-toolbar">
-        <span className="truncate text-sm font-medium text-text">{title}</span>
-        <div className="flex-1" />
-        {controls}
-        {!compactHeader && <button className="text-text hover:opacity-60" aria-label={t("shell.closeInspector")} onClick={onClose}>
-          <X size={14} strokeWidth={1.5} />
-        </button>}
-      </header>
+      {(!compactHeader || controls || (data.path && !data.url)) && (
+        <FileToolbar>
+          {!compactHeader && <span className="min-w-0 truncate text-sm font-medium text-text">{title}</span>}
+          <div className="min-w-0 flex-1" />
+          {data.path && !data.url && (
+            <PreviewMoreMenu>
+              <PreviewDownloadItem cwd={cwd} path={data.path} filename={title} />
+            </PreviewMoreMenu>
+          )}
+          {controls}
+          {!compactHeader && <IconButton icon={X} label={t("shell.closeInspector")} onClick={onClose} />}
+        </FileToolbar>
+      )}
       {focused && <p role="note" className="shrink-0 border-b border-border bg-surface-2 px-3 py-1.5 text-ui-caption text-muted">{t("filePreview.pdfFocusHint")}</p>}
 
       {url ? (

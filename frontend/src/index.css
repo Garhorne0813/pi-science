@@ -933,3 +933,31 @@
   border: 2px solid transparent;
   background-clip: content-box;
 }
+
+/* File actions use one row. Viewer toolbars keep their own wrapping controls. */
+@layer components {
+  .preview-file-toolbar {
+    @apply flex min-w-0 shrink-0 items-center gap-1 border-b border-border bg-surface px-2 py-0.5 text-ui-caption text-text;
+  }
+
+  .preview-action {
+    @apply inline-flex h-tool shrink-0 items-center justify-center gap-1 rounded-input px-1.5 text-muted hover:bg-surface-hover hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40;
+  }
+
+  .preview-layout-chevron {
+    @apply hidden lg:inline;
+  }
+}
+
+@media (pointer: coarse) {
+  .preview-touch-control {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .preview-tab-close {
+    color: var(--muted);
+    width: 44px;
+    height: 44px;
+  }
+}

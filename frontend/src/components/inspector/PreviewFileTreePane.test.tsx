@@ -6,7 +6,7 @@ import { useUiStore } from "@/lib/ui";
 import { PreviewFileTreePane } from "./PreviewFileTreePane";
 
 vi.mock("../sidebar/FileBrowser", () => ({ FileBrowser: () => <div>Tree contents</div> }));
-vi.mock("./PreviewPaneControls", () => ({ PreviewPaneControls: () => <div>Preview controls</div> }));
+vi.mock("./PreviewPaneControls", () => ({ PreviewPaneControls: () => <div>Preview controls</div>, PreviewFileTreeToggle: () => <div>Tree toggle</div> }));
 
 beforeAll(async () => {
   await i18n.changeLanguage("en");

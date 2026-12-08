@@ -1,5 +1,6 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Code2, Eye, ExternalLink, FileSearch, GitCompare, History, Loader2, LocateFixed, Pencil, X } from "lucide-react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Check, ChevronDown, Code2, Eye, ExternalLink, FileSearch, GitCompare, History, Loader2, LocateFixed, Pencil, X } from "lucide-react";
+import { DropdownMenu, DropdownMenuGroup, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { useTranslation } from "react-i18next";
 import type { FilePreviewInspector as FilePreviewInspectorT, FileRoot } from "../../types/thread";
 import { previewKindForName, type PreviewKind } from "@/lib/artifacts";
@@ -19,9 +20,9 @@ import { CodeViewer } from "@/components/code-viewer/CodeViewer";
 import { MarkdownViewer } from "@/components/markdown-viewer/MarkdownViewer";
 import { CitationNumberingProvider } from "@/components/markdown-viewer/CitationNumbering";
 import { numberCitations } from "@/lib/citations/numbering";
-import { IconButton } from "@/components/ui/Icon";
+import { Icon, IconButton } from "@/components/ui/Icon";
 import { WorkspaceImagePreview } from "./WorkspaceImagePreview";
-import { PreviewZoomControls, clampPreviewScale } from "./PreviewZoomControls";
+import { PreviewZoomControls, PreviewZoomItems, clampPreviewScale } from "./PreviewZoomControls";
 import { ProvenancePanel } from "./ProvenancePanel";
 import { ArtifactDiffPanel } from "./ArtifactDiffPanel";
 import { getLoadedTablePreview, LazyTablePreview, preloadTablePreview } from "./table-preview-loader";
@@ -43,6 +44,8 @@ import { cn, useScrollMemory } from "@/lib/ui";
 import { previewPolicy } from "@/lib/artifacts/preview-policy";
 import { isSelectAllShortcut, selectAllWithin } from "@/lib/ui/select-all-within";
 import { revealWorkspaceFile } from "@/lib/files";
+import { useInspectorEdit } from "@/lib/ui/use-inspector-edit";
+import { FileToolbar, PreviewDownloadItem, PreviewMoreMenu } from "./PreviewFrame";
 
 /** Keep the Markdown DOM bounded. Full text is fetched only when requested. */
 const MARKDOWN_PREVIEW_BYTES = 2 * 1024 * 1024;
@@ -57,6 +60,7 @@ const MARKDOWN_PREVIEW_SIZE_LABEL = "2 MB";
  */
 export function FilePreviewInspector({
   data,
+  tabId,
   onClose,
   leadingControls,
   controls,
@@ -68,6 +72,7 @@ export function FilePreviewInspector({
   focused = false,
 }: {
   data: FilePreviewInspectorT;
+  tabId?: string;
   onClose: () => void;
   /** Header controls rendered before edit/save actions. */
   leadingControls?: React.ReactNode;
@@ -84,6 +89,22 @@ export function FilePreviewInspector({
   focused?: boolean;
 }) {
   const { t } = useTranslation();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const measure = () => {
+      if (container.clientWidth) setWidth(container.clientWidth);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
+  const narrow = width > 0 && width < 420;
+  const wide = width >= 720;
   const kind = previewKindForName(data.filename);
   const policy = previewPolicy(kind);
   const needsUrl = policy.load.includes("url");
@@ -103,7 +124,6 @@ export function FilePreviewInspector({
   const [showDiff, setShowDiff] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [fullTextLoading, setFullTextLoading] = useState(false);
@@ -222,7 +242,7 @@ export function FilePreviewInspector({
     && !textTruncated
     && text !== null
     && !data.sha256;
-  const canSave = editing && draft !== null && !saving;
+  const canSave = editing && draft !== null;
 
   // The inspector instance is reused across files (the same component stays
   // mounted while data.path changes), so the edit session must be scoped to
@@ -248,11 +268,10 @@ export function FilePreviewInspector({
     setSaveNotice(null);
   };
 
-  const saveEdit = async () => {
-    if (draft === null || saving) return;
+  const writeEdit = async () => {
+    if (draft === null) return false;
     const targetPath = editPathRef.current;
-    if (!targetPath) return;
-    setSaving(true);
+    if (!targetPath) return false;
     setSaveError(null);
     setSaveNotice(null);
     try {
@@ -260,20 +279,21 @@ export function FilePreviewInspector({
       // The save may have resolved after the user switched to another file in
       // the same inspector instance — only apply the result when the path is
       // still the one being edited.
-      if (editPathRef.current !== targetPath) return;
+      if (editPathRef.current !== targetPath) return false;
       setText(draft);
       setEditing(false);
       editPathRef.current = null;
       setDraft(null);
       setSaveNotice(t("filePreview.saved"));
       window.setTimeout(() => setSaveNotice(null), 2000);
+      return true;
     } catch (cause) {
-      if (editPathRef.current !== targetPath) return;
+      if (editPathRef.current !== targetPath) return false;
       setSaveError(cause instanceof Error ? t("filePreview.saveFailed", { message: cause.message }) : String(cause));
-    } finally {
-      setSaving(false);
+      return false;
     }
   };
+  const { saving, save: saveEdit } = useInspectorEdit(tabId, canSave && draft !== text, canSave, writeEdit);
 
   // Where the user was in this file, restored when they come back to it —
   // history browsing keeps its own offset so the two don't clobber each other.
@@ -286,7 +306,7 @@ export function FilePreviewInspector({
 
   useEffect(() => {
     const viewport = scrollRef.current;
-    if (!viewport || !supportsTextScale || editing || showHistory) return;
+    if (!viewport || !supportsTextScale || editing || showHistory || showDiff) return;
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
@@ -295,109 +315,96 @@ export function FilePreviewInspector({
     };
     viewport.addEventListener("wheel", onWheel, { passive: false });
     return () => viewport.removeEventListener("wheel", onWheel);
-  }, [scrollRef, supportsTextScale, editing, showHistory]);
+  }, [scrollRef, supportsTextScale, editing, showHistory, showDiff]);
+
+  const browsing = !editing && !showHistory && !showDiff;
+  const canCompare = Boolean(data.artifactId && (data.version ?? 0) > 1);
+  const canOpen = showOpenExternally && kind !== "html" && !data.sha256;
+  const canReveal = data.root === "workspace";
+  const canDownload = canReveal && !data.sha256;
+  const version = data.sha256 ? (data.version ? `v${data.version}` : data.sha256.slice(0, 8)) : undefined;
+  const versionLabel = version ? t(data.versionSource === "latest" ? "filePreview.latestPublishedVersion" : "filePreview.publishedVersion", { version }) : undefined;
+  const viewLabel = (view: "preview" | "code") => t(view === "preview" ? "filePreview.tabs.preview" : "filePreview.tabs.code");
 
   return (
-    <div className="flex h-full flex-col">
-      <header className={cn("preview-toolbar", compactHeader ? "min-h-9" : "min-h-12")}>
-        {showTitle && <span className="truncate text-sm font-medium text-text">{data.filename}</span>}
-        {data.sha256 && <span className="rounded bg-surface-2 px-1.5 py-0.5 text-xs text-muted">{t(data.versionSource === "latest" ? "filePreview.latestPublishedVersion" : "filePreview.publishedVersion", { version: data.version ? `v${data.version}` : data.sha256.slice(0, 8) })}</span>}
-        {data.artifact && <span className="rounded bg-surface-2 px-1.5 py-0.5 text-xs text-muted">{data.artifact}</span>}
-        {canToggle && (
-          <div className="ml-2 flex items-center gap-1 rounded-input bg-surface-2 p-0.5">
-            {/* eslint-disable-next-line i18next/no-literal-string -- "preview" is an internal tab id, not display text (the visible label is t("filePreview.tabs.preview")) */}
-            <ToggleBtn active={tab === "preview"} onClick={() => setTab("preview")}>
-              <Eye size={13} /> {t("filePreview.tabs.preview")}
-            </ToggleBtn>
-            {/* eslint-disable-next-line i18next/no-literal-string -- "code" is an internal tab id, not display text (the visible label is t("filePreview.tabs.code")) */}
-            <ToggleBtn active={tab === "code"} onClick={() => setTab("code")}>
-              <Code2 size={13} /> {t("filePreview.tabs.code")}
-            </ToggleBtn>
+    <div ref={containerRef} className="flex h-full min-w-0 flex-col">
+      <FileToolbar className={!compactHeader ? "min-h-12" : undefined}>
+        {showTitle && <span className="min-w-0 truncate text-sm font-medium text-text">{data.filename}</span>}
+        {!compactHeader && versionLabel && <span className="min-w-0 truncate text-ui-caption text-muted">{versionLabel}</span>}
+        {browsing && canToggle && (narrow ? (
+          <DropdownMenu menuWidth={144} renderTrigger={(props) => (
+            <button {...props} className="preview-action preview-touch-control px-2" type="button">
+              <Icon icon={tab === "preview" ? Eye : Code2} /><span>{viewLabel(tab)}</span><Icon icon={ChevronDown} size={12} />
+            </button>
+          )}>
+            {(["preview", "code"] as const).map((view) => (
+              <DropdownMenuItem key={view} label={viewLabel(view)} aria-current={tab === view || undefined}
+                endContent={tab === view && <Icon icon={Check} />} onClick={() => setTab(view)} />
+            ))}
+          </DropdownMenu>
+        ) : (
+          <div className="flex shrink-0 items-center rounded-input bg-surface-2 p-0.5">
+            <ToggleBtn active={tab === "preview"} onClick={() => setTab("preview")}>{viewLabel("preview")}</ToggleBtn>
+            <ToggleBtn active={tab === "code"} onClick={() => setTab("code")}>{viewLabel("code")}</ToggleBtn>
           </div>
+        ))}
+        {(showHistory || showDiff) && (
+          <button type="button" className="preview-action min-w-0 px-2"
+            onClick={() => { setShowHistory(false); setShowDiff(false); }}>
+            <Icon icon={showHistory ? History : GitCompare} className="shrink-0" />
+            <span className="truncate">{t(showHistory ? "filePreview.versionHistory" : "diff.comparePrevious")}</span>
+            <span className="shrink-0 text-accent">{t("inspector.backToPreview")}</span>
+          </button>
         )}
-        <div className="flex-1" />
-        {supportsTextScale && !showHistory && !showDiff && !editing && <PreviewZoomControls scale={textScale} onChange={setTextScale} />}
+        <div className="min-w-0 flex-1" />
+        {saveNotice && !narrow && <span role="status" className="truncate text-xs text-ok-text">{saveNotice}</span>}
+        {browsing && supportsTextScale && !narrow && <PreviewZoomControls scale={textScale} onChange={setTextScale} wide={wide} />}
         {leadingControls}
-        {saveNotice && <span className="mr-1 text-xs text-ok-text">{saveNotice}</span>}
         {editing ? (
           <>
-            <button
-              className="flex items-center gap-1 rounded-input bg-accent-fill px-2.5 py-1 text-xs text-accent-fg hover:opacity-90 disabled:opacity-50"
-              aria-label={t("filePreview.save")}
-              onClick={() => void saveEdit()}
-              disabled={!canSave}
-            >
-              {saving ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
+            <button type="button" className="preview-action preview-touch-control gap-1 bg-accent-fill px-2 text-accent-fg hover:bg-accent-fill disabled:opacity-50"
+              onClick={() => void saveEdit()} disabled={!canSave || saving}>
+              <Icon icon={saving ? Loader2 : Check} size={14} className={saving ? "animate-spin" : undefined} />
               {t("filePreview.save")}
             </button>
-            <button
-              className="flex items-center gap-1 rounded-input border border-border px-2.5 py-1 text-xs text-muted hover:text-text"
-              aria-label={t("filePreview.cancel")}
-              onClick={cancelEdit}
-              disabled={saving}
-            >
+            <button type="button" className="preview-action preview-touch-control px-2" onClick={cancelEdit} disabled={saving}>
               {t("filePreview.cancel")}
             </button>
           </>
         ) : (
-          editable && !showHistory && !showDiff && (
-            <IconButton
-              icon={Pencil}
-              label={t("filePreview.edit")}
-              size="compact"
-              className="text-text"
-              onClick={startEdit}
-            />
-          )
-        )}
-        <IconButton
-          icon={History}
-          label={t("filePreview.versionHistory")}
-          size="compact"
-          className={showHistory ? "bg-surface-2 text-accent" : "text-text"}
-          aria-pressed={showHistory}
-          onClick={() => { setShowDiff(false); setShowHistory((v) => !v); }}
-        />
-        {data.artifactId && (data.version ?? 0) > 1 && !showHistory && !editing && (
-          <IconButton
-            icon={GitCompare}
-            label={t("diff.comparePrevious")}
-            size="compact"
-            className={showDiff ? "bg-surface-2 text-accent" : "text-text"}
-            aria-pressed={showDiff}
-            onClick={() => setShowDiff((v) => !v)}
-          />
-        )}
-        {showOpenExternally && kind !== "html" && !data.sha256 && (
-          <IconButton
-            icon={ExternalLink}
-            label={t("common.open")}
-            size="compact"
-            className="text-text"
-            title={t("filePreview.openExternally")}
-            onClick={() => void openArtifactExternally(data.path, data.root, cwd)}
-          />
-        )}
-        {data.root === "workspace" && (
-          <IconButton
-            icon={LocateFixed}
-            label={t("files.revealInTree")}
-            size="compact"
-            className="text-text"
-            onClick={() => revealWorkspaceFile(cwd, data.path)}
-          />
+          <>
+            {editable && browsing && (wide ? (
+              <button type="button" className="preview-action px-2" onClick={startEdit}>
+                <Icon icon={Pencil} />{t("filePreview.edit")}
+              </button>
+            ) : <IconButton icon={Pencil} label={t("filePreview.edit")} size="standard" className="preview-touch-control" onClick={startEdit} />)}
+            <PreviewMoreMenu header={data.artifact ? <p className="px-2 py-1 text-ui-caption text-muted">{data.artifact}</p> : undefined}>
+              {(canReveal || canOpen || canDownload) && (
+                <DropdownMenuGroup title={t("inspector.fileActions")}>
+                  {canReveal && <DropdownMenuItem icon={<Icon icon={LocateFixed} />} label={t("files.revealInTree")}
+                    onClick={() => revealWorkspaceFile(cwd, data.path)} />}
+                  {canOpen && <DropdownMenuItem icon={<Icon icon={ExternalLink} />} label={t("filePreview.openExternally")}
+                    onClick={() => void openArtifactExternally(data.path, data.root, cwd)} />}
+                  {canDownload && <PreviewDownloadItem cwd={cwd} path={data.path} filename={data.filename} />}
+                </DropdownMenuGroup>
+              )}
+              <DropdownMenuGroup title={compactHeader && versionLabel ? versionLabel : t("inspector.versionActions")}>
+                <DropdownMenuItem icon={<Icon icon={History} />} label={t("filePreview.versionHistory")} aria-current={showHistory || undefined}
+                  onClick={() => { setShowDiff(false); setShowHistory(true); }} />
+                {canCompare && <DropdownMenuItem icon={<Icon icon={GitCompare} />} label={t("diff.comparePrevious")} aria-current={showDiff || undefined}
+                  onClick={() => { setShowHistory(false); setShowDiff(true); }} />}
+              </DropdownMenuGroup>
+              {browsing && narrow && supportsTextScale && (
+                <DropdownMenuGroup title={t("inspector.zoomLevel", { percent: `${Math.round(textScale * 100)}%` })}>
+                  <PreviewZoomItems scale={textScale} onChange={setTextScale} />
+                </DropdownMenuGroup>
+              )}
+            </PreviewMoreMenu>
+          </>
         )}
         {controls}
-        {showClose && (
-          <IconButton
-            icon={X}
-            label={t("common.close")}
-            size="compact"
-            className="text-text"
-            onClick={onClose}
-          />
-        )}
-      </header>
+        {showClose && <IconButton icon={X} label={t("common.close")} size="standard" onClick={onClose} />}
+      </FileToolbar>
       {focused && (kind === "pdf" || (kind === "html" && tab === "preview")) && <p role="note" className="shrink-0 border-b border-border bg-surface-2 px-3 py-1.5 text-ui-caption text-muted">{t(kind === "html" ? "filePreview.frameFocusHint" : "filePreview.pdfFocusHint")}</p>}
 
       <div data-preview-viewport ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto bg-surface">
@@ -412,10 +419,11 @@ export function FilePreviewInspector({
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               spellCheck={false}
+              readOnly={saving}
               className="min-h-0 flex-1 resize-none bg-surface p-4 font-mono text-[12.5px] leading-[1.55] text-text outline-none"
               aria-label={`Edit ${data.filename}`}
             />
-            {saveError && <div className="border-t border-border px-4 py-2 text-xs text-error-text">{saveError}</div>}
+            {saveError && <div role="alert" className="border-t border-border px-4 py-2 text-xs text-error-text">{saveError}</div>}
           </div>
         )}
         {!showHistory && !showDiff && !editing && loading && (
@@ -948,6 +956,8 @@ function ToggleBtn({
 }) {
   return (
     <button
+      type="button"
+      aria-pressed={active}
       onClick={onClick}
       className={cn(
         "flex items-center gap-1 rounded px-2 py-1 text-xs",

@@ -28,7 +28,7 @@ interface Cell {
   editing: boolean;
 }
 
-export function NotebookPanel({ onClose, cwd, notebookId: requestedNotebookId, sessionId }: { onClose: () => void; cwd?: string; notebookId?: string; sessionId?: string }) {
+export function NotebookPanel({ onClose, cwd, notebookId: requestedNotebookId, sessionId, compactHeader, controls }: { compactHeader?: boolean; controls?: React.ReactNode; onClose: () => void; cwd?: string; notebookId?: string; sessionId?: string }) {
   const { t } = useTranslation();
   const [notebookId] = useState(() => requestedNotebookId || (sessionId ? `session-${sessionId}` : `nb-${Date.now()}`));
   const [cells, setCells] = useState<Cell[]>([]);
@@ -146,7 +146,7 @@ export function NotebookPanel({ onClose, cwd, notebookId: requestedNotebookId, s
         <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/10 text-accent"><Braces size={14} /></div>
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
-            <span className="truncate text-sm font-semibold text-text">{t("notebook.sessionKernel")}</span>
+            {!compactHeader && <span className="truncate text-sm font-semibold text-text">{t("notebook.sessionKernel")}</span>}
             {environment && <span className="max-w-36 truncate rounded-md bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-muted" title={environment.revision_id}>{environment.display_name || environment.manager}</span>}
           </div>
           <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted">
@@ -163,7 +163,8 @@ export function NotebookPanel({ onClose, cwd, notebookId: requestedNotebookId, s
             {interrupting ? <Loader2 size={11} className="animate-spin" /> : <Square size={11} fill="currentColor" />} {t("common.stop")}
           </button>
         )}
-        <button onClick={onClose} aria-label={t("notebook.close")} className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-surface-2 hover:text-text"><X size={14} /></button>
+        {controls}
+        {!compactHeader && <button onClick={onClose} aria-label={t("notebook.close")} className="flex h-8 w-8 items-center justify-center rounded-lg text-muted hover:bg-surface-2 hover:text-text"><X size={14} /></button>}
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto">

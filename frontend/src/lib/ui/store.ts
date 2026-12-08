@@ -49,6 +49,14 @@ interface UiState {
   setInspectorVisible: (visible: boolean) => void;
   activateInspectorTab: (id: string) => void;
   closeInspectorTab: (id: string) => void;
+  closeOtherInspectorTabs: (id: string) => void;
+  closeUnpinnedInspectorTabs: () => void;
+  closeAllInspectorTabs: () => void;
+  toggleInspectorTabPin: (id: string) => void;
+  inspectorEdits: Record<string, InspectorEdit>;
+  setInspectorEdit: (id: string, edit: InspectorEdit | null) => void;
+  inspectorCloseRequest: InspectorCloseRequest | null;
+  resolveInspectorClose: (action: "save" | "discard" | "cancel") => Promise<void>;
   setInspectorWidth: (w: number) => void;
   setInspectorRatio: (ratio: number) => void;
   setInspectorMaximized: (m: boolean) => void;
@@ -89,6 +97,21 @@ let fileTreeRevealSequence = 0;
 export interface InspectorTab {
   id: string;
   data: Inspector;
+  pinned?: boolean;
+}
+
+interface InspectorEdit {
+  dirty: boolean;
+  saving: boolean;
+  canSave: boolean;
+  save: () => Promise<boolean>;
+}
+
+interface InspectorCloseRequest {
+  ids: string[];
+  hide: boolean;
+  saving?: boolean;
+  failed?: boolean;
 }
 
 /** A stable identity lets repeated opens focus the existing tab. */
@@ -188,7 +211,36 @@ const initialInspectorRatio = typeof storedInspectorRatio === "number"
   : DEFAULT_INSPECTOR_RATIO;
 const initialInspectorWidth = Math.max(280, Math.round(initialViewportWidth * initialInspectorRatio));
 
-export const useUiStore = create<UiState>((set) => ({
+function removeInspectorTabs(state: UiState, request: InspectorCloseRequest): Partial<UiState> {
+  const ids = new Set(request.ids);
+  const inspectorTabs = state.inspectorTabs.filter((tab) => !ids.has(tab.id));
+  const inspectorEdits = Object.fromEntries(Object.entries(state.inspectorEdits).filter(([id]) => !ids.has(id)));
+  const changes = { inspectorTabs, inspectorEdits, inspectorCloseRequest: null };
+  if (inspectorTabs.length === 0) {
+    return {
+      ...changes,
+      inspectorOpen: !request.hide && state.inspectorOpen && state.fileTreeOpen,
+      inspectorMaximized: false,
+      inspectorData: null,
+      activeInspectorTabId: null,
+    };
+  }
+  if (state.activeInspectorTabId && !ids.has(state.activeInspectorTabId)) return changes;
+  const index = state.inspectorTabs.findIndex((tab) => tab.id === state.activeInspectorTabId);
+  const nextTab = state.inspectorTabs.slice(index + 1).find((tab) => !ids.has(tab.id)) ?? inspectorTabs.at(-1)!;
+  return { ...changes, inspectorData: nextTab.data, activeInspectorTabId: nextTab.id };
+}
+
+function requestInspectorClose(state: UiState, ids: string[], hide = false): Partial<UiState> {
+  if (state.inspectorCloseRequest || (!ids.length && !hide)) return state;
+  const request = { ids, hide };
+  if (ids.some((id) => state.inspectorEdits[id]?.dirty || state.inspectorEdits[id]?.saving)) {
+    return { inspectorCloseRequest: request };
+  }
+  return removeInspectorTabs(state, request);
+}
+
+export const useUiStore = create<UiState>((set, get) => ({
   theme: loadFromStorage<ThemeChoice>("theme", "light"),
   setTheme: (t) => {
     saveToStorage("theme", t);
@@ -254,24 +306,19 @@ export const useUiStore = create<UiState>((set) => ({
     const id = inspectorTabId(data);
     const currentTabs = state.inspectorTabs;
     const existing = currentTabs.findIndex((tab) => tab.id === id);
+    const nextData = existing !== -1 && (state.inspectorEdits[id]?.dirty || state.inspectorEdits[id]?.saving) ? currentTabs[existing].data : data;
     const inspectorTabs = existing === -1
       ? [...currentTabs, { id, data }]
-      : currentTabs.map((tab, index) => index === existing ? { ...tab, data } : tab);
+      : currentTabs.map((tab, index) => index === existing ? { ...tab, data: nextData } : tab);
     return {
       inspectorOpen: true,
-      inspectorData: data,
+      inspectorData: nextData,
       inspectorTabs,
       activeInspectorTabId: id,
     };
   }),
   setInspectorOpen: (open) => set({ inspectorOpen: open }),
-  closeInspector: () => set({
-    inspectorOpen: false,
-    inspectorMaximized: false,
-    inspectorData: null,
-    inspectorTabs: [],
-    activeInspectorTabId: null,
-  }),
+  closeInspector: () => set((state) => requestInspectorClose(state, state.inspectorTabs.map((tab) => tab.id), true)),
   setInspectorVisible: (visible) => set((state) => {
     if (!visible) return { inspectorOpen: false, inspectorMaximized: false };
     if ((state.inspectorTabs.length === 0 || !state.activeInspectorTabId) && !state.fileTreeOpen) return state;
@@ -286,27 +333,61 @@ export const useUiStore = create<UiState>((set) => ({
     if (!tab) return state;
     return { inspectorOpen: true, inspectorData: tab.data, activeInspectorTabId: id };
   }),
-  closeInspectorTab: (id) => set((state) => {
-    const closingIndex = state.inspectorTabs.findIndex((tab) => tab.id === id);
-    if (closingIndex === -1) return state;
-    const inspectorTabs = state.inspectorTabs.filter((tab) => tab.id !== id);
-    if (inspectorTabs.length === 0) {
-      return {
-        inspectorOpen: state.fileTreeOpen,
-        inspectorMaximized: false,
-        inspectorData: null,
-        inspectorTabs,
-        activeInspectorTabId: null,
-      };
-    }
-    if (state.activeInspectorTabId !== id) return { inspectorTabs };
-    const nextTab = inspectorTabs[Math.min(closingIndex, inspectorTabs.length - 1)];
-    return {
-      inspectorTabs,
-      activeInspectorTabId: nextTab.id,
-      inspectorData: nextTab.data,
-    };
+  closeInspectorTab: (id) => set((state) => requestInspectorClose(state, state.inspectorTabs.filter((tab) => tab.id === id).map((tab) => tab.id))),
+  closeOtherInspectorTabs: (id) => set((state) => state.inspectorTabs.some((tab) => tab.id === id)
+    ? requestInspectorClose(state, state.inspectorTabs.filter((tab) => tab.id !== id && !tab.pinned).map((tab) => tab.id))
+    : state),
+  closeUnpinnedInspectorTabs: () => set((state) => requestInspectorClose(state, state.inspectorTabs.filter((tab) => !tab.pinned).map((tab) => tab.id))),
+  closeAllInspectorTabs: () => set((state) => requestInspectorClose(state, state.inspectorTabs.map((tab) => tab.id))),
+  toggleInspectorTabPin: (id) => set((state) => {
+    const tab = state.inspectorTabs.find((item) => item.id === id);
+    if (!tab) return state;
+    const tabs = state.inspectorTabs.filter((item) => item.id !== id);
+    const boundary = tabs.findIndex((item) => !item.pinned);
+    tabs.splice(boundary === -1 ? tabs.length : boundary, 0, { ...tab, pinned: !tab.pinned });
+    return { inspectorTabs: tabs };
   }),
+  inspectorEdits: {},
+  setInspectorEdit: (id, edit) => set((state) => {
+    if (edit ? !state.inspectorTabs.some((tab) => tab.id === id) : !state.inspectorEdits[id]) return state;
+    const inspectorEdits = { ...state.inspectorEdits };
+    if (edit) inspectorEdits[id] = edit;
+    else delete inspectorEdits[id];
+    return { inspectorEdits };
+  }),
+  inspectorCloseRequest: null,
+  resolveInspectorClose: async (action) => {
+    const { inspectorCloseRequest: request, inspectorEdits } = get();
+    if (!request || request.saving) return;
+    if (action === "cancel") {
+      set({ inspectorCloseRequest: null });
+      return;
+    }
+    const edits = request.ids.flatMap((id) => inspectorEdits[id] ? [inspectorEdits[id]] : []);
+    if (edits.some((edit) => edit.saving)) return;
+    if (action === "discard") {
+      set((state) => removeInspectorTabs(state, request));
+      return;
+    }
+    const dirty = edits.filter((edit) => edit.dirty);
+    if (dirty.some((edit) => !edit.canSave)) return;
+    const savingRequest = { ...request, saving: true, failed: false };
+    set({ inspectorCloseRequest: savingRequest });
+    // Multiple tabs can write to the same workspace. Finish each write before
+    // starting the next and keep every target open if any write fails.
+    let saved = true;
+    for (const edit of dirty) {
+      try {
+        if (!await edit.save()) saved = false;
+      } catch {
+        saved = false;
+      }
+    }
+    set((state) => {
+      if (state.inspectorCloseRequest !== savingRequest) return state;
+      return saved ? removeInspectorTabs(state, request) : { inspectorCloseRequest: { ...request, failed: true } };
+    });
+  },
   setInspectorWidth: (w) => {
     set({ inspectorWidth: w });
   },

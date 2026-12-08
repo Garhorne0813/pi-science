@@ -94,6 +94,67 @@ describe("inspector tabs", () => {
     });
   });
 
+  it("closes other and unpinned tabs in one update and includes pins in close-all", () => {
+    const ui = useUiStore.getState();
+    ui.setFileTreeOpen(true);
+    const [first, second, third] = ["one.txt", "two.txt", "three.txt"].map((name) => file(name));
+    for (const data of [first, second, third]) ui.openInspector(data);
+    ui.toggleInspectorTabPin(inspectorTabId(second));
+    expect(useUiStore.getState().inspectorTabs.map((tab) => tab.data)).toEqual([second, first, third]);
+
+    const update = vi.fn();
+    const unsubscribe = useUiStore.subscribe(update);
+    try {
+      ui.closeOtherInspectorTabs(inspectorTabId(third));
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(useUiStore.getState().inspectorTabs.map((tab) => tab.data)).toEqual([second, third]);
+      ui.closeUnpinnedInspectorTabs();
+      expect(useUiStore.getState()).toMatchObject({ inspectorData: second, activeInspectorTabId: inspectorTabId(second) });
+      ui.setInspectorMaximized(true);
+      ui.closeAllInspectorTabs();
+      expect(useUiStore.getState()).toMatchObject({
+        inspectorTabs: [], activeInspectorTabId: null, inspectorData: null,
+        inspectorMaximized: false, inspectorOpen: true, fileTreeOpen: true,
+      });
+    } finally {
+      unsubscribe();
+      ui.setFileTreeOpen(false);
+    }
+  });
+
+  it("holds the whole close request until saves finish, and preserves every tab if a write fails", async () => {
+    const ui = useUiStore.getState();
+    const first = file("one.txt");
+    const second = file("two.txt");
+    const id = inspectorTabId(first);
+    ui.openInspector(first);
+    ui.openInspector(second);
+    let finish!: (success: boolean) => void;
+    const write = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+    ui.setInspectorEdit(id, { dirty: true, saving: true, canSave: true, save: write });
+    ui.closeAllInspectorTabs();
+    await ui.resolveInspectorClose("discard");
+    expect(useUiStore.getState().inspectorTabs).toHaveLength(2);
+    await ui.resolveInspectorClose("cancel");
+    expect(useUiStore.getState().inspectorCloseRequest).toBeNull();
+
+    ui.setInspectorEdit(id, { dirty: true, saving: false, canSave: true, save: write });
+    ui.closeAllInspectorTabs();
+    const closing = ui.resolveInspectorClose("save");
+    await ui.resolveInspectorClose("save");
+    await ui.resolveInspectorClose("discard");
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(useUiStore.getState().inspectorTabs).toHaveLength(2);
+    finish(false);
+    await closing;
+    expect(useUiStore.getState()).toMatchObject({ inspectorCloseRequest: { failed: true }, inspectorTabs: [{ id }, { id: inspectorTabId(second) }] });
+
+    const retry = ui.resolveInspectorClose("save");
+    finish(true);
+    await retry;
+    expect(useUiStore.getState()).toMatchObject({ inspectorCloseRequest: null, inspectorEdits: {}, inspectorTabs: [] });
+  });
+
   it("uses cwd and root as part of a file tab identity", () => {
     const workspaceFile = file("same.txt");
     const otherProject = { ...workspaceFile, cwd: "another-project" };
