@@ -47,7 +47,7 @@ export function PreviewFileTreePane({
         "relative flex min-h-0 min-w-0 flex-col bg-surface",
         split
           ? cn(
-              "preview-split-tree absolute bottom-0 z-20 w-[min(82vw,100%,var(--file-tree-width))] shadow-xl",
+              "absolute bottom-0 top-[var(--workbench-header-height)] z-20 w-[min(82vw,100%,var(--file-tree-width))] shadow-xl",
               !overlay && "lg:relative lg:inset-auto lg:z-auto lg:h-full lg:w-[min(var(--file-tree-width),calc(100%_-_220px))] lg:shrink-0 lg:shadow-none",
               side === "left"
                 ? "left-0 border-r border-faint lg:order-none"

@@ -31,7 +31,7 @@ export function PreviewPaneControls({ embedded = false, inert = false, showFileT
   return (
     <div inert={inert} aria-hidden={inert || undefined} className={cn(
       "flex shrink-0 items-center gap-1",
-      !embedded && "preview-pane-controls fixed right-2 top-0 z-30",
+      !embedded && "preview-pane-controls fixed right-2 top-0 z-30 border-b border-transparent",
     )}>
       {showFileTreeToggle && <PreviewFileTreeToggle />}
       {embedded && inspectorOpen && hasTabs && layoutControl}

@@ -164,25 +164,32 @@
   }
 }
 
-/* The conversation header and floating preview controls share one centerline.
-   Coarse pointers grow both surfaces to the 44px touch target. */
-.conversation-header,
-.preview-pane-controls { height: var(--density-primary); }
-[data-floating-preview-controls="true"] {
-  --conversation-header-pr: calc(2 * var(--density-tool) + 1.25rem);
+:root {
+  --workbench-header-height: var(--density-primary);
+  --workbench-action-width: var(--density-tool);
 }
+
+.conversation-header,
+.preview-pane-controls,
 .preview-tab-bar,
-.preview-tree-bar { height: var(--density-primary); }
-.preview-split-tree { top: var(--density-primary); }
+.preview-tree-bar {
+  height: var(--workbench-header-height);
+}
+
+/* Account for the right inset, the spacing between controls and the gap to conversation actions. */
+[data-floating-preview-controls="1"] {
+  --conversation-header-pr: calc(var(--workbench-action-width) + 1rem);
+}
+
+[data-floating-preview-controls="2"] {
+  --conversation-header-pr: calc(2 * var(--workbench-action-width) + 1.25rem);
+}
+
 @media (pointer: coarse) {
-  .conversation-header,
-  .preview-pane-controls { height: var(--density-header); }
-  [data-floating-preview-controls="true"] {
-    --conversation-header-pr: calc(2 * var(--density-header) + 1.25rem);
+  :root {
+    --workbench-header-height: max(var(--density-header), 45px);
+    --workbench-action-width: 44px;
   }
-  .preview-tab-bar,
-  .preview-tree-bar { height: var(--density-header); }
-  .preview-split-tree { top: var(--density-header); }
 }
 
 @container composer (width < 420px) {

@@ -325,7 +325,7 @@ export function InspectorTabs({
               onKeyDown={expanded ? handleExpandedPanelKeyDown : undefined}
               className={cn(
                 "h-full",
-                expanded && "preview-focus fixed z-50 overflow-hidden rounded-xl border border-border bg-bg shadow-2xl",
+                expanded && "preview-focus fixed z-50 overflow-hidden rounded-xl border border-border bg-surface shadow-2xl",
               )}
             >
               {mounted && (

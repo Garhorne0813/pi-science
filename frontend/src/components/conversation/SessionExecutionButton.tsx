@@ -43,7 +43,7 @@ export function SessionExecutionButton({
       aria-label={label}
       title={label}
       onClick={onOpen}
-      className="preview-touch-control flex h-7 shrink-0 items-center gap-1 rounded-input px-2 text-[11px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-text"
+      className="preview-touch-control inline-flex h-tool shrink-0 items-center justify-center gap-1 rounded-input px-2 text-[11px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-text"
     >
       <span className="relative">
         <Icon icon={Activity} size="sm" />

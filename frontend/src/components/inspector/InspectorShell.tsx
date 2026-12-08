@@ -34,7 +34,7 @@ export function InspectorShell({
   const cwd = tabId ? openingCwd.current : cwdOverride || runtimeCwd;
 
   return (
-    <div className="h-full bg-bg" data-variant={inspector.variant}>
+    <div className="h-full bg-surface" data-variant={inspector.variant}>
       {inspector.variant === "file" && (
         <FilePreviewInspector
           data={inspector}

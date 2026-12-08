@@ -400,7 +400,7 @@ export function ProjectsLayout() {
       </>}
 
       {/* Main */}
-      <main id="main-content" tabIndex={-1} inert={drawerOpen} aria-hidden={drawerOpen || undefined} data-floating-preview-controls={showFloatingPreviewControls ? "true" : undefined} className={cn(
+      <main id="main-content" tabIndex={-1} inert={drawerOpen} aria-hidden={drawerOpen || undefined} data-floating-preview-controls={showFloatingPreviewControls ? (supportsFileTree ? 2 : 1) : undefined} className={cn(
         "relative flex min-w-0 flex-1 flex-col overflow-hidden [container-type:inline-size]",
         showPreviewPane && inspectorMaximized && "hidden",
         previewOnLeft && "order-2",
