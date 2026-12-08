@@ -58,7 +58,8 @@ test("conversation has no serious axe violations @accessibility", async ({ page 
 });
 
 test("settings dialog has no serious axe violations @accessibility", async ({ page }) => {
-  await page.goto(workspaceRoute(VISUAL_CWD));
+  // The workspace root redirects to this session and closes the mobile drawer.
+  await page.goto(workspaceRoute(VISUAL_CWD, `/session/${VISUAL_SESSION}`));
   await expect(page.getByRole("combobox", { name: "Message", exact: true })).toBeVisible();
   const settings = page.getByRole("button", { name: "Settings" });
   if (!(await settings.isVisible())) {
