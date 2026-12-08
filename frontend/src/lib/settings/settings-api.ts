@@ -10,6 +10,7 @@ import type {
   McpCredentialStatus,
   McpCredentialUpdate,
   McpToolSummary,
+  McpProbeResult,
   ProgressAppearance,
 } from "@pi-science/contracts";
 
@@ -72,6 +73,12 @@ export const subagentsDiscoveryQuery = (cwd: string) => ({
   staleTime: 3_000,
 });
 
+export const settingsSkillsQuery = <T,>(cwd?: string | null) => ({
+  queryKey: settingsKey("skills", cwd ?? null),
+  queryFn: () => apiRequest<T>(`/api/settings/skills${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`),
+  staleTime: 0,
+});
+
 export const mcpConnectorsKey = ["mcp", "connectors"] as const;
 export const mcpConnectorsQuery = (errorFallback: string) => ({
   queryKey: mcpConnectorsKey,
@@ -91,8 +98,7 @@ export const settingsApi = {
 
   /** Skill enablement lives under settings but was never cached; keep it uncached. */
   skills<T>(cwd?: string | null): Promise<T> {
-    const query = cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";
-    return queryClient.fetchQuery({ queryKey: settingsKey("skills", cwd ?? null), queryFn: () => apiRequest<T>(`/api/settings/skills${query}`), staleTime: 0 });
+    return queryClient.fetchQuery(settingsSkillsQuery<T>(cwd));
   },
 
   async saveApiKey(provider: string, apiKey: string): Promise<void> {
@@ -133,7 +139,7 @@ export const settingsApi = {
     return apiRequest<void>(`/api/mcp/connectors/${encodeURIComponent(connectorId)}`, { method: "DELETE" });
   },
   probeMcp(connectorId: string) {
-    return apiRequest<{ runtime_state: string; auth_state: string; error: string | null; tools: McpToolSummary[] }>(`/api/mcp/connectors/${encodeURIComponent(connectorId)}/probe`, { method: "POST" });
+    return apiRequest<McpProbeResult>(`/api/mcp/connectors/${encodeURIComponent(connectorId)}/probe`, { method: "POST" });
   },
   mcpTools(connectorId: string, cwd?: string | null) {
     const query = cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";

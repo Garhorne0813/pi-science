@@ -1,15 +1,19 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useMutation, useMutationState, useQuery } from "@tanstack/react-query";
 import { AlertDialog } from "@astryxdesign/core/AlertDialog";
 import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
-import { AlertTriangle, ChevronDown, Eye, Loader2, Package, Pencil, Plus, RefreshCw, RotateCcw, ShieldCheck, Trash2 } from "lucide-react";
+import { ChevronDown, Loader2, Package, Pencil, Plus, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { apiRequest } from "../../lib/client/api";
 import { queryClient } from "../../lib/client/query-client";
 import { slashCommandsRoot } from "../../lib/conversation/slash-commands";
-import { invalidateSettings, settingsApi, settingsKey } from "../../lib/settings";
-import { skillsKey } from "../../lib/skills/skills-api";
+import { invalidateSettings, settingsKey, settingsSkillsQuery } from "../../lib/settings";
+import { skillsKey, skillReadinessQuery } from "../../lib/skills/skills-api";
 import { skillsMutations, type SkillScope } from "../../lib/skills/skills-mutations";
+import { RequirementStatusList } from "../skills/SkillReadiness";
 import { Modal } from "../ui/Modal";
+import { SettingsListItem } from "./SettingsListItem";
+import { orderSettingsItems } from "./settings-list-order";
 import { SkillChatDialog, SkillEditorDialog, SkillGithubDialog, SkillUploadDialog } from "./SkillDialogs";
 
 type Skill = {
@@ -24,249 +28,239 @@ type Skill = {
   builtin_conflict?: boolean;
   version?: string;
   runtime_discoverable?: boolean;
-  validation?: { valid: boolean };
+  validation?: { valid: boolean; errors?: string[]; warnings?: string[] };
   requirements?: Array<{ name: string; optional?: boolean; version?: string | null }>;
 };
 
-type SkillsResponse = { skills?: Skill[]; configured?: boolean; workspaces?: string[]; runtime_refresh_pending?: boolean };
+type PolicyResponse = { configured?: boolean; runtime_refresh_pending?: boolean };
+type SkillsResponse = PolicyResponse & { skills?: Skill[]; workspaces?: string[] };
+
+type SkillPolicyWrite = { skill: Skill; enabled: boolean } | "reset" | "refresh";
+const skillWrite = { mutationKey: settingsKey("skills", "policy-write"), exact: true, status: "pending" } as const;
 
 function invalidateSkills() {
   void queryClient.invalidateQueries({ queryKey: slashCommandsRoot });
   void queryClient.invalidateQueries({ queryKey: skillsKey() });
-  void queryClient.invalidateQueries({ queryKey: settingsKey("skills") });
-  invalidateSettings();
+  return invalidateSettings();
 }
 
-function SkillTable({
-  id,
-  title,
-  emptyMessage,
-  skills,
-  saving,
-  onView,
-  onToggle,
-  onEdit,
-  onDelete,
+function SkillGroup({
+  id, title, emptyMessage, skills, workspaceCwd, pending, onToggle, onView, onEdit, onDelete,
 }: {
   id: string;
   title: string;
   emptyMessage: string;
   skills: Skill[];
-  onView: (skill: Skill) => void;
-  saving: string | null;
+  workspaceCwd: string | null;
+  pending?: SkillPolicyWrite;
   onToggle: (skill: Skill, enabled: boolean) => void;
+  onView: (skill: Skill) => void;
   onEdit: (skill: Skill) => void;
   onDelete: (skill: Skill) => void;
 }) {
-  const { t } = useTranslation();
-
   return (
     <section aria-labelledby={id} className="space-y-2">
-      <div className="flex items-baseline justify-between gap-3 px-1">
-        <h2 id={id} className="text-ui-body font-semibold text-text">{title}</h2>
-        <span className="text-ui-caption tabular-nums text-muted">{skills.length}</span>
-      </div>
-      <div className="settings-studio-card overflow-hidden rounded-card">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[620px] text-left">
-            <thead className="border-b border-faint bg-surface">
-              <tr>
-                <th scope="col" className="px-4 py-2.5 text-ui-caption font-medium text-muted">{t("skills.tableName")}</th>
-                  <th scope="col" className="px-4 py-2.5 text-ui-caption font-medium text-muted">{t("skills.tableDescription")}</th>
-                  <th scope="col" className="px-4 py-2.5 text-ui-caption font-medium text-muted">{t("skills.tableStatus")}</th>
-                  <th scope="col" className="px-4 py-2.5 text-ui-caption font-medium text-muted">{t("skills.tableActions")}</th>
-                  <th scope="col" className="w-16 px-4 py-2.5 text-center text-ui-caption font-medium text-muted">{t("skills.tableEnabled")}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {skills.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-sm text-muted">{emptyMessage}</td>
-                </tr>
-              ) : (
-                skills.map((skill) => {
-                  const valid = skill.validation?.valid !== false;
-                  return (
-                    <tr key={skill.skill_id || skill.name} className="align-top hover:bg-surface-2/30">
-                      <td className="px-4 py-3">
-                        <div className="flex min-w-44 items-start gap-2">
-                          <Package size={16} className="mt-0.5 shrink-0 text-muted" />
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-baseline gap-2 text-ui-body font-medium text-text">
-                              <span className="truncate">{skill.name}</span>
-                              {skill.version && <span className="text-ui-caption text-muted">{t("skills.instanceVersion", { version: skill.version })}</span>}
-                            </div>
-                            {skill.workspace && <p className="break-all text-ui-caption text-muted">{skill.workspace}</p>}
-                            {!!skill.requirements?.length && <p className="mt-1 text-[13px] text-settings-secondary">{t("skills.requirements")}: {skill.requirements.map((item) => `${item.name}${item.version ? ` ${item.version}` : ""}`).join(", ")}</p>}
-                          </div>
-                        </div>
-                      </td>
-                      <td className="max-w-[28rem] px-4 py-3 text-xs text-muted">
-                        <p className="line-clamp-2">{skill.description}</p>
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3">
-                        {valid ? (
-                          <span className="inline-flex items-center gap-1.5 text-xs text-ok-text"><ShieldCheck size={13} />{t("skills.validated")}</span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 text-xs text-error-text"><AlertTriangle size={13} />{t("skills.needsAttention")}</span>
-                        )}
-                        {skill.builtin_conflict && <p className="mt-1 text-ui-caption text-muted">{t("skills.builtinConflict")}</p>}
-                        {skill.effective !== undefined && <p className="mt-1 text-ui-caption text-muted">{t(skill.runtime_discoverable === false ? "skills.unavailableToRuntime" : skill.effective ? (skill.enabled === false ? "skills.disabled" : "skills.effective") : "skills.shadowed")}</p>}
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-1">
-                          <button type="button" aria-label={t("skills.view", { name: skill.name })} onClick={() => onView(skill)} className="rounded p-1.5 text-muted hover:bg-surface-2 hover:text-text">
-                            <Eye size={13} />
-                          </button>
-                          {skill.writable && (
-                            <>
-                              <button type="button" aria-label={t("skills.edit", { name: skill.name })} onClick={() => onEdit(skill)} className="rounded p-1.5 text-muted hover:bg-surface-2 hover:text-text">
-                                <Pencil size={13} />
-                              </button>
-                              <button type="button" aria-label={t("skills.delete", { name: skill.name })} onClick={() => onDelete(skill)} className="rounded p-1.5 text-muted hover:bg-surface-2 hover:text-error-text">
-                                <Trash2 size={13} />
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <div className="flex items-center justify-center gap-2">
-                          {saving === skill.name && <Loader2 size={12} className="shrink-0 animate-spin text-muted" />}
-                          <input type="checkbox" aria-label={t("skills.enable", { name: skill.name })} checked={skill.enabled !== false} disabled={saving !== null} onChange={(event) => onToggle(skill, event.target.checked)} />
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <h2 id={id} className="px-1 text-ui-body font-semibold text-text">{title}</h2>
+      {skills.length ? (
+        <ul role="list" className="settings-studio-card divide-y divide-faint rounded-card">
+          {orderSettingsItems(skills, (skill) => ({
+            name: skill.name, id: skill.skill_id || skill.name, enabled: skill.enabled !== false,
+          })).map((skill) => (
+            <SkillItem
+              key={skill.skill_id || skill.name}
+              skill={skill}
+              workspaceCwd={workspaceCwd}
+              disabled={pending !== undefined}
+              pending={typeof pending === "object" && pending.skill.name === skill.name}
+              onToggle={(enabled) => onToggle(skill, enabled)}
+              onView={() => onView(skill)}
+              onEdit={() => onEdit(skill)}
+              onDelete={() => onDelete(skill)}
+            />
+          ))}
+        </ul>
+      ) : (
+        <p className="settings-studio-card rounded-card px-4 py-8 text-center text-sm text-muted">{emptyMessage}</p>
+      )}
     </section>
+  );
+}
+
+function SkillItem({ skill, workspaceCwd, disabled, pending, onToggle, onView, onEdit, onDelete }: {
+  skill: Skill;
+  workspaceCwd: string | null;
+  disabled: boolean;
+  pending: boolean;
+  onToggle: (enabled: boolean) => void;
+  onView: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const cwd = skill.workspace ?? workspaceCwd ?? undefined;
+  const readiness = useQuery({
+    ...skillReadinessQuery(skill.skill_id, cwd),
+    enabled: expanded && skill.runtime_discoverable !== false && Boolean(skill.skill_id && skill.requirements?.length),
+    retry: false,
+  });
+  const invalid = skill.validation?.valid === false;
+  const missing = readiness.data?.requirements.some((requirement) => !requirement.optional && requirement.status === "missing");
+  const status = skill.runtime_discoverable === false ? "skills.unavailableToRuntime"
+    : skill.effective === false ? "skills.shadowed"
+    : skill.effective ? (skill.enabled === false ? "skills.disabled" : "skills.effective") : undefined;
+  const summary = (skill.workspace || status) ? (
+    <>
+      {skill.workspace && <span>{skill.workspace}</span>}
+      {status && <span>{t(status)}</span>}
+    </>
+  ) : undefined;
+  return (
+    <SettingsListItem
+      name={skill.name}
+      icon={Package}
+      switchLabel={t("skills.enable", { name: skill.name })}
+      expanded={expanded}
+      checked={skill.enabled !== false}
+      disabled={disabled}
+      pending={pending}
+      summary={summary}
+      issue={invalid ? t("skills.needsAttention") : missing ? t("skills.needsDeps") : undefined}
+      onExpand={() => setExpanded(!expanded)}
+      onToggle={onToggle}
+    >
+      <div className="space-y-3 rounded-input border border-border bg-surface p-3 text-xs [overflow-wrap:anywhere] sm:p-4">
+        {skill.description && <p className="whitespace-pre-wrap text-ui-label text-text">{skill.description}</p>}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
+          {skill.source && <span>{t(`skills.${skill.source}`)}</span>}
+          {skill.version && <span>{t("skills.instanceVersion", { version: skill.version })}</span>}
+          {skill.builtin_conflict && <span>{t("skills.builtinConflict")}</span>}
+          {skill.validation && <span className={invalid ? "text-error-text" : "text-ok-text"}>{t(invalid ? "skills.needsAttention" : "skills.validated")}</span>}
+        </div>
+        {!!skill.validation?.errors?.length && (
+          <ul className="list-disc space-y-1 pl-4 text-error-text">
+            {skill.validation.errors.map((error, index) => <li key={index}>{error}</li>)}
+          </ul>
+        )}
+        {!!skill.validation?.warnings?.length && (
+          <ul className="list-disc space-y-1 pl-4 text-muted">
+            {skill.validation.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
+          </ul>
+        )}
+        {!!skill.requirements?.length && (
+          <section>
+            {readiness.data ? <RequirementStatusList readiness={readiness.data} /> : (
+              <>
+                <h4 className="font-semibold text-text">{t("skills.requirements")}</h4>
+                <ul className="mt-1 list-disc space-y-1 pl-4 text-muted">
+                  {skill.requirements.map((requirement, index) => (
+                    <li key={index}>
+                      {requirement.name}{requirement.version && ` (${requirement.version})`}
+                      {requirement.optional && ` · ${t("skills.optional")}`}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {readiness.isFetching && <p role="status" className="mt-1 text-muted">{t("skills.readinessLoading")}</p>}
+            {readiness.isError && (
+              <p role="alert" className="mt-1 text-error-text">
+                {t("skills.readinessError")} <button type="button" className="min-h-9 text-link hover:underline" onClick={() => void readiness.refetch()}>{t("skills.retry")}</button>
+              </p>
+            )}
+          </section>
+        )}
+        {skill.skill_id && (
+          <div className="flex flex-wrap items-center gap-x-4">
+            <button type="button" aria-label={t("skills.view", { name: skill.name })} className="min-h-9 text-link hover:underline" onClick={onView}>{t("skills.tabSource")}</button>
+            {skill.writable && (
+              <>
+                <button type="button" aria-label={t("skills.edit", { name: skill.name })} disabled={disabled} onClick={onEdit} className="min-h-9 text-link disabled:opacity-50"><Pencil size={14} aria-hidden="true" /></button>
+                <button type="button" aria-label={t("skills.delete", { name: skill.name })} disabled={disabled} onClick={onDelete} className="min-h-9 text-error-text disabled:opacity-50"><Trash2 size={14} aria-hidden="true" /></button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </SettingsListItem>
   );
 }
 
 export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
   const { t } = useTranslation();
-  const [skills, setSkills] = useState<Skill[]>([]);
-  const [workspaces, setWorkspaces] = useState<string[]>([]);
-  const [refreshPending, setRefreshPending] = useState(false);
-  const [preview, setPreview] = useState<{ name: string; content: string } | null>(null);
-  const [configured, setConfigured] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editing, setEditing] = useState<{ id: string; scope: SkillScope; cwd: string; name: string; description: string; body?: string } | null>(null);
+  const [preview, setPreview] = useState<{ name: string; content: string } | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [githubOpen, setGithubOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<Skill | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
+  const catalogue = useQuery(settingsSkillsQuery<SkillsResponse>(workspaceCwd));
+  const [saving] = useMutationState({
+    filters: skillWrite,
+    select: (mutation) => mutation.state.variables as SkillPolicyWrite,
+  });
+  const { mutateAsync } = useMutation({
+    mutationKey: skillWrite.mutationKey,
+    gcTime: 0,
+    mutationFn: async (write: SkillPolicyWrite) => {
+      let response: PolicyResponse;
+      if (write === "reset") {
+        response = await apiRequest("/api/settings/skills", { method: "DELETE" });
+      } else if (write === "refresh") {
+        response = await apiRequest("/api/settings/skills/refresh", { method: "POST" });
+      } else {
+        const cwd = write.skill.workspace ?? workspaceCwd;
+        response = await apiRequest(`/api/settings/skills/toggle${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: write.skill.name, enabled: write.enabled }),
+        });
+      }
+      const skillQueries = { queryKey: settingsKey("skills") };
+      await queryClient.cancelQueries(skillQueries);
+      queryClient.setQueriesData<SkillsResponse>(skillQueries, (current) => current && ({
+        ...current,
+        configured: response.configured ?? current.configured,
+        runtime_refresh_pending: response.runtime_refresh_pending === true,
+        skills: current.skills?.map((skill) => applyPolicyWrite(skill, write)),
+      }));
+      await invalidateSkills();
+    },
+  });
+  const runPolicyWrite = async (write: SkillPolicyWrite) => {
+    if (queryClient.isMutating(skillWrite)) return;
     setError(null);
-    settingsApi.skills<SkillsResponse>(workspaceCwd).then((response) => {
-      if (cancelled) return;
-      setSkills(response.skills ?? []);
-      setWorkspaces(response.workspaces ?? []);
-      setConfigured(response.configured === true);
-      setRefreshPending(response.runtime_refresh_pending === true);
-    }).catch((cause) => {
-      if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));
-    }).finally(() => {
-      if (!cancelled) setLoading(false);
-    });
-    return () => { cancelled = true; };
-  }, [workspaceCwd]);
-
-  const reload = async () => {
     try {
-      const response = await settingsApi.skills<SkillsResponse>(workspaceCwd);
-      setSkills(response.skills ?? []);
-      setWorkspaces(response.workspaces ?? []);
-      setConfigured(response.configured === true);
-      setRefreshPending(response.runtime_refresh_pending === true);
-      setError(null);
+      await mutateAsync(write);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   };
-
-  const toggle = async (skill: Skill, enabled: boolean) => {
-    setSaving(skill.name);
-    setError(null);
-    setSkills((current) => current.map((item) => item.name === skill.name ? { ...item, enabled } : item));
-    try {
-      const response = await apiRequest<{ configured?: boolean; runtime_refresh_pending?: boolean }>(`/api/settings/skills/toggle${workspaceCwd ? `?cwd=${encodeURIComponent(workspaceCwd)}` : ""}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: skill.name, enabled }),
-      });
-      setConfigured(response.configured === true);
-      setRefreshPending(response.runtime_refresh_pending === true);
-      invalidateSkills();
-    } catch (cause) {
-      setSkills((current) => current.map((item) => item.name === skill.name ? { ...item, enabled: skill.enabled } : item));
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSaving(null);
-    }
-  };
-
-  const reset = async () => {
-    setSaving("reset");
-    setError(null);
-    try {
-      const response = await apiRequest<{ runtime_refresh_pending?: boolean }>("/api/settings/skills", { method: "DELETE" });
-      setRefreshPending(response.runtime_refresh_pending === true);
-      setSkills((current) => current.map((skill) => ({ ...skill, enabled: true })));
-      setConfigured(false);
-      invalidateSkills();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSaving(null);
+  const onSaved = (pending: boolean) => {
+    if (pending) {
+      queryClient.setQueriesData<SkillsResponse>({ queryKey: settingsKey("skills") }, (current) => current && ({ ...current, runtime_refresh_pending: true }));
     }
   };
 
   const openContent = async (skill: Skill, edit = false) => {
+    if (edit && !skill.writable) return;
     const cwd = skill.workspace ?? workspaceCwd ?? "";
     const query = cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";
     setError(null);
     try {
-      const response = await apiRequest<{ content: string }>(`/api/settings/skills/${encodeURIComponent(skill.skill_id)}/content${query}`);
-      if (edit && skill.writable) {
-        const body = response.content.replace(/^---\s*\n[\s\S]*?\n---\s*(?:\n|$)/, "").replace(/^\n/, "");
+      const { content } = await apiRequest<{ content: string }>(`/api/settings/skills/${encodeURIComponent(skill.skill_id)}/content${query}`);
+      if (edit) {
+        const body = content.replace(/^---\s*\n[\s\S]*?\n---\s*(?:\n|$)/, "").replace(/^\n/, "");
         setEditing({ id: skill.skill_id, scope: skill.source === "project" ? "project" : "user", cwd, name: skill.name, description: skill.description, body });
         setEditorOpen(true);
       } else {
-        setPreview({ name: skill.name, content: response.content });
+        setPreview({ name: skill.name, content });
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
-    }
-  };
-
-  const onSaved = (pending: boolean) => {
-    if (pending) setRefreshPending(true);
-    void reload();
-  };
-
-  const refresh = async () => {
-    setSaving("refresh");
-    try {
-      const response = await apiRequest<{ runtime_refresh_pending?: boolean }>("/api/settings/skills/refresh", { method: "POST" });
-      setRefreshPending(response.runtime_refresh_pending === true);
-      invalidateSkills();
-      await reload();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSaving(null);
     }
   };
 
@@ -282,23 +276,33 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
     }
   };
 
-  if (loading) return <div className="flex min-h-[240px] items-center justify-center text-sm text-muted"><Loader2 size={18} className="mr-2 animate-spin" />{t("common.loading")}</div>;
+  if (catalogue.isPending) return <div className="flex min-h-[240px] items-center justify-center text-sm text-muted"><Loader2 size={18} className="mr-2 animate-spin" />{t("common.loading")}</div>;
+
+  const configured = catalogue.data?.configured;
+  const workspaces = catalogue.data?.workspaces ?? [];
+  const refreshPending = catalogue.data?.runtime_refresh_pending;
+  const skills = (catalogue.data?.skills ?? []).map((skill) => applyPolicyWrite(skill, saving));
+  const sources = [
+    { id: "builtin", skills: skills.filter((skill) => skill.source === "builtin"), empty: "skills.noBuiltin" },
+    { id: "user", skills: skills.filter((skill) => skill.source === "user" || !skill.source), empty: "skills.noUser" },
+    { id: "project", skills: skills.filter((skill) => skill.source === "project"), empty: "skills.noProject" },
+  ];
 
   return (
     <div className="space-y-card pt-card">
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 max-w-2xl">
           <p className="text-ui-body text-muted">{t("skills.settingsDescription")}</p>
           <p className="mt-1 text-[13px] text-settings-secondary">{t("skills.selectionHint")}</p>
           {!workspaceCwd && <p className="mt-1 text-[13px] text-settings-secondary">{t("skills.globalStatusHint")}</p>}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <button type="button" onClick={() => void refresh()} disabled={saving !== null} className="flex min-h-10 items-center gap-1.5 rounded-input border border-border px-3 text-ui-caption text-muted hover:bg-surface-2 hover:text-text disabled:opacity-50">
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => void runPolicyWrite("refresh")} disabled={saving !== undefined} className="flex min-h-10 items-center gap-1.5 rounded-input border border-border px-3 text-ui-caption text-muted hover:bg-surface-2 hover:text-text disabled:opacity-50">
             <RefreshCw size={12} className={saving === "refresh" ? "animate-spin" : undefined} />
             {t(refreshPending ? "skills.retryRefresh" : "skills.refreshDiscovery")}
           </button>
           {configured && (
-            <button type="button" onClick={() => void reset()} disabled={saving !== null} className="flex min-h-10 items-center gap-1.5 rounded-input border border-border px-3 text-ui-caption text-muted hover:bg-surface-2 hover:text-text disabled:opacity-50">
+            <button type="button" onClick={() => void runPolicyWrite("reset")} disabled={saving !== undefined} className="flex min-h-10 items-center gap-1.5 rounded-input border border-border px-3 text-ui-caption text-muted hover:bg-surface-2 hover:text-text disabled:opacity-50">
               {saving === "reset" ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />}
               {t("skills.resetDiscovery")}
             </button>
@@ -311,7 +315,7 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
                 <button
                   {...triggerProps}
                   type="button"
-                  disabled={saving !== null}
+                  disabled={saving !== undefined}
                   className="flex min-h-10 items-center gap-1.5 rounded-input bg-accent px-3 text-ui-caption text-white hover:opacity-90 disabled:opacity-50"
                 >
                   <Plus size={12} />
@@ -327,32 +331,24 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
           </DropdownMenu>
         </div>
       </div>
-      {refreshPending && (
-        <div role="status" className="flex items-center gap-3 rounded-input bg-surface-2 px-3 py-2 text-ui-caption text-muted">
-          <span>{t("skills.refreshPending")}</span>
-        </div>
-      )}
-      {error && <p role="alert" className="rounded-input bg-error/10 px-3 py-2 text-ui-caption text-error-text">{error}</p>}
-      <div className="space-y-card">
-        {([
-          ["builtin", "skills.builtin", "skills.noBuiltin"],
-          ["user", "skills.user", "skills.noUser"],
-          ["project", "skills.project", "skills.noProject"],
-        ] as const).map(([scope, title, empty]) => (
-          <SkillTable
-            key={scope}
-            id={`${scope}-skills-heading`}
-            title={t(title)}
-            emptyMessage={t(empty)}
-            skills={skills.filter((skill) => skill.source === scope)}
-            saving={saving}
-            onToggle={(skill, enabled) => void toggle(skill, enabled)}
+      {refreshPending && <p role="status" className="rounded-input bg-surface-2 px-3 py-2 text-ui-caption text-muted">{t("skills.refreshPending")}</p>}
+      {(error || catalogue.error) && <p role="alert" className="rounded-input bg-error/10 px-3 py-2 text-ui-caption text-error-text">{error ?? catalogue.error?.message}</p>}
+      {(!catalogue.isError || catalogue.data) && sources
+        .map((source) => (
+          <SkillGroup
+            key={source.id}
+            id={`${source.id}-skills-heading`}
+            title={t(`skills.${source.id}`)}
+            emptyMessage={t(source.empty)}
+            skills={source.skills}
+            workspaceCwd={workspaceCwd}
+            pending={saving}
+            onToggle={(skill, enabled) => void runPolicyWrite({ skill, enabled })}
             onView={(skill) => void openContent(skill)}
             onEdit={(skill) => void openContent(skill, true)}
             onDelete={setDeleteConfirm}
           />
         ))}
-      </div>
 
       {preview && (
         <Modal title={preview.name} onClose={() => setPreview(null)} contentClassName="ui-dialog">
@@ -379,4 +375,11 @@ export function SkillsTab({ workspaceCwd }: { workspaceCwd: string | null }) {
       <SkillChatDialog open={chatOpen} cwd={workspaceCwd} workspaces={workspaces} onClose={() => setChatOpen(false)} />
     </div>
   );
+}
+
+
+function applyPolicyWrite(skill: Skill, write?: SkillPolicyWrite): Skill {
+  if (write === "reset") return { ...skill, enabled: true };
+  if (typeof write === "object" && write.skill.name === skill.name) return { ...skill, enabled: write.enabled };
+  return skill;
 }

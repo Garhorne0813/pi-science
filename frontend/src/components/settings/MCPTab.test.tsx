@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "../../lib/client/query-client";
 import i18n from "../../i18n";
+import { mcpConnectorsKey } from "../../lib/settings";
 import { MCPTab } from "./MCPTab";
 import { SettingsDraftProvider } from "./settings-draft";
 
@@ -33,11 +34,30 @@ const defaultFetch = async (input: RequestInfo | URL, init: RequestInit = {}) =>
     return jsonResponse({ ok: true });
   }
   if (url === "/api/mcp/connectors/mcp-paper-search/tools" && method === "GET") return jsonResponse({ tools: [], cached_at: null });
-  if (url === "/api/mcp/connectors/mcp-paper-search/credential" && method === "GET") return jsonResponse({ credential_ref: null, configured: false, backend: null, delivery: null, target_name: null, environment_variable: null, suggested_delivery: "environment", suggested_target_name: "NCBI_API_KEY" });
-  if (url === "/api/mcp/connectors/mcp-paper-search/credential" && method === "PUT") return jsonResponse({ credential_ref: "mcp-paper-search", configured: true, backend: "managed", delivery: "environment", target_name: "NCBI_API_KEY", environment_variable: null, suggested_delivery: "environment", suggested_target_name: "NCBI_API_KEY" });
+  if (url === "/api/mcp/connectors/mcp-paper-search/credential" && method === "GET") return jsonResponse({ capability: "optional", credential_ref: null, configured: false, backend: null, delivery: null, target_name: null, environment_variable: null, suggested_delivery: "environment", suggested_target_name: "NCBI_API_KEY" });
+  if (url === "/api/mcp/connectors/mcp-paper-search/credential" && method === "PUT") return jsonResponse({ capability: "optional", credential_ref: "mcp-paper-search", configured: true, backend: "managed", delivery: "environment", target_name: "NCBI_API_KEY", environment_variable: null, suggested_delivery: "environment", suggested_target_name: "NCBI_API_KEY" });
   return jsonResponse({ error: `unhandled ${method} ${url}` }, 404);
 };
 const fetchMock = vi.fn(defaultFetch);
+
+async function mockConnectorSources() {
+  const response = await defaultFetch("/api/mcp/connectors");
+  const [base] = (await response.json()).connectors;
+  const examples = [
+    ["tool-10", "Tool 10", "builtin", true, "unknown"],
+    ["2d", "2D", "builtin", false, "disabled"],
+    ["tool-2", "Tool 2", "builtin", true, "error"],
+    ["lit", "文献检索", "imported", true, "ready"],
+    ["code", "代码分析", "custom", true, "unknown"],
+    ["alpha", "Alpha", "custom", false, "disabled"],
+  ] as const;
+  const connectors = examples.map(([id, display_name, source, enabled, runtime_state]) => ({
+    ...base, connector_id: id, name: id, display_name, source, settings: { ...base.settings, enabled }, runtime_state,
+  }));
+  fetchMock.mockImplementation(async (input, init) => String(input) === "/api/mcp/connectors"
+    ? jsonResponse({ connectors })
+    : defaultFetch(input, init));
+}
 
 function renderTab(cwd: string | null) {
   return render(
@@ -68,24 +88,46 @@ describe("MCPTab", () => {
   it("offers the same global connector controls when no workspace is active", async () => {
     renderTab(null);
     expect(await screen.findByText("Paper Search")).toBeInTheDocument();
-    expect(screen.getByRole("checkbox", { name: "Enable Paper Search" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Test" })).toBeEnabled();
+    expect(screen.getByRole("switch", { name: "Enable Paper Search" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Test connection" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show details for Paper Search" }));
+    expect(screen.getByRole("button", { name: "Test connection" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Add connector" })).toBeInTheDocument();
-    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryAllByText("Loading…")).toHaveLength(0));
   });
 
-  it("presents canonical MCP connectors with explicit runtime state", async () => {
+  it("groups connectors by source and sorts each group by enabled state and display name", async () => {
+    await mockConnectorSources();
     renderTab("/tmp/ws");
 
-    const table = await screen.findByRole("table");
-    expect(screen.getByRole("button", { name: "Add connector" })).toBeInTheDocument();
-    expect(within(table).getByRole("columnheader", { name: "Name" })).toBeInTheDocument();
-    expect(within(table).getByRole("columnheader", { name: "Description" })).toBeInTheDocument();
-    expect(within(table).getByRole("columnheader", { name: "Status" })).toBeInTheDocument();
-    expect(within(table).getByRole("columnheader", { name: "Actions" })).toBeInTheDocument();
-    expect(within(table).getByText("Paper Search")).toBeInTheDocument();
-    expect(within(table).getByText(/2 tools/)).toBeInTheDocument();
-    expect(within(table).getByRole("checkbox", { name: "Enable Paper Search" })).toBeChecked();
+    const builtin = await screen.findByRole("region", { name: "Built-in MCP Servers" });
+    const user = screen.getByRole("region", { name: "User MCP Servers" });
+    const names = (region: HTMLElement) => within(region).getAllByRole("switch").map((item) => item.closest("li")?.querySelector("button span span")?.textContent);
+    expect(names(builtin)).toEqual(["Tool 2", "Tool 10", "2D"]);
+    expect(names(user)).toEqual(["代码分析", "文献检索", "Alpha"]);
+    expect(within(builtin).getByText("Connection failed")).toBeVisible();
+    expect(within(user).queryByText("Ready")).not.toBeInTheDocument();
+
+    await act(() => i18n.changeLanguage("zh-Hans"));
+    expect(names(builtin)).toEqual(["Tool 2", "Tool 10", "2D"]);
+    expect(names(user)).toEqual(["代码分析", "文献检索", "Alpha"]);
+  });
+
+  it.each([
+    { filter: "Enabled", builtin: ["Tool 2", "Tool 10"], user: ["代码分析", "文献检索"] },
+    { filter: "Connected / Ready", builtin: [], user: ["文献检索"] },
+    { filter: "Imported", builtin: [], user: ["文献检索"] },
+  ])("filters by $filter before displaying nonempty source groups", async ({ filter, builtin, user }) => {
+    await mockConnectorSources();
+    renderTab(null);
+    await screen.findByRole("region", { name: "User MCP Servers" });
+    await pickMenu("Filter connectors", filter);
+    const names = (label: string) => {
+      const region = screen.queryByRole("region", { name: label });
+      return region ? within(region).getAllByRole("switch").map((item) => item.closest("li")?.querySelector("button span span")?.textContent) : [];
+    };
+    expect(names("Built-in MCP Servers")).toEqual(builtin);
+    expect(names("User MCP Servers")).toEqual(user);
   });
 
   it("expands connector details directly below its row and collapses in place", async () => {
@@ -103,7 +145,7 @@ describe("MCPTab", () => {
         }],
       });
       if (url === "/api/mcp/connectors/mcp-paper-search/tools?cwd=%2Ftmp%2Fws" && method === "GET") return jsonResponse({ tools: [{ name: "search_pubmed", title: "Search PubMed", description: "Search papers", read_only: true, decision: "ask", decision_scope: "global" }], cached_at: 1 });
-      if (url === "/api/mcp/connectors/mcp-paper-search/credential" && method === "GET") return jsonResponse({ credential_ref: null, configured: false, backend: null, delivery: null, target_name: null, environment_variable: null, suggested_delivery: "environment", suggested_target_name: "NCBI_API_KEY" });
+      if (url === "/api/mcp/connectors/mcp-paper-search/credential" && method === "GET") return jsonResponse({ capability: "optional", credential_ref: null, configured: false, backend: null, delivery: null, target_name: null, environment_variable: null, suggested_delivery: "environment", suggested_target_name: "NCBI_API_KEY" });
       return jsonResponse({ error: `unhandled ${method} ${url}` }, 404);
     });
     renderTab("/tmp/ws");
@@ -112,21 +154,29 @@ describe("MCPTab", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(toggle);
 
-    const permission = await screen.findByLabelText(/^Permission for search_pubmed:/);
-    const summaryRow = toggle.closest("tr");
-    const detailRow = permission.closest("tr");
+    const permissions = screen.getByText("Tool use permissions").closest("details")!;
+    const advanced = screen.getByText("Advanced settings").closest("details")!;
+    expect(permissions).not.toHaveAttribute("open");
+    expect(advanced).not.toHaveAttribute("open");
+    expect(screen.getByText("Ready", { selector: "p" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+
+    await userEvent.click(permissions.querySelector("summary")!);
+    const permission = await screen.findByRole("button", { name: /^Permission for search_pubmed:/ });
     expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(summaryRow?.nextElementSibling).toBe(detailRow);
+    expect(toggle.closest("li")).toBe(permission.closest("ul")?.closest("li"));
+    expect(advanced).not.toHaveAttribute("open");
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/probe"))).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: "Hide details for Paper Search" }));
     expect(screen.queryByLabelText(/^Permission for search_pubmed:/)).not.toBeInTheDocument();
   });
 
-  it("toggles a server with the enabled checkbox", async () => {
+  it("toggles a server with the enabled switch", async () => {
     renderTab("/tmp/ws");
 
-    const checkbox = await screen.findByRole("checkbox", { name: "Enable Paper Search" });
-    fireEvent.click(checkbox);
+    const toggle = await screen.findByRole("switch", { name: "Enable Paper Search" });
+    fireEvent.click(toggle);
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -136,9 +186,172 @@ describe("MCPTab", () => {
     });
   });
 
+  it("records the result of an explicit connection test and shows its diagnostics in Advanced settings", async () => {
+    const user = userEvent.setup();
+    const probeUrl = "/api/mcp/connectors/mcp-paper-search/probe";
+    fetchMock.mockImplementation((input, init) => String(input) === probeUrl
+      ? Promise.resolve(jsonResponse({ runtime_state: "error", auth_state: "not-required", error: "Connection timed out", checked_at: 1000 }))
+      : defaultFetch(input, init));
+    renderTab(null);
+
+    await user.click(await screen.findByRole("button", { name: "Show details for Paper Search" }));
+    expect(fetchMock).not.toHaveBeenCalledWith(probeUrl, expect.anything());
+    await user.click(screen.getByRole("button", { name: "Test connection" }));
+    expect(await screen.findByText("Last connection test failed")).toHaveAttribute("role", "status");
+    expect(fetchMock).toHaveBeenCalledWith(probeUrl, expect.objectContaining({ method: "POST" }));
+    expect(screen.getByText("Connection timed out", { selector: "dd" })).not.toBeVisible();
+
+    await user.click(screen.getByText("Advanced settings"));
+    expect(screen.getByText("Last connection test")).toBeVisible();
+    expect(screen.getByText("Connection timed out", { selector: "dd" })).toBeVisible();
+  });
+
+  it.each(["newer tool discovery", "re-enable", "credential update"] as const)(
+    "keeps the latest server state after a failed test and retires the old result on %s",
+    async (change) => {
+      const user = userEvent.setup();
+      const [base] = (await (await defaultFetch("/api/mcp/connectors")).json()).connectors;
+      let connector = { ...base, runtime_state: "unknown" };
+      let cachedAt: number | null = null;
+      fetchMock.mockImplementation(async (input, init) => {
+        const url = String(input);
+        if (url === "/api/mcp/connectors") return jsonResponse({ connectors: [connector] });
+        if (url.endsWith("/probe")) return jsonResponse({
+          runtime_state: "error", auth_state: "needs-auth", error: "Authorization failed", checked_at: 1000,
+        });
+        if (url.endsWith("/tools")) return jsonResponse({ tools: [], cached_at: cachedAt });
+        if (url.endsWith("/settings") && init?.method === "PUT") {
+          const { enabled } = JSON.parse(String(init.body));
+          connector = {
+            ...connector, runtime_state: enabled ? "ready" : "disabled",
+            settings: { ...connector.settings, enabled, revision: connector.settings.revision + 1 },
+          };
+          return jsonResponse(connector);
+        }
+        if (url.endsWith("/credential") && init?.method === "PUT") {
+          connector = { ...connector, revision: connector.revision + 1, auth_state: "configured", runtime_state: "ready" };
+        }
+        return defaultFetch(input, init);
+      });
+
+      renderTab(null);
+      await user.click(await screen.findByRole("button", { name: "Show details for Paper Search" }));
+      const test = screen.getByRole("button", { name: "Test connection" });
+      await user.click(test);
+      expect(await screen.findByText("Last connection test failed")).toBeVisible();
+      expect(screen.getByText("Starts on demand", { selector: "p" })).toBeVisible();
+      expect(screen.queryByText("Authentication needed")).not.toBeInTheDocument();
+      await waitFor(() => expect(test).toBeEnabled());
+
+      if (change === "re-enable") {
+        const toggle = screen.getByRole("switch", { name: "Enable Paper Search" });
+        await user.click(toggle);
+        await waitFor(() => expect(toggle).not.toHaveAttribute("aria-disabled"));
+        expect(screen.queryByText("Last connection test failed")).not.toBeInTheDocument();
+        await user.click(toggle);
+      } else if (change === "credential update") {
+        await user.click(screen.getByText("Optional access credential"));
+        await user.type(screen.getByLabelText("API key or token"), "replacement");
+        await user.click(screen.getByRole("button", { name: "Save authentication" }));
+      } else {
+        connector = { ...connector, runtime_state: "ready" };
+        cachedAt = 2000;
+        await act(() => queryClient.invalidateQueries({ queryKey: mcpConnectorsKey }));
+      }
+
+      expect(await screen.findByText("Ready", { selector: "p" })).toBeVisible();
+      await waitFor(() => expect(screen.queryByText("Last connection test failed")).not.toBeInTheDocument());
+      await waitFor(() => expect(test).toBeEnabled());
+      await pickMenu("Filter connectors", "Connected / Ready");
+      expect(screen.getByRole("switch", { name: "Enable Paper Search" })).toBeChecked();
+    },
+  );
+
+  it("moves an expanded connector immediately and rolls back the same row and focus on failure", async () => {
+    const user = userEvent.setup();
+    const [base] = (await (await defaultFetch("/api/mcp/connectors")).json()).connectors;
+    const second = { ...base, connector_id: "second", name: "second", display_name: "Second", description: "" };
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input) === "/api/mcp/connectors") return jsonResponse({ connectors: [second, base] });
+      if (String(input).endsWith("/settings") && init?.method === "PUT") return pending;
+      return defaultFetch(input, init);
+    });
+    renderTab(null);
+    const group = await screen.findByRole("region", { name: "User MCP Servers" });
+    const order = () => within(group).getAllByRole("switch").map((item) => item.getAttribute("id"));
+    const initial = order();
+    await user.click(within(group).getByRole("button", { name: "Show details for Paper Search" }));
+    await user.click(within(group).getByText("Advanced settings"));
+
+    const toggle = within(group).getByRole("switch", { name: "Enable Paper Search" });
+    toggle.focus();
+    await user.keyboard(" ");
+    await waitFor(() => expect(order()).toEqual([...initial].reverse()));
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toHaveFocus();
+    expect(within(toggle.closest("li")!).getByText("Advanced settings").closest("details")).toHaveAttribute("open");
+
+    await act(async () => finish(jsonResponse({ error: "Settings conflict" }, 409)));
+    expect(await screen.findByText("Settings conflict")).toHaveAttribute("role", "alert");
+    expect(order()).toEqual(initial);
+    expect(toggle).toBeChecked();
+    expect(toggle).toHaveFocus();
+    expect(within(group).getByRole("button", { name: "Hide details for Paper Search" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it.each(["bearer", "oauth"] as const)("shows authentication guidance for %s and preserves a configured header binding", async (auth) => {
+    const user = userEvent.setup();
+    const [base] = (await (await defaultFetch("/api/mcp/connectors")).json()).connectors;
+    const connector = {
+      ...base, transport: "streamable_http", endpoint_url: "https://example.com/mcp", command: null, args: [],
+      runtime_config: { ...base.runtime_config, auth, terms_url: "https://example.com/terms" },
+      auth_state: "needs-auth", runtime_state: "unknown",
+    };
+    const credential = {
+      capability: "required", configured: true, credential_ref: "saved-ref", backend: "environment",
+      delivery: "header", target_name: "X-Lab-Token", environment_variable: "LAB_TOKEN",
+      suggested_delivery: "bearer", suggested_target_name: "Authorization",
+    };
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input) === "/api/mcp/connectors") return jsonResponse({ connectors: [connector] });
+      if (String(input).endsWith("/credential")) {
+        return jsonResponse(init?.method === "DELETE"
+          ? { ...credential, configured: false, credential_ref: null, backend: null, delivery: null, target_name: null, environment_variable: null }
+          : credential);
+      }
+      return defaultFetch(input, init);
+    });
+
+    renderTab(null);
+    await user.click(await screen.findByRole("button", { name: "Show details for Paper Search" }));
+    if (auth === "oauth") {
+      expect(screen.getByText(/This server uses OAuth/)).toBeVisible();
+      await user.click(await screen.findByText("Use a static access credential"));
+    }
+    expect(await screen.findByText(/Uses the environment variable LAB_TOKEN/)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Terms" })).toHaveAttribute("href", "https://example.com/terms");
+    expect(screen.queryByLabelText("API key or token")).not.toBeInTheDocument();
+    await user.click(screen.getByText("Advanced settings"));
+    expect(screen.getByLabelText("Target name")).toHaveValue("X-Lab-Token");
+    fireEvent.change(screen.getByLabelText("Source environment variable"), { target: { value: "NEW_LAB_TOKEN" } });
+    expect(screen.getByText(/Uses the environment variable NEW_LAB_TOKEN/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Save authentication" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/credential$/), expect.objectContaining({
+      method: "PUT",
+      body: JSON.stringify({ backend: "environment", delivery: "header", target_name: "X-Lab-Token", environment_variable: "NEW_LAB_TOKEN", revision: 1 }),
+    })));
+    const remove = screen.getByRole("button", { name: "Remove authentication" });
+    await waitFor(() => expect(remove).toBeEnabled());
+    await user.click(remove);
+    await waitFor(() => expect(remove).not.toBeInTheDocument());
+  });
+
   it("saves connector authentication without displaying the secret again", async () => {
     renderTab(null);
     fireEvent.click(await screen.findByRole("button", { name: "Show details for Paper Search" }));
+    await userEvent.click(await screen.findByText("Optional access credential"));
     const secret = await screen.findByLabelText("API key or token");
     fireEvent.change(secret, { target: { value: "test-secret-value" } });
     fireEvent.click(screen.getByRole("button", { name: "Save authentication" }));
@@ -160,17 +373,20 @@ describe("MCPTab", () => {
     );
     renderTab(null);
     await user.click(await screen.findByRole("button", { name: "Show details for Paper Search" }));
+    await userEvent.click(await screen.findByText("Optional access credential"));
     const secret = await screen.findByLabelText("API key or token");
     await user.type(secret, "first");
+    await user.click(screen.getByText("Advanced settings"));
     const backend = screen.getByRole("button", { name: /^Credential source:/ });
     const save = screen.getByRole("button", { name: "Save authentication" });
     await user.click(save);
 
-    const toggle = screen.getByRole("checkbox", { name: "Enable Paper Search" });
+    const toggle = screen.getByRole("switch", { name: "Enable Paper Search" });
     const editButton = screen.getByRole("button", { name: "Edit" });
-    for (const field of [save, secret, backend, toggle, editButton, screen.getByRole("button", { name: "Add connector" })]) {
+    for (const field of [save, secret, backend, editButton, screen.getByRole("button", { name: "Add connector" })]) {
       expect(field).toBeDisabled();
     }
+    expect(toggle).toHaveAttribute("aria-disabled", "true");
     await user.click(toggle);
     await user.click(editButton);
     await user.type(secret, " ignored");
@@ -184,12 +400,12 @@ describe("MCPTab", () => {
     expect(secret).toHaveValue("next");
   });
 
-  it("keeps the Skills-style empty table when no server is configured", async () => {
+  it("shows a single empty state when no server is configured", async () => {
     fetchMock.mockImplementationOnce(async () => jsonResponse({ connectors: [] }));
     renderTab("/tmp/ws");
 
-    const table = await screen.findByRole("table");
-    expect(within(table).getByText("No MCP servers configured.")).toBeInTheDocument();
+    expect(await screen.findByText("No MCP servers configured.")).toBeVisible();
+    expect(screen.queryByRole("region", { name: "User MCP Servers" })).not.toBeInTheDocument();
   });
 
   it("shows the connector creation form", async () => {
@@ -230,6 +446,10 @@ describe("MCPTab", () => {
     fireEvent.change(screen.getByRole("searchbox", { name: "Search connectors" }), { target: { value: "missing" } });
     expect(screen.getByText("No connectors match the current search and filter.")).toBeInTheDocument();
     fireEvent.change(screen.getByRole("searchbox", { name: "Search connectors" }), { target: { value: "" } });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search connectors" }), { target: { value: "scientific literature" } });
+    expect(screen.getByText("Paper Search")).toBeVisible();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search connectors" }), { target: { value: "paper-search" } });
+    expect(screen.getByText("Paper Search")).toBeVisible();
     await pickMenu("Filter connectors", "Remote");
     expect(screen.getByText("No connectors match the current search and filter.")).toBeInTheDocument();
   });
@@ -262,9 +482,12 @@ describe("MCPTab", () => {
     fireEvent.change(screen.getByLabelText("ID"), { target: { value: "new" } });
     fireEvent.change(screen.getByLabelText("Endpoint URL"), { target: { value: "https://example.com/mcp" } });
     fireEvent.click(screen.getByRole("button", { name: "Create and enable" }));
-    expect(await screen.findByText(/0 tools/)).toBeVisible();
+    expect(await screen.findByRole("switch", { name: "Enable New" })).toBeChecked();
     expect(screen.queryByRole("heading", { name: "Add connector" })).not.toBeInTheDocument();
     finishProbe();
+    const disclosure = await screen.findByRole("button", { name: "Show details for New" });
+    await waitFor(() => expect(disclosure).toBeEnabled());
+    fireEvent.click(disclosure);
     expect(await screen.findByText(/3 tools/)).toBeVisible();
   });
 
@@ -276,6 +499,88 @@ describe("MCPTab", () => {
     expect(screen.getByLabelText("Name")).toHaveValue("Paper Search");
     expect(screen.getByLabelText("Command")).toHaveValue("node");
     expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
+  });
+
+  it.each([false, true])("preserves advanced settings when editing a connector (change endpoint: %s)", async (changeEndpoint) => {
+    const [base] = (await (await defaultFetch("/api/mcp/connectors")).json()).connectors;
+    const connector = {
+      ...base, transport: "streamable_http", endpoint_url: "https://example.com/mcp", command: null, args: [],
+      runtime_config: {
+        ...base.runtime_config, lifecycle: "keep-alive", request_timeout_ms: 25000, idle_timeout_minutes: 0,
+        headers: { "X-Token": { kind: "literal", value: "" } }, auth: "oauth", oauth_client_id: "lab", oauth_scope: "read",
+      },
+    };
+    const url = "/api/mcp/connectors/mcp-paper-search";
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input) === "/api/mcp/connectors") return jsonResponse({ connectors: [connector] });
+      if (String(input) === url && init?.method === "PATCH") return jsonResponse({ ...connector, revision: 2 });
+      if (String(input) === `${url}/probe`) return jsonResponse({ checked_at: 1000, error: null });
+      return defaultFetch(input, init);
+    });
+    renderTab(null);
+    fireEvent.click(await screen.findByRole("button", { name: "Show details for Paper Search" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const advanced = screen.getByRole("button", { name: "Advanced settings", expanded: false });
+    expect(screen.queryByLabelText("OAuth client ID")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Endpoint URL")).toHaveValue("https://example.com/mcp");
+    fireEvent.click(advanced);
+    expect(screen.getByLabelText("OAuth client ID")).toHaveValue("lab");
+    expect(screen.getByLabelText("Request timeout (ms)")).toHaveValue("25000");
+    fireEvent.click(advanced);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Research Search" } });
+    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Updated description" } });
+    if (changeEndpoint) {
+      fireEvent.change(screen.getByLabelText("Endpoint URL"), { target: { value: "https://example.com/v2/mcp" } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(url, expect.objectContaining({
+      method: "PATCH",
+      body: JSON.stringify({
+        revision: 1, display_name: "Research Search", description: "Updated description",
+        ...(changeEndpoint ? { endpoint_url: "https://example.com/v2/mcp" } : {}),
+      }),
+    })));
+  });
+
+  it("saves another advanced setting when the idle timeout is zero", async () => {
+    const [base] = (await (await defaultFetch("/api/mcp/connectors")).json()).connectors;
+    const connector = {
+      ...base,
+      runtime_config: { ...base.runtime_config, lifecycle: "keep-alive", request_timeout_ms: 25000, idle_timeout_minutes: 0 },
+    };
+    const url = "/api/mcp/connectors/mcp-paper-search";
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input) === "/api/mcp/connectors") return jsonResponse({ connectors: [connector] });
+      if (String(input) === url && init?.method === "PATCH") return jsonResponse({ ...connector, revision: 2 });
+      if (String(input) === `${url}/probe`) return jsonResponse({ checked_at: 1000, error: null });
+      return defaultFetch(input, init);
+    });
+
+    renderTab(null);
+    fireEvent.click(await screen.findByRole("button", { name: "Show details for Paper Search" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Advanced settings", expanded: false }));
+    expect(screen.getByLabelText("Idle timeout (minutes)")).toHaveValue("0");
+    const requestTimeout = screen.getByLabelText("Request timeout (ms)");
+    const save = screen.getByRole("button", { name: "Save changes" });
+
+    for (const invalid of ["0", "1.5"]) {
+      fireEvent.change(requestTimeout, { target: { value: invalid } });
+      fireEvent.click(save);
+      expect(screen.getByText(/Request timeout must be a positive/)).toBeVisible();
+      expect(fetchMock).not.toHaveBeenCalledWith(url, expect.objectContaining({ method: "PATCH" }));
+    }
+
+    fireEvent.change(requestTimeout, { target: { value: "30000" } });
+    fireEvent.click(save);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(url, expect.objectContaining({
+      method: "PATCH",
+      body: expect.stringContaining('"idle_timeout_minutes":0'),
+    })));
+    const [, request] = fetchMock.mock.calls.find(([input, init]) => input === url && init?.method === "PATCH")!;
+    expect(JSON.parse(String(request?.body)).runtime_config).toMatchObject({
+      lifecycle: "keep-alive", request_timeout_ms: 30000, idle_timeout_minutes: 0,
+    });
   });
 
   it("preserves quoted and escaped local command arguments", async () => {
@@ -300,8 +605,8 @@ describe("MCPTab", () => {
     });
     renderTab(null);
     fireEvent.click(await screen.findByRole("button", { name: "Show details for Paper Search" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Credential service unavailable");
-    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+    expect(await screen.findByText("Credential service unavailable")).toHaveAttribute("role", "alert");
+    await waitFor(() => expect(screen.queryAllByText("Loading…")).toHaveLength(0));
   });
 
   it("does not offer an API key for built-in connectors that cannot consume one", async () => {
@@ -323,10 +628,10 @@ describe("MCPTab", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Show details for Clinical Trials" }));
 
-    expect(await screen.findByText("This built-in connector uses public upstream endpoints and does not accept an API key.")).toBeInTheDocument();
-    expect(screen.getByText("No key supported")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryAllByText("Loading…")).toHaveLength(0));
+    expect(screen.queryByText("Optional API key")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("API key or token")).not.toBeInTheDocument();
-    expect(screen.getByText("MCP connection: no authentication")).toBeInTheDocument();
+    expect(screen.getByText("MCP connection: no authentication")).not.toBeVisible();
   });
 
   it("renders the MCP management controls in Simplified Chinese", async () => {
@@ -334,10 +639,11 @@ describe("MCPTab", () => {
     renderTab("/tmp/ws");
 
     expect(await screen.findByRole("button", { name: "添加连接器" })).toBeInTheDocument();
-    expect(screen.getByRole("columnheader", { name: "状态" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "测试" })).toBeInTheDocument();
-    expect(screen.getByRole("checkbox", { name: "启用 Paper Search" })).toBeChecked();
-    expect(screen.getByText("就绪")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "用户 MCP 服务器" })).toBeVisible();
+    fireEvent.click(screen.getByRole("switch", { name: "启用 Paper Search" }).closest("li")!.querySelector("button")!);
+    expect(screen.getByRole("button", { name: "测试连接" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "启用 Paper Search" })).toBeChecked();
+    expect(screen.getByText("就绪", { selector: "p" })).toBeInTheDocument();
     expect(screen.getByText(/2 个工具/)).toBeInTheDocument();
   });
 
@@ -379,7 +685,7 @@ describe("MCPTab", () => {
     expect(screen.getByRole("heading", { name: "Edit connector" })).toBeInTheDocument();
     expect(screen.getByLabelText("Name")).toHaveValue("Paper Search");
   });
-  it("hides the raw launch command for built-in connectors in the detail panel", async () => {
+  it("moves the built-in launch command and internal ID into Advanced settings", async () => {
     fetchMock.mockImplementation(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = String(input);
       const method = (init.method || "GET").toUpperCase();
@@ -401,15 +707,17 @@ describe("MCPTab", () => {
       if (url === "/api/mcp/connectors/mcp-paper-search/tools" && method === "GET") {
         return jsonResponse({ tools: [], cached_at: null });
       }
-      if (url === "/api/mcp/connectors/mcp-paper-search/credential" && method === "GET") return jsonResponse({ credential_ref: null, configured: false, backend: null, delivery: null, target_name: null, environment_variable: null, suggested_delivery: "environment", suggested_target_name: "NCBI_API_KEY" });
+      if (url === "/api/mcp/connectors/mcp-paper-search/credential" && method === "GET") return jsonResponse({ capability: "optional", credential_ref: null, configured: false, backend: null, delivery: null, target_name: null, environment_variable: null, suggested_delivery: "environment", suggested_target_name: "NCBI_API_KEY" });
       return jsonResponse({ error: `unhandled ${method} ${url}` }, 404);
     });
     renderTab("/tmp/ws");
 
     fireEvent.click(await screen.findByRole("button", { name: /Paper Search/ }));
 
-    expect(await screen.findByText(/Built into Pi-Science/)).toBeInTheDocument();
-    expect(screen.queryByText(/tsx/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Search PubMed, arXiv, and Crossref/)).toBeVisible();
+    expect(screen.getByText(/\.bin\/tsx/)).not.toBeVisible();
+    await userEvent.click(screen.getByText("Advanced settings"));
+    expect(screen.getByText(/\.bin\/tsx/)).toBeVisible();
   });
 
   it("closes the create form after a successful save even when the probe fails", async () => {
@@ -459,16 +767,16 @@ describe("MCPTab", () => {
     });
     renderTab("/tmp/ws");
 
-    const paperToggle = await screen.findByRole("checkbox", { name: "Enable Paper Search" });
+    const paperToggle = await screen.findByRole("switch", { name: "Enable Paper Search" });
     fireEvent.click(paperToggle);
 
-    const secondToggle = screen.getByRole("checkbox", { name: "Enable Second Server" });
-    await waitFor(() => expect(secondToggle).toBeDisabled());
-    expect(within(secondToggle.closest("tr") as HTMLElement).getByRole("button", { name: "Test" })).toBeDisabled();
+    const secondToggle = screen.getByRole("switch", { name: "Enable Second Server" });
+    await waitFor(() => expect(secondToggle).toHaveAttribute("aria-disabled", "true"));
+    expect(within(secondToggle.closest("li")!).getByRole("button", { name: "Show details for Second Server" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Add connector" })).toBeDisabled();
 
     releaseSave();
-    await waitFor(() => expect(secondToggle).toBeEnabled());
+    await waitFor(() => expect(secondToggle).not.toHaveAttribute("aria-disabled"));
   });
 
   it("keeps the connector form read-only while the save is in flight", async () => {

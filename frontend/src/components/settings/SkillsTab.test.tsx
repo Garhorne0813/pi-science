@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
-import { cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { queryClient } from "../../lib/client/query-client";
@@ -84,7 +85,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   cleanup();
-  fetchMock.mockClear();
+  fetchMock.mockReset();
+  fetchMock.mockImplementation(async (input, init = {}) => defaultFetch(String(input), init));
   calls.length = 0;
   vi.stubGlobal("fetch", fetchMock);
   queryClient.clear();
@@ -95,18 +97,140 @@ afterEach(() => {
 });
 
 describe("SkillsTab", () => {
-  it("lists Built-in, User and Project skills in distinct groups", async () => {
+  it("groups actual sources and reveals descriptions, validation and project actions on demand", async () => {
     renderTab("/tmp/ws");
-    expect(await screen.findByText("alpha")).toBeInTheDocument();
-    expect(await screen.findByText("beta")).toBeInTheDocument();
-    const tables = screen.getAllByRole("table");
-    expect(tables).toHaveLength(3);
-    expect(within(tables[0]).getByText("alpha")).toBeInTheDocument();
-    expect(within(tables[2]).getByText("beta")).toBeInTheDocument();
-    expect(within(tables[0]).getByRole("button", { name: "View alpha" })).toBeInTheDocument();
-    expect(within(tables[0]).queryByRole("button", { name: "Delete alpha" })).not.toBeInTheDocument();
-    expect(within(tables[2]).getByRole("button", { name: "Delete beta" })).toBeInTheDocument();
-    expect(within(tables[2]).getByText("/tmp/ws")).toBeInTheDocument();
+    const builtin = await screen.findByRole("region", { name: "Built-in Skills" });
+    const project = screen.getByRole("region", { name: "Project Skills" });
+    expect(within(builtin).getByText("alpha")).toBeVisible();
+    expect(within(project).getByText("beta")).toBeVisible();
+    expect(screen.queryByText("Project beta")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit beta" })).not.toBeInTheDocument();
+
+    fireEvent.click(within(project).getByRole("button", { name: "Show details for beta" }));
+    expect(within(project).getByText("Project beta")).toBeVisible();
+    expect(within(project).getByText("Validated")).toBeVisible();
+    expect(within(project).getByRole("button", { name: "Edit beta" })).toBeEnabled();
+    fireEvent.click(within(builtin).getByRole("button", { name: "Show details for alpha" }));
+    expect(within(builtin).queryByRole("button", { name: "Edit alpha" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the focused skill and its details together during optimistic reorder, rollback and reset", async () => {
+    const user = userEvent.setup();
+    const skills = [
+      { name: "tool-10", skill_id: "a", description: "Ten", source: "project" },
+      { name: "a-1", skill_id: "b", description: "Disabled", source: "project", enabled: false },
+      { name: "tool-2", skill_id: "c", description: "Two", source: "project", enabled: true },
+      { name: "builtin", skill_id: "d", description: "Builtin", source: "builtin", enabled: false },
+    ];
+    let configured = true;
+    let finish!: (response: Response) => void;
+    let write = new Promise<Response>((resolve) => { finish = resolve; });
+    fetchMock.mockImplementation(async (input, init = {}) => {
+      if (String(input).startsWith("/api/settings/skills/toggle?cwd=")) return write;
+      if (init.method === "DELETE") {
+        for (const skill of skills) skill.enabled = true;
+        configured = false;
+        return jsonResponse({ configured });
+      }
+      if (String(input).startsWith("/api/settings/skills?cwd=")) return jsonResponse({ skills, configured });
+      return defaultFetch(String(input), init);
+    });
+    renderTab("/tmp/ws");
+    const project = await screen.findByRole("region", { name: "Project Skills" });
+    const order = () => within(project).getAllByRole("switch").map((item) => item.closest("li")?.querySelector("button")?.textContent);
+    expect(order()).toEqual(["tool-2", "tool-10", "a-1"]);
+    await user.click(within(project).getByRole("button", { name: "Show details for tool-2" }));
+
+    const toggle = within(project).getByRole("switch", { name: "Enable tool-2" });
+    toggle.focus();
+    await user.keyboard(" ");
+    await waitFor(() => expect(order()).toEqual(["tool-10", "a-1", "tool-2"]));
+    expect(toggle).toHaveFocus();
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toHaveAttribute("aria-disabled", "true");
+    expect(within(toggle.closest("li")!).getByText("Two")).toBeVisible();
+
+    await act(async () => finish(jsonResponse({ error: "Update failed" }, 409)));
+    expect(await screen.findByText("Update failed")).toHaveAttribute("role", "alert");
+    expect(order()).toEqual(["tool-2", "tool-10", "a-1"]);
+    expect(toggle).toBeChecked();
+    expect(toggle).toHaveFocus();
+
+    write = new Promise<Response>((resolve) => { finish = resolve; });
+    await user.keyboard(" ");
+    skills[2].enabled = false;
+    await act(async () => finish(jsonResponse({ configured })));
+    await waitFor(() => expect(toggle).not.toHaveAttribute("aria-disabled"));
+    expect(order()).toEqual(["tool-10", "a-1", "tool-2"]);
+
+    await user.click(screen.getByRole("button", { name: "Reset to auto-discover" }));
+    await waitFor(() => expect(order()).toEqual(["a-1", "tool-2", "tool-10"]));
+    expect(screen.getByRole("switch", { name: "Enable builtin" })).toBeChecked();
+  });
+
+  it("reorders and rolls back all copies of a skill when its shared setting changes", async () => {
+    const skills = [
+      { name: "alpha", skill_id: "user-alpha", source: "user" },
+      { name: "beta", skill_id: "user-beta", source: "user" },
+      { name: "alpha", skill_id: "project-alpha", source: "project" },
+      { name: "beta", skill_id: "project-beta", source: "project" },
+    ];
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    fetchMock.mockImplementation((input, init = {}) => {
+      const url = String(input);
+      if (url.startsWith("/api/settings/skills?cwd=")) return Promise.resolve(jsonResponse({ skills }));
+      if (url.startsWith("/api/settings/skills/toggle?cwd=")) return pending;
+      return defaultFetch(url, init);
+    });
+
+    renderTab("/tmp/ws");
+    const regions = [
+      await screen.findByRole("region", { name: "User Skills" }),
+      screen.getByRole("region", { name: "Project Skills" }),
+    ];
+    const orderedSwitches = () => regions.map((region) => within(region).getAllByRole("switch"));
+    const userCopy = within(regions[0]).getByRole("switch", { name: "Enable alpha" });
+    expect(screen.getByText(/Skills with the same name share one setting/)).toBeVisible();
+    fireEvent.click(userCopy);
+    await waitFor(() => {
+      for (const [first, second] of orderedSwitches()) {
+        expect(first).toHaveAccessibleName("Enable beta");
+        expect(second).toHaveAccessibleName("Enable alpha");
+        expect(second).not.toBeChecked();
+      }
+    });
+    expect(fetchMock).toHaveBeenCalledWith("/api/settings/skills/toggle?cwd=%2Ftmp%2Fws", expect.objectContaining({
+      method: "PUT", body: JSON.stringify({ name: "alpha", enabled: false }),
+    }));
+
+    await act(async () => finish(jsonResponse({ error: "Update failed" }, 409)));
+    expect(await screen.findByText("Update failed")).toBeVisible();
+    for (const [first] of orderedSwitches()) {
+      expect(first).toHaveAccessibleName("Enable alpha");
+      expect(first).toBeChecked();
+    }
+  });
+
+  it("reports a missing requirement after the dependency check", async () => {
+    fetchMock.mockImplementation(async (input, init = {}) => {
+      const url = String(input);
+      if (url.startsWith("/api/settings/skills?cwd=")) return jsonResponse({
+        skills: [{ name: "beta", skill_id: "project-1", description: "Project beta", source: "project", requirements: [{ name: "required-cli" }] }],
+      });
+      if (url.startsWith("/api/skills/project-1/readiness")) return jsonResponse({
+        skill_id: "project-1", ready: false, requirements: [{ name: "required-cli", kind: "cli", status: "missing", optional: false }],
+      });
+      return defaultFetch(url, init);
+    });
+    renderTab("/tmp/ws");
+    const disclosure = await screen.findByRole("button", { name: "Show details for beta" });
+    expect(screen.queryByText("Needs dependencies")).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/readiness"))).toBe(false);
+    fireEvent.click(disclosure);
+    expect(await screen.findByText("Missing required dependencies")).toBeVisible();
+    expect(disclosure).toHaveAccessibleDescription("Needs dependencies");
+    expect(screen.getByText("required-cli")).toBeVisible();
   });
 
   it("retains repeated installations and shadow status in the global list", async () => {
@@ -124,6 +248,8 @@ describe("SkillsTab", () => {
     const builtin = within(await screen.findByRole("region", { name: i18n.t("skills.builtin") }));
     const user = within(screen.getByRole("region", { name: i18n.t("skills.user") }));
     const project = within(screen.getByRole("region", { name: i18n.t("skills.project") }));
+    fireEvent.click(builtin.getByRole("button", { name: "Show details for review" }));
+    fireEvent.click(user.getByRole("button", { name: "Show details for review" }));
     expect(builtin.getByRole("button", { name: "View review" })).toBeInTheDocument();
     expect(builtin.queryByRole("button", { name: "Delete review" })).toBeNull();
     expect(user.getByRole("button", { name: "Delete review" })).toBeInTheDocument();
@@ -131,6 +257,33 @@ describe("SkillsTab", () => {
     expect(project.getByText("/local")).toBeInTheDocument();
     expect(project.getByText("/other")).toBeInTheDocument();
     expect(project.getAllByText("Effective")).toHaveLength(2);
+  });
+
+  it("previews the selected project copy and deletes a user copy by ID from global settings", async () => {
+    fetchMock.mockImplementation(async (input, init = {}) => {
+      const url = String(input);
+      if (url === "/api/settings/skills") return jsonResponse({ skills: [
+        { skill_id: "user-review", name: "review", source: "user", writable: true },
+        { skill_id: "project-review", name: "review", source: "project", workspace: "/other", writable: true },
+      ] });
+      if (url === "/api/settings/skills/project-review/content?cwd=%2Fother") return jsonResponse({ content: "Other project copy" });
+      if (url === "/api/settings/skills/user-review?scope=user" && init.method === "DELETE") return jsonResponse({ ok: true });
+      return defaultFetch(url, init);
+    });
+    renderTab(null);
+    const project = within(await screen.findByRole("region", { name: "Project Skills" }));
+    fireEvent.click(project.getByRole("button", { name: "Show details for review" }));
+    fireEvent.click(project.getByRole("button", { name: "View review" }));
+    const preview = await screen.findByRole("dialog", { name: "review" });
+    expect(within(preview).getByText("Other project copy")).toBeVisible();
+    fireEvent.keyDown(preview, { key: "Escape" });
+    await waitFor(() => expect(preview).not.toBeInTheDocument());
+
+    const user = within(screen.getByRole("region", { name: "User Skills" }));
+    fireEvent.click(user.getByRole("button", { name: "Show details for review" }));
+    fireEvent.click(user.getByRole("button", { name: "Delete review" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    expect(fetchMock).toHaveBeenCalledWith("/api/settings/skills/user-review?scope=user", expect.objectContaining({ method: "DELETE" }));
   });
 
   it("offers Add skill in global and workspace Settings", async () => {
@@ -164,6 +317,7 @@ describe("SkillsTab", () => {
   it("deletes a project skill after confirmation", async () => {
     renderTab("/tmp/ws");
     await screen.findByText("beta");
+    fireEvent.click(screen.getByRole("button", { name: "Show details for beta" }));
     const deleteButton = screen.getByRole("button", { name: "Delete beta" });
     fireEvent.click(deleteButton);
     const confirm = await screen.findByRole("button", { name: "Delete" });
@@ -181,7 +335,7 @@ describe("SkillsTab", () => {
     const { unmount } = renderHook(() => useQuery(slashCommandsQuery("/tmp/ws")), { wrapper });
     await waitFor(() => expect(catalogueReads()).toBe(1));
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "Enable beta" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Enable beta" }));
 
     await waitFor(() => expect(catalogueReads()).toBeGreaterThan(1));
     expect(calls.some((call) => call.method === "PUT" && call.url.startsWith("/api/settings/skills/toggle"))).toBe(true);
@@ -189,20 +343,33 @@ describe("SkillsTab", () => {
   });
 
   it("keeps the saved policy visible while a live refresh is pending", async () => {
+    let enabled = true;
+    let pending = false;
     fetchMock.mockImplementation(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = String(input);
       if (url.startsWith("/api/settings/skills/toggle")) {
+        enabled = false;
+        pending = true;
         return jsonResponse({ ok: true, configured: true, runtime_refresh_pending: true });
       }
-      if (url === "/api/settings/skills/refresh") return jsonResponse({ ok: true, configured: true });
-      return defaultFetch(url, init);
+      if (url === "/api/settings/skills/refresh") {
+        pending = false;
+        return jsonResponse({ ok: true, configured: true });
+      }
+      const response = await defaultFetch(url, init);
+      if (url.startsWith("/api/settings/skills?cwd=")) {
+        const data = await response.json();
+        data.skills[0].enabled = enabled;
+        return jsonResponse({ ...data, configured: !enabled, runtime_refresh_pending: pending });
+      }
+      return response;
     });
     try {
       renderTab("/tmp/ws");
-      const checkbox = await screen.findByRole("checkbox", { name: "Enable alpha" });
-      fireEvent.click(checkbox);
+      const toggle = await screen.findByRole("switch", { name: "Enable alpha" });
+      fireEvent.click(toggle);
       const retry = await screen.findByRole("button", { name: i18n.t("skills.retryRefresh") });
-      expect(checkbox).not.toBeChecked();
+      expect(toggle).not.toBeChecked();
       expect(screen.getByText(i18n.t("skills.refreshPending"))).toBeInTheDocument();
       fireEvent.click(retry);
       await waitFor(() => expect(screen.queryByText(i18n.t("skills.refreshPending"))).not.toBeInTheDocument());
@@ -248,7 +415,7 @@ describe("SkillsTab", () => {
     const other = renderHook(() => useQuery(slashCommandsQuery("/tmp/other")), { wrapper });
     await waitFor(() => expect(readsFor("/tmp/other")).toBe(1));
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "Enable beta" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Enable beta" }));
 
     await waitFor(() => expect(readsFor("/tmp/other")).toBeGreaterThan(1));
     other.unmount();
@@ -262,7 +429,7 @@ describe("SkillsTab", () => {
     const catalogue = renderHook(() => useQuery(slashCommandsQuery("/tmp/ws")), { wrapper });
     await waitFor(() => expect(catalogueReads()).toBe(1));
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "Enable beta" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Enable beta" }));
 
     await waitFor(() => expect(catalogueReads()).toBeGreaterThan(1));
     catalogue.unmount();
@@ -271,6 +438,7 @@ describe("SkillsTab", () => {
   it("opens the editor for a project skill", async () => {
     renderTab("/tmp/ws");
     await screen.findByText("beta");
+    fireEvent.click(screen.getByRole("button", { name: "Show details for beta" }));
     fireEvent.click(screen.getByRole("button", { name: "Edit beta" }));
     expect(await screen.findByRole("dialog", { name: "Edit skill" })).toBeInTheDocument();
   });

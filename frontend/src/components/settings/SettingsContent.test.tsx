@@ -186,17 +186,18 @@ describe("SettingsContent", () => {
     expect(screen.getByText("All projects")).toBeInTheDocument();
   });
 
-  it("shows separate Built-in, User and Project tables inside Settings", async () => {
+  it("shows separate Built-in, User and Project Skills sections inside Settings", async () => {
     renderContent(null);
     await screen.findByRole("tablist", { name: "Settings" });
     fireEvent.click(screen.getByRole("tab", { name: "Skills" }));
-    expect(await screen.findByText("Analyze alpha data")).toBeInTheDocument();
-    expect(screen.getByLabelText("Enable alpha")).toBeChecked();
+    expect(await screen.findByRole("switch", { name: "Enable alpha" })).toBeChecked();
     expect(screen.getByRole("heading", { name: "Built-in Skills" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "User Skills" })).toBeInTheDocument();
-    expect(screen.getAllByRole("table")).toHaveLength(3);
-    expect(screen.getByLabelText("View alpha")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Delete alpha")).not.toBeInTheDocument();
+    expect(screen.queryByText("Analyze alpha data")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show details for alpha" }));
+    expect(screen.getByText("Analyze alpha data")).toBeVisible();
+    expect(screen.getByRole("button", { name: "View alpha" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Delete alpha" })).not.toBeInTheDocument();
     expect(screen.queryByText("Scientific Environment")).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Project Skills" })).toBeInTheDocument();
   });
@@ -314,7 +315,7 @@ describe("SettingsContent", () => {
     expect(useUiStore.getState().theme).toBe("dark");
     expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Skills" }));
-    expect(await screen.findByText("Analyze alpha data")).toBeInTheDocument();
+    expect(await screen.findByRole("switch", { name: "Enable alpha" })).toBeChecked();
     await act(async () => resolveModel(jsonResponse(nativeSnapshot)));
   });
 

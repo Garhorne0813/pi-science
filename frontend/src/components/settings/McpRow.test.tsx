@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { McpConnector } from "@pi-science/contracts";
 import i18n from "../../i18n";
 import { McpRow } from "./McpRow";
@@ -32,20 +33,43 @@ beforeAll(async () => {
   await i18n.changeLanguage("en");
 });
 
+function renderRow(overrides: Partial<McpConnector> = {}) {
+  const onSelect = vi.fn();
+  const onToggle = vi.fn();
+  render(<ul><McpRow connector={{ ...connector, ...overrides }} busy={false} selected={false} actionsEnabled onSelect={onSelect} onToggle={onToggle} /></ul>);
+  return { onSelect, onToggle };
+}
+
 describe("McpRow", () => {
-  it("constrains long names and descriptions to their table columns", () => {
-    render(<table><tbody><McpRow connector={connector} busy={false} selected={false} actionsEnabled onSelect={vi.fn()} onToggle={vi.fn()} onProbe={vi.fn()} /></tbody></table>);
+  it("wraps long names and keeps the switch independent of the disclosure", async () => {
+    const user = userEvent.setup();
+    const { onSelect, onToggle } = renderRow();
+    const expand = screen.getByRole("button", { name: `Show details for ${connector.display_name}` });
+    const toggle = screen.getByRole("switch", { name: `Enable ${connector.display_name}` });
 
-    const nameButton = screen.getByRole("button", { name: `Show details for ${connector.display_name}` });
-    const nameCell = nameButton.closest("td");
-    const description = screen.getByText(connector.description);
-    const descriptionCell = description.closest("td");
+    expect(expand).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText(connector.display_name)).toHaveClass("[overflow-wrap:anywhere]");
+    expect(screen.queryByText(connector.name)).not.toBeInTheDocument();
+    expect(screen.queryByText(connector.description)).not.toBeInTheDocument();
+    expect(screen.queryByText("Ready")).not.toBeInTheDocument();
 
-    expect(nameButton).toHaveClass("w-full", "max-w-full", "overflow-hidden");
-    expect(nameCell).toHaveClass("overflow-hidden");
-    expect(screen.getByText(connector.display_name)).toHaveClass("min-w-0", "flex-1", "truncate");
-    expect(screen.getByText(connector.name)).toHaveClass("block", "truncate");
-    expect(description).toHaveClass("line-clamp-2", "break-words");
-    expect(descriptionCell).toHaveClass("overflow-hidden");
+    await user.tab();
+    expect(expand).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(onSelect).toHaveBeenCalledOnce();
+    await user.tab();
+    expect(toggle).toHaveFocus();
+    await user.keyboard(" ");
+    expect(onToggle).toHaveBeenCalledWith(false);
+    expect(onSelect).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { enabled: true, state: "error", visible: true },
+    { enabled: false, state: "error", visible: false },
+    { enabled: true, state: "unknown", visible: false },
+  ] as const)("only surfaces actionable issues on enabled rows ($enabled, $state)", ({ enabled, state, visible }) => {
+    renderRow({ settings: { ...connector.settings, enabled }, runtime_state: state });
+    expect(Boolean(screen.queryByText("Connection failed"))).toBe(visible);
   });
 });
