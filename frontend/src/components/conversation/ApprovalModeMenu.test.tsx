@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ApprovalModeMenu } from "./ApprovalModeMenu";
 import { request } from "../../lib/client/http";
 vi.mock("../../lib/client/http", () => ({ request: vi.fn(), responseError: (data: { error?: string }, fallback: string) => data.error ?? fallback }));
@@ -13,6 +13,12 @@ beforeEach(() => {
   mock.mockImplementation(async (url, options) => new Response(JSON.stringify(url === "/api/settings/approval" ? { defaultMode: "ask" } : options?.method === "PUT"
     ? { mode: JSON.parse(String(options.body)).mode, revision: 1 } : { mode: "ask", revision: 0 }), { status: 200 }));
 });
+function deferredResponse() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 async function open() {
   const trigger = screen.getByRole("button", { name: "审批模式" });
   await waitFor(() => expect(trigger).toBeEnabled());
@@ -65,17 +71,34 @@ it("uses a busy icon until the saved mode is loaded", async () => {
   expect(trigger.querySelector(".lucide-hand")).toBeInTheDocument();
 });
 
-it("reports an unknown policy after a failed read and restores the saved mode after refresh", async () => {
+it("requires a successful explicit reload before writing after the initial read fails", async () => {
   mock.mockResolvedValueOnce(new Response(JSON.stringify({ error: "Read failed" }), { status: 500 }));
   render(<ApprovalModeMenu cwd="/workspace" sessionId="session-a" disabled={false} />);
   const trigger = screen.getByRole("button", { name: "审批模式" });
   await waitFor(() => expect(trigger).toHaveAccessibleDescription("审批模式未确认 · Read failed"));
   expect(trigger.querySelector(".lucide-hand")).not.toBeInTheDocument();
 
-  mock.mockResolvedValueOnce(new Response(JSON.stringify({ mode: "full", revision: 1 })));
-  fireEvent.focus(window);
+  await open();
+  const ask = screen.getByRole("menuitem", { name: /请求批准/ });
+  expect(ask).toHaveAttribute("aria-disabled", "true");
+  expect(screen.getByRole("menuitem", { name: /完全访问/ })).toHaveAttribute("aria-disabled", "true");
+  fireEvent.click(ask);
+  expect(mock.mock.calls.filter(([, options]) => options?.method === "PUT")).toHaveLength(0);
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+  mock.mockResolvedValueOnce(new Response(JSON.stringify({ mode: "full", revision: 4 })));
+  fireEvent.click(screen.getByRole("button", { name: "重新读取审批模式" }));
   await waitFor(() => expect(trigger).toHaveAccessibleDescription("完全访问"));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  await open();
+  expect(screen.getByRole("menuitem", { name: /完全访问/ }).querySelector(".lucide-check")).toBeInTheDocument();
+  mock.mockResolvedValueOnce(new Response(JSON.stringify({ mode: "ask", revision: 5 })));
+  fireEvent.click(screen.getByRole("menuitem", { name: /请求批准/ }));
+  await waitFor(() => expect(trigger).toHaveAccessibleDescription("请求批准"));
+  expect(mock).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({
+    method: "PUT",
+    body: JSON.stringify({ mode: "ask", revision: 4, acknowledgeFullAccess: false }),
+  }));
 });
 
 it("switches ask → auto → full → ask using the latest persisted revision", async () => {
@@ -118,14 +141,30 @@ it("isolates blank drafts by workspace", async () => {
   await waitFor(() => expect(screen.getByRole("button", { name: "审批模式" })).toHaveTextContent("请求批准"));
 });
 
-it("refreshes on focus without allowing a stale GET to roll back a successful change", async () => {
+it("ignores a pre-write GET and reconciles notifications received while saving", async () => {
   render(<ApprovalModeMenu cwd="/workspace" sessionId="session-a" disabled={false} />);
-  await open(); fireEvent.click(screen.getByRole("menuitem", { name: /帮我批准/ }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "审批模式" })).toHaveTextContent("帮我批准"));
+  await open();
+
+  const stale = deferredResponse();
+  const write = deferredResponse();
+  const confirmed = deferredResponse();
+  mock.mockReturnValueOnce(stale.promise).mockReturnValueOnce(write.promise).mockReturnValueOnce(confirmed.promise);
   fireEvent.focus(window);
-  await waitFor(() => expect(mock.mock.calls.filter(([, options]) => !options?.method)).toHaveLength(2));
-  expect(screen.getByRole("button", { name: "审批模式" })).toHaveTextContent("帮我批准");
+  fireEvent.click(screen.getByRole("menuitem", { name: /帮我批准/ }));
+  fireEvent.focus(window);
+  expect(mock).toHaveBeenCalledTimes(3);
+
+  const trigger = screen.getByRole("button", { name: "审批模式" });
+  expect(trigger).toHaveAccessibleDescription("切换中…");
+  await act(async () => write.resolve(new Response(JSON.stringify({ mode: "auto", revision: 1 }))));
+  expect(mock).toHaveBeenCalledTimes(4);
+  await act(async () => stale.resolve(new Response(JSON.stringify({ mode: "ask", revision: 0, transitionPending: true }))));
+  expect(trigger).toHaveAccessibleDescription("帮我批准");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  await act(async () => confirmed.resolve(new Response(JSON.stringify({ mode: "auto", revision: 1 }))));
+  expect(trigger).toHaveAccessibleDescription("帮我批准");
 });
+
 it("reports a runtime reset when the server retired existing capabilities", async () => {
   render(<ApprovalModeMenu cwd="/workspace" sessionId="session-a" disabled={false} />);
   await open();
@@ -137,7 +176,7 @@ it("reports a runtime reset when the server retired existing capabilities", asyn
 it("offers recovery when the target was saved but the runtime barrier could not be released", async () => {
   render(<ApprovalModeMenu cwd="/workspace" sessionId="session-a" disabled={false} />);
   await open();
-  mock.mockResolvedValueOnce(new Response(JSON.stringify({ error: "Transition incomplete", data: { mode: "auto", revision: 1 } }), { status: 503 }));
+  mock.mockResolvedValueOnce(new Response(JSON.stringify({ code: "permission_transition_failed", error: "Transition incomplete", data: { mode: "auto", revision: 1 } }), { status: 503 }));
   fireEvent.click(screen.getByRole("menuitem", { name: /帮我批准/ }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Transition incomplete");
   const trigger = screen.getByRole("button", { name: "审批模式" });
@@ -146,6 +185,36 @@ it("offers recovery when the target was saved but the runtime barrier could not 
   mock.mockResolvedValueOnce(new Response(JSON.stringify({ mode: "auto", revision: 1 })));
   fireEvent.click(screen.getByRole("button", { name: "重试" }));
   await waitFor(() => expect(mock).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ body: expect.stringContaining('"revision":1') })));
+});
+
+it.each([
+  { mode: "full", revision: 1, label: "完全访问", icon: "shield-alert" },
+  { mode: "ask", revision: 2, label: "请求批准", icon: "hand" },
+])("clears the full-access retry after a confirmed external update to $mode at revision $revision", async ({ mode, revision, label, icon }) => {
+  render(<ApprovalModeMenu cwd="/workspace" sessionId="session-a" disabled={false} />);
+  await open();
+  fireEvent.click(screen.getByRole("menuitem", { name: /完全访问/ }));
+  mock.mockResolvedValueOnce(new Response(JSON.stringify({
+    code: "permission_transition_failed", error: "Transition incomplete", data: { mode: "full", revision: 1 },
+  }), { status: 503 }));
+  fireEvent.click(await screen.findByRole("button", { name: "启用完全访问" }));
+  expect(await screen.findByRole("button", { name: "重试" })).toBeEnabled();
+
+  mock.mockResolvedValueOnce(new Response(JSON.stringify({ mode: "full", revision: 1, transitionPending: true })));
+  fireEvent.focus(window);
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("审批变更尚未完成"));
+  expect(screen.getByRole("button", { name: "重试" })).toBeEnabled();
+
+  mock.mockResolvedValueOnce(new Response(JSON.stringify({ mode, revision })));
+  fireEvent.focus(window);
+  const trigger = screen.getByRole("button", { name: "审批模式" });
+  await waitFor(() => expect(trigger).toHaveAccessibleDescription(label));
+  expect(trigger.querySelector(`.lucide-${icon}`)).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "重试" })).not.toBeInTheDocument();
+  await open();
+  expect(screen.getByRole("menuitem", { name: new RegExp(label) }).querySelector(".lucide-check")).toBeInTheDocument();
+  expect(mock.mock.calls.filter(([, options]) => options?.method === "PUT")).toHaveLength(1);
 });
 
 it("loads the independent default for a blank draft and permits an explicit ask override", async () => {

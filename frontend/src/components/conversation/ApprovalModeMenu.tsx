@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { Check, CircleAlert, Hand, Loader2, ShieldAlert, ShieldCheck } from "lucide-react";
@@ -8,19 +8,36 @@ import { request, responseError } from "../../lib/client/http";
 import { useRuntimeStore } from "../../lib/agent-runtime";
 import { Dialog, DialogHeaderInset, Layout, LayoutContent, LayoutFooter } from "../ui/Dialog";
 
-export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; sessionId: string | null; disabled: boolean }) {
+type Approval = { mode: ApprovalMode; revision: number };
+type ApprovalProblem =
+  | { kind: "read" | "default"; message: string }
+  | { kind: "change" | "transition"; message: string; retry: Approval | null };
+type ApprovalState = { approval: Approval; problem: ApprovalProblem | null };
+type ApprovalRequests = {
+  readSequence: number;
+  writing: boolean;
+  refreshQueued: boolean;
+  refresh: () => void;
+};
+
+type ApprovalModeMenuProps = { cwd: string; sessionId: string | null; disabled: boolean };
+
+export function ApprovalModeMenu(props: ApprovalModeMenuProps) {
+  return <ScopedApprovalModeMenu key={`${props.cwd}\0${props.sessionId ?? ""}`} {...props} />;
+}
+
+function ScopedApprovalModeMenu({ cwd, sessionId, disabled }: ApprovalModeMenuProps) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
-  const [approval, setApproval] = useState<{ mode: ApprovalMode; revision: number }>({ mode: "ask", revision: 0 });
+  const [{ approval, problem }, setPolicy] = useState<ApprovalState>({
+    approval: { mode: "ask", revision: 0 },
+    problem: null,
+  });
   const [loading, setLoading] = useState(true);
-  const [defaultUnavailable, setDefaultUnavailable] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmFull, setConfirmFull] = useState(false);
-  const [error, setError] = useState("");
   const [resetKind, setResetKind] = useState<"runtime" | "kernel" | null>(null);
-  const identity = `${cwd}\0${sessionId ?? ""}`;
-  const latest = useRef(identity); latest.current = identity;
-  const retryMode = useRef<ApprovalMode | null>(null);
+  const requests = useRef<ApprovalRequests | null>(null);
   const channel = useRef<BroadcastChannel | null>(null);
   const labels = { ask: zh ? "请求批准" : "Ask for approval", auto: zh ? "帮我批准" : "Approve safe actions", full: zh ? "完全访问" : "Full access" };
   const descriptions = {
@@ -31,54 +48,83 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
   const icons = { ask: Hand, auto: ShieldCheck, full: ShieldAlert };
   const statusId = useId();
   const busy = loading || saving;
-  const modeConfirmed = !busy && !error && !defaultUnavailable;
+  const readFailed = problem?.kind === "read";
+  const defaultUnavailable = problem?.kind === "default";
+  const retry = problem && "retry" in problem ? problem.retry : null;
+  const modeConfirmed = !busy && !problem;
   const Icon = busy ? Loader2 : modeConfirmed ? icons[approval.mode] : CircleAlert;
   const statusLabel = saving ? (zh ? "切换中…" : "Switching…")
     : loading ? (zh ? "加载模式…" : "Loading policy…")
     : defaultUnavailable ? (zh ? "选择审批模式" : "Choose approval mode")
-    : error ? (zh ? "审批模式未确认" : "Approval mode unconfirmed")
+    : problem ? (zh ? "审批模式未确认" : "Approval mode unconfirmed")
     : labels[approval.mode];
   const menuLabel = zh ? "审批模式" : "Approval mode";
-  const statusDescription = error ? `${statusLabel} · ${error}` : statusLabel;
-  const endpoint = (id: string) => `/api/sessions/${encodeURIComponent(id)}/approval-mode?${new URLSearchParams({ cwd })}`;
+  const reloadLabel = zh ? "重新读取审批模式" : "Reload approval mode";
+  const readMessages = useEffectEvent(() => ({
+    incomplete: zh ? "审批变更尚未完成，请重试。" : "Approval transition is incomplete. Retry to finish revoking old permissions.",
+    defaultUnavailable: zh ? "无法读取默认审批模式，请明确选择模式。" : "Could not load the default approval mode. Choose a mode explicitly.",
+    defaultInvalid: zh ? "默认审批配置无效，请明确选择模式。" : "Default approval settings are invalid. Choose a mode explicitly.",
+  }));
+  const statusDescription = problem ? `${statusLabel} · ${problem.message}` : statusLabel;
+  const endpoint = sessionId && `/api/sessions/${encodeURIComponent(sessionId)}/approval-mode?${new URLSearchParams({ cwd })}`;
+
   useEffect(() => {
-    let cancelled = false;
-    const draft = useRuntimeStore.getState().draftApproval;
-    setApproval({ mode: !sessionId && draft?.cwd === cwd ? draft.approval.mode : "ask", revision: 0 }); setError(""); retryMode.current = null; setResetKind(null); setConfirmFull(false); setSaving(false); setDefaultUnavailable(false); setLoading(true);
-    let refreshSequence = 0;
-    const refresh = () => {
-      const sequence = ++refreshSequence;
-      if (!sessionId) {
-        if (useRuntimeStore.getState().draftApproval?.cwd === cwd) { setLoading(false); return; }
-        void request("/api/settings/approval").then(async (res) => {
-          if (!res.ok) throw new Error(zh ? "无法读取默认审批模式，请明确选择模式。" : "Could not load the default approval mode. Choose a mode explicitly.");
-          const parsedPreferences = approvalPreferencesSchema.safeParse(await res.json());
-          if (!parsedPreferences.success) throw new Error(zh ? "默认审批配置无效，请明确选择模式。" : "Default approval settings are invalid. Choose a mode explicitly.");
-          const preferences = parsedPreferences.data;
-          const currentDraft = useRuntimeStore.getState().draftApproval;
-          if (!cancelled && sequence === refreshSequence && currentDraft?.cwd !== cwd) {
-            setApproval({ mode: preferences.defaultMode, revision: 0 }); setDefaultUnavailable(false); setError("");
-          }
-        }).catch((err) => { if (!cancelled && sequence === refreshSequence && useRuntimeStore.getState().draftApproval?.cwd !== cwd) { setDefaultUnavailable(true); setError(String(err.message ?? err)); } })
-          .finally(() => { if (!cancelled && sequence === refreshSequence) setLoading(false); });
+    const scope: ApprovalRequests = { readSequence: 0, writing: false, refreshQueued: false, refresh };
+    requests.current = scope;
+
+    function refresh() {
+      if (scope.writing) {
+        scope.refreshQueued = true;
         return;
       }
-      void request(endpoint(sessionId)).then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) throw new Error(responseError(data, "Could not load approval mode"));
-        const parsed = sessionApprovalSchema.parse(data);
-        if (!cancelled && sequence === refreshSequence) {
-          setApproval((current) => current.revision > parsed.revision ? current : parsed);
-          if (data.transitionPending === true) {
-            retryMode.current = parsed.mode;
-            setError(zh ? "审批变更尚未完成，请重试。" : "Approval transition is incomplete. Retry to finish revoking old permissions.");
-          } else if (!retryMode.current) {
-            setError("");
-          }
+      const sequence = ++scope.readSequence;
+      const isCurrent = () => requests.current === scope && sequence === scope.readSequence;
+      const draft = useRuntimeStore.getState().draftApproval;
+      if (!endpoint && draft?.cwd === cwd) {
+        setPolicy({ approval: { mode: draft.approval.mode, revision: 0 }, problem: null });
+        setLoading(false);
+        return;
+      }
+
+      void request(endpoint || "/api/settings/approval").then(async (res) => {
+        if (endpoint) {
+          const data = await res.json();
+          if (!res.ok) throw new Error(responseError(data, "Could not load approval mode"));
+          const parsed = sessionApprovalSchema.parse(data);
+          if (!isCurrent()) return;
+          const { incomplete } = readMessages();
+          setPolicy((current) => {
+            if (parsed.revision < current.approval.revision) return current;
+            if (data.transitionPending === true) {
+              const pending = current.problem?.kind === "transition" ? current.problem.retry : null;
+              return {
+                approval: parsed,
+                problem: { kind: "transition", message: incomplete, retry: pending?.revision === parsed.revision ? pending : parsed },
+              };
+            }
+            const failedChange = current.problem?.kind === "change" ? current.problem : null;
+            const target = failedChange?.retry;
+            // A confirmed read retires transition retries, including same-revision
+            // completions. An ordinary failure can still be retried at its own revision.
+            const keepFailure = target?.revision === parsed.revision && target.mode !== parsed.mode;
+            return { approval: parsed, problem: keepFailure ? failedChange : null };
+          });
+          return;
         }
-      }).catch((err) => { if (!cancelled && sequence === refreshSequence) setError(String(err.message ?? err)); })
-        .finally(() => { if (!cancelled && sequence === refreshSequence) setLoading(false); });
-    };
+
+        if (!res.ok) throw new Error(readMessages().defaultUnavailable);
+        const preferences = approvalPreferencesSchema.safeParse(await res.json());
+        if (!preferences.success) throw new Error(readMessages().defaultInvalid);
+        if (isCurrent() && useRuntimeStore.getState().draftApproval?.cwd !== cwd) {
+          setPolicy({ approval: { mode: preferences.data.defaultMode, revision: 0 }, problem: null });
+        }
+      }).catch((err) => {
+        if (isCurrent() && (endpoint || useRuntimeStore.getState().draftApproval?.cwd !== cwd)) {
+          setPolicy((current) => ({ ...current, problem: { kind: endpoint ? "read" : "default", message: String(err.message ?? err) } }));
+        }
+      }).finally(() => { if (isCurrent()) setLoading(false); });
+    }
+
     refresh();
     const broadcast = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("pi-science-approval");
     channel.current = broadcast;
@@ -93,42 +139,82 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
     window.addEventListener("pi-science-approval-mode-changed", onApprovalChanged);
     window.addEventListener("pi-science-approval-preferences-changed", refresh);
     window.addEventListener("focus", refresh);
-    return () => { cancelled = true; window.removeEventListener("pi-science-approval-preferences-changed", refresh); window.removeEventListener("pi-science-approval-mode-changed", onApprovalChanged); window.removeEventListener("focus", refresh); broadcast?.close(); if (channel.current === broadcast) channel.current = null; };
-  // The endpoint is scoped exclusively by these two values.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cwd, sessionId]);
-  const change = async (mode: ApprovalMode) => {
-    if (disabled || saving || loading) return;
-    const initiatingIdentity = identity;
-    retryMode.current = mode;
-    setSaving(true); setError(""); setResetKind(null);
+    return () => {
+      requests.current = null;
+      window.removeEventListener("pi-science-approval-preferences-changed", refresh);
+      window.removeEventListener("pi-science-approval-mode-changed", onApprovalChanged);
+      window.removeEventListener("focus", refresh);
+      broadcast?.close();
+      channel.current = null;
+    };
+  }, [cwd, sessionId, endpoint]);
+
+  const reload = () => {
+    setLoading(true);
+    requests.current?.refresh();
+  };
+
+  const change = async (mode: ApprovalMode, revision = approval.revision) => {
+    const scope = requests.current;
+    if (!scope || scope.writing || disabled || busy || readFailed) return;
+    scope.writing = true;
+    // Reads started before the PUT cannot update the policy or its retry target.
+    scope.readSequence++;
+    setSaving(true);
+    setResetKind(null);
     try {
-      if (!sessionId) {
+      if (!endpoint) {
         useRuntimeStore.setState({ draftApproval: { cwd, approval: { mode, acknowledgeFullAccess: mode === "full" } } });
-        setApproval({ mode, revision: 0 }); setDefaultUnavailable(false); retryMode.current = null;
+        setPolicy({ approval: { mode, revision: 0 }, problem: null });
         return;
       }
-      const id = sessionId;
-      const res = await request(endpoint(id), {
+      const res = await request(endpoint, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode, revision: sessionId ? approval.revision : 0, acknowledgeFullAccess: mode === "full" }),
+        body: JSON.stringify({ mode, revision, acknowledgeFullAccess: mode === "full" }),
       });
       const data = await res.json();
+      if (requests.current !== scope) return;
       if (!res.ok) {
         const current = sessionApprovalSchema.safeParse(data.data);
-        if (latest.current === initiatingIdentity && current.success) setApproval((previous) => previous.revision > current.data.revision ? previous : current.data);
-        throw new Error(responseError(data, "Could not change approval mode"));
+        const transition = data.code === "permission_transition_failed";
+        const conflict = data.code === "approval_revision_conflict";
+        const currentApproval = current.success && current.data.revision >= revision ? current.data : approval;
+        const canRetry = !conflict && (currentApproval.revision === revision || (transition && currentApproval.mode === mode));
+        const message = responseError(data, "Could not change approval mode");
+        setPolicy({
+          approval: currentApproval,
+          problem: conflict ? { kind: "read", message } : {
+            kind: transition ? "transition" : "change",
+            message,
+            retry: canRetry ? { mode, revision: currentApproval.revision } : null,
+          },
+        });
+        return;
       }
       const parsed = sessionApprovalSchema.parse(data);
-      channel.current?.postMessage({ type: "approval.mode.changed", cwd, sessionId: id, ...parsed });
-      if (latest.current === initiatingIdentity) {
-        retryMode.current = null;
-        setApproval((current) => current.revision > parsed.revision ? current : parsed);
-        setResetKind(data.runtimeRestarted === true ? "runtime" : data.kernelRestartCount > 0 ? "kernel" : null);
+      setPolicy({ approval: parsed, problem: null });
+      setResetKind(data.runtimeRestarted === true ? "runtime" : data.kernelRestartCount > 0 ? "kernel" : null);
+      channel.current?.postMessage({ type: "approval.mode.changed", cwd, sessionId, ...parsed });
+    } catch (err) {
+      if (requests.current === scope) {
+        setPolicy({ approval, problem: {
+          kind: "change",
+          message: err instanceof Error ? err.message : String(err),
+          retry: { mode, revision },
+        } });
       }
-    } catch (err) { if (latest.current === initiatingIdentity) setError(err instanceof Error ? err.message : String(err)); }
-    finally { if (latest.current === initiatingIdentity) { setSaving(false); setConfirmFull(false); } }
+    } finally {
+      if (requests.current === scope) {
+        scope.writing = false;
+        setSaving(false);
+        setConfirmFull(false);
+        if (scope.refreshQueued) {
+          scope.refreshQueued = false;
+          scope.refresh();
+        }
+      }
+    }
   };
   return (
     <>
@@ -145,7 +231,7 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
             aria-describedby={statusId}
             title={`${menuLabel}: ${statusDescription}`}
             disabled={disabled || busy}
-            className={`composer-approval-trigger flex min-h-7 min-w-7 items-center gap-1 rounded-input px-2 py-1 text-xs enabled:hover:bg-surface-2 disabled:cursor-not-allowed ${modeConfirmed && approval.mode === "full" ? "text-orange-500" : error ? "text-error-text" : "text-muted"}`}
+            className={`composer-approval-trigger flex min-h-7 min-w-7 items-center gap-1 rounded-input px-2 py-1 text-xs enabled:hover:bg-surface-2 disabled:cursor-not-allowed ${modeConfirmed && approval.mode === "full" ? "text-orange-500" : problem ? "text-error-text" : "text-muted"}`}
           >
             <Icon size={14} aria-hidden="true" className={busy ? "shrink-0 motion-safe:animate-spin" : "shrink-0"} />
             <span className="composer-approval-label truncate">{statusLabel}</span>
@@ -164,9 +250,10 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
               label={labels[mode]}
               description={descriptions[mode]}
               variant={mode === "full" ? "destructive" : "default"}
+              isDisabled={readFailed || (problem?.kind === "change" && mode === approval.mode)}
               endContent={modeConfirmed && approval.mode === mode ? <Check size={15} /> : undefined}
               onClick={() => {
-                if (mode !== approval.mode || defaultUnavailable) {
+                if (!readFailed && (mode !== approval.mode || defaultUnavailable || problem?.kind === "transition")) {
                   if (mode === "full") setConfirmFull(true);
                   else void change(mode);
                 }
@@ -176,7 +263,16 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
         })}
       </DropdownMenu>
       {resetKind && <span role="status" className="w-full max-w-60 [overflow-wrap:anywhere] text-xs text-muted">{resetKind === "runtime" ? (zh ? "已重置运行环境以重新绑定权限，内核变量已清除。" : "Runtime reset to rebind permissions; kernel variables were cleared.") : (zh ? "已回收旧权限内核，内核变量已清除；会话运行环境保持连接。" : "Old kernel permissions were revoked; kernel variables were cleared. The conversation runtime remains connected.")}</span>}
-      {error && <span role="alert" className="w-full max-w-60 [overflow-wrap:anywhere] text-xs text-error-text">{error}{retryMode.current && <button type="button" disabled={busy || disabled} className="ml-2 min-h-7 text-link" onClick={() => void change(retryMode.current!)}>{zh ? "重试" : "Retry"}</button>}</span>}
+      {problem && (
+        <span role="alert" className="w-full max-w-60 [overflow-wrap:anywhere] text-xs text-error-text">
+          {problem.message}
+          {retry ? (
+            <button type="button" disabled={busy || disabled} className="ml-2 min-h-7 text-link" onClick={() => void change(retry.mode, retry.revision)}>{zh ? "重试" : "Retry"}</button>
+          ) : !defaultUnavailable && (
+            <button type="button" disabled={busy} className="ml-2 min-h-7 text-link" onClick={reload}>{reloadLabel}</button>
+          )}
+        </span>
+      )}
       {confirmFull && (
         <Dialog
           isOpen
@@ -204,7 +300,7 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
             footer={
               <LayoutFooter hasDivider className="flex justify-end gap-3 px-5 py-3.5">
                 <Button label={zh ? "取消" : "Cancel"} variant="ghost" isDisabled={saving} onClick={() => setConfirmFull(false)} />
-                <Button label={zh ? "启用完全访问" : "Enable full access"} variant="destructive" isLoading={saving} isDisabled={disabled} onClick={() => void change("full")} />
+                <Button label={zh ? "启用完全访问" : "Enable full access"} variant="destructive" isLoading={saving} isDisabled={disabled || loading || readFailed} onClick={() => void change("full")} />
               </LayoutFooter>
             }
           />
