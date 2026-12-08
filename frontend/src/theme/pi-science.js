@@ -473,6 +473,14 @@ export const piScienceTheme = {
       "base": {
         "padding": "var(--spacing-3)"
       }
+    },
+    "toast": {
+      "base": {
+        "backgroundColor": "var(--color-background-popover)",
+        "border": "1px solid var(--color-border)",
+        "width": "360px",
+        "paddingBlock": "12px"
+      }
     }
   },
   __onDark: {

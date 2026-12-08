@@ -2,46 +2,42 @@ import { lazy, Suspense, useCallback, useState, type ReactNode } from "react";
 import { LayerProvider } from "@astryxdesign/core/Layer";
 import { useToast } from "@astryxdesign/core/Toast";
 import { Button } from "@astryxdesign/core/Button";
-import { CheckCircle2 } from "lucide-react";
+import { CheckCircle2, CircleAlert, Info } from "lucide-react";
 import { FeedbackContext, type ConfirmOptions, type ToastTone, type ToastAction } from "./feedback-context";
 
 const FeedbackConfirmDialog = lazy(() =>
   import("./FeedbackConfirmDialog").then((m) => ({ default: m.FeedbackConfirmDialog })),
 );
 
+const toastIndicators = {
+  error: { Icon: CircleAlert, color: "text-error-text" },
+  success: { Icon: CheckCircle2, color: "text-ok-text" },
+  info: { Icon: Info, color: "text-accent" },
+};
+
 function FeedbackInner({ children }: { children: ReactNode }) {
   const showToast = useToast();
   const [confirmation, setConfirmation] = useState<(ConfirmOptions & { resolve: (value: boolean) => void }) | null>(null);
 
   const toast = useCallback((message: string, tone: ToastTone = "info", action?: ToastAction) => {
-    if (tone === "error") {
-      showToast({
-        type: "error",
-        isAutoHide: true,
-        autoHideDuration: 4000,
-        body: message,
-      });
-      return;
-    }
+    const { Icon, color } = toastIndicators[tone];
+    const toastAction = tone === "error" ? undefined : action;
     const dismiss = showToast({
-      type: "info",
+      type: tone === "error" ? "error" : "info",
       isAutoHide: true,
-      autoHideDuration: action ? 8000 : 3500,
-      endContent: action && (
-        <Button size="sm" variant="secondary" label={action.label} onClick={() => {
+      autoHideDuration: tone === "error" ? 4000 : toastAction ? 8000 : 3500,
+      endContent: toastAction && (
+        <Button size="sm" variant="secondary" label={toastAction.label} onClick={() => {
           dismiss();
-          action.onClick();
+          toastAction.onClick();
         }} />
       ),
-      body:
-        tone === "success"
-          ? (
-            <span className="inline-flex items-center gap-2">
-              <CheckCircle2 size={16} className="shrink-0 text-ok-text" aria-hidden="true" />
-              <span>{message}</span>
-            </span>
-          )
-          : message,
+      body: (
+        <span className="flex items-start gap-2.5">
+          <Icon size={16} className={`mt-0.5 shrink-0 ${color}`} aria-hidden="true" />
+          <span className="min-w-0">{message}</span>
+        </span>
+      ),
     });
   }, [showToast]);
 

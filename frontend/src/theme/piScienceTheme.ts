@@ -20,6 +20,16 @@ export const piScienceTheme = defineTheme({
     },
   },
   motion: { fast: 140, medium: 200, slow: 260, ratio: 0.75 },
+  components: {
+    toast: {
+      base: {
+        backgroundColor: "var(--color-background-popover)",
+        border: "1px solid var(--color-border)",
+        width: "360px",
+        paddingBlock: "12px",
+      },
+    },
+  },
   tokens: {
     "--color-background-body": ["#ffffff", "#111317"],
     "--color-background-surface": ["#f8f9fb", "#17191f"],

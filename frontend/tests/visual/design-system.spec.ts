@@ -1,4 +1,5 @@
-import { expect, selectSettingsSection, test } from "./fixtures/app.fixture";
+import { expect, selectSettingsSection, test, workspaceRoute } from "./fixtures/app.fixture";
+import { VISUAL_CWD, VISUAL_SESSION } from "./fixtures/data.mjs";
 
 test("appearance keeps the product canvas, theme previews and Astryx controls in sync", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-light", "switches both schemes in one run");
@@ -53,7 +54,6 @@ test("appearance keeps the product canvas, theme previews and Astryx controls in
 
 test("inspector code keeps the gutter aligned and copies mixed line endings", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-light", "resizes the desktop preview");
-  const { VISUAL_CWD, VISUAL_SESSION } = await import("./fixtures/data.mjs");
   const filename = "mixed.py";
   const longLine = "x".repeat(420);
   const source = `# 研究 🧪\r\n\rprint(1)\n${longLine}\r\n`;
@@ -125,4 +125,40 @@ test("inspector code keeps the gutter aligned and copies mixed line endings", as
     return clipboardData.getData("text/plain");
   });
   expect(copied).toBe(source);
+});
+
+test("feedback uses a neutral toast surface with a distinct status icon", async ({ page }, testInfo) => {
+  const dark = testInfo.project.name === "desktop-dark";
+  test.skip(!["desktop-light", "desktop-dark", "mobile"].includes(testInfo.project.name), "checks both schemes and a narrow screen");
+  const surface = dark ? "rgb(36, 40, 50)" : "rgb(255, 255, 255)";
+  await page.route("**/api/project/archives?*", (route) => route.fulfill({
+    status: 503, json: { error: "Historical archives are temporarily unavailable." },
+  }));
+  await page.route("**/api/memory/records?*", (route) =>
+    route.request().method() === "POST" ? route.fulfill({ json: {} }) : route.continue(),
+  );
+  await page.goto(workspaceRoute(VISUAL_CWD, "/memory"));
+
+  await page.getByRole("button", { name: "More actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Historical research archives", exact: true }).click();
+  const error = page.locator('.astryx-toast[data-type="error"]');
+  await expect(error).toContainText("Historical archives are temporarily unavailable.");
+  await expect(error).toHaveCSS("background-color", surface);
+  const bounds = await error.boundingBox();
+  expect(bounds!.x).toBeGreaterThanOrEqual(0);
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  const errorIcon = error.locator(".text-error-text");
+  await expect(errorIcon).toBeVisible();
+  await expect(errorIcon).toHaveCSS("color", dark ? "rgb(255, 120, 120)" : "rgb(200, 30, 30)");
+  await error.screenshot({ path: testInfo.outputPath("error-toast.png"), animations: "disabled" });
+  await error.getByRole("button", { name: /dismiss/i }).click();
+  await expect(error).toBeHidden();
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "New memory", exact: true }).click();
+  await page.getByRole("textbox", { name: "Body", exact: true }).fill("Recorded observation");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const success = page.locator('.astryx-toast[data-type="info"]').filter({ hasText: "Saved" });
+  await expect(success).toHaveCSS("background-color", surface);
+  await expect(success.locator(".text-ok-text")).toBeVisible();
 });
