@@ -1,5 +1,5 @@
 import { expect, selectSettingsSection, test, workspaceRoute } from "./fixtures/app.fixture";
-import { VISUAL_CWD, VISUAL_SESSION } from "./fixtures/data.mjs";
+import { VISUAL_CWD, VISUAL_LANDING_CWD, VISUAL_SESSION } from "./fixtures/data.mjs";
 
 test("appearance keeps the product canvas, theme previews and Astryx controls in sync", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-light", "switches both schemes in one run");
@@ -50,6 +50,46 @@ test("appearance keeps the product canvas, theme previews and Astryx controls in
   await expect(canvas).toHaveCSS("background-color", "rgb(255, 255, 255)");
   await expect(light).toHaveAttribute("aria-pressed", "true");
   await expect(darkThumb).toHaveCSS("background-color", "rgb(17, 19, 23)");
+});
+
+test("Composer guides model and approval setup above the input card", async ({ page }, testInfo) => {
+  test.skip(!["desktop-light", "mobile"].includes(testInfo.project.name), "checks the regular and compact toolbars");
+  await page.route("**/api/model-selection/default", (route) => route.fulfill({
+    json: { scope: "default", selection: { model: null, thinking: "off" } },
+  }));
+  await page.route("**/api/settings/approval", (route) => route.fulfill({
+    status: 404, json: { error: "No approval preferences" },
+  }));
+  await page.goto(workspaceRoute(VISUAL_LANDING_CWD));
+
+  const card = page.locator(".composer-container");
+  const model = page.getByRole("status").filter({ hasText: "Choose a model before sending a message." });
+  const approval = page.getByRole("status").filter({ hasText: "Choose an approval mode for this conversation." });
+  await expect(model).toBeVisible();
+  await expect(approval).toBeVisible();
+  await expect(card.getByRole("status").filter({ hasText: /Choose a model before sending|Choose an approval mode for this conversation/ })).toHaveCount(0);
+  for (const notice of [model, approval]) {
+    await expect(notice).toHaveCSS("font-size", "13px");
+    const box = (await notice.boundingBox())!;
+    expect(box.y + box.height).toBeLessThan((await card.boundingBox())!.y);
+  }
+  await page.screenshot({ path: testInfo.outputPath("composer-setup.png"), animations: "disabled" });
+  await expect(page.getByRole("button", { name: "Send message" })).toBeDisabled();
+
+  await page.getByRole("button", { name: "Choose approval mode", exact: true }).click();
+  await page.getByRole("menuitem", { name: /Ask for approval/ }).click();
+  await expect(approval).toBeHidden();
+  await page.getByRole("button", { name: "Choose model", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: /^Model/ })).toBeVisible();
+});
+
+test("Composer links an empty model catalog to Model connections", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "checks the Settings destination");
+  await page.route("**/api/model-selection/catalog*", (route) => route.fulfill({ json: { available_models: [] } }));
+  await page.goto(workspaceRoute(VISUAL_LANDING_CWD));
+  await expect(page.getByRole("status").filter({ hasText: "Configure a provider and model" })).toBeVisible();
+  await page.getByRole("button", { name: "Model connections", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Settings" }).getByRole("tab", { name: "Model connections" })).toHaveAttribute("aria-selected", "true");
 });
 
 test("inspector code keeps the gutter aligned and copies mixed line endings", async ({ page }, testInfo) => {

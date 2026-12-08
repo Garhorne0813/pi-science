@@ -78,7 +78,11 @@ test("approval load errors remain readable @accessibility", async ({ page }) => 
     body: JSON.stringify({ error: "Could not load approval mode" }),
   }));
   await page.goto(workspaceRoute(VISUAL_CWD, `/session/${VISUAL_SESSION}`));
-  await expect(page.getByRole("alert").filter({ hasText: "Could not load approval mode" })).toBeVisible();
+  const failure = page.getByRole("alert").filter({ hasText: "Could not load approval mode" });
+  await expect(failure).toBeVisible();
+  await expect(failure).toHaveCSS("font-size", "13px");
+  const box = (await failure.boundingBox())!;
+  expect(box.y + box.height).toBeLessThan((await page.locator(".composer-container").boundingBox())!.y);
   await expectNoSeriousViolations(page, "approval mode load failure");
 });
 

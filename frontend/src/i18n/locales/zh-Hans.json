@@ -387,6 +387,8 @@
   "notebooks.environmentError": "无法获取工作区环境",
   "notebooks.environmentCreateError": "无法创建工作区环境",
   "conversation.configureProvider": "发送消息前，请先在设置中配置服务商和模型。",
+  "conversation.chooseModelBeforeSending": "选择模型后即可发送消息。",
+  "conversation.chooseModel": "选择模型",
   "conversation.modelListError": "无法加载模型列表",
   "conversation.modelSetError": "无法切换模型",
   "conversation.unavailableModel": "模型 {{model}} 已不可用，请切换模型。",

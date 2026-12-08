@@ -114,6 +114,9 @@ async function handleApi(req, res, url) {
   if (method === "GET" && pathname === "/api/model-selection/catalog") {
     return json(res, 200, { available_models: FIXTURES.config.available_models });
   }
+  if (method === "GET" && pathname === "/api/settings/approval") {
+    return json(res, 200, { defaultMode: "ask" });
+  }
 
   // Session list + lazy creation.
   if (method === "GET" && pathname === "/api/sessions") {

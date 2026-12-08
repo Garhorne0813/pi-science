@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useDeferredValue, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import {
   DropdownMenu,
   DropdownMenuGroup,
@@ -62,6 +62,7 @@ export function ModelControlMenu({
   compactionEnabled,
   compactionThresholdPercent,
   disabled = false,
+  triggerRef,
   onModelChange,
   onThinkingChange,
 }: {
@@ -76,6 +77,7 @@ export function ModelControlMenu({
   compactionEnabled?: boolean;
   compactionThresholdPercent?: number | null;
   disabled?: boolean;
+  triggerRef?: RefObject<HTMLButtonElement | null>;
   onModelChange: (model: string) => void;
   onThinkingChange: (level: string) => void;
 }) {
@@ -277,6 +279,7 @@ export function ModelControlMenu({
         renderTrigger={(triggerProps) => (
           <button
             {...triggerProps}
+            ref={(element) => { triggerProps.ref(element); if (triggerRef) triggerRef.current = element; }}
             type="button"
             disabled={disabled}
             aria-label={labels.trigger}

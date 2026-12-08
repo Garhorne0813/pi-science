@@ -2,6 +2,7 @@ import { getClient } from "../../lib/client/pi-science-client";
 import { previewUrl } from "../../lib/files";
 import { McpDiagnosticsNotice } from "./McpDiagnosticsNotice";
 import { ApprovalModeMenu } from "./ApprovalModeMenu";
+import { ComposerNotice } from "./ComposerNotice";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -72,6 +73,8 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
   );
   const { toast } = useFeedback();
   const openSettings = useUiStore((s) => s.openSettings);
+  const [approvalNoticeTarget, setApprovalNoticeTarget] = useState<HTMLDivElement | null>(null);
+  const modelTrigger = useRef<HTMLButtonElement | null>(null);
   const { input, setInput, files, setFiles, workspaceReferences } = composer;
   const mcpDiagnostics = useRuntimeStore((state) => state.cwd === workspaceCwd && state.activeSessionId === activeSessionId ? state.mcpDiagnostics : undefined);
   const sendPrompt = useRuntimeStore((state) => state.sendPrompt);
@@ -238,11 +241,12 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
       </Suspense>
       <div className="relative mx-auto max-w-[var(--conversation-composer-width)]">
         <McpDiagnosticsNotice diagnostics={mcpDiagnostics} />
-        {promptDeliveryNotice === "storage_unavailable" && <div role="status" className="mb-2 rounded-input border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-muted">{t("conversation.promptDelivery.storageUnavailable")}</div>}
-        {(promptRequestToDismiss || promptDeliveryNotice === "indeterminate") && <div className="mb-2 flex flex-wrap items-center gap-2 rounded-input border border-warn/30 bg-warn/5 px-3 py-2 text-xs text-muted">
-          <span role="status">{t(promptRequestToDismiss ? "conversation.promptDelivery.waitingForConfirmation" : "conversation.promptDelivery.indeterminate")}</span>
-          {promptRequestToDismiss && <button type="button" disabled={dismissingPrompt} className="text-accent hover:underline" onClick={() => { void endPromptWait(); }}>{t("conversation.promptDelivery.endWait")}</button>}
-        </div>}
+        {promptDeliveryNotice === "storage_unavailable" && <ComposerNotice>{t("conversation.promptDelivery.storageUnavailable")}</ComposerNotice>}
+        {(promptRequestToDismiss || promptDeliveryNotice === "indeterminate") && (
+          <ComposerNotice actions={promptRequestToDismiss && <button type="button" disabled={dismissingPrompt} onClick={() => { void endPromptWait(); }}>{t("conversation.promptDelivery.endWait")}</button>}>
+            {t(promptRequestToDismiss ? "conversation.promptDelivery.waitingForConfirmation" : "conversation.promptDelivery.indeterminate")}
+          </ComposerNotice>
+        )}
         {retryRequest && <button type="button" onClick={() => { void sendPrompt(composedDraft, retryRequest.clientMessageId).catch(() => undefined); }} className="mb-2 text-xs text-accent hover:underline">{t("conversation.promptDelivery.retrySameRequest")}</button>}
         {steerRecoveries.filter((record) => record.cwd === workspaceCwd && record.sessionId === activeSessionId).map((record) => (
           <div key={record.clientMessageId} className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted">
@@ -279,6 +283,15 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
             if (!accepted) toast(t("conversation.queue.indeterminate"), "info");
           }}
         />
+        {(model.modelError || model.modelSetup) && (
+          <ComposerNotice error={Boolean(model.modelError)} actions={model.modelSetup && !model.modelError && model.models.length > 0
+            ? <button type="button" disabled={modelControlsDisabled} onClick={() => modelTrigger.current?.click()}>{t("conversation.chooseModel")}</button>
+            : <button type="button" onClick={() => openSettings(workspaceCwd, "models")}>{t("settings.models.title")}</button>}>
+            {model.modelError ?? model.modelSetup}
+          </ComposerNotice>
+        )}
+        <div ref={setApprovalNoticeTarget} />
+        {composer.commandNotice && <ComposerNotice>{composer.commandNotice}</ComposerNotice>}
         {/* Fixed 36px fade band above the composer card (reference:
             ConversationRoot composer seat gradient). The card sits at the
             bottom of the column, so the band softens the transcript edge
@@ -327,10 +340,6 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
             </div>
           )}
           {quote && <MessageQuoteCard quote={quote} onRemove={() => clearQuote(quote.source)} />}
-          {model.modelError && <p role="alert" className="mx-3 my-2 break-words rounded-input border border-error/30 bg-error/5 px-3 py-2 text-ui-body text-error-text">{model.modelError}<button type="button" className="ml-3 underline" onClick={() => openSettings(workspaceCwd, "models")}>{t("settings.models.title")}</button></p>}
-
-          {composer.commandNotice && <p role="status" className="mx-3 my-2 break-words text-ui-label text-muted">{composer.commandNotice}</p>}
-
           <MentionComposer
             cwd={workspaceCwd}
             value={input}
@@ -355,7 +364,7 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
               >
                 <Plus size={15} />
               </button>
-              <ApprovalModeMenu cwd={workspaceCwd} sessionId={activeSessionId} disabled={working || interactionPending} />
+              <ApprovalModeMenu cwd={workspaceCwd} sessionId={activeSessionId} disabled={working || interactionPending} noticeTarget={approvalNoticeTarget} />
             </div>
             <input ref={composer.fileInputRef} type="file" multiple className="hidden" onChange={composer.handleFilePick} />
             <div className="composer-toolbar-end ml-auto flex min-w-0 items-center justify-end gap-1.5">
@@ -364,6 +373,7 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
                   models={model.models}
                   selectedModel={model.selectedModel}
                   needsModelSwitch={model.needsModelSwitch}
+                  triggerRef={modelTrigger}
                   thinking={model.thinking}
                   thinkingLevels={model.thinkingLevels}
                   contextTokens={contextTokens}

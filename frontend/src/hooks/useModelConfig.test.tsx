@@ -132,7 +132,8 @@ describe("ModelSelection composer ownership", () => {
     const { result } = renderHook(() => useModelConfig("proj", "s1"));
     await waitFor(() => expect(result.current.needsModelSwitch).toBe(true));
     expect(result.current.selectedModel).toBe("");
-    expect(result.current.modelError).toContain("user-missing/model");
+    expect(result.current.modelSetup).toContain("user-missing/model");
+    expect(result.current.modelError).toBeNull();
   });
   it("does not substitute a default when the session read fails", async () => {
     delete sessions.s1;
