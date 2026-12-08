@@ -146,6 +146,43 @@
   .file-browser-drop-hint { display: none; }
 }
 
+.composer-container { container: composer / inline-size; }
+.composer-toolbar-start { max-width: 48%; }
+.composer-model-icon,
+.composer-model-no-context { display: none; }
+
+@container composer (width < 600px) {
+  .composer-approval-label,
+  .composer-model-effort { display: none; }
+
+  .composer-approval-trigger {
+    width: 1.75rem;
+    padding-inline: 0;
+    justify-content: center;
+  }
+}
+
+@container composer (width < 420px) {
+  .composer-toolbar { flex-wrap: wrap; }
+  .composer-toolbar-start { max-width: 100%; }
+  .composer-toolbar-end { flex-shrink: 0; }
+
+  .composer-model-label,
+  .composer-model-chevron { display: none; }
+
+  .composer-model-trigger {
+    width: 1.75rem;
+    padding-inline: 0;
+    justify-content: center;
+  }
+
+  .composer-model-icon,
+  .composer-model-no-context { display: block; }
+
+  .composer-model-indicator,
+  .composer-model-ring { width: 1.5rem; height: 1.5rem; }
+}
+
 .workspace-brand {
   @apply text-[18px] font-semibold leading-6 tracking-[-0.03em];
 }

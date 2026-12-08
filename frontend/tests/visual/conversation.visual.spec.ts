@@ -2,8 +2,9 @@
  *  a bash tool card, assistant markdown (headings, lists, tables, inline code,
  *  blockquote) and a code block with its toolbar. */
 
+import type { Locator } from "@playwright/test";
 import { expect, screenshot, test, waitForConversationSettled, workspaceRoute } from "./fixtures/app.fixture";
-import { VISUAL_CWD, VISUAL_SESSION } from "./fixtures/data.mjs";
+import { FIXTURES, VISUAL_CWD, VISUAL_SESSION } from "./fixtures/data.mjs";
 
 const SESSION_ROUTE = workspaceRoute(VISUAL_CWD, `/session/${VISUAL_SESSION}`);
 
@@ -87,3 +88,132 @@ test("running composer replaces stop with queue send for a follow-up draft", asy
   await page.getByRole("combobox", { name: "Message", exact: true }).fill("");
   await expect(page.getByRole("button", { name: "Stop generation" })).toBeVisible();
 });
+
+test("composer controls compact and expand as the preview divider moves at a fixed viewport", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "Exercises the split pane at a fixed desktop viewport");
+  const longModel = { ...FIXTURES.config.available_models[0], model: "deepseek-" + "very-long-model-name-".repeat(12) };
+  await page.route("**/api/model-selection/catalog*", (route) => route.fulfill({ json: { available_models: [longModel] } }));
+  await page.route(`**/api/sessions/${VISUAL_SESSION}/state*`, (route) => route.fulfill({
+    json: { ...FIXTURES.sessionState, context_percent: 65, context_tokens: 41600 },
+  }));
+  await openSettledConversation(page);
+  await page.getByRole("button", { name: /report\.md/ }).first().click();
+  const divider = page.getByRole("separator", { name: "Resize preview panel" });
+  const main = page.locator("#main-content");
+  const card = page.locator(".composer-container");
+  const approval = card.getByRole("button", { name: "Approval mode" });
+  const model = card.getByRole("button", { name: "Select model and thinking level and view context" });
+  const approvalLabel = approval.locator(".composer-approval-label");
+  const modelLabel = model.locator(".composer-model-label");
+  const effort = model.locator(".composer-model-effort");
+  const cpu = model.locator(".lucide-cpu");
+  const chevron = model.locator(".composer-model-chevron");
+  await expect(approval).toBeEnabled();
+  await expect(modelLabel).toHaveText(longModel.model);
+
+  async function dragToWidth(width: number) {
+    const box = (await divider.boundingBox())!;
+    const mainBox = (await main.boundingBox())!;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + box.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(mainBox.x + 64 + width, y, { steps: 12 });
+    await page.mouse.up();
+  }
+
+  await dragToWidth(650);
+  await expect(approvalLabel).toBeVisible();
+  await expect(effort).toBeVisible();
+  await expect(cpu).toBeHidden();
+  await expectControlsInsideComposer(card);
+
+  await dragToWidth(480);
+  await expect(approvalLabel).toBeHidden();
+  await expect(effort).toBeHidden();
+  await expect(modelLabel).toBeVisible();
+  await expect(chevron).toBeVisible();
+  await expectControlsInsideComposer(card);
+
+  await dragToWidth(360);
+  await expect(approvalLabel).toBeHidden();
+  await expect(approval.locator(".lucide-hand")).toBeVisible();
+  await expect(modelLabel).toBeHidden();
+  await expect(chevron).toBeHidden();
+  await expect(cpu).toBeVisible();
+  await expect(model.getByRole("img").locator("circle").last()).toHaveAttribute("stroke", "var(--warn)");
+  await expectControlsInsideComposer(card);
+  if (process.platform === "linux") {
+    await page.evaluate(() => document.fonts.ready);
+    await expect(card).toHaveScreenshot("composer-compact.png");
+  }
+
+  await approval.click();
+  await expect(page.getByRole("menuitem", { name: /Full access/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await model.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Context: 41.6K / 64.0K · 65%", { exact: true })).toBeVisible();
+  await expect(page.getByText("Auto-compaction threshold: 70%", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await dragToWidth(650);
+  await expect(approvalLabel).toBeVisible();
+  await expect(modelLabel).toBeVisible();
+  await expect(effort).toBeVisible();
+  await expect(cpu).toBeHidden();
+  expect(await page.evaluate(() => window.innerWidth)).toBe(1440);
+});
+
+test.describe("touch composer", () => {
+  test.use({ hasTouch: true });
+
+  test("Chinese compact controls open by touch and fit stop and queue-send states", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "mobile", "Exercises the touch UI in a narrow viewport");
+    await page.setViewportSize({ width: 320, height: 812 });
+    await page.addInitScript(() => localStorage.setItem("pi-science.locale", JSON.stringify("zh-Hans")));
+    await page.goto(SESSION_ROUTE);
+    const card = page.locator(".composer-container");
+    const approval = card.getByRole("button", { name: "审批模式" });
+    const model = card.getByRole("button", { name: "选择模型、推理强度并查看上下文" });
+    await approval.tap();
+    await expect(page.getByRole("menuitem", { name: /请求批准/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await model.tap();
+    await expect(page.getByText(/^上下文: .*19%$/)).toBeVisible();
+    await expectControlsInsideComposer(card);
+
+    const input = card.getByRole("combobox", { name: "消息", exact: true });
+    await input.fill("分析对照组");
+    await card.getByRole("button", { name: "发送消息" }).tap();
+    await expect(card.getByRole("button", { name: "停止生成" })).toBeVisible();
+    await expect(approval).toBeDisabled();
+    await expect(model).toBeDisabled();
+    await expectControlsInsideComposer(card);
+    await input.fill("继续分析");
+    await expect(card.getByRole("button", { name: "加入后续队列" })).toBeEnabled();
+    await expectControlsInsideComposer(card);
+  });
+});
+
+async function expectControlsInsideComposer(card: Locator) {
+  const layout = await card.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const buttons = Array.from(element.querySelectorAll(".composer-toolbar button"), (button) => ({
+      box: button.getBoundingClientRect(),
+      label: button.getAttribute("aria-label"),
+    }));
+    return {
+      overflow: element.scrollWidth - element.clientWidth,
+      outside: buttons.filter(({ box }) => (
+        box.left < bounds.left || box.right > bounds.right || box.width < 28 || box.height < 28
+      )).map(({ label }) => label),
+      overlapping: buttons.filter(({ box }, index) => buttons.slice(index + 1).some(({ box: other }) => (
+        box.left < other.right && box.right > other.left &&
+        box.top < other.bottom && box.bottom > other.top
+      ))).map(({ label }) => label),
+    };
+  });
+  expect(layout.overflow).toBeLessThanOrEqual(0);
+  expect(layout.outside).toEqual([]);
+  expect(layout.overlapping).toEqual([]);
+}

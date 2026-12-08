@@ -63,7 +63,9 @@ describe("ModelControlMenu", () => {
         onThinkingChange={vi.fn()}
       />,
     );
-    expect(screen.getByRole("button", { name: "Select model and thinking level and view context" })).toHaveTextContent("Switch model");
+    const trigger = screen.getByRole("button", { name: "Select model and thinking level and view context" });
+    expect(trigger).toHaveAccessibleDescription(/Switch model/);
+    expect(trigger.querySelector(".lucide-cpu")).toHaveClass("text-warn-text");
   });
 
   it("shows context usage as a proportional ring without visible usage text", () => {
@@ -89,7 +91,7 @@ describe("ModelControlMenu", () => {
     expect(screen.queryByText(/25\.0K\/100K/)).toBeNull();
   });
 
-  it("uses the warning color near the compaction threshold", () => {
+  it("exposes context details and uses the warning color near the compaction threshold", async () => {
     render(
       <ModelControlMenu
         models={[model]}
@@ -106,8 +108,15 @@ describe("ModelControlMenu", () => {
       />,
     );
 
-    const ring = screen.getByRole("img", { name: "Context: 75.0K / 100K · 75% · Auto-compaction threshold: 80%" });
+    const ring = screen.getByRole("img", { name: /Context: 75.0K \/ 100K · 75%/ });
     expect(ring.querySelectorAll("circle")[1]).toHaveAttribute("stroke", "var(--warn)");
+    const trigger = screen.getByRole("button", { name: "Select model and thinking level and view context" });
+    expect(trigger).toHaveAccessibleDescription("Model: model · Effort: High · Context: 75.0K / 100K · 75% · Auto-compaction threshold: 80% · Approaching auto-compaction threshold");
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+    await screen.findByRole("menu");
+    expect(screen.getByText("Context: 75.0K / 100K · 75%", { exact: true })).toBeVisible();
+    expect(screen.getByText("Auto-compaction threshold: 80%", { exact: true })).toBeVisible();
   });
 
   it("opens a two-level menu with Model and Effort rows showing current values", async () => {

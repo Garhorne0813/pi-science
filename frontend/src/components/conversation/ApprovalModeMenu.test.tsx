@@ -44,12 +44,38 @@ it("does not switch while a task is active and resets to the selected session's 
   await open();
   expect(mock).toHaveBeenCalledWith(expect.stringContaining("session-b/approval-mode"));
 });
-it("leaves the old mode visible when the server rejects a change", async () => {
+it("shows an unconfirmed status and offers retry when the server rejects a change", async () => {
   render(<ApprovalModeMenu cwd="/workspace" sessionId="session-a" disabled={false} />);
   await open(); mock.mockResolvedValueOnce(new Response(JSON.stringify({ error: "Stop the current task" }), { status: 409 }));
   fireEvent.click(screen.getByRole("menuitem", { name: /帮我批准/ }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Stop the current task");
-  expect(screen.getByRole("button", { name: "审批模式" })).toHaveTextContent("请求批准");
+  const trigger = screen.getByRole("button", { name: "审批模式" });
+  expect(trigger).toHaveAccessibleDescription("审批模式未确认 · Stop the current task");
+  expect(trigger.querySelector(".lucide-circle-alert")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "重试" })).toBeEnabled();
+});
+
+it("uses a busy icon until the saved mode is loaded", async () => {
+  render(<ApprovalModeMenu cwd="/workspace" sessionId="session-a" disabled={false} />);
+  const trigger = screen.getByRole("button", { name: "审批模式" });
+  expect(trigger).toBeDisabled();
+  expect(trigger).toHaveAccessibleDescription("加载模式…");
+  expect(trigger.querySelector(".lucide-hand")).not.toBeInTheDocument();
+  await waitFor(() => expect(trigger).toHaveAccessibleDescription("请求批准"));
+  expect(trigger.querySelector(".lucide-hand")).toBeInTheDocument();
+});
+
+it("reports an unknown policy after a failed read and restores the saved mode after refresh", async () => {
+  mock.mockResolvedValueOnce(new Response(JSON.stringify({ error: "Read failed" }), { status: 500 }));
+  render(<ApprovalModeMenu cwd="/workspace" sessionId="session-a" disabled={false} />);
+  const trigger = screen.getByRole("button", { name: "审批模式" });
+  await waitFor(() => expect(trigger).toHaveAccessibleDescription("审批模式未确认 · Read failed"));
+  expect(trigger.querySelector(".lucide-hand")).not.toBeInTheDocument();
+
+  mock.mockResolvedValueOnce(new Response(JSON.stringify({ mode: "full", revision: 1 })));
+  fireEvent.focus(window);
+  await waitFor(() => expect(trigger).toHaveAccessibleDescription("完全访问"));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it("switches ask → auto → full → ask using the latest persisted revision", async () => {
@@ -67,7 +93,10 @@ it("switches ask → auto → full → ask using the latest persisted revision",
   await waitFor(() => expect(screen.getByRole("button", { name: "审批模式" })).toHaveTextContent("帮我批准"));
   await open(); fireEvent.click(screen.getByRole("menuitem", { name: /完全访问/ }));
   fireEvent.click(await screen.findByRole("button", { name: "启用完全访问" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "审批模式" })).toHaveTextContent("完全访问"));
+  const trigger = screen.getByRole("button", { name: "审批模式" });
+  await waitFor(() => expect(trigger).toHaveAccessibleDescription("完全访问"));
+  expect(trigger).toHaveClass("text-orange-500");
+  expect(trigger.querySelector(".lucide-shield-alert")).toBeInTheDocument();
   await open(); fireEvent.click(screen.getByRole("menuitem", { name: /请求批准/ }));
   await waitFor(() => expect(screen.getByRole("button", { name: "审批模式" })).toHaveTextContent("请求批准"));
   expect(approval).toEqual({ mode: "ask", revision: 3 });
@@ -111,6 +140,9 @@ it("offers recovery when the target was saved but the runtime barrier could not 
   mock.mockResolvedValueOnce(new Response(JSON.stringify({ error: "Transition incomplete", data: { mode: "auto", revision: 1 } }), { status: 503 }));
   fireEvent.click(screen.getByRole("menuitem", { name: /帮我批准/ }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Transition incomplete");
+  const trigger = screen.getByRole("button", { name: "审批模式" });
+  expect(trigger).toHaveAccessibleDescription("审批模式未确认 · Transition incomplete");
+  expect(trigger.querySelector(".lucide-shield-check")).not.toBeInTheDocument();
   mock.mockResolvedValueOnce(new Response(JSON.stringify({ mode: "auto", revision: 1 })));
   fireEvent.click(screen.getByRole("button", { name: "重试" }));
   await waitFor(() => expect(mock).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ body: expect.stringContaining('"revision":1') })));

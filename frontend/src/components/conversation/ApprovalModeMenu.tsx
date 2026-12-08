@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
-import { Check, Hand, ShieldAlert, ShieldCheck } from "lucide-react";
+import { Check, CircleAlert, Hand, Loader2, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { sessionApprovalSchema, approvalPreferencesSchema, type ApprovalMode } from "@pi-science/contracts";
 import { request, responseError } from "../../lib/client/http";
@@ -29,10 +29,17 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
     full: zh ? "访问用户目录文件、公网 HTTPS，并自动批准工具；禁止规则仍生效" : "Access home-directory files and public HTTPS; auto-approve tools; denials still apply",
   };
   const icons = { ask: Hand, auto: ShieldCheck, full: ShieldAlert };
-  const Icon = icons[approval.mode];
-  // The trigger keeps its accessible name when the label is hidden on phones.
-  const statusLabel = saving ? (zh ? "切换中…" : "Switching…") : loading ? (zh ? "加载模式…" : "Loading policy…") : defaultUnavailable ? (zh ? "选择审批模式" : "Choose approval mode") : labels[approval.mode];
-  const triggerLabel = `${zh ? "审批模式" : "Approval mode"}: ${statusLabel}`;
+  const statusId = useId();
+  const busy = loading || saving;
+  const modeConfirmed = !busy && !error && !defaultUnavailable;
+  const Icon = busy ? Loader2 : modeConfirmed ? icons[approval.mode] : CircleAlert;
+  const statusLabel = saving ? (zh ? "切换中…" : "Switching…")
+    : loading ? (zh ? "加载模式…" : "Loading policy…")
+    : defaultUnavailable ? (zh ? "选择审批模式" : "Choose approval mode")
+    : error ? (zh ? "审批模式未确认" : "Approval mode unconfirmed")
+    : labels[approval.mode];
+  const menuLabel = zh ? "审批模式" : "Approval mode";
+  const statusDescription = error ? `${statusLabel} · ${error}` : statusLabel;
   const endpoint = (id: string) => `/api/sessions/${encodeURIComponent(id)}/approval-mode?${new URLSearchParams({ cwd })}`;
   useEffect(() => {
     let cancelled = false;
@@ -60,15 +67,17 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
         const data = await res.json();
         if (!res.ok) throw new Error(responseError(data, "Could not load approval mode"));
         const parsed = sessionApprovalSchema.parse(data);
-        if (!cancelled) {
+        if (!cancelled && sequence === refreshSequence) {
           setApproval((current) => current.revision > parsed.revision ? current : parsed);
           if (data.transitionPending === true) {
             retryMode.current = parsed.mode;
             setError(zh ? "审批变更尚未完成，请重试。" : "Approval transition is incomplete. Retry to finish revoking old permissions.");
+          } else if (!retryMode.current) {
+            setError("");
           }
         }
-      }).catch((err) => { if (!cancelled) setError(String(err.message ?? err)); })
-        .finally(() => { if (!cancelled) setLoading(false); });
+      }).catch((err) => { if (!cancelled && sequence === refreshSequence) setError(String(err.message ?? err)); })
+        .finally(() => { if (!cancelled && sequence === refreshSequence) setLoading(false); });
     };
     refresh();
     const broadcast = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("pi-science-approval");
@@ -96,7 +105,7 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
     try {
       if (!sessionId) {
         useRuntimeStore.setState({ draftApproval: { cwd, approval: { mode, acknowledgeFullAccess: mode === "full" } } });
-        setApproval({ mode, revision: 0 }); setDefaultUnavailable(false);
+        setApproval({ mode, revision: 0 }); setDefaultUnavailable(false); retryMode.current = null;
         return;
       }
       const id = sessionId;
@@ -114,6 +123,7 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
       const parsed = sessionApprovalSchema.parse(data);
       channel.current?.postMessage({ type: "approval.mode.changed", cwd, sessionId: id, ...parsed });
       if (latest.current === initiatingIdentity) {
+        retryMode.current = null;
         setApproval((current) => current.revision > parsed.revision ? current : parsed);
         setResetKind(data.runtimeRestarted === true ? "runtime" : data.kernelRestartCount > 0 ? "kernel" : null);
       }
@@ -131,13 +141,15 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
           <button
             {...triggerProps}
             type="button"
-            aria-label={zh ? "审批模式" : "Approval mode"}
-            title={triggerLabel}
-            disabled={disabled || loading || saving}
-            className={`flex min-h-7 min-w-7 shrink-0 items-center gap-1 rounded-input px-2 py-1 text-xs enabled:hover:bg-surface-2 disabled:cursor-not-allowed ${approval.mode === "full" ? "text-orange-500" : "text-muted"}`}
+            aria-label={menuLabel}
+            aria-describedby={statusId}
+            title={`${menuLabel}: ${statusDescription}`}
+            disabled={disabled || busy}
+            className={`composer-approval-trigger flex min-h-7 min-w-7 items-center gap-1 rounded-input px-2 py-1 text-xs enabled:hover:bg-surface-2 disabled:cursor-not-allowed ${modeConfirmed && approval.mode === "full" ? "text-orange-500" : error ? "text-error-text" : "text-muted"}`}
           >
-            <Icon size={14} className="shrink-0" />
-            <span className="truncate max-lg:hidden">{statusLabel}</span>
+            <Icon size={14} aria-hidden="true" className={busy ? "shrink-0 motion-safe:animate-spin" : "shrink-0"} />
+            <span className="composer-approval-label truncate">{statusLabel}</span>
+            <span id={statusId} hidden>{statusDescription}</span>
           </button>
         )}
         header={<div className="w-80 max-w-[calc(100vw-32px)] px-2 py-1 text-xs text-muted">{zh ? "当前会话的审批方式" : "Approval policy for this conversation"}</div>}
@@ -152,7 +164,7 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
               label={labels[mode]}
               description={descriptions[mode]}
               variant={mode === "full" ? "destructive" : "default"}
-              endContent={approval.mode === mode ? <Check size={15} /> : undefined}
+              endContent={modeConfirmed && approval.mode === mode ? <Check size={15} /> : undefined}
               onClick={() => {
                 if (mode !== approval.mode || defaultUnavailable) {
                   if (mode === "full") setConfirmFull(true);
@@ -163,8 +175,8 @@ export function ApprovalModeMenu({ cwd, sessionId, disabled }: { cwd: string; se
           );
         })}
       </DropdownMenu>
-      {resetKind && <span role="status" className="max-w-60 text-xs text-muted">{resetKind === "runtime" ? (zh ? "已重置运行环境以重新绑定权限，内核变量已清除。" : "Runtime reset to rebind permissions; kernel variables were cleared.") : (zh ? "已回收旧权限内核，内核变量已清除；会话运行环境保持连接。" : "Old kernel permissions were revoked; kernel variables were cleared. The conversation runtime remains connected.")}</span>}
-      {error && <span role="alert" className="max-w-60 text-xs text-error-text">{error}{retryMode.current && <button type="button" disabled={saving || disabled} className="ml-2 min-h-7 text-link" onClick={() => void change(retryMode.current!)}>{zh ? "重试" : "Retry"}</button>}</span>}
+      {resetKind && <span role="status" className="w-full max-w-60 [overflow-wrap:anywhere] text-xs text-muted">{resetKind === "runtime" ? (zh ? "已重置运行环境以重新绑定权限，内核变量已清除。" : "Runtime reset to rebind permissions; kernel variables were cleared.") : (zh ? "已回收旧权限内核，内核变量已清除；会话运行环境保持连接。" : "Old kernel permissions were revoked; kernel variables were cleared. The conversation runtime remains connected.")}</span>}
+      {error && <span role="alert" className="w-full max-w-60 [overflow-wrap:anywhere] text-xs text-error-text">{error}{retryMode.current && <button type="button" disabled={busy || disabled} className="ml-2 min-h-7 text-link" onClick={() => void change(retryMode.current!)}>{zh ? "重试" : "Retry"}</button>}</span>}
       {confirmFull && (
         <Dialog
           isOpen

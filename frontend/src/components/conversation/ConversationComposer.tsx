@@ -291,7 +291,7 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
         )}
         <div
           className={cn(
-            "ui-composer relative mx-auto max-w-[var(--conversation-composer-width)] rounded-composer",
+            "ui-composer composer-container relative mx-auto max-w-[var(--conversation-composer-width)] rounded-composer",
             composer.dragOver && "border-accent bg-accent-soft/40",
           )}
           onDragOver={composer.handleDragOver}
@@ -344,25 +344,21 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
             composingRef={composer.composingRef}
             placeholder={composer.dragOver ? t("conversation.dropFiles") : research.prompt}
           />
-          <div className={cn("flex items-center justify-between gap-2 px-3 pb-2", working && "flex-wrap")}>
-            <div className="flex min-w-0 items-center gap-2">
+          <div className="composer-toolbar flex items-center justify-between gap-2 px-3 pb-2">
+            <div className="composer-toolbar-start flex min-w-0 flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => composer.fileInputRef.current?.click()}
                 aria-label={t("conversation.attach")}
                 title={t("conversation.attach")}
-                className="flex h-7 w-7 items-center justify-center rounded-full bg-surface-2 text-muted transition-colors hover:bg-surface-hover hover:text-text"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-surface-2 text-muted transition-colors hover:bg-surface-hover hover:text-text"
               >
                 <Plus size={15} />
               </button>
               <ApprovalModeMenu cwd={workspaceCwd} sessionId={activeSessionId} disabled={working || interactionPending} />
             </div>
             <input ref={composer.fileInputRef} type="file" multiple className="hidden" onChange={composer.handleFilePick} />
-            {/* The trailing controls give up horizontal space before they leave the
-                card: the send/stop buttons hold their size, the model menu truncates
-                to a readable floor. The row breaks between the two clusters,
-                never inside the trailing one. */}
-            <div className="ml-auto flex min-w-0 items-center justify-end gap-1.5">
+            <div className="composer-toolbar-end ml-auto flex min-w-0 items-center justify-end gap-1.5">
               {model.models.length > 0 && (
                 <ModelControlMenu
                   models={model.models}
