@@ -42,7 +42,7 @@ export function SidebarMainArea({ cwd, supportsFileTree = true, renderSessions }
         aria-label={accessibleLabel}
         aria-current={current ? "page" : undefined}
         onClick={closeSidebarOnNarrow}
-        className={`${linkClass} relative ${current ? "bg-surface-raised font-medium text-text shadow-sm before:absolute before:left-0 before:h-4 before:w-[3px] before:rounded-r-full before:bg-accent before:content-[''] [&_svg]:text-accent" : ""}`}
+        className={`${linkClass} relative ${current ? "bg-surface-selected font-medium text-text before:absolute before:left-0 before:h-4 before:w-[3px] before:rounded-r-full before:bg-accent before:content-[''] [&_svg]:text-accent" : ""}`}
       >
         <Glyph size={15} />
         <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -55,9 +55,9 @@ export function SidebarMainArea({ cwd, supportsFileTree = true, renderSessions }
     <button
       type="button"
       onClick={() => newConversation()}
-      className="mb-2.5 flex h-primary shrink-0 items-center justify-center gap-2 rounded-input bg-accent-fill px-3 text-ui-label font-semibold text-accent-fg shadow-sm transition-opacity hover:opacity-92"
+      className="mb-2.5 flex h-new-session shrink-0 items-center justify-center gap-2 rounded-input border border-border bg-surface-raised px-3 text-ui-label font-medium text-text transition-colors hover:bg-surface-hover active:bg-surface-selected"
     >
-      <Plus size={15} />
+      <Plus size={15} className="text-muted" />
       {t("conversation.newSession")}
     </button>
     <nav aria-label={t("shell.primaryNav")} className="mb-2.5 flex shrink-0 flex-col gap-0.5 border-b border-faint pb-2.5">
@@ -65,14 +65,14 @@ export function SidebarMainArea({ cwd, supportsFileTree = true, renderSessions }
         type="button"
         aria-pressed={fileTreeVisible}
         onClick={() => { setFileTreeOpen(!fileTreeVisible); closeSidebarOnNarrow(); }}
-        className={`${linkClass} relative w-full text-left ${fileTreeVisible ? "bg-surface-raised font-medium text-text shadow-sm before:absolute before:left-0 before:h-4 before:w-[3px] before:rounded-r-full before:bg-accent before:content-[''] [&_svg]:text-accent" : ""}`}
+        className={`${linkClass} relative w-full text-left ${fileTreeVisible ? "bg-surface-selected font-medium text-text before:absolute before:left-0 before:h-4 before:w-[3px] before:rounded-r-full before:bg-accent before:content-[''] [&_svg]:text-accent" : ""}`}
       >
         <FileText size={15} /><span className="min-w-0 flex-1 truncate">{t("nav.files")}</span>
       </button>
       {routeLink(`${root}/memory`, location.pathname === `${root}/memory`, Inbox, t("nav.knowledge"), pendingMemoryCount)}
       {routeLink(`${root}/runs`, location.pathname === `${root}/runs`, Activity, t("sidebar.runs"), 0, currentSessionId ? { currentSessionId } : undefined)}
     </nav>
-    <div className="mb-1.5 px-1.5"><span className="text-[11px] font-semibold tracking-[0.02em] text-muted">{t("sidebar.conversations")}</span></div>
+    <div className="mb-1.5 px-1.5"><span className="text-[12px] font-medium leading-4 text-muted">{t("sidebar.conversations")}</span></div>
     <label className="mb-2.5 flex h-9 shrink-0 items-center gap-2 rounded-input bg-surface-2 px-2.5 text-muted transition-[background-color,box-shadow] duration-fast ease-standard focus-within:bg-surface-raised focus-within:shadow-sm">
       <Search size={14} aria-hidden="true" />
       <input type="search" aria-label={t("sidebar.search")} aria-describedby={searchId} placeholder={t("sidebar.searchPlaceholder")} value={query} onChange={event => setQuery(cwd, event.target.value)} className="min-w-0 flex-1 bg-transparent text-ui-label text-text outline-none placeholder:text-muted/80" />

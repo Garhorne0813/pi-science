@@ -1,4 +1,3 @@
-import { Button as AstryxButton } from "@astryxdesign/core/Button";
 import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { Ellipsis, Plus, Search } from "lucide-react";
 import { useCallback, useState } from "react";
@@ -6,7 +5,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { MemoryBrowseResult, MemoryRecord } from "@pi-science/contracts";
-import { Button, ErrorState, inputClass } from "../../components/ui/controls";
+import { Button, EmptyState, ErrorState, inputClass } from "../../components/ui/controls";
 import { useFeedback } from "../../components/feedback/feedback-context";
 import { WorkspacePage, WorkspacePageHeader } from "../../components/layout/WorkspacePage";
 import {
@@ -339,12 +338,15 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
                 onChange={(event) => browseTo(filter, event.target.value)}
               />
             </label>
-            <AstryxButton
-              variant="primary"
-              label={t("memory.newRecord")}
-              icon={<Plus size={16} aria-hidden="true" />}
+            <button
+              type="button"
+              aria-label={t("memory.newRecord")}
               onClick={() => setEditing({ type: "new" })}
-            />
+              className="inline-flex h-control shrink-0 items-center gap-2 rounded-input bg-text px-3 text-ui-label font-medium text-bg transition-opacity hover:opacity-90"
+            >
+              <Plus size={15} aria-hidden="true" />
+              {t("memory.newRecord")}
+            </button>
             <DropdownMenu
               placement="below"
               alignment="end"
@@ -425,9 +427,21 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
         )}
         {records.isPending && <p role="status">{t("common.loading")}</p>}
         {records.isSuccess && reviews.isSuccess && !visible.length && !proposals.length && (
-          <p className="py-8 text-center text-ui-label text-muted">
-            {t(runFilter ? "memory.noSuggestions" : "memory.noRecords")}
-          </p>
+          runFilter ? (
+            <EmptyState title={t("memory.noSuggestions")} compact />
+          ) : q.trim() ? (
+            <EmptyState title={t("memory.noMatches")} description={t("memory.noMatchesDescription")} />
+          ) : filter === "pending" ? (
+            <EmptyState title={t("memory.emptyPending")} description={t("memory.emptyPendingDescription")} />
+          ) : filter === "archived" ? (
+            <EmptyState title={t("memory.emptyArchived")} description={t("memory.emptyArchivedDescription")} />
+          ) : filter === "profile" ? (
+            <EmptyState title={t("memory.emptyProfile")} description={t("memory.emptyProfileDescription")} />
+          ) : filter === "project" ? (
+            <EmptyState title={t("memory.emptyProject")} description={t("memory.emptyProjectDescription")} />
+          ) : (
+            <EmptyState title={t("memory.noRecords")} description={t("memory.noRecordsDescription")} />
+          )
         )}
         {(proposals.length > 0 || visible.length > 0) && (
           <div className="divide-y divide-faint overflow-hidden rounded-card border border-border bg-surface-raised">

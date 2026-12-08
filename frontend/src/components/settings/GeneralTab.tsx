@@ -86,7 +86,7 @@ export function GeneralTab() {
       <section aria-labelledby="settings-appearance-title" className="settings-studio-card rounded-card p-5">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
-            <h3 id="settings-appearance-title" className="text-ui-body font-semibold tracking-[-0.015em] text-text">{t("settings.appearance.label")}</h3>
+            <h3 id="settings-appearance-title" className="text-ui-label font-semibold tracking-[-0.01em] text-text">{t("settings.appearance.label")}</h3>
 
           </div>
           <SettingsSaveMode automatic />
@@ -103,8 +103,8 @@ export function GeneralTab() {
                 className={cn(
                   "group rounded-card p-3 text-left outline-none transition-[background-color,box-shadow] duration-fast ease-standard focus-visible:ring-2 focus-visible:ring-accent",
                   active
-                    ? "bg-accent-soft/35 ring-2 ring-accent"
-                    : "bg-surface/85 hover:bg-surface-hover/75",
+                    ? "bg-surface-selected ring-1 ring-strong"
+                    : "bg-surface hover:bg-surface-hover",
                 )}
               >
                 <ThemePreviewThumb mode={value} resolvedSystem={systemTheme} />

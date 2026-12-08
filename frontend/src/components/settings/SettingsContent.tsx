@@ -171,7 +171,7 @@ export function SettingsContent({ scope, onClose }: { scope: string | null; onCl
         <nav role="tablist" aria-orientation="vertical" aria-label={t("nav.settings")} onKeyDown={handleNavKeyDown} className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto pr-0.5">
           {TABS.map((item) => (
             <div key={item.id} className="shrink-0">
-            {GROUP_STARTS[item.id] && <p role="presentation" className={cn("px-2.5 pb-1.5 text-[11.5px] font-medium text-muted", item.id !== "general" && "mt-4 border-t border-faint pt-3")}>{t(GROUP_STARTS[item.id]!)}</p>}
+            {GROUP_STARTS[item.id] && <p role="presentation" className={cn("px-2.5 pb-1.5 text-[12px] font-medium leading-4 text-muted", item.id !== "general" && "mt-4 border-t border-faint pt-3")}>{t(GROUP_STARTS[item.id]!)}</p>}
             <button
               type="button"
               role="tab"
@@ -185,7 +185,7 @@ export function SettingsContent({ scope, onClose }: { scope: string | null; onCl
               className={cn(
                 "relative flex h-11 w-full shrink-0 items-center gap-3 rounded-card px-3 text-ui-label outline-none transition-[color,background-color,box-shadow] duration-fast ease-standard md:h-9 md:gap-2.5 md:rounded-input md:px-2.5",
                 tab === item.id
-                  ? "bg-surface-raised font-medium text-text shadow-sm md:before:absolute md:before:left-0 md:before:h-4 md:before:w-[3px] md:before:rounded-r-full md:before:bg-accent md:before:content-['']"
+                  ? "bg-surface-selected font-medium text-text md:before:absolute md:before:left-0 md:before:h-4 md:before:w-[3px] md:before:rounded-r-full md:before:bg-accent md:before:content-['']"
                   : "font-normal text-muted hover:bg-surface-hover hover:text-text",
               )}
             >
@@ -205,8 +205,8 @@ export function SettingsContent({ scope, onClose }: { scope: string | null; onCl
             <div className="flex min-w-0 items-center gap-2">
               <IconButton icon={ChevronLeft} label={t("settings.backToSettings")} size="standard" className="h-8 w-8 rounded-full hover:bg-surface-hover md:hidden" data-settings-mobile-only="true" onClick={() => setMobileMenuOpen(true)} />
               <div className="min-w-0">
-                <h1 id="settings-panel-title" className={cn("truncate text-[22px] font-semibold leading-7 tracking-[-0.03em] text-text", activeTab.labelKey === activeTab.titleKey && "md:sr-only")}>{t(activeTab.titleKey)}</h1>
-                <p className="mt-1 flex items-center gap-1.5 text-ui-caption text-muted"><Icon icon={scopeIcon} size={13} className="shrink-0 text-accent" />{scopeLabel}</p>
+                <h1 id="settings-panel-title" className="truncate text-[20px] font-semibold leading-7 tracking-[-0.02em] text-text">{t(activeTab.titleKey)}</h1>
+                <p className="mt-1 flex items-center gap-1.5 text-[12px] leading-4 text-muted"><Icon icon={scopeIcon} size={12} className="shrink-0 text-muted" />{scopeLabel}</p>
               </div>
             </div>
             <IconButton

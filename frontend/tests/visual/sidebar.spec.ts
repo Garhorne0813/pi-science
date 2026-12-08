@@ -16,7 +16,7 @@ test("desktop sidebar presents one stable navigation column", async ({ page }, t
   await expect(panel.getByRole("button", { name: "New conversation" })).toBeVisible();
   await expect(panel.getByRole("button", { name: "Files", exact: true })).toBeVisible();
   await expect(panel.getByRole("link", { name: KNOWLEDGE })).toHaveAttribute("aria-current", "page");
-  await expect(panel.getByRole("link", { name: "Run history", exact: true })).toBeVisible();
+  await expect(panel.getByRole("link", { name: "Executions", exact: true })).toBeVisible();
   await expect(panel.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
   await expect(page.locator("[data-workspace-rail-slot]")).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("sidebar-expanded.png") });
@@ -83,7 +83,7 @@ test("primary links highlight only their exact page", async ({ page }, testInfo)
   await expect(page).toHaveURL(new RegExp(`${root}/session/${VISUAL_SESSION}$`));
   await expect(panel.getByRole("button", { name: "Files", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("region", { name: "Workspace file tree" })).toBeVisible();
-  for (const [path, label] of [["memory", KNOWLEDGE], ["runs", "Run history"]] as const) {
+  for (const [path, label] of [["memory", KNOWLEDGE], ["runs", "Executions"]] as const) {
     const item = panel.getByRole("link", { name: label });
     await item.click();
     await expect(page).toHaveURL(new RegExp(`${root}/${path}$`));
@@ -159,7 +159,7 @@ test("navigation controls fit supported sidebar widths and short windows", async
     const panel = page.locator(PANEL);
     const panelBox = (await panel.boundingBox())!;
     expect(Math.abs(panelBox.width - width)).toBeLessThanOrEqual(1);
-    for (const [role, name] of [["button", "New conversation"], ["button", "Files"], ["link", KNOWLEDGE], ["link", "Run history"], ["button", "Settings"]] as const) {
+    for (const [role, name] of [["button", "New conversation"], ["button", "Files"], ["link", KNOWLEDGE], ["link", "Executions"], ["button", "Settings"]] as const) {
       const box = await panel.getByRole(role, { name, exact: true }).boundingBox();
       expect(box).not.toBeNull();
       expect(box!.x).toBeGreaterThanOrEqual(panelBox.x - 1);

@@ -142,6 +142,29 @@ it.each(["record", "proposal"])("keeps the original %s CAS while refreshing an o
   expect(screen.getByRole("textbox", { name: "Body" })).toHaveValue("Original draft edit");
 });
 
+it("distinguishes an empty collection from an empty scope filter", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), "http://localhost");
+    const data = url.pathname.endsWith("/records")
+      ? { records: [], total: 0, page: 1, pageSize: 20, totalPages: 1 }
+      : url.pathname.endsWith("/reviews")
+        ? { records: [], proposals: [] }
+        : { projectId: "p", pendingCount: 0, enabled: true };
+    return new Response(JSON.stringify(data), { status: 200, headers: { "content-type": "application/json" } });
+  }));
+  mount();
+  expect(await screen.findByText("No memories yet")).toBeVisible();
+
+  fireEvent.click(screen.getByRole("button", { name: "User memories" }));
+  expect(await screen.findByText("No user memories yet")).toBeVisible();
+
+  fireEvent.click(screen.getByRole("button", { name: "Project memories" }));
+  expect(await screen.findByText("No project memories yet")).toBeVisible();
+
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search memories" }), { target: { value: "missing" } });
+  expect(await screen.findByText("No matching memories")).toBeVisible();
+});
+
 it("preserves a concurrent pin while saving a content-only draft", async () => {
   record = { ...initial, kind: "preference", status: "active", pinned: false };
   const client = mount();

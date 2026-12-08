@@ -38,7 +38,7 @@ export function WorkspaceProjectSwitcher({ cwd }: { cwd: string }) {
           className="flex min-w-0 flex-1 items-center gap-2 rounded-input px-2 py-1.5 text-left text-text transition-colors hover:bg-surface-hover"
           aria-label={t("projects.switchProject")}
         >
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-input bg-accent-soft text-accent"><FolderOpen size={15} /></span>
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-input bg-surface-2 text-muted"><FolderOpen size={15} /></span>
           <span className="min-w-0 flex-1 truncate text-ui-body font-semibold tracking-[-0.015em]">{workspacePathLeaf(cwd)}</span>
           <ChevronDown size={15} className="shrink-0 text-muted" />
         </button>

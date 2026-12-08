@@ -51,7 +51,6 @@ function ScopedApprovalModeMenu({ cwd, sessionId, disabled, noticeTarget }: Appr
   const [resetKind, setResetKind] = useState<"runtime" | "kernel" | null>(null);
   const requests = useRef<ApprovalRequests | null>(null);
   const channel = useRef<BroadcastChannel | null>(null);
-  const menuTrigger = useRef<HTMLButtonElement | null>(null);
   const labels = { ask: zh ? "请求批准" : "Ask for approval", auto: zh ? "帮我批准" : "Approve safe actions", full: zh ? "完全访问" : "Full access" };
   const descriptions = {
     ask: zh ? "新增网络权限和需要审批的工具调用时询问" : "Ask for new network permissions and approval-gated tools",
@@ -253,7 +252,6 @@ function ScopedApprovalModeMenu({ cwd, sessionId, disabled, noticeTarget }: Appr
       {resetKind && <ComposerNotice>{resetKind === "runtime" ? (zh ? "已重置运行环境以重新绑定权限，内核变量已清除。" : "Runtime reset to rebind permissions; kernel variables were cleared.") : (zh ? "已回收旧权限内核，内核变量已清除；会话运行环境保持连接。" : "Old kernel permissions were revoked; kernel variables were cleared. The conversation runtime remains connected.")}</ComposerNotice>}
       {statusMessage && (
         <ComposerNotice error={Boolean(error)} actions={<>
-          {defaultUnavailable && <button type="button" disabled={busy || disabled} onClick={() => menuTrigger.current?.click()}>{chooseLabel}</button>}
           {retry && <button type="button" disabled={busy || disabled} onClick={() => void change(retry.mode, retry.revision)}>{zh ? "重试" : "Retry"}</button>}
           {(readFailed || (defaultUnavailable && error) || (!retry && failure?.kind === "change")) && (
             <button type="button" disabled={busy} onClick={reload}>{reloadLabel}</button>
@@ -275,13 +273,13 @@ function ScopedApprovalModeMenu({ cwd, sessionId, disabled, noticeTarget }: Appr
         renderTrigger={(triggerProps) => (
           <button
             {...triggerProps}
-            ref={(element) => { triggerProps.ref(element); menuTrigger.current = element; }}
+            ref={triggerProps.ref}
             type="button"
             aria-label={menuLabel}
             aria-describedby={statusId}
             title={`${menuLabel}: ${statusDescription}`}
             disabled={disabled || busy}
-            className={`composer-approval-trigger flex min-h-7 min-w-7 items-center gap-1 rounded-input px-2 py-1 text-xs enabled:hover:bg-surface-2 disabled:cursor-not-allowed ${modeConfirmed && approval.mode === "full" ? "text-orange-500" : !modeConfirmed && error ? "text-error-text" : "text-muted"}`}
+            className={`composer-approval-trigger flex min-h-8 min-w-8 items-center gap-1 rounded-input px-2 py-1 text-ui-label enabled:hover:bg-surface-2 disabled:cursor-not-allowed ${modeConfirmed && approval.mode === "full" ? "text-orange-500" : !modeConfirmed && error ? "text-error-text" : "text-muted"}`}
           >
             <Icon size={14} aria-hidden="true" className={busy ? "shrink-0 motion-safe:animate-spin" : "shrink-0"} />
             <span className="composer-approval-label truncate">{statusLabel}</span>

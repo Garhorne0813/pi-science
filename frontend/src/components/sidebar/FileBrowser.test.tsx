@@ -144,6 +144,32 @@ describe("FileBrowser", () => {
     await vi.waitFor(() => expect(useUiStore.getState().inspectorData).toMatchObject({ path: "results/final/report.csv", cwd: "proj" }));
   });
 
+  it("shows a retryable error for a failed search instead of an empty result", async () => {
+    files.directory.mockResolvedValueOnce({ entries: [], breadcrumbs: [] });
+    files.search.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce([
+      { name: "report.csv", path: "report.csv", isDir: false, size: 1, modified: 1 },
+    ]);
+    render(<FileBrowser cwd="proj" embedded mode="page" />);
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search files by name or type" }), { target: { value: "report" } });
+    expect(await screen.findByText("Unable to search files")).toBeInTheDocument();
+    expect(screen.queryByText("No files to show")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("button", { name: /report\.csv/ })).toBeInTheDocument();
+    expect(screen.queryByText("Unable to search files")).not.toBeInTheDocument();
+  });
+
+  it("separates an empty search result from an empty directory", async () => {
+    files.directory.mockResolvedValueOnce({ entries: [], breadcrumbs: [] });
+    files.search.mockResolvedValueOnce([]);
+    render(<FileBrowser cwd="proj" embedded mode="page" />);
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search files by name or type" }), { target: { value: "missing" } });
+    expect(await screen.findByText("No matching files")).toBeInTheDocument();
+    expect(screen.queryByText("No files to show")).not.toBeInTheDocument();
+  });
+
   it("highlights the file currently shown in the preview pane", async () => {
     files.directory.mockResolvedValueOnce({
       entries: [{ name: "active.md", path: "active.md", isDir: false, size: 1, modified: 1 }],
@@ -429,6 +455,45 @@ describe("FileBrowser", () => {
       "dir10", "file2.csv", "file10.csv",
     ]);
     expect(screen.getByRole("button", { name: "dir2" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("clears a failed root load when a later background refresh succeeds", async () => {
+    vi.useFakeTimers();
+    files.sidebar.mockRejectedValueOnce(new Error("offline"));
+    render(<FileBrowser cwd="proj" embedded />);
+
+    await act(async () => {});
+    expect(screen.getByText("Unable to load files")).toBeInTheDocument();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(screen.queryByText("Unable to load files")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "work" })).toBeInTheDocument();
+  });
+
+  it("ignores a stale root failure after a newer listing succeeds", async () => {
+    let rejectFirst!: (error: Error) => void;
+    files.sidebar.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }));
+    render(<FileBrowser cwd="proj" embedded />);
+    await act(async () => {});
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh files" }));
+    expect(await screen.findByRole("button", { name: "work" })).toBeInTheDocument();
+
+    await act(async () => rejectFirst(new Error("offline")));
+    expect(screen.queryByText("Unable to load files")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "work" })).toBeInTheDocument();
+  });
+
+  it("keeps the existing listing when a refresh fails", async () => {
+    render(<FileBrowser cwd="proj" embedded />);
+    await screen.findByRole("button", { name: "work" });
+
+    files.sidebar.mockRejectedValueOnce(new Error("offline"));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh files" }));
+    await act(async () => {});
+
+    expect(screen.getByRole("button", { name: "work" })).toBeInTheDocument();
+    expect(screen.queryByText("Unable to load files")).not.toBeInTheDocument();
   });
 
   it("pauses embedded requests while inactive and refreshes immediately when shown again", async () => {

@@ -22,7 +22,7 @@ export function MemoryBrowseControls({
           key={value}
           aria-pressed={filter === value}
           onClick={() => onChange(value)}
-          className="aria-pressed:border-accent aria-pressed:bg-accent-soft aria-pressed:text-accent"
+          className="text-ui-label aria-pressed:border-strong aria-pressed:bg-surface-selected aria-pressed:text-text"
         >
           {t(`memory.browse.${value}`)}
           {value === "pending" ? ` (${pending === null ? t("common.unknownCount") : pending ?? "…"})` : ""}

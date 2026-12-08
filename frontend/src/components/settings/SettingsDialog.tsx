@@ -43,7 +43,7 @@ export function SettingsDialog() {
       <div className="settings-page settings-scroll settings-studio-canvas min-w-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex min-h-full w-full max-w-[760px] flex-col md:px-8">
           <header className="sticky top-0 z-10 flex shrink-0 items-center justify-between gap-card border-b border-faint bg-surface/90 px-card py-panel backdrop-blur-md md:px-0 md:py-5">
-            <h1 className="text-ui-title font-semibold tracking-[-0.025em] text-text">{t("nav.settings")}</h1>
+            <h1 className="text-[20px] font-semibold leading-7 tracking-[-0.02em] text-text">{t("nav.settings")}</h1>
             <IconButton
               icon={X}
               label={t("common.close")}

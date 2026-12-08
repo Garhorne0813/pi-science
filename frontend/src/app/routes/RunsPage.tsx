@@ -1,12 +1,12 @@
 import { useDeferredValue, useEffect, useState, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import type { ArtifactManifest, ExecutionLog, ExecutionRecord } from "@pi-science/contracts";
 import { useFeedback } from "../../components/feedback/feedback-context";
 import { WorkspacePage, WorkspacePageHeader } from "../../components/layout/WorkspacePage";
 import { SettingsSelectMenu } from "../../components/settings/SettingsSelectMenu";
-import { Button } from "../../components/ui/controls";
+import { Button, EmptyState } from "../../components/ui/controls";
 import { ExecutionDetails } from "../../components/runs/ExecutionDetails";
 import { ExecutionLedger } from "../../components/runs/ExecutionLedger";
 import { RunsToolbar } from "../../components/runs/RunsToolbar";
@@ -225,15 +225,23 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
             {t("common.loading")}
           </p>
         )
-      ) : (
-        <p
-          role="status"
-          className={
-            sessionsLoading ? "text-ui-label text-muted" : "py-8 text-center text-ui-label text-muted"
-          }
-        >
-          {t(sessionsLoading ? "common.loading" : "runs.noSessions")}
+      ) : sessionsLoading ? (
+        <p role="status" className="text-ui-label text-muted">
+          {t("common.loading")}
         </p>
+      ) : (
+        <EmptyState
+          title={t("runs.noSessions")}
+          description={t("runs.noSessionsDescription")}
+          actions={(
+            <Link
+              to={`${root}/new`}
+              className="inline-flex h-control items-center rounded-input bg-text px-3 text-ui-label font-medium text-bg transition-opacity hover:opacity-90"
+            >
+              {t("runs.startConversation")}
+            </Link>
+          )}
+        />
       )}
     </WorkspacePage>
   );
@@ -336,9 +344,10 @@ function SessionHistory({
         </p>
       ) : (
         !history.isError && (
-          <p role="status" className="py-8 text-center text-ui-label text-muted">
-            {t("runs.emptyState")}
-          </p>
+          <EmptyState
+            title={t("runs.emptyState")}
+            description={t(search.trim() || onlyErrors ? "runs.emptyFiltered" : "runs.emptyStateDescription")}
+          />
         )
       )}
       {history.hasNextPage && (

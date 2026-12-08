@@ -37,6 +37,43 @@ controls, and caption size for subordinate metadata. Use the existing density
 utilities for panel, toolbar, and Composer geometry. Check actual touch targets
 on narrow layouts.
 
+## Desktop visual refinement (issue #337)
+
+The desktop workbench is neutral-first and content-led. Surfaces carry the
+hierarchy; brand cobalt stays on links, focus rings, selection indicators, and
+semantic status. It is not the default fill for large areas.
+
+- **Actions.** New conversation is a quiet bordered control. Send and
+  stop use the high-contrast neutral pair `bg-text text-bg`; disabled send
+  keeps `bg-surface-2 text-muted`. Workspace creation and Memory creation use
+  the same neutral solid treatment so the main action stays unambiguous
+  without turning the page blue.
+- **Surfaces.** Sidebar, selected navigation rows, file-tree selection, and
+  user bubbles use neutral background tokens (`surface`, `surface-selected`,
+  `background-muted`). Selected rows rely on the neutral fill plus the existing
+  accent indicator, not a raised shadow. Ordinary cards use a hairline border;
+  only popovers, dialogs, and the Composer keep elevation.
+- **Typography.** Body copy is 14px, navigation and controls are 13–14px,
+  supporting metadata is 12px, tool-page titles are 20px, and the Projects
+  page title is 24–28px. Keep Inter and JetBrains Mono and the existing
+  `text-ui-*` utilities.
+- **Density.** The shell keeps one 240px context panel with its drag and
+  collapse behavior. Composer toolbar controls are 32px, the New conversation
+  control is 38px (`h-new-session`), the conversation header is 40px, and the
+  Inspector tab bar is 40px. Tool pages share `WorkspacePage`: 20px title,
+  13px description, 16px vertical rhythm, one back link, and one toolbar row.
+- **States.** Model configuration loading is a Composer notice; a failed model
+  or approval read stays an error notice with a retry or Settings destination.
+  The inline approval and model controls own selection, so setup notices do
+  not repeat those actions. Files show a retryable error instead of an empty
+  folder. Memory separates a truly empty collection from a filtered/search
+  miss. Executions separates an empty history from a filtered miss and keeps
+  the `Executions` term consistent with its navigation label.
+- **Scope.** This refinement changes tokens, classes, and shared state
+  components only. It does not add a component library, provider, rail, route,
+  animation, or viewer behavior, and scientific chart and document palettes
+  remain unchanged.
+
 ## Choosing controls
 
 Import public components from `@astryxdesign/core/<Component>`. Use Astryx

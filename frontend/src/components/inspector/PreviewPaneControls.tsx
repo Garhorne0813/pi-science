@@ -8,7 +8,7 @@ export function PreviewFileTreeToggle() {
   const { t } = useTranslation();
   const open = useUiStore((state) => state.fileTreeOpen);
   const setOpen = useUiStore((state) => state.setFileTreeOpen);
-  return <IconButton icon={FolderTree} label={t(open ? "files.hideTree" : "files.showTree")} size="standard"
+  return <IconButton icon={FolderTree} iconSize="sm" label={t(open ? "files.hideTree" : "files.showTree")} size="standard"
     data-preview-tree-toggle="" className="preview-touch-control" aria-pressed={open} onClick={() => setOpen(!open)} />;
 }
 
@@ -30,13 +30,14 @@ export function PreviewPaneControls({ embedded = false, inert = false, showFileT
 
   return (
     <div inert={inert} aria-hidden={inert || undefined} className={cn(
-      "flex shrink-0 items-center gap-0.5",
-      !embedded && "fixed right-2 top-0 z-30 h-control",
+      "flex shrink-0 items-center gap-1",
+      !embedded && "preview-pane-controls fixed right-2 top-0 z-30 border-b border-transparent",
     )}>
       {showFileTreeToggle && <PreviewFileTreeToggle />}
       {embedded && inspectorOpen && hasTabs && layoutControl}
       <IconButton
         icon={visibilityIcon}
+        iconSize="sm"
         label={t(inspectorOpen ? "shell.hideInspector" : "shell.showInspector")}
         size="standard"
         className="preview-touch-control"

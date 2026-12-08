@@ -202,8 +202,8 @@ describe("WorkspaceCommandPalette", () => {
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     const secondDialog = await screen.findByRole("dialog", { name: "Command palette" });
     const secondInput = within(secondDialog).getByRole("combobox");
-    fireEvent.change(secondInput, { target: { value: "Run history" } });
-    fireEvent.click(await within(secondDialog).findByRole("option", { name: "Run history" }));
+    fireEvent.change(secondInput, { target: { value: "Executions" } });
+    fireEvent.click(await within(secondDialog).findByRole("option", { name: "Executions" }));
     expect(screen.getByTestId("palette-location")).toHaveTextContent("/workspace/%2Fproj/runs");
   });
 

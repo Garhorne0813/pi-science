@@ -12,6 +12,7 @@ import { useUiStore } from "../../lib/ui";
 import { cn } from "../../lib/ui";
 import { useRequiredWorkspaceCwd } from "../../lib/workspace";
 import { agentActionTextByTurns } from "../../lib/conversation";
+import { IconButton } from "../../components/ui/Icon";
 import { SessionExecutionButton } from "../../components/conversation/SessionExecutionButton";
 import { ConversationComposer } from "../../components/conversation/ConversationComposer";
 import { ConversationWelcome } from "../../components/conversation/ConversationWelcome";
@@ -242,7 +243,7 @@ export function LiveSessionPage() {
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
-      {!showRuns && <header className="relative flex h-11 shrink-0 items-center justify-between gap-2 border-b border-faint bg-bg/95 px-6 pr-24 backdrop-blur-sm">
+      {!showRuns && <header className="conversation-header relative flex shrink-0 items-center justify-between gap-2 border-b border-faint bg-bg pl-5" style={{ paddingRight: "var(--conversation-header-pr, 1rem)" }}>
         <div className="flex min-w-0 items-center gap-2.5">
           <span className={cn("h-2 w-2 shrink-0 rounded-full transition-colors duration-normal",
             working ? "bg-accent" : status === "ready" ? "bg-ok" : status === "connecting" ? "bg-warn" : status === "error" ? "bg-error" : "bg-muted"
@@ -251,11 +252,8 @@ export function LiveSessionPage() {
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {sessionId && activeSessionId === sessionId && (
-            <button type="button" aria-label={t("notebook.openSessionKernel")} title={t("notebook.openSessionKernel")}
-              onClick={() => openInspector({ variant: "notebook-panel" })}
-              className="flex h-7 w-7 items-center justify-center rounded-full text-muted hover:bg-surface-2 hover:text-text">
-              <Braces size={14} aria-hidden="true" />
-            </button>
+            <IconButton icon={Braces} iconSize="sm" size="standard" label={t("notebook.openSessionKernel")}
+              className="preview-touch-control" onClick={() => openInspector({ variant: "notebook-panel" })} />
           )}
           <SessionExecutionButton cwd={workspaceCwd} sessionId={sessionId} onOpen={() => setSearchParams({ view: "runs" })} />
         </div>

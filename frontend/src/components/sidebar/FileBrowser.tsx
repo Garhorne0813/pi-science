@@ -10,6 +10,7 @@ import { absoluteWorkspacePath } from "../../lib/files/workspace-path";
 import { SIDEBAR_FILE_LIMIT, downloadWorkspaceFile, sortFileEntries, subscribeWorkspaceFileEvents, workspaceFiles, type WorkspaceGitLineStats } from "../../lib/workspace";
 import { baseName, createDraft, editErrorFor, parentDir, planCommit, projectEditRows, renameDraft, type EditRow, type FileKind, type InlineEditDraft } from "../../lib/workspace/inline-file-edit";
 import { useFeedback } from "../feedback/feedback-context";
+import { ErrorState } from "../ui/controls";
 import { iconForFile } from "../files/file-icon";
 import { InlineNameInput } from "../files/InlineNameInput";
 import { refreshInspectorAfterRename } from "../files/refresh-inspector-after-rename";
@@ -118,6 +119,9 @@ export function FileBrowser({
   const draftRef = useRef<InlineEditDraft | null>(null);
   const updateDraft = (next: InlineEditDraft | null) => { draftRef.current = next; setDraft(next); };
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchAttempt, setSearchAttempt] = useState(0);
   const [readyCwd, setReadyCwd] = useState<string | null>(null);
   const [gitRefresh, setGitRefresh] = useState(0);
   const [expanded, setExpanded] = useState(false);
@@ -303,6 +307,7 @@ export function FileBrowser({
     if (!quiet) {
       visibleLoadTokenRef.current = token;
       setLoading(true);
+      setLoadError(null);
     }
     try {
       const rootEntries = fullTreeMode
@@ -310,6 +315,7 @@ export function FileBrowser({
         : await workspaceFiles.sidebar(cwd, signal, recentRootPathsRef.current);
       if (token !== requestTokenRef.current || signal?.aborted) return;
       setEntries(rootEntries);
+      setLoadError(null);
       if (!initializedRef.current && token === visibleLoadTokenRef.current) {
         visibleLoadTokenRef.current = null;
         setLoading(false);
@@ -364,7 +370,12 @@ export function FileBrowser({
         }
       }
     } catch (error) {
-      if (!signal?.aborted) toast(error instanceof Error ? error.message : t("files.loadError"), "error");
+      // A stale request must not publish a failure over a newer listing.
+      if (token === requestTokenRef.current && !signal?.aborted) {
+        const message = error instanceof Error ? error.message : t("files.loadError");
+        setLoadError(message);
+        toast(message, "error");
+      }
     } finally {
       if (token === requestTokenRef.current && !signal?.aborted) {
         setReadyCwd(cwd);
@@ -382,6 +393,8 @@ export function FileBrowser({
     initializedRef.current = false;
     requestTokenRef.current += 1;
     setReadyCwd(null);
+    setLoadError(null);
+    setSearchError(null);
     openFoldersRef.current = new Set();
     setOpenFolders(new Set());
     setFolderStates(new Map());
@@ -462,18 +475,35 @@ export function FileBrowser({
     if (!fullTreeMode || !normalizedSearch) {
       setSearchResults([]);
       setSearchLoading(false);
+      setSearchError(null);
       return;
     }
     const controller = new AbortController();
+    // Treat the debounce window as loading; otherwise an empty result flashes
+    // before the search has actually run.
+    setSearchLoading(true);
+    setSearchError(null);
     const timer = window.setTimeout(() => {
-      setSearchLoading(true);
       void workspaceFiles.search(cwd, normalizedSearch, controller.signal)
-        .then((results) => { if (!controller.signal.aborted) setSearchResults(results); })
-        .catch((error) => { if (!controller.signal.aborted) toast(error instanceof Error ? error.message : t("files.loadError"), "error"); })
+        .then((results) => {
+          if (controller.signal.aborted) return;
+          setSearchResults(results);
+          setSearchError(null);
+        })
+        .catch((error) => {
+          if (controller.signal.aborted) return;
+          const message = error instanceof Error ? error.message : t("files.searchError");
+          // The previous query's rows no longer describe this search.
+          setSearchResults([]);
+          setSearchError(message);
+          toast(message, "error");
+        })
         .finally(() => { if (!controller.signal.aborted) setSearchLoading(false); });
     }, 200);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [cwd, normalizedSearch, fullTreeMode, t, toast]);
+  }, [cwd, normalizedSearch, fullTreeMode, searchAttempt, t, toast]);
+
+  const retrySearch = () => setSearchAttempt((attempt) => attempt + 1);
 
   const handleClick = (entry: TreeEntry) => {
     if (entry.isDir) {
@@ -1021,8 +1051,8 @@ export function FileBrowser({
             className={cn(
               "relative flex h-8 w-full min-w-0 items-center gap-2 truncate rounded-small px-2 text-left text-ui-caption transition-[color,background-color,box-shadow] duration-fast ease-standard focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
               isActiveFile
-                ? "bg-surface-raised font-medium text-text shadow-sm before:absolute before:left-0 before:h-4 before:w-[2.5px] before:rounded-r-full before:bg-accent before:content-['']"
-                : "text-text/85 hover:bg-surface-hover/85 hover:text-text",
+                ? "bg-surface-selected font-medium text-text before:absolute before:left-0 before:h-4 before:w-[2.5px] before:rounded-r-full before:bg-accent before:content-['']"
+                : "text-text/85 hover:bg-surface-hover hover:text-text",
               isReferenced && "bg-accent/10 text-accent ring-1 ring-inset ring-accent/25",
               locatedPath === e.path && "bg-accent/15 text-accent ring-2 ring-inset ring-accent/40",
               dropTarget?.path === e.path && dropTarget.valid && "bg-accent-soft/55 ring-2 ring-inset ring-accent/60",
@@ -1040,7 +1070,7 @@ export function FileBrowser({
             <Icon
               icon={e.isDir ? (isOpen ? FolderOpen : Folder) : fileGlyph!.icon}
               size="sm"
-              className={cn("shrink-0 transition-colors duration-fast", e.isDir ? (isOpen ? "text-accent" : "text-accent/70") : fileGlyph!.tone)}
+              className={cn("shrink-0 transition-colors duration-fast", e.isDir ? (isOpen ? "text-text" : "text-muted") : "text-muted")}
             />
             <span className="min-w-0 flex-1 truncate">{e.displayName ?? e.name}</span>
             {isReferenced && <span aria-hidden="true" className="inline-flex shrink-0 items-center gap-1 text-[10px] font-medium text-accent"><Link2 size={11} />{fullTreeMode && t("files.referenced")}</span>}
@@ -1131,32 +1161,31 @@ export function FileBrowser({
         <div className="h-px shrink-0 bg-faint" />
       ))}
       <div className="flex min-h-0 flex-1 flex-col pt-2">
-        {fullTreeMode && (
-          <label className="mx-2 mb-2 flex h-9 shrink-0 items-center gap-2 rounded-input bg-surface-2 px-2.5 text-muted transition-[background-color,box-shadow] duration-fast ease-standard focus-within:bg-surface-raised focus-within:shadow-sm">
-            <Icon icon={Search} size="sm" className="shrink-0" />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
-              aria-label={t("files.search")}
-              placeholder={t("files.searchPlaceholder")}
-              className="min-w-0 flex-1 bg-transparent text-sm text-text outline-none placeholder:text-muted/70"
-            />
-            {searchLoading ? <Icon icon={Loader2} size="xs" className="shrink-0 animate-spin" /> : searchQuery && (
-              <button
-                type="button"
-                aria-label={t("files.clearSearch")}
-                title={t("files.clearSearch")}
-                onClick={() => setSearchQuery("")}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-input hover:bg-surface-hover hover:text-text"
-              >
-                <Icon icon={X} size="xs" />
-              </button>
-            )}
-          </label>
-        )}
-        <div className="flex items-center">
-          {embedded ? <span className="flex-1 px-2 text-ui-caption font-medium text-muted">{t("nav.files")}</span> : <button
+        <div className={cn("flex items-center gap-1.5", fullTreeMode ? "mx-2 mb-2" : "px-1")}>
+          {fullTreeMode ? (
+            <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-input bg-surface-2 px-2.5 text-muted transition-[background-color,box-shadow] duration-fast ease-standard focus-within:bg-surface-raised focus-within:shadow-sm">
+              <Icon icon={Search} size="sm" className="shrink-0" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                aria-label={t("files.search")}
+                placeholder={t("files.searchPlaceholder")}
+                className="min-w-0 flex-1 bg-transparent text-ui-label text-text outline-none placeholder:text-muted/70"
+              />
+              {searchLoading ? <Icon icon={Loader2} size="xs" className="shrink-0 animate-spin" /> : searchQuery && (
+                <button
+                  type="button"
+                  aria-label={t("files.clearSearch")}
+                  title={t("files.clearSearch")}
+                  onClick={() => setSearchQuery("")}
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-input hover:bg-surface-hover hover:text-text"
+                >
+                  <Icon icon={X} size="xs" />
+                </button>
+              )}
+            </label>
+          ) : embedded ? <span className="flex-1 px-2 text-ui-caption font-medium text-muted">{t("nav.files")}</span> : <button
             type="button"
             onClick={() => { setExpanded(!expanded); if (!expanded) void loadFiles(); }}
             className="flex h-tool min-w-0 flex-1 items-center gap-1.5 px-2 text-ui-caption font-medium text-muted hover:text-text"
@@ -1164,45 +1193,47 @@ export function FileBrowser({
             <Icon icon={expanded ? ChevronDown : ChevronRight} size="xs" />
             <span className="truncate">{t("nav.files")}</span>
           </button>}
-          <button
-            type="button"
-            aria-label={t("files.newFile")}
-            title={t("files.newFile")}
-            onClick={() => startCreate("file", null)}
-            className="flex h-tool w-tool shrink-0 items-center justify-center rounded-small text-muted transition-[color,background-color,box-shadow] duration-fast ease-standard hover:bg-surface-raised hover:text-text hover:shadow-sm"
-          >
-            <Icon icon={FilePlus} size="xs" />
-          </button>
-          <button
-            type="button"
-            aria-label={t("files.newFolder")}
-            title={t("files.newFolder")}
-            onClick={() => startCreate("dir", null)}
-            className="flex h-tool w-tool shrink-0 items-center justify-center rounded-small text-muted transition-[color,background-color,box-shadow] duration-fast ease-standard hover:bg-surface-raised hover:text-text hover:shadow-sm"
-          >
-            <Icon icon={FolderPlus} size="xs" />
-          </button>
-          {fullTreeMode && gitRepository && (
+          <div className="flex shrink-0 items-center">
             <button
               type="button"
-              aria-label={t("files.changedOnly")}
-              title={t("files.changedOnly")}
-              aria-pressed={changedOnly}
-              onClick={() => setChangedOnly((value) => !value)}
-              className={cn("flex h-tool w-tool shrink-0 items-center justify-center rounded-input text-muted transition-colors hover:bg-surface-hover hover:text-text", changedOnly && "bg-accent/10 text-accent")}
+              aria-label={t("files.newFile")}
+              title={t("files.newFile")}
+              onClick={() => startCreate("file", null)}
+              className="flex h-tool w-tool shrink-0 items-center justify-center rounded-small text-muted transition-[color,background-color] duration-fast ease-standard hover:bg-surface-hover hover:text-text"
             >
-              <Icon icon={ListFilter} size="xs" />
+              <Icon icon={FilePlus} size="xs" />
             </button>
-          )}
-          <button
-            type="button"
-            aria-label={t("files.refresh", { defaultValue: "Refresh files" })}
-            title={t("files.refresh", { defaultValue: "Refresh files" })}
-            onClick={refreshFiles}
-            className="flex h-tool w-tool shrink-0 items-center justify-center rounded-small text-muted transition-[color,background-color,box-shadow] duration-fast ease-standard hover:bg-surface-raised hover:text-text hover:shadow-sm"
-          >
-            <Icon icon={RefreshCw} size="xs" className={loading ? "animate-spin" : ""} />
-          </button>
+            <button
+              type="button"
+              aria-label={t("files.newFolder")}
+              title={t("files.newFolder")}
+              onClick={() => startCreate("dir", null)}
+              className="flex h-tool w-tool shrink-0 items-center justify-center rounded-small text-muted transition-[color,background-color] duration-fast ease-standard hover:bg-surface-hover hover:text-text"
+            >
+              <Icon icon={FolderPlus} size="xs" />
+            </button>
+            {fullTreeMode && gitRepository && (
+              <button
+                type="button"
+                aria-label={t("files.changedOnly")}
+                title={t("files.changedOnly")}
+                aria-pressed={changedOnly}
+                onClick={() => setChangedOnly((value) => !value)}
+                className={cn("flex h-tool w-tool shrink-0 items-center justify-center rounded-input text-muted transition-colors hover:bg-surface-hover hover:text-text", changedOnly && "bg-surface-selected text-text")}
+              >
+                <Icon icon={ListFilter} size="xs" />
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label={t("files.refresh", { defaultValue: "Refresh files" })}
+              title={t("files.refresh", { defaultValue: "Refresh files" })}
+              onClick={refreshFiles}
+              className="flex h-tool w-tool shrink-0 items-center justify-center rounded-small text-muted transition-[color,background-color] duration-fast ease-standard hover:bg-surface-hover hover:text-text"
+            >
+              <Icon icon={RefreshCw} size="xs" className={loading ? "animate-spin" : ""} />
+            </button>
+          </div>
         </div>
         {visible && (
           <div
@@ -1231,9 +1262,29 @@ export function FileBrowser({
             className={cn("group/tree mt-1 flex min-h-0 flex-1 flex-col gap-0.5 rounded-input", !fullTreeMode && "overflow-y-auto pr-0.5", dropTarget?.path === "" && dropTarget.valid && "bg-accent-soft/45 ring-2 ring-inset ring-accent/60")}
           >
             {!draft && displayedEntries.length === 0 ? (
-              <p className="px-2 py-5 text-center text-ui-meta text-muted/75">
-                {loading || searchLoading ? t("common.loading") : t("files.emptyState")}
-              </p>
+              normalizedSearch ? (
+                searchError ? (
+                  <div className="px-2 py-3">
+                    <ErrorState retry={retrySearch} retryLabel={t("common.retry")} busy={searchLoading}>
+                      {t("files.searchError")}
+                    </ErrorState>
+                  </div>
+                ) : (
+                  <p className="px-2 py-5 text-center text-ui-meta text-muted/75">
+                    {searchLoading ? t("common.loading") : t("files.noSearchResults")}
+                  </p>
+                )
+              ) : loadError ? (
+                <div className="px-2 py-3">
+                  <ErrorState retry={refreshFiles} retryLabel={t("common.retry")} busy={loading}>
+                    {t("files.loadError")}
+                  </ErrorState>
+                </div>
+              ) : (
+                <p className="px-2 py-5 text-center text-ui-meta text-muted/75">
+                  {loading ? t("common.loading") : t("files.emptyState")}
+                </p>
+              )
             ) : fullTreeMode ? (
               <div className="min-h-0 flex-1">
                 <Virtuoso

@@ -3,6 +3,7 @@ import { Activity } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { runsPageQuery } from "../../lib/runs";
 import { cn } from "../../lib/ui";
+import { Icon } from "../ui/Icon";
 
 export function SessionExecutionButton({
   cwd,
@@ -42,10 +43,10 @@ export function SessionExecutionButton({
       aria-label={label}
       title={label}
       onClick={onOpen}
-      className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-transparent px-2 text-[11px] font-medium text-muted transition-colors hover:border-border hover:bg-surface-2 hover:text-text"
+      className="preview-touch-control inline-flex h-tool shrink-0 items-center justify-center gap-1 rounded-input px-2 text-[11px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-text"
     >
       <span className="relative">
-        <Activity size={14} strokeWidth={1.8} />
+        <Icon icon={Activity} size="sm" />
         {(running > 0 || failed > 0) && (
           <span
             aria-hidden="true"

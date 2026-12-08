@@ -178,6 +178,9 @@ test("tab actions keep a hidden draft, preserve pins, and leave an open file tre
   await list.getByRole("searchbox").fill("sample-3");
   await list.getByRole("button", { name: "sample-3.txt", exact: true }).click();
   await expect(tabs.getByRole("tab", { name: "sample-3.txt", selected: true })).toBeVisible();
+  const textViewport = page.getByRole("tabpanel").locator("[data-preview-viewport]");
+  await expect(textViewport).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(textViewport.locator("div:has(> pre > code)")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 
   await page.getByRole("button", { name: "Edit file", exact: true }).click();
   const draft = page.getByRole("textbox", { name: "Edit sample-3.txt" });
@@ -264,7 +267,10 @@ test("Chinese toolbar responds to pane width with a left preview and right file 
   const tree = page.getByRole("region", { name: "工作区文件树" });
   await expect(tree).toBeVisible();
   await expect(toolbar.getByRole("button", { name: "预览", exact: true })).toHaveAttribute("aria-pressed", "true");
-  expect((await tree.boundingBox())!.x).toBeGreaterThan((await panel.boundingBox())!.x);
+  const treeBox = (await tree.boundingBox())!;
+  const tabBarBox = (await page.locator(".preview-tab-bar").boundingBox())!;
+  expect(treeBox.x).toBeGreaterThan((await panel.boundingBox())!.x);
+  expect(treeBox.y).toBeCloseTo(tabBarBox.y);
   expect(await toolbar.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
 });
 
@@ -278,9 +284,16 @@ test.describe("touch input", () => {
     await page.getByRole("button", { name: /report\.md/ }).first().tap();
     const preview = page.getByRole("dialog", { name: "Open file previews", exact: true });
     const treeShow = preview.getByRole("button", { name: "Show file tree" });
-    expect((await treeShow.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    const tabBar = preview.locator(".preview-tab-bar");
+    const tabBarBox = (await tabBar.boundingBox())!;
+    const toggleBox = (await treeShow.boundingBox())!;
+    expect(toggleBox.height).toBeGreaterThanOrEqual(44);
+    expect(toggleBox.y).toBeGreaterThanOrEqual(tabBarBox.y);
+    expect(toggleBox.y + toggleBox.height).toBeLessThanOrEqual(tabBarBox.y + tabBarBox.height);
     await treeShow.tap();
     const tree = preview.getByRole("region", { name: "Workspace file tree" });
+    await expect(tree).toBeVisible();
+    expect((await tree.boundingBox())!.y).toBeCloseTo(tabBarBox.y + tabBarBox.height);
     await tree.getByRole("button", { name: "README.md", exact: true }).tap();
     const files = preview.getByRole("button", { name: "Files 2", exact: true });
     expect((await files.boundingBox())!.height).toBeGreaterThanOrEqual(44);

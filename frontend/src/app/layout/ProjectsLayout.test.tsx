@@ -89,8 +89,8 @@ describe("single workspace sidebar", () => {
     expect(container.querySelector("[data-workspace-rail-slot]")).toBeNull();
     expect(screen.queryByRole("link", { name: "Conversations" })).toBeNull();
     expect(await screen.findByRole("button", { name: "Files" })).toHaveAttribute("aria-pressed", "false");
-    expect(await screen.findByRole("button", { name: "New conversation" })).toHaveClass("bg-accent-fill");
-    expect(screen.getByRole("link", { name: "Run history" })).toHaveAttribute("aria-current", "page");
+    expect(await screen.findByRole("button", { name: "New conversation" })).toHaveClass("bg-surface-raised");
+    expect(screen.getByRole("link", { name: "Executions" })).toHaveAttribute("aria-current", "page");
     expect(screen.getAllByRole("button", { name: "Settings" })).toHaveLength(1);
     const settings = screen.getByRole("button", { name: "Settings" });
     expect(settings).toHaveClass("h-nav", "w-full", "text-left");
@@ -167,12 +167,12 @@ describe("single workspace sidebar", () => {
     expect(useUiStore.getState().fileTreeOpen).toBe(true);
     expect(screen.queryByRole("region", tree)).not.toBeInTheDocument();
     expect(files).toHaveAttribute("aria-pressed", "false");
-    expect(files).not.toHaveClass("bg-surface-raised");
+    expect(files).not.toHaveClass("bg-surface-selected");
 
     await userEvent.click(files);
     expect(await screen.findByRole("region", tree)).toBeInTheDocument();
     expect(files).toHaveAttribute("aria-pressed", "true");
-    expect(files).toHaveClass("bg-surface-raised");
+    expect(files).toHaveClass("bg-surface-selected");
   });
 
   it("keeps the embedded tree hidden on the standalone Files route", async () => {
@@ -185,7 +185,7 @@ describe("single workspace sidebar", () => {
     expect(screen.queryByRole("region", { name: "Workspace file tree" })).not.toBeInTheDocument();
     expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/files");
 
-    await userEvent.click(screen.getByRole("link", { name: "Run history" }));
+    await userEvent.click(screen.getByRole("link", { name: "Executions" }));
     expect(await screen.findByRole("region", { name: "Workspace file tree" })).toBeInTheDocument();
   });
 
@@ -276,13 +276,13 @@ describe("WorkspaceSessionList", () => {
     const inactiveDot = rowFor("Session B").querySelector("span[aria-hidden]");
     expect(inactiveDot?.className).not.toContain("bg-accent");
     expect(inactiveDot?.className).toContain("bg-transparent");
-    expect(rowFor("Session A")).toHaveClass("bg-surface-raised");
+    expect(rowFor("Session A")).toHaveClass("bg-surface-selected");
     expect(screen.getByRole("button", { name: "Session A" })).toHaveAttribute("aria-current", "page");
   });
 
-  it("runtime connected session on Runs has a dot but no URL-current selection", async () => { useRuntimeStore.setState({ sessions: [session("s1", "Session A")], activeSessionId: "s1" }); renderWorkspaceShell(); const button = await screen.findByRole("button", { name: "Session A" }); expect(button).not.toHaveAttribute("aria-current"); expect(button).not.toHaveClass("font-medium"); expect(rowFor("Session A")).not.toHaveClass("bg-surface-raised"); expect(rowFor("Session A").querySelector("span[aria-hidden]")).toHaveClass("bg-accent"); expect(screen.getByRole("link", { name: "Run history" })).toHaveAttribute("aria-current", "page"); });
+  it("runtime connected session on Runs has a dot but no URL-current selection", async () => { useRuntimeStore.setState({ sessions: [session("s1", "Session A")], activeSessionId: "s1" }); renderWorkspaceShell(); const button = await screen.findByRole("button", { name: "Session A" }); expect(button).not.toHaveAttribute("aria-current"); expect(button).not.toHaveClass("font-medium"); expect(rowFor("Session A")).not.toHaveClass("bg-surface-selected"); expect(rowFor("Session A").querySelector("span[aria-hidden]")).toHaveClass("bg-accent"); expect(screen.getByRole("link", { name: "Executions" })).toHaveAttribute("aria-current", "page"); });
 
-  it("URL-current session selects independently from the runtime connection", () => { useRuntimeStore.setState({ sessions: [session("s1", "Session A"), session("s2", "Session B")], activeSessionId: "s2" }); renderList(); expect(screen.getByRole("button", { name: "Session A" })).toHaveAttribute("aria-current", "page"); expect(rowFor("Session A")).toHaveClass("bg-surface-raised"); expect(rowFor("Session A").querySelector("span[aria-hidden]")).toHaveClass("bg-transparent"); expect(screen.getByRole("button", { name: "Session B" })).not.toHaveAttribute("aria-current"); expect(rowFor("Session B")).not.toHaveClass("bg-surface-raised"); expect(rowFor("Session B").querySelector("span[aria-hidden]")).toHaveClass("bg-accent"); });
+  it("URL-current session selects independently from the runtime connection", () => { useRuntimeStore.setState({ sessions: [session("s1", "Session A"), session("s2", "Session B")], activeSessionId: "s2" }); renderList(); expect(screen.getByRole("button", { name: "Session A" })).toHaveAttribute("aria-current", "page"); expect(rowFor("Session A")).toHaveClass("bg-surface-selected"); expect(rowFor("Session A").querySelector("span[aria-hidden]")).toHaveClass("bg-transparent"); expect(screen.getByRole("button", { name: "Session B" })).not.toHaveAttribute("aria-current"); expect(rowFor("Session B")).not.toHaveClass("bg-surface-selected"); expect(rowFor("Session B").querySelector("span[aria-hidden]")).toHaveClass("bg-accent"); });
 
   it("confirms deletion with FeedbackProvider and leaves sessions intact on cancel", async () => { const confirm = vi.fn(async () => false); useRuntimeStore.setState({ sessions: [session("s1", "Session A")], activeSessionId: "s1" }); renderList("/workspace/proj/session/s1", confirm); await deleteConversation("Session A"); expect(confirm).toHaveBeenCalledWith({ title: "Delete conversation", message: "“Session A” will be permanently deleted. This cannot be undone.", confirmLabel: "Delete", destructive: true }); expect(useRuntimeStore.getState().deleteSession).toHaveBeenCalledTimes(0); expect(screen.getByTestId("path").textContent).toBe("/workspace/proj/session/s1"); expect(screen.getByRole("button", { name: "Session A" })).toBeInTheDocument(); });
 
@@ -425,7 +425,7 @@ describe("WorkspaceSessionList", () => {
     renderList();
 
     const button = screen.getByRole("button", { name: "New conversation" });
-    expect(button).toHaveClass("bg-accent-fill", "text-accent-fg");
+    expect(button).toHaveClass("bg-surface-raised", "text-text");
     expect(screen.getAllByRole("button", { name: "New conversation" })).toHaveLength(1);
   });
 
@@ -546,7 +546,7 @@ describe("WorkspaceSessionList", () => {
     await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/session/forked"));
   });
 
-  it("does not replace Runs after an in-flight connected-session delete", async () => { let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; }); useRuntimeStore.setState({ sessions: [session("s1", "Session A"), session("s2", "Session B")], activeSessionId: "s1", deleteSession: vi.fn(async () => { await gate; useRuntimeStore.setState({ sessions: [session("s2", "Session B")], activeSessionId: null }); }) }); renderWorkspaceShell("/workspace/proj/session/s1"); await screen.findByRole("button", { name: "Session A" }); await deleteConversation("Session A"); await userEvent.click(screen.getByRole("link", { name: "Run history" })); await act(async () => { release(); await gate; }); expect(screen.getByTestId("path").textContent).toBe("/workspace/proj/runs"); expect(JSON.parse(screen.getByTestId("location-state").textContent!)).toEqual({ currentSessionId: "s1" }); });
+  it("does not replace Runs after an in-flight connected-session delete", async () => { let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; }); useRuntimeStore.setState({ sessions: [session("s1", "Session A"), session("s2", "Session B")], activeSessionId: "s1", deleteSession: vi.fn(async () => { await gate; useRuntimeStore.setState({ sessions: [session("s2", "Session B")], activeSessionId: null }); }) }); renderWorkspaceShell("/workspace/proj/session/s1"); await screen.findByRole("button", { name: "Session A" }); await deleteConversation("Session A"); await userEvent.click(screen.getByRole("link", { name: "Executions" })); await act(async () => { release(); await gate; }); expect(screen.getByTestId("path").textContent).toBe("/workspace/proj/runs"); expect(JSON.parse(screen.getByTestId("location-state").textContent!)).toEqual({ currentSessionId: "s1" }); });
 
   it("does not kick the user out of a session they opened while the delete was in flight", async () => {
     let releaseDelete!: () => void;

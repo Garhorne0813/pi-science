@@ -235,16 +235,16 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
           <p className="px-2.5 py-6 text-center text-ui-caption text-muted">{t(query.trim() ? "sidebar.noMatches" : "conversation.noSessions")}</p>
         )}
         {groups.map(group => <section key={group.key} className="mb-3.5">
-          <h2 className="px-2.5 pb-1.5 pt-1 text-[11.5px] font-medium text-muted">{t(`sidebar.${group.key}`)}</h2>
+          <h2 className="px-2.5 pb-1.5 pt-1 text-[12px] font-medium leading-4 text-muted">{t(`sidebar.${group.key}`)}</h2>
           <div className="space-y-0.5">
           {group.sessions.map(session => {
             const isCurrent = currentSessionId === session.id;
             const isConnected = activeSessionId === session.id;
             const label = session.name === "New Session" ? t("conversation.newSession") : session.name || session.id.slice(0, 8);
-            return <div key={session.id} className={cn("group relative flex min-w-0 items-center rounded-input transition-[background-color,box-shadow,color] duration-fast ease-standard focus-within:bg-surface-hover", isCurrent ? "bg-surface-raised text-text shadow-sm" : "hover:bg-surface-hover/85")}>
+            return <div key={session.id} className={cn("group relative flex min-w-0 items-center rounded-input transition-[background-color,color] duration-fast ease-standard focus-within:bg-surface-hover", isCurrent ? "bg-surface-selected text-text" : "hover:bg-surface-hover")}>
               <button type="button" title={label} aria-current={isCurrent ? "page" : undefined}
                 onClick={() => { navigate(`${workspaceRoot}/session/${session.id}`); closeSidebarOnNarrow(); }}
-                className={cn("flex h-9 min-w-0 flex-1 items-center gap-2.5 px-2.5 text-left text-ui-label", isCurrent ? "font-medium text-text" : "text-text/80")}>
+                className={cn("flex h-9 min-w-0 flex-1 items-center gap-2.5 px-2.5 text-left text-ui-label", isCurrent ? "font-medium text-text" : "text-text/75")}>
                 <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full transition-colors", isConnected ? "bg-accent" : "bg-transparent")} />
                 <span className={cn("min-w-0 flex-1 truncate transition-colors duration-300", settledTitle.has(session.id) && "text-accent")}>{label}</span>
               </button>

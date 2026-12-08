@@ -38,6 +38,7 @@ export function useModelConfig(cwd: string, sessionId: string | undefined) {
   const thinking = selection?.thinking ?? "off";
   const needsModelSwitch = Boolean(catalog.data && candidate && !selectedModelInfo);
   const error = owner.error ?? catalog.error;
+  const loading = !error && (catalog.isPending || owner.isPending);
   const modelError = failure?.scope === scope ? failure.message : error?.message ?? null;
   const modelSetup = catalog.data && models.length === 0 ? t("conversation.configureProvider")
     : needsModelSwitch ? t("conversation.unavailableModel", { model: candidate })
@@ -89,5 +90,5 @@ export function useModelConfig(cwd: string, sessionId: string | undefined) {
     void applyModelConfig(model, clampThinkingLevel(thinking, selected?.thinking_levels ?? []));
   };
   const handleThinkingChange = (level: string) => { if (selectedModel) void applyModelConfig(selectedModel, level); };
-  return { models, selectedModel, thinking, thinkingLevels, selectedModelInfo, modelError, modelSetup, needsModelSwitch, configuringModel: pending === scope, handleModelChange, handleThinkingChange };
+  return { models, selectedModel, thinking, thinkingLevels, selectedModelInfo, loading, modelError, modelSetup, needsModelSwitch, configuringModel: pending === scope, handleModelChange, handleThinkingChange };
 }

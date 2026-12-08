@@ -177,11 +177,10 @@ function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbo
 beforeAll(async () => { await i18nReady; });
 
 describe("ConversationComposer primary action", () => {
-  it("keeps a single accent action while running with an empty input", () => {
+  it("keeps a single primary action while running with an empty input", () => {
     render(<Harness working />);
-    expect(screen.getByRole("button", { name: "Stop generation" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop generation" })).toHaveClass("bg-text", "text-bg");
     expect(screen.queryByRole("button", { name: "Add to the follow-up queue" })).not.toBeInTheDocument();
-    expect(document.querySelectorAll(".bg-accent-fill")).toHaveLength(1);
   });
 
   it("swaps the slot to queue-send for a draft and back to Stop when cleared", () => {
@@ -190,11 +189,11 @@ describe("ConversationComposer primary action", () => {
     const textarea = screen.getByRole("textbox");
     fireEvent.change(textarea, { target: { value: "follow up" } });
     expect(screen.queryByRole("button", { name: "Stop generation" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Add to the follow-up queue" }).className).toContain("bg-accent-fill");
+    expect(screen.getByRole("button", { name: "Add to the follow-up queue" }).className).toContain("bg-text");
     fireEvent.click(screen.getByRole("button", { name: "Add to the follow-up queue" }));
     expect(onSend).toHaveBeenCalledTimes(1);
     fireEvent.change(textarea, { target: { value: "" } });
-    expect(screen.getByRole("button", { name: "Stop generation" }).className).toContain("bg-accent-fill");
+    expect(screen.getByRole("button", { name: "Stop generation" }).className).toContain("bg-text");
   });
 });
 

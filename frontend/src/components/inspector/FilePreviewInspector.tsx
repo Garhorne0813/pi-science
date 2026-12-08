@@ -318,6 +318,9 @@ export function FilePreviewInspector({
   }, [scrollRef, supportsTextScale, editing, showHistory, showDiff]);
 
   const browsing = !editing && !showHistory && !showDiff;
+  const readingDocument = browsing && (
+    (kind === "markdown" && tab === "preview") || (kind === "text" && !data.language)
+  );
   const canCompare = Boolean(data.artifactId && (data.version ?? 0) > 1);
   const canOpen = showOpenExternally && kind !== "html" && !data.sha256;
   const canReveal = data.root === "workspace";
@@ -407,7 +410,7 @@ export function FilePreviewInspector({
       </FileToolbar>
       {focused && (kind === "pdf" || (kind === "html" && tab === "preview")) && <p role="note" className="shrink-0 border-b border-border bg-surface-2 px-3 py-1.5 text-ui-caption text-muted">{t(kind === "html" ? "filePreview.frameFocusHint" : "filePreview.pdfFocusHint")}</p>}
 
-      <div data-preview-viewport ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto bg-surface">
+      <div data-preview-viewport ref={scrollRef} onScroll={onScroll} className={cn("min-h-0 flex-1 overflow-auto", readingDocument ? "bg-bg" : "bg-surface")}>
         <div className="h-full min-h-full">
         {showHistory && <ProvenancePanel path={data.path} language={data.language} cwd={cwd} />}
         {showDiff && data.artifactId && (
@@ -620,7 +623,7 @@ function Body({
           onLoadFullText={onLoadFullText}
         />
         <div
-          className="mx-auto w-full max-w-[760px] flex-1 bg-surface outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40"
+          className="mx-auto w-full max-w-[760px] flex-1 bg-bg outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40"
           tabIndex={0}
           onKeyDown={(event) => {
             if (!isSelectAllShortcut(event.nativeEvent)) return;
@@ -717,7 +720,7 @@ function Body({
   }
   return text !== null ? (
     <div>
-      <CodeViewer fontSize={12.5 * textScale} code={text} language={codeLanguage} className="w-full rounded-none border-0" />
+      <CodeViewer fontSize={12.5 * textScale} code={text} language={codeLanguage} className="w-full rounded-none border-0 bg-transparent" />
     </div>
   ) : (
     <Note text={t("filePreview.loading")} />
