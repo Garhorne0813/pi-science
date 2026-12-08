@@ -375,7 +375,7 @@ it("reuses the composer across blank routes without delivering old dictation", a
 describe("composer send-failure restore", () => {
   it("uses the compact conversation header height", async () => {
     await renderReady();
-    expect(screen.getByRole("banner")).toHaveClass("h-10");
+    expect(screen.getByRole("banner")).toHaveClass("conversation-header");
   });
 
   it("keeps the persisted title when a paged tail has no user block", async () => {

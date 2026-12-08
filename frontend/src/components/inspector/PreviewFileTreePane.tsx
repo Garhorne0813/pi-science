@@ -47,7 +47,7 @@ export function PreviewFileTreePane({
         "relative flex min-h-0 min-w-0 flex-col bg-surface",
         split
           ? cn(
-              "absolute bottom-0 top-11 z-20 w-[min(82vw,100%,var(--file-tree-width))] shadow-xl",
+              "preview-split-tree absolute bottom-0 z-20 w-[min(82vw,100%,var(--file-tree-width))] shadow-xl",
               !overlay && "lg:relative lg:inset-auto lg:z-auto lg:h-full lg:w-[min(var(--file-tree-width),calc(100%_-_220px))] lg:shrink-0 lg:shadow-none",
               side === "left"
                 ? "left-0 border-r border-faint lg:order-none"
@@ -58,7 +58,7 @@ export function PreviewFileTreePane({
       style={{ "--file-tree-width": `${clampTreeWidth(width)}px` } as CSSProperties}
     >
       {!split && (
-        <div className="relative flex h-11 shrink-0 items-center border-b border-faint bg-surface px-3">
+        <div className="preview-tree-bar relative flex shrink-0 items-center border-b border-faint bg-surface px-3">
           <PreviewFileTreeToggle />
           <span className="flex-1 truncate text-ui-label font-medium text-text">{t("files.tree")}</span>
           <PreviewPaneControls embedded />

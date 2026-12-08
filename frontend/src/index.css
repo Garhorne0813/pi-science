@@ -164,6 +164,27 @@
   }
 }
 
+/* The conversation header and floating preview controls share one centerline.
+   Coarse pointers grow both surfaces to the 44px touch target. */
+.conversation-header,
+.preview-pane-controls { height: var(--density-primary); }
+[data-floating-preview-controls="true"] {
+  --conversation-header-pr: calc(2 * var(--density-tool) + 1.25rem);
+}
+.preview-tab-bar,
+.preview-tree-bar { height: var(--density-primary); }
+.preview-split-tree { top: var(--density-primary); }
+@media (pointer: coarse) {
+  .conversation-header,
+  .preview-pane-controls { height: var(--density-header); }
+  [data-floating-preview-controls="true"] {
+    --conversation-header-pr: calc(2 * var(--density-header) + 1.25rem);
+  }
+  .preview-tab-bar,
+  .preview-tree-bar { height: var(--density-header); }
+  .preview-split-tree { top: var(--density-header); }
+}
+
 @container composer (width < 420px) {
   .composer-toolbar { flex-wrap: wrap; }
   .composer-toolbar-start { max-width: 100%; }

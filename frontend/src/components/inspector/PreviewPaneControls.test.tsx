@@ -29,8 +29,8 @@ describe("PreviewPaneControls", () => {
 
     const hide = screen.getByRole("button", { name: "Hide preview panel" });
     const controls = hide.parentElement!;
-    expect(controls).toHaveClass("fixed", "right-2", "h-control");
-    expect(hide.querySelector("svg")).toHaveAttribute("width", "16");
+    expect(controls).toHaveClass("fixed", "right-2", "preview-pane-controls");
+    expect(hide.querySelector("svg")).toHaveAttribute("width", "14");
     expect(controls.lastElementChild).toBe(hide);
 
     fireEvent.click(hide);

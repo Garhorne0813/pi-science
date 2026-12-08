@@ -221,7 +221,7 @@ export function InspectorTabs({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="preview-tab-bar flex h-10 shrink-0 items-center border-b border-border bg-surface px-1">
+      <div className="preview-tab-bar flex shrink-0 items-center border-b border-border bg-surface px-1">
         {showFileTreeToggle && <PreviewFileTreeToggle />}
         <div ref={tabScrollRef} role="tablist" aria-label={t("filePreview.openFiles")}
           className="h-full min-w-0 flex-1 overflow-x-auto overflow-y-hidden [container-type:inline-size] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -231,7 +231,7 @@ export function InspectorTabs({
               return (
                 <div key={tab.id} data-inspector-tab-item="" title={"path" in tab.data ? tab.data.path : tab.title}
                   className={cn("group relative flex h-full min-w-[min(7rem,100cqi)] max-w-[min(12rem,100cqi)] shrink-0 items-center gap-1 pl-2 pr-1",
-                    active ? "bg-surface-raised text-text" : "text-muted hover:bg-surface-hover hover:text-text")}
+                    active ? "bg-bg text-text" : "text-muted hover:bg-surface-hover hover:text-text")}
                   onContextMenu={(event) => {
                     event.preventDefault();
                     contextAnchorRef.current = event.currentTarget.querySelector('[role="tab"]');
@@ -325,7 +325,7 @@ export function InspectorTabs({
               onKeyDown={expanded ? handleExpandedPanelKeyDown : undefined}
               className={cn(
                 "h-full",
-                expanded && "preview-focus fixed z-50 overflow-hidden rounded-xl border border-border bg-surface shadow-2xl",
+                expanded && "preview-focus fixed z-50 overflow-hidden rounded-xl border border-border bg-bg shadow-2xl",
               )}
             >
               {mounted && (

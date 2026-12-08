@@ -231,7 +231,7 @@ export function RightPane({
         if (event.key === "Tab") onOverlayKeyDown(event);
       } : undefined}
       className={cn(
-        "fixed inset-0 z-50 block h-full w-full bg-surface outline-none lg:relative lg:inset-auto lg:z-auto",
+        "fixed inset-0 z-50 block h-full w-full bg-bg outline-none lg:relative lg:inset-auto lg:z-auto",
         !visible && "!hidden",
         inspectorMaximized ? "min-w-0 lg:flex-1" : "lg:w-[var(--inspector-width)] lg:shrink-0",
         !inspectorMaximized && (side === "right" ? "lg:border-l lg:border-border" : "lg:border-r lg:border-border"),

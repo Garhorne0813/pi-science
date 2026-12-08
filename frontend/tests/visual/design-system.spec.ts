@@ -1,4 +1,4 @@
-import { expect, selectSettingsSection, test, workspaceRoute } from "./fixtures/app.fixture";
+import { expect, selectSettingsSection, test, waitForConversationSettled, workspaceRoute } from "./fixtures/app.fixture";
 import { VISUAL_CWD, VISUAL_LANDING_CWD, VISUAL_SESSION } from "./fixtures/data.mjs";
 
 test("appearance keeps the product canvas, theme previews and Astryx controls in sync", async ({ page }, testInfo) => {
@@ -165,6 +165,69 @@ test("inspector code keeps the gutter aligned and copies mixed line endings", as
     return clipboardData.getData("text/plain");
   });
   expect(copied).toBe(source);
+});
+
+test("conversation header actions share one centerline with the floating preview controls", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "desktop header geometry");
+  await page.goto(workspaceRoute(VISUAL_CWD, `/session/${VISUAL_SESSION}`));
+  await waitForConversationSettled(page);
+
+  const actions = [
+    page.getByRole("button", { name: "Open session kernel", exact: true }),
+    page.getByRole("button", { name: /executions? in this session/ }),
+    page.getByRole("button", { name: "Show file tree", exact: true }),
+    page.getByRole("button", { name: "Show preview panel", exact: true }),
+  ];
+  for (const action of actions) await expect(action).toBeVisible();
+  const centers = await Promise.all(actions.map(async (action) => {
+    const box = (await action.boundingBox())!;
+    return box.y + box.height / 2;
+  }));
+  expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1);
+});
+
+test("conversation header reserves only the live floating controls", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "desktop header geometry");
+  await page.goto(workspaceRoute(VISUAL_CWD, `/session/${VISUAL_SESSION}`));
+  await waitForConversationSettled(page);
+
+  const main = page.locator("#main-content");
+  const executions = page.getByRole("button", { name: /executions? in this session/ });
+  const inset = async () => {
+    const mainBox = (await main.boundingBox())!;
+    const buttonBox = (await executions.boundingBox())!;
+    return mainBox.x + mainBox.width - (buttonBox.x + buttonBox.width);
+  };
+  await expect.poll(async () => Math.abs(await inset() - 76)).toBeLessThanOrEqual(1);
+
+  await page.getByRole("button", { name: "Show file tree", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Workspace file tree" })).toBeVisible();
+  await expect.poll(async () => Math.abs(await inset() - 16)).toBeLessThanOrEqual(1);
+});
+
+test("inspector reading surface is distinct from the tree and tab bar", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "desktop surface hierarchy");
+  await page.goto(workspaceRoute(VISUAL_CWD, `/session/${VISUAL_SESSION}`));
+  await waitForConversationSettled(page);
+
+  await page.locator("#workspace-context-panel").getByRole("button", { name: "Files", exact: true }).click();
+  const tree = page.getByRole("region", { name: "Workspace file tree" });
+  await expect(tree).toBeVisible();
+  await expect(tree).toHaveCSS("background-color", "rgb(246, 247, 249)");
+  await expect(page.locator(".preview-tab-bar")).toHaveCount(0);
+
+  await tree.getByRole("button", { name: "analysis", exact: true }).click();
+  await tree.getByRole("button", { name: "report.md" }).click();
+  const tabBar = page.locator(".preview-tab-bar");
+  const viewport = page.getByRole("tabpanel").locator("[data-preview-viewport]");
+  await expect(viewport).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(tabBar).toHaveCSS("background-color", "rgb(246, 247, 249)");
+  await expect(tabBar.locator("[data-inspector-tab-item]").first()).toHaveCSS("background-color", "rgb(255, 255, 255)");
+
+  await page.getByRole("button", { name: "Hide file tree", exact: true }).click();
+  await expect(tree).toHaveCount(0);
+  await expect(viewport).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(tabBar).toHaveCSS("background-color", "rgb(246, 247, 249)");
 });
 
 test("feedback uses a neutral toast surface with a distinct status icon", async ({ page }, testInfo) => {

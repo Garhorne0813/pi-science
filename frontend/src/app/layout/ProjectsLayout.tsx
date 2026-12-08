@@ -187,6 +187,7 @@ export function ProjectsLayout() {
   const shouldLoadFileTree = isConversationRoute || showFileTree;
   const showPreviewControls = supportsFileTree && (isConversationRoute || showFileTree || hasActivePreview);
   const showPreviewPane = isWorkspace && inspectorOpen && (showFileTree || hasActivePreview);
+  const showFloatingPreviewControls = (showPreviewControls || (isWorkspace && hasActivePreview)) && !showPreviewPane;
   const clampSidebarWidth = (width: number) => Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width));
   const beginSidebarResize = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -399,7 +400,7 @@ export function ProjectsLayout() {
       </>}
 
       {/* Main */}
-      <main id="main-content" tabIndex={-1} inert={drawerOpen} aria-hidden={drawerOpen || undefined} className={cn(
+      <main id="main-content" tabIndex={-1} inert={drawerOpen} aria-hidden={drawerOpen || undefined} data-floating-preview-controls={showFloatingPreviewControls ? "true" : undefined} className={cn(
         "relative flex min-w-0 flex-1 flex-col overflow-hidden [container-type:inline-size]",
         showPreviewPane && inspectorMaximized && "hidden",
         previewOnLeft && "order-2",
@@ -407,7 +408,7 @@ export function ProjectsLayout() {
         <Outlet />
       </main>
 
-      {(showPreviewControls || (isWorkspace && hasActivePreview)) && !showPreviewPane && <PreviewPaneControls inert={drawerOpen} showFileTreeToggle={supportsFileTree} />}
+      {showFloatingPreviewControls && <PreviewPaneControls inert={drawerOpen} showFileTreeToggle={supportsFileTree} />}
 
       {/* Inspector — only in workspace context */}
       {(showPreviewPane || hasActivePreview || showFileTree) && (
