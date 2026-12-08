@@ -10,11 +10,26 @@
  */
 
 import { test as base, expect, type Locator } from "@playwright/test";
-import { FIXED_NOW } from "./data.mjs";
+import { FIXED_NOW, VISUAL_ACTIVITY_SESSION, VISUAL_CWD, VISUAL_SESSION } from "./data.mjs";
 
 export const test = base.extend({
   page: async ({ page }, commit, testInfo) => {
     await page.clock.setFixedTime(new Date(FIXED_NOW));
+    // Seed the fixture session names so the first-message naming backfill
+    // cannot win a race with the sessions list and change the conversation
+    // header between runs. The names match the mock server's session fixture.
+    await page.addInitScript(({ names }) => {
+      try {
+        window.localStorage.setItem("pi-science.session-names", JSON.stringify(names));
+      } catch {
+        // storage unavailable (privacy mode) — the app falls back to the list
+      }
+    }, {
+      names: {
+        [`${VISUAL_CWD}\0${VISUAL_SESSION}`]: "Markdown rendering demo",
+        [`${VISUAL_CWD}\0${VISUAL_ACTIVITY_SESSION}`]: "Data analysis notes",
+      },
+    });
     const colorScheme = testInfo.project.use.colorScheme;
     if (colorScheme === "dark") {
       await page.addInitScript(() => {
