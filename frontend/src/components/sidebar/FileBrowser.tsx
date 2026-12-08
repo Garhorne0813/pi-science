@@ -120,6 +120,8 @@ export function FileBrowser({
   const updateDraft = (next: InlineEditDraft | null) => { draftRef.current = next; setDraft(next); };
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchAttempt, setSearchAttempt] = useState(0);
   const [readyCwd, setReadyCwd] = useState<string | null>(null);
   const [gitRefresh, setGitRefresh] = useState(0);
   const [expanded, setExpanded] = useState(false);
@@ -313,6 +315,7 @@ export function FileBrowser({
         : await workspaceFiles.sidebar(cwd, signal, recentRootPathsRef.current);
       if (token !== requestTokenRef.current || signal?.aborted) return;
       setEntries(rootEntries);
+      setLoadError(null);
       if (!initializedRef.current && token === visibleLoadTokenRef.current) {
         visibleLoadTokenRef.current = null;
         setLoading(false);
@@ -367,8 +370,9 @@ export function FileBrowser({
         }
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : t("files.loadError");
-      if (!signal?.aborted) {
+      // A stale request must not publish a failure over a newer listing.
+      if (token === requestTokenRef.current && !signal?.aborted) {
+        const message = error instanceof Error ? error.message : t("files.loadError");
         setLoadError(message);
         toast(message, "error");
       }
@@ -390,6 +394,7 @@ export function FileBrowser({
     requestTokenRef.current += 1;
     setReadyCwd(null);
     setLoadError(null);
+    setSearchError(null);
     openFoldersRef.current = new Set();
     setOpenFolders(new Set());
     setFolderStates(new Map());
@@ -470,18 +475,33 @@ export function FileBrowser({
     if (!fullTreeMode || !normalizedSearch) {
       setSearchResults([]);
       setSearchLoading(false);
+      setSearchError(null);
       return;
     }
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       setSearchLoading(true);
+      setSearchError(null);
       void workspaceFiles.search(cwd, normalizedSearch, controller.signal)
-        .then((results) => { if (!controller.signal.aborted) setSearchResults(results); })
-        .catch((error) => { if (!controller.signal.aborted) toast(error instanceof Error ? error.message : t("files.loadError"), "error"); })
+        .then((results) => {
+          if (controller.signal.aborted) return;
+          setSearchResults(results);
+          setSearchError(null);
+        })
+        .catch((error) => {
+          if (controller.signal.aborted) return;
+          const message = error instanceof Error ? error.message : t("files.searchError");
+          // The previous query's rows no longer describe this search.
+          setSearchResults([]);
+          setSearchError(message);
+          toast(message, "error");
+        })
         .finally(() => { if (!controller.signal.aborted) setSearchLoading(false); });
     }, 200);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [cwd, normalizedSearch, fullTreeMode, t, toast]);
+  }, [cwd, normalizedSearch, fullTreeMode, searchAttempt, t, toast]);
+
+  const retrySearch = () => setSearchAttempt((attempt) => attempt + 1);
 
   const handleClick = (entry: TreeEntry) => {
     if (entry.isDir) {
@@ -1240,7 +1260,19 @@ export function FileBrowser({
             className={cn("group/tree mt-1 flex min-h-0 flex-1 flex-col gap-0.5 rounded-input", !fullTreeMode && "overflow-y-auto pr-0.5", dropTarget?.path === "" && dropTarget.valid && "bg-accent-soft/45 ring-2 ring-inset ring-accent/60")}
           >
             {!draft && displayedEntries.length === 0 ? (
-              loadError ? (
+              normalizedSearch ? (
+                searchError ? (
+                  <div className="px-2 py-3">
+                    <ErrorState retry={retrySearch} retryLabel={t("common.retry")} busy={searchLoading}>
+                      {t("files.searchError")}
+                    </ErrorState>
+                  </div>
+                ) : (
+                  <p className="px-2 py-5 text-center text-ui-meta text-muted/75">
+                    {searchLoading ? t("common.loading") : t("files.noMatches")}
+                  </p>
+                )
+              ) : loadError ? (
                 <div className="px-2 py-3">
                   <ErrorState retry={refreshFiles} retryLabel={t("common.retry")} busy={loading}>
                     {t("files.loadError")}
@@ -1248,7 +1280,7 @@ export function FileBrowser({
                 </div>
               ) : (
                 <p className="px-2 py-5 text-center text-ui-meta text-muted/75">
-                  {loading || searchLoading ? t("common.loading") : t("files.emptyState")}
+                  {loading ? t("common.loading") : t("files.emptyState")}
                 </p>
               )
             ) : fullTreeMode ? (

@@ -435,6 +435,10 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
             <EmptyState title={t("memory.emptyPending")} description={t("memory.emptyPendingDescription")} />
           ) : filter === "archived" ? (
             <EmptyState title={t("memory.emptyArchived")} description={t("memory.emptyArchivedDescription")} />
+          ) : filter === "profile" ? (
+            <EmptyState title={t("memory.emptyProfile")} description={t("memory.emptyProfileDescription")} />
+          ) : filter === "project" ? (
+            <EmptyState title={t("memory.emptyProject")} description={t("memory.emptyProjectDescription")} />
           ) : (
             <EmptyState title={t("memory.noRecords")} description={t("memory.noRecordsDescription")} />
           )
