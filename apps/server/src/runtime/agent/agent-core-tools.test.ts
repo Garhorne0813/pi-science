@@ -1,3 +1,4 @@
+import { packagedSkillsRoot } from "../../catalog/skill-sources.js";
 import { networkInterfaces } from "node:os";
 import { privateNetworkTarget } from "../sandbox/network-grant-state.js";
 import { promptOperationId } from "./agent-message.js";
@@ -543,7 +544,9 @@ describe("agent-core product tools", () => {
       if (!results.length)
         return {
           name: "read",
-          args: { path: ".pi/skills/auto-research/references/literature-research.md" },
+          args: {
+            path: join(packagedSkillsRoot(), "auto-research/references/literature-research.md"),
+          },
         };
       if (results.length === 1) {
         expect(results[0]!.content).toContain("No budget tool call");

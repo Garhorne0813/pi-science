@@ -17,13 +17,14 @@ const calls: Array<{ url: string; method: string; body?: unknown }> = [];
 function defaultFetch(url: string, init: RequestInit): Promise<Response> {
   const method = (init.method || "GET").toUpperCase();
   calls.push({ url, method, body: init.body ? JSON.parse(String(init.body)) : undefined });
-  if (url === "/api/settings/skills" || url.startsWith("/api/settings/skills?cwd=")) {
+  if (method === "GET" && (url === "/api/settings/skills" || url.startsWith("/api/settings/skills?cwd="))) {
     return Promise.resolve(jsonResponse({
       skills: [
-        { skill_id: "builtin-1", name: "alpha", description: "Builtin alpha", source: "builtin", enabled: true, validation: { valid: true } },
-        { skill_id: "project-1", name: "beta", description: "Project beta", source: "project", enabled: true, validation: { valid: true } },
+        { skill_id: "builtin-1", name: "alpha", description: "Builtin alpha", source: "builtin", enabled: true, writable: false, effective: true, validation: { valid: true } },
+        { skill_id: "project-1", name: "beta", description: "Project beta", source: "project", workspace: "/tmp/ws", enabled: true, writable: true, effective: true, validation: { valid: true } },
       ],
       configured: false,
+      workspaces: ["/tmp/ws"],
     }));
   }
   if (url.startsWith("/api/settings/skills?cwd=") && method === "POST") {
@@ -35,7 +36,7 @@ function defaultFetch(url: string, init: RequestInit): Promise<Response> {
   if (url.startsWith("/api/settings/skills/project-1?cwd=") && method === "PUT") {
     return Promise.resolve(jsonResponse({ ok: true, skill: { name: "beta", source: "project" } }));
   }
-  if (url === "/api/settings/skills/toggle" && method === "PUT") {
+  if (url.startsWith("/api/settings/skills/toggle") && method === "PUT") {
     return Promise.resolve(jsonResponse({ ok: true, configured: false }));
   }
   if (url.startsWith("/api/settings/skills/upload/preview?cwd=")) {
@@ -56,7 +57,7 @@ function defaultFetch(url: string, init: RequestInit): Promise<Response> {
   if (url.startsWith("/api/settings/skills/import-github/import?cwd=")) {
     return Promise.resolve(jsonResponse({ ok: true, imported: [{ name: "github-skill", source: "project" }], skipped: [] }));
   }
-  if (url.startsWith("/api/skills/project-1/content?cwd=")) {
+  if (url.startsWith("/api/settings/skills/project-1/content?cwd=")) {
     return Promise.resolve(jsonResponse({ content: "# Beta\n\nBody" }));
   }
   if (url.startsWith("/api/composer/commands?")) {
@@ -94,24 +95,48 @@ afterEach(() => {
 });
 
 describe("SkillsTab", () => {
-  it("lists skills and marks project skills with a badge", async () => {
+  it("lists Built-in, User and Project skills in distinct groups", async () => {
     renderTab("/tmp/ws");
     expect(await screen.findByText("alpha")).toBeInTheDocument();
     expect(await screen.findByText("beta")).toBeInTheDocument();
     const tables = screen.getAllByRole("table");
-    expect(tables).toHaveLength(2);
+    expect(tables).toHaveLength(3);
     expect(within(tables[0]).getByText("alpha")).toBeInTheDocument();
-    expect(within(tables[1]).getByText("beta")).toBeInTheDocument();
-    expect(within(tables[0]).queryByRole("columnheader", { name: "Actions" })).not.toBeInTheDocument();
-    expect(within(tables[1]).getByRole("columnheader", { name: "Actions" })).toBeInTheDocument();
-    expect(screen.getAllByText("project")).toHaveLength(1);
-    expect(screen.getAllByText("builtin")).toHaveLength(1);
+    expect(within(tables[2]).getByText("beta")).toBeInTheDocument();
+    expect(within(tables[0]).getByRole("button", { name: "View alpha" })).toBeInTheDocument();
+    expect(within(tables[0]).queryByRole("button", { name: "Delete alpha" })).not.toBeInTheDocument();
+    expect(within(tables[2]).getByRole("button", { name: "Delete beta" })).toBeInTheDocument();
+    expect(within(tables[2]).getByText("/tmp/ws")).toBeInTheDocument();
   });
 
-  it("shows Add skill only for a workspace scope", async () => {
+  it("retains repeated installations and shadow status in the global list", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      skills: [
+        { skill_id: "builtin", name: "review", source: "builtin", writable: false, effective: false, enabled: true },
+        { skill_id: "user", name: "review", source: "user", writable: true, effective: true, enabled: true },
+        { skill_id: "local", name: "review", source: "project", workspace: "/local", writable: true, effective: true, enabled: true },
+        { skill_id: "other", name: "review", source: "project", workspace: "/other", writable: true, effective: true, enabled: true },
+      ],
+      workspaces: ["/local", "/other"],
+    }));
+    renderTab(null);
+
+    const builtin = within(await screen.findByRole("region", { name: i18n.t("skills.builtin") }));
+    const user = within(screen.getByRole("region", { name: i18n.t("skills.user") }));
+    const project = within(screen.getByRole("region", { name: i18n.t("skills.project") }));
+    expect(builtin.getByRole("button", { name: "View review" })).toBeInTheDocument();
+    expect(builtin.queryByRole("button", { name: "Delete review" })).toBeNull();
+    expect(user.getByRole("button", { name: "Delete review" })).toBeInTheDocument();
+    expect(builtin.getByText(i18n.t("skills.shadowed"))).toBeInTheDocument();
+    expect(project.getByText("/local")).toBeInTheDocument();
+    expect(project.getByText("/other")).toBeInTheDocument();
+    expect(project.getAllByText("Effective")).toHaveLength(2);
+  });
+
+  it("offers Add skill in global and workspace Settings", async () => {
     renderTab(null);
     await screen.findByText("alpha");
-    expect(screen.queryByRole("button", { name: "Add skill" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add skill" })).toBeInTheDocument();
     cleanup();
     renderTab("/tmp/ws");
     expect(await screen.findByRole("button", { name: "Add skill" })).toBeInTheDocument();
@@ -124,6 +149,7 @@ describe("SkillsTab", () => {
     fireEvent.click(add);
     const write = await screen.findByText("Write from scratch");
     fireEvent.click(write);
+    fireEvent.change(await screen.findByLabelText("Installation scope"), { target: { value: "project" } });
     const name = await screen.findByLabelText("Name");
     fireEvent.change(name, { target: { value: "new-skill" } });
     const description = screen.getByLabelText("Description");
@@ -158,8 +184,60 @@ describe("SkillsTab", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Enable beta" }));
 
     await waitFor(() => expect(catalogueReads()).toBeGreaterThan(1));
-    expect(calls.some((call) => call.method === "PUT" && call.url === "/api/settings/skills/toggle")).toBe(true);
+    expect(calls.some((call) => call.method === "PUT" && call.url.startsWith("/api/settings/skills/toggle"))).toBe(true);
     unmount();
+  });
+
+  it("keeps the saved policy visible while a live refresh is pending", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      if (url.startsWith("/api/settings/skills/toggle")) {
+        return jsonResponse({ ok: true, configured: true, runtime_refresh_pending: true });
+      }
+      if (url === "/api/settings/skills/refresh") return jsonResponse({ ok: true, configured: true });
+      return defaultFetch(url, init);
+    });
+    try {
+      renderTab("/tmp/ws");
+      const checkbox = await screen.findByRole("checkbox", { name: "Enable alpha" });
+      fireEvent.click(checkbox);
+      const retry = await screen.findByRole("button", { name: i18n.t("skills.retryRefresh") });
+      expect(checkbox).not.toBeChecked();
+      expect(screen.getByText(i18n.t("skills.refreshPending"))).toBeInTheDocument();
+      fireEvent.click(retry);
+      await waitFor(() => expect(screen.queryByText(i18n.t("skills.refreshPending"))).not.toBeInTheDocument());
+    } finally {
+      fetchMock.mockImplementation(async (input, init = {}) => defaultFetch(String(input), init));
+    }
+  });
+
+  it("restores the retry action when Settings reopen after a file refresh failure", async () => {
+    let pending = true;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      if (url === "/api/settings/skills/refresh") {
+        pending = false;
+        return jsonResponse({ ok: true });
+      }
+      const response = await defaultFetch(url, init);
+      if ((init.method ?? "GET") === "GET" && url.startsWith("/api/settings/skills?cwd=")) {
+        return jsonResponse({ ...await response.json(), runtime_refresh_pending: pending });
+      }
+      return response;
+    });
+    try {
+      const first = renderTab("/tmp/ws");
+      await screen.findByText(i18n.t("skills.refreshPending"));
+      first.unmount();
+
+      renderTab("/tmp/ws");
+      const retry = await screen.findByRole("button", { name: i18n.t("skills.retryRefresh") });
+      expect(screen.getByText(i18n.t("skills.refreshPending"))).toBeInTheDocument();
+      fireEvent.click(retry);
+      await waitFor(() => expect(screen.queryByText(i18n.t("skills.refreshPending"))).not.toBeInTheDocument());
+    } finally {
+      fetchMock.mockImplementation(async (input, init = {}) => defaultFetch(String(input), init));
+    }
   });
 
   it("refetches every workspace catalogue when the global policy changes", async () => {
@@ -194,7 +272,7 @@ describe("SkillsTab", () => {
     renderTab("/tmp/ws");
     await screen.findByText("beta");
     fireEvent.click(screen.getByRole("button", { name: "Edit beta" }));
-    expect(await screen.findByRole("dialog", { name: "Edit project skill" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Edit skill" })).toBeInTheDocument();
   });
 
   it("offers a button to open a new conversation from the chat dialog", async () => {
@@ -212,6 +290,7 @@ describe("SkillsTab", () => {
     fireEvent.pointerDown(add);
     fireEvent.click(add);
     fireEvent.click(await screen.findByText("Upload a skill"));
+    fireEvent.change(await screen.findByLabelText("Installation scope"), { target: { value: "project" } });
     const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
     if (!fileInput) throw new Error("file input not found");
     const file = new File(["---\nname: uploaded-skill\ndescription: Uploaded skill\n---\n"], "skill.md", { type: "text/markdown" });
@@ -229,6 +308,7 @@ describe("SkillsTab", () => {
     fireEvent.pointerDown(add);
     fireEvent.click(add);
     fireEvent.click(await screen.findByText("Import from GitHub"));
+    fireEvent.change(await screen.findByLabelText("Installation scope"), { target: { value: "project" } });
     const repoInput = await screen.findByLabelText("GitHub repository");
     fireEvent.change(repoInput, { target: { value: "owner/repo" } });
     fireEvent.click(screen.getByRole("button", { name: "Preview" }));

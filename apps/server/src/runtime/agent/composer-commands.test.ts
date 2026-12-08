@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import { AgentCoreSessionService } from "./agent-core-session-service.js";
 import { createHash } from "node:crypto";
 import { workspaceFile, writeJsonAtomic } from "../../storage/persistence.js";
 import { workspaceIdentity } from "./workspace-session-identity.js";
-import { seedWorkspaceAssets } from "./runtime-config.js";
+import { packagedSkillsRoot } from "../../catalog/skill-sources.js";
 
 /** Literal packaged catalogue. A new builtin skill updates this list on purpose. */
 const BUILTIN_SKILLS = [
@@ -80,10 +80,14 @@ describe("composerCommands skill catalogue", () => {
     expect(existsSync(join(cwd, ".pi"))).toBe(false);
   });
 
-  it("keeps one entry per packaged name after seeding and prefers the workspace copy", async () => {
+  it("keeps one entry per packaged name when a project overrides a packaged skill", async () => {
     const cwd = await tempDir("pi-science-composer-seeded-");
     home(cwd);
-    seedWorkspaceAssets(cwd);
+    await cp(
+      join(packagedSkillsRoot(), "literature-review"),
+      join(cwd, ".pi", "skills", "literature-review"),
+      { recursive: true },
+    );
     const localSkill = join(cwd, ".pi", "skills", "literature-review", "SKILL.md");
     const upstream = await readFile(localSkill, "utf8");
     await writeFile(
@@ -118,10 +122,11 @@ describe("composerCommands skill catalogue", () => {
 
     const { commands } = await service().composerCommands(cwd, configWithSkills([extra]));
 
-    expect(skillNames(commands)).toEqual([
-      ...BUILTIN_SKILLS.map((name) => `skill:${name}`),
-      "skill:team-lint",
-    ]);
+    expect(skillNames(commands)).toEqual(
+      [...BUILTIN_SKILLS.map((name) => `skill:${name}`), "skill:team-lint"].sort((a, b) =>
+        a.localeCompare(b),
+      ),
+    );
   });
 });
 

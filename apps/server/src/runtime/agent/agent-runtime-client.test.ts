@@ -24,6 +24,7 @@ async function options() {
 }
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.allSettled(clients.splice(0).map((client) => client.shutdown()));
   await Promise.all(
     roots
@@ -376,31 +377,56 @@ describe("AgentCoreRuntimeClient", () => {
     expect((await source.sendCommand("get_state")).success).toBe(true);
   }, 45_000);
 
-  it("loads workspace skills and applies the policy without restarting the worker", async () => {
+  it("shares configured Built-in and User roots with a separate worker and applies the policy live", async () => {
     const start = await options();
-    const directory = join(start.cwd, ".pi", "skills", "lab-method");
-    await mkdir(directory, { recursive: true });
-    await writeFile(
-      join(directory, "SKILL.md"),
-      "---\nname: lab-method\ndescription: Analyze lab data\n---\n# Lab method\nFollow the measurements.\n",
-    );
+    const home = join(start.cwd, "skill-home");
+    const builtin = join(start.cwd, "packaged");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_SCIENCE_SKILLS_DIR", builtin);
+    expect(
+      workerEnvironment({ HOME: start.cwd, PI_SCIENCE_SKILLS_DIR: start.cwd }, [
+        "HOME",
+        "PI_SCIENCE_SKILLS_DIR",
+      ]),
+    ).toMatchObject({ HOME: home, PI_SCIENCE_SKILLS_DIR: builtin });
+
+    for (const [root, name] of [
+      [join(start.cwd, ".pi", "skills"), "lab-method"],
+      [join(home, ".pi", "agent", "skills"), "user-method"],
+      [builtin, "builtin-method"],
+    ] as const) {
+      const directory = join(root, name);
+      await mkdir(directory, { recursive: true });
+      await writeFile(
+        join(directory, "SKILL.md"),
+        `---\nname: ${name}\ndescription: Analyze lab data\n---\nFollow the measurements.\n`,
+      );
+    }
     const client = await AgentCoreRuntimeClient.start(start, 15_000);
     clients.push(client);
-    expect(await client.getSkills()).toMatchObject({
+    const expected = (enabled: boolean) => ({
       success: true,
-      data: { skills: [expect.objectContaining({ name: "lab-method", enabled: true })] },
+      data: {
+        skills: ["builtin-method", "lab-method", "user-method"].map((name) =>
+          expect.objectContaining({ name, enabled }),
+        ),
+      },
     });
+    expect(await client.getSkills()).toMatchObject(expected(true));
     expect(await client.setSkillPolicy({ mode: "none" })).toMatchObject({ success: true });
-    expect(await client.getSkills()).toMatchObject({
-      success: true,
-      data: { skills: [expect.objectContaining({ name: "lab-method", enabled: false })] },
-    });
+    expect(await client.getSkills()).toMatchObject(expected(false));
     expect(
       await client.setSkillPolicy({ mode: "allowlist", skills: ["lab-method"] }),
     ).toMatchObject({ success: true });
     expect(await client.getSkills()).toMatchObject({
       success: true,
-      data: { skills: [expect.objectContaining({ name: "lab-method", enabled: true })] },
+      data: {
+        skills: [
+          expect.objectContaining({ name: "builtin-method", enabled: false }),
+          expect.objectContaining({ name: "lab-method", enabled: true }),
+          expect.objectContaining({ name: "user-method", enabled: false }),
+        ],
+      },
     });
   }, 45_000);
 });

@@ -10,6 +10,7 @@ import { EventEmitter } from "node:events";
 import { runtimeApprovalQueue } from "./approval-queue.js";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { packagedSkillsRoot } from "../../catalog/skill-sources.js";
 import { configPath } from "../../storage/persistence.js";
 import { AgentRuntimeExitedError, AgentRuntimeTimeoutError } from "./agent-runtime-errors.js";
 import type { AgentRuntime, RuntimeResult, RuntimeSkillPolicy } from "./agent-runtime-types.js";
@@ -161,6 +162,8 @@ export function workerEnvironment(
       ([name]) =>
         allowed.has(name) &&
         !windowsDirectoryKeys.has(name.toLowerCase()) &&
+        name.toUpperCase() !== "HOME" &&
+        name.toUpperCase() !== "PI_SCIENCE_SKILLS_DIR" &&
         name !== "PI_SCIENCE_EXECUTION_MODE" &&
         !name.startsWith("PI_SCIENCE_SANDBOX_"),
     ),
@@ -168,6 +171,7 @@ export function workerEnvironment(
   return {
     ...system,
     ...workspace,
+    PI_SCIENCE_SKILLS_DIR: packagedSkillsRoot(),
     PI_SCIENCE_MCP_EXECUTABLE_PATH:
       process.env.PI_SCIENCE_MCP_EXECUTABLE_PATH ?? process.env.PATH ?? "",
   };

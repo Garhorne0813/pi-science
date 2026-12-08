@@ -31,12 +31,3 @@ export function applySkillPolicy<T extends { name: string }>(
     policy.mode === "allowlist" ? names.has(skill.name) : !names.has(skill.name),
   );
 }
-
-/** Later skill roots override earlier ones for the same name, and the winner keeps the
- *  position its name first occupied. A seeded workspace copy therefore hides its
- *  packaged twin instead of being listed next to it. */
-export function overrideByName<T extends { name: string }>(skills: T[]): T[] {
-  const byName = new Map<string, T>();
-  for (const skill of skills) byName.set(skill.name, skill);
-  return [...byName.values()];
-}

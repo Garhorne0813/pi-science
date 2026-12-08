@@ -1,3 +1,4 @@
+import { runtimeSkills, skillRoots, type SkillRoot } from "../../../catalog/skill-sources.js";
 import { createHash } from "node:crypto";
 import { SqliteStateStore } from "../../../storage/sqlite/state-store.js";
 import { ExecutionRepository, executionRepository } from "../../executions/execution-repository.js";
@@ -47,7 +48,6 @@ import {
   createWriteTool,
   laneConfig,
   laneState,
-  loadSkills,
   formatSkillsForSystemPrompt,
   type AgentHarness as Harness,
   type AgentLane,
@@ -147,7 +147,8 @@ export class SessionRuntime {
   private readonly watch: WatchHandle<LaneSnapshot>;
   private readonly interactions: InteractionBridge;
   private mcp: AgentMcpTools | undefined;
-  private readonly skillPaths: string[];
+  private readonly skillRoots: SkillRoot[];
+  private readonly interactive: boolean;
   private allSkills: Skill[];
   private promptTemplates: PromptTemplate[] = [];
   private skillPolicy: RuntimeSkillPolicy = { mode: "inherit" };
@@ -178,7 +179,8 @@ export class SessionRuntime {
     watch: WatchHandle<LaneSnapshot>,
     interactions: InteractionBridge,
     mcp: AgentMcpTools | undefined,
-    skillPaths: string[],
+    roots: SkillRoot[],
+    interactive: boolean,
     allSkills: Skill[],
     skillPolicy: RuntimeSkillPolicy,
     fatal: (error: unknown) => void,
@@ -193,7 +195,8 @@ export class SessionRuntime {
     this.watch = watch;
     this.interactions = interactions;
     this.mcp = mcp;
-    this.skillPaths = skillPaths;
+    this.skillRoots = roots;
+    this.interactive = interactive;
     this.allSkills = allSkills;
     this.skillPolicy = skillPolicy;
     this.fatal = fatal;
@@ -233,7 +236,8 @@ export class SessionRuntime {
     // step after that point is part of the same change, so the outer catch puts the lane back if
     // any of them fails and a failed open cannot leave a model nothing recorded.
     let adopted: { model: { provider: string; modelId: string }; thinking: string } | null = null;
-    const skillPaths = [join(options.cwd, ".pi", "skills"), ...(options.skillPaths ?? [])];
+    const roots = skillRoots(options.cwd, options.skillPaths);
+    const skillPaths = roots.map((root) => root.path);
     try {
       const prompt = await loadPrompt(options.prompt);
       const interactive = prompt.mode === "interactive";
@@ -294,9 +298,7 @@ export class SessionRuntime {
         throw new Error(`model not found: ${options.model.provider}/${options.model.modelId}`);
       if (recovering && saved?.model === `${model.provider}/${model.id}`)
         model.contextWindow = saved.contextWindow;
-      const discovered = interactive
-        ? await loadSkills(executionEnv, skillPaths, context)
-        : { skills: [] };
+      const discovered = interactive ? await runtimeSkills(executionEnv, roots, context) : [];
       const templates = interactive
         ? await loadPromptTemplates(executionEnv, join(options.cwd, ".pi", "prompts"), context)
         : { promptTemplates: [] };
@@ -401,10 +403,7 @@ export class SessionRuntime {
       };
       const currentSkillDirectories = async (): Promise<string[]> =>
         (await currentSkillFiles())
-          .filter(
-            (file) =>
-              basename(file) === "SKILL.md" && dirname(file) !== join(options.cwd, ".pi", "skills"),
-          )
+          .filter((file) => basename(file) === "SKILL.md" && !skillPaths.includes(dirname(file)))
           .map(dirname);
       const delegatedTool = (
         tool: AgentHarnessTool<{ env: NodeExecutionEnv }>,
@@ -506,7 +505,7 @@ export class SessionRuntime {
             .map(delegatedTool),
           toolContext: { env: executionEnv },
           resources: {
-            skills: applySkillPolicy(discovered.skills, skillPolicy),
+            skills: applySkillPolicy(discovered, skillPolicy),
             promptTemplates: templates.promptTemplates,
           },
           // Read the same committed resources used by explicit skill invocation. This keeps
@@ -572,8 +571,9 @@ export class SessionRuntime {
         watch,
         interactions,
         undefined,
-        skillPaths,
-        discovered.skills,
+        roots,
+        interactive,
+        discovered,
         skillPolicy,
         fatal,
       );
@@ -1155,7 +1155,9 @@ export class SessionRuntime {
           return { success: true, data: { skills: this.skillStatus(), policy } };
         }
         case "refresh_skills": {
-          const allSkills = (await loadSkills(this.executionEnv, this.skillPaths, context)).skills;
+          if (!this.interactive)
+            return { success: true, data: { skills: [], policy: this.skillPolicy } };
+          const allSkills = await runtimeSkills(this.executionEnv, this.skillRoots, context);
           const { promptTemplates } = await loadPromptTemplates(
             this.executionEnv,
             join(this.executionEnv.cwd, ".pi", "prompts"),

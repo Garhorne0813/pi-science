@@ -3,7 +3,7 @@ import { useNewWorkspaceConversation } from "../sidebar/workspace-navigation";
 import { Loader2, MessageSquarePlus, Upload } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useUiStore } from "../../lib/ui";
-import { skillsMutations, type SkillUploadCandidate, type GithubSkillCandidate } from "../../lib/skills/skills-mutations";
+import { skillsMutations, type SkillUploadCandidate, type GithubSkillCandidate, type SkillScope } from "../../lib/skills/skills-mutations";
 import { Modal } from "../ui/Modal";
 
 function DialogShell({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
@@ -18,18 +18,78 @@ function ErrorNote({ message }: { message: string | null }) {
 const inputClass = "h-10 w-full rounded-input border border-border bg-surface-2 px-3 text-ui-label text-text outline-none focus:border-accent focus:ring-1 focus:ring-accent/25";
 const textareaClass = "w-full rounded-input border border-border bg-surface-2 px-3 py-2 text-ui-label text-text outline-none focus:border-accent focus:ring-1 focus:ring-accent/25";
 
+function useInstallTarget(open: boolean, cwd: string, workspaces: string[], initialScope: SkillScope = "user") {
+  const [scope, setScope] = useState(initialScope);
+  const [workspace, setWorkspace] = useState("");
+  useEffect(() => {
+    if (!open) return;
+    setScope(initialScope);
+    setWorkspace("");
+  }, [open, initialScope]);
+
+  return { scope, setScope, cwd: cwd || workspace || workspaces[0] || "", setWorkspace };
+}
+
+function WorkspaceSelect({ cwd, workspaces, setWorkspace, disabled }: {
+  cwd: string;
+  workspaces: string[];
+  setWorkspace: (cwd: string) => void;
+  disabled: boolean;
+}) {
+  const { t } = useTranslation();
+  return (
+    <label className="block text-ui-label text-muted">
+      {t("skills.chatWorkspace")}
+      <select className={`${inputClass} mt-1`} value={cwd} disabled={disabled} onChange={(event) => setWorkspace(event.target.value)}>
+        {workspaces.map((path) => <option key={path} value={path}>{path}</option>)}
+      </select>
+    </label>
+  );
+}
+
+function ScopeSelect({ target, fixedCwd, workspaces, disabled }: {
+  target: ReturnType<typeof useInstallTarget>;
+  fixedCwd: string;
+  workspaces: string[];
+  disabled: boolean;
+}) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <label className="block text-ui-label text-muted">
+        {t("skills.installScope")}
+        <select className={`${inputClass} mt-1`} value={target.scope} disabled={disabled} onChange={(event) => target.setScope(event.target.value === "project" ? "project" : "user")}>
+          <option value="user">{t("skills.scopeUser")}</option>
+          <option value="project" disabled={!target.cwd}>{t("skills.scopeProject")}</option>
+        </select>
+      </label>
+      {target.scope === "project" && !fixedCwd && workspaces.length > 0 && (
+        <WorkspaceSelect cwd={target.cwd} workspaces={workspaces} setWorkspace={target.setWorkspace} disabled={disabled} />
+      )}
+    </>
+  );
+}
+
+type InstallDialogProps = {
+  open: boolean;
+  cwd: string;
+  workspaces: string[];
+  onClose: () => void;
+  onSaved: (refreshPending: boolean) => void;
+};
+
 export function SkillEditorDialog({
   open,
   cwd,
+  workspaces,
   initial,
   onClose,
-}: {
-  open: boolean;
-  cwd: string;
-  initial?: { name: string; description: string; body?: string } | null;
-  onClose: () => void;
+  onSaved,
+}: InstallDialogProps & {
+  initial?: { id: string; scope: SkillScope; name: string; description: string; body?: string } | null;
 }) {
   const { t } = useTranslation();
+  const target = useInstallTarget(open, cwd, workspaces, initial?.scope);
   const [name, setName] = useState(initial?.name ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
   const [body, setBody] = useState(initial?.body ?? "");
@@ -50,11 +110,11 @@ export function SkillEditorDialog({
     setSaving(true);
     setError(null);
     try {
-      if (initial?.name) {
-        await skillsMutations.update(cwd, initial.name, { name, description, body });
-      } else {
-        await skillsMutations.create(cwd, { name, description, body });
-      }
+      const input = { name, description, body };
+      const result = initial
+        ? await skillsMutations.update(target.cwd, initial.id, input, initial.scope)
+        : await skillsMutations.create(target.cwd, input, target.scope);
+      onSaved(result.runtime_refresh_pending === true);
       onClose();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -66,6 +126,7 @@ export function SkillEditorDialog({
   return (
     <DialogShell title={initial?.name ? t("skills.editTitle") : t("skills.createTitle")} onClose={onClose}>
       <div className="space-y-3">
+        <ScopeSelect target={target} fixedCwd={cwd} workspaces={workspaces} disabled={saving || Boolean(initial)} />
         <label className="block text-ui-label text-muted">
           {t("skills.formName")}
           <input className={`${inputClass} mt-1`} value={name} disabled={Boolean(initial?.name)} onChange={(event) => setName(event.target.value)} />
@@ -91,8 +152,9 @@ export function SkillEditorDialog({
   );
 }
 
-export function SkillUploadDialog({ open, cwd, onClose }: { open: boolean; cwd: string; onClose: () => void }) {
+export function SkillUploadDialog({ open, cwd, workspaces, onClose, onSaved }: InstallDialogProps) {
   const { t } = useTranslation();
+  const target = useInstallTarget(open, cwd, workspaces);
   const [filename, setFilename] = useState("");
   const [contentBase64, setContentBase64] = useState("");
   const [candidates, setCandidates] = useState<SkillUploadCandidate[]>([]);
@@ -143,7 +205,8 @@ export function SkillUploadDialog({ open, cwd, onClose }: { open: boolean; cwd: 
     setBusy(true);
     setError(null);
     try {
-      await skillsMutations.importUpload(cwd, filename, contentBase64, selected);
+      const result = await skillsMutations.importUpload(target.cwd, filename, contentBase64, selected, target.scope);
+      onSaved(result.runtime_refresh_pending === true);
       onClose();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -155,6 +218,7 @@ export function SkillUploadDialog({ open, cwd, onClose }: { open: boolean; cwd: 
   return (
     <DialogShell title={t("skills.uploadTitle")} onClose={onClose}>
       <div className="space-y-3">
+        <ScopeSelect target={target} fixedCwd={cwd} workspaces={workspaces} disabled={busy} />
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
@@ -193,8 +257,9 @@ export function SkillUploadDialog({ open, cwd, onClose }: { open: boolean; cwd: 
   );
 }
 
-export function SkillGithubDialog({ open, cwd, onClose }: { open: boolean; cwd: string; onClose: () => void }) {
+export function SkillGithubDialog({ open, cwd, workspaces, onClose, onSaved }: InstallDialogProps) {
   const { t } = useTranslation();
+  const target = useInstallTarget(open, cwd, workspaces);
   const [repo, setRepo] = useState("");
   const [candidates, setCandidates] = useState<GithubSkillCandidate[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
@@ -232,7 +297,8 @@ export function SkillGithubDialog({ open, cwd, onClose }: { open: boolean; cwd: 
     setBusy(true);
     setError(null);
     try {
-      const result = await skillsMutations.importGithub(cwd, repo, selected);
+      const result = await skillsMutations.importGithub(target.cwd, repo, selected, target.scope);
+      if (result.imported?.length) onSaved(result.runtime_refresh_pending === true);
       if (result.skipped?.length) {
         setError(`${result.skipped.length} skill(s) skipped: ${result.skipped.map((item) => `${item.name} (${item.reason})`).join("; ")}`);
       } else {
@@ -248,6 +314,7 @@ export function SkillGithubDialog({ open, cwd, onClose }: { open: boolean; cwd: 
   return (
     <DialogShell title={t("skills.githubTitle")} onClose={onClose}>
       <div className="space-y-3">
+        <ScopeSelect target={target} fixedCwd={cwd} workspaces={workspaces} disabled={busy} />
         <label className="block text-ui-label text-muted">
           {t("skills.githubRepo")}
           <input className={`${inputClass} mt-1 font-mono`} value={repo} onChange={(event) => setRepo(event.target.value)} placeholder="owner/repo, owner/repo@ref, or https://github.com/..." />
@@ -285,13 +352,19 @@ export function SkillGithubDialog({ open, cwd, onClose }: { open: boolean; cwd: 
   );
 }
 
-export function SkillChatDialog({ open, cwd, onClose }: { open: boolean; cwd: string | null; onClose: () => void }) {
+export function SkillChatDialog({ open, cwd, workspaces, onClose }: {
+  open: boolean;
+  cwd: string | null;
+  workspaces: string[];
+  onClose: () => void;
+}) {
   const { t } = useTranslation();
-  const newConversation = useNewWorkspaceConversation(cwd);
-  const prompt = t("skills.chatPrompt");
+  const target = useInstallTarget(open, cwd ?? "", workspaces);
+  const newConversation = useNewWorkspaceConversation(target.cwd || null);
+  const prompt = t("skills.chatPrompt", { scope: t(target.scope === "user" ? "skills.scopeUser" : "skills.scopeProject") });
   if (!open) return null;
   const openNewChat = () => {
-    if (!cwd) return;
+    if (!target.cwd) return;
     newConversation({ draft: prompt });
     useUiStore.getState().closeSettings();
     onClose();
@@ -300,9 +373,13 @@ export function SkillChatDialog({ open, cwd, onClose }: { open: boolean; cwd: st
     <DialogShell title={t("skills.chatTitle")} onClose={onClose}>
       <div className="space-y-4">
         <p className="text-ui-body text-muted">{t("skills.chatDescription")}</p>
+        {!cwd && target.scope === "user" && workspaces.length > 0 && (
+          <WorkspaceSelect cwd={target.cwd} workspaces={workspaces} setWorkspace={target.setWorkspace} disabled={false} />
+        )}
+        <ScopeSelect target={target} fixedCwd={cwd ?? ""} workspaces={workspaces} disabled={false} />
         <div className="rounded-card bg-surface-2 px-4 py-3 text-ui-caption text-text">{prompt}</div>
         <div className="flex justify-end">
-          {cwd && (
+          {target.cwd && (
             <button type="button" onClick={openNewChat} className="flex min-h-8 items-center gap-1.5 rounded-input bg-accent px-3 text-ui-caption text-white hover:opacity-90">
               <MessageSquarePlus size={13} />
               {t("skills.openNewChat")}

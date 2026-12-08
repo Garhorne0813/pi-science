@@ -56,6 +56,7 @@ export function registerSettingsRoutes(
   nodeSessionService: NodeSessionService,
   settingsStore: SettingsStore,
   runtimeCatalog?: Pick<RuntimeCatalogService, "getCatalog">,
+  listWorkspaces?: () => Promise<string[]>,
 ): void {
   registerNetworkGrantRoutes(app);
   app.get<{ Querystring: { cwd?: string } }>(
@@ -285,7 +286,7 @@ export function registerSettingsRoutes(
     });
   });
 
-  registerSettingsSkillRoutes(app, nodeSessionService, settingsStore);
+  registerSettingsSkillRoutes(app, nodeSessionService, settingsStore, listWorkspaces);
   app.get("/api/settings/subagents/discovery", async (request, reply) => {
     let cwd: string;
     try {
@@ -293,10 +294,11 @@ export function registerSettingsRoutes(
     } catch (error) {
       return reply.code(403).send({ error: String(error) });
     }
+    const config = await load();
     return {
-      agents: (await discoverAgentDefinitions(cwd, storedSkillPolicy(await load()))).map(
-        ({ name, description, source }) => ({ name, description, source }),
-      ),
+      agents: (
+        await discoverAgentDefinitions(cwd, storedSkillPolicy(config), config.skill_paths)
+      ).map(({ name, description, source }) => ({ name, description, source })),
     };
   });
   app.get("/api/settings/subagents", async (request, reply) => {
@@ -306,8 +308,9 @@ export function registerSettingsRoutes(
     } catch (error) {
       return reply.code(403).send({ error: String(error) });
     }
+    const config = await load();
     return {
-      agents: (await discoverAgentDefinitions(cwd, storedSkillPolicy(await load())))
+      agents: (await discoverAgentDefinitions(cwd, storedSkillPolicy(config), config.skill_paths))
         .filter((agent) => agent.path?.startsWith(".pi/"))
         .map(({ name, path }) => ({ name, path })),
     };

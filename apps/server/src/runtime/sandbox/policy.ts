@@ -2,7 +2,7 @@ import type { NetworkTransport } from "./network-grant-state.js";
 import { sessionPolicy } from "./session-approval.js";
 import { createHash } from "node:crypto";
 import { lstat, opendir, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { isArtifactSurfaceablePath } from "../artifacts/artifact-surface-policy.js";
 import { applySandboxProfile, type SandboxProfile } from "./profiles.js";
 
@@ -65,13 +65,54 @@ export async function canonicalDirectory(path: string): Promise<string> {
   // Keep the caller's spelling unless a platform alias was accepted; Windows
   // realpath may change drive case and the path normalizer must preserve it.
   const aliased = relative(path, canonical) !== "";
+  if (aliased && process.platform === "win32") return checkedWindowsDirectoryAlias(path, canonical);
   if (aliased && !systemAlias(path, canonical))
     throw new Error("Sandbox directory aliases and symlinks are forbidden");
   const resolved = aliased ? canonical : path;
-  for (let current = resolved; dirname(current) !== current; current = dirname(current))
+  const volume = parse(resolved).root;
+  for (let current = resolved; dirname(current) !== current; current = dirname(current)) {
+    const member = relative(volume, current);
+    if (member === ".." || member.startsWith(".." + sep) || isAbsolute(member))
+      throw new Error("Sandbox directory aliases and symlinks are forbidden");
     if (!(await lstat(current)).isDirectory()) throw new Error("Sandbox requires real directories");
+  }
   return resolved;
 }
+/** Windows can expand DOS short names in realpath. Accept a different
+ * spelling only when both paths have the same real directory at every level. */
+async function checkedWindowsDirectoryAlias(path: string, canonical: string): Promise<string> {
+  const lexicalRoot = parse(path).root;
+  const canonicalRoot = parse(canonical).root;
+  if (relative(lexicalRoot, canonicalRoot) !== "")
+    throw new Error("Sandbox directory aliases and symlinks are forbidden");
+
+  let directory = path;
+  let expanded = canonical;
+  while (directory !== lexicalRoot && expanded !== canonicalRoot) {
+    const [entry, target] = await Promise.all([
+      windowsDirectoryIdentity(lexicalRoot, directory),
+      windowsDirectoryIdentity(canonicalRoot, expanded),
+    ]);
+    if (entry.dev !== target.dev || entry.ino !== target.ino)
+      throw new Error("Sandbox directory aliases and symlinks are forbidden");
+    directory = dirname(directory);
+    expanded = dirname(expanded);
+  }
+  if (directory !== lexicalRoot || expanded !== canonicalRoot)
+    throw new Error("Sandbox directory aliases and symlinks are forbidden");
+  return canonical;
+}
+
+async function windowsDirectoryIdentity(volume: string, path: string) {
+  const member = relative(volume, path);
+  if (!member || member === ".." || member.startsWith(".." + sep) || isAbsolute(member))
+    throw new Error("Sandbox directory aliases and symlinks are forbidden");
+  const entry = await lstat(path, { bigint: true });
+  if (!entry.isDirectory() || entry.isSymbolicLink() || entry.ino === 0n)
+    throw new Error("Sandbox directory aliases and symlinks are forbidden");
+  return entry;
+}
+
 export const isSensitiveWorkspaceName = (name: string) =>
   name === "node_modules" ||
   !isArtifactSurfaceablePath(name) ||
