@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useDeferredValue, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   DropdownMenu,
   DropdownMenuGroup,
@@ -7,7 +7,7 @@ import {
   DropdownMenuSubMenu,
 } from "@astryxdesign/core/DropdownMenu";
 import { InternationalizationProvider } from "@astryxdesign/core/i18n";
-import { Check, ChevronDown, Search } from "lucide-react";
+import { Check, ChevronDown, Cpu, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { AvailableModel } from "../../lib/client/pi-science-client";
@@ -41,6 +41,7 @@ type MenuLabels = {
   effort: string;
   context: string;
   threshold: string;
+  nearThreshold: string;
   trigger: string;
   searchPlaceholder: string;
   searchEmpty: string;
@@ -82,6 +83,7 @@ export function ModelControlMenu({
   const isChinese = i18n.resolvedLanguage?.startsWith("zh") ?? false;
   const astryxLocale = isChinese ? "zh-CN" : "en";
   const narrow = useNarrowMenu();
+  const summaryId = useId();
   const [open, setOpen] = useState(false);
   const [modelSubOpen, setModelSubOpen] = useState(false);
   const [modelQuery, setModelQuery] = useState("");
@@ -108,6 +110,7 @@ export function ModelControlMenu({
         effort: "推理强度",
         context: "上下文",
         threshold: "自动压缩阈值",
+        nearThreshold: "接近自动压缩阈值",
         trigger: "选择模型、推理强度并查看上下文",
         searchPlaceholder: "搜索模型",
         searchEmpty: "无匹配模型",
@@ -118,6 +121,7 @@ export function ModelControlMenu({
         effort: "Effort",
         context: "Context",
         threshold: "Auto-compaction threshold",
+        nearThreshold: "Approaching auto-compaction threshold",
         trigger: "Select model and thinking level and view context",
         searchPlaceholder: "Search models",
         searchEmpty: "No matching models",
@@ -129,8 +133,12 @@ export function ModelControlMenu({
     contextPercent != null &&
     contextPercent >= compactionThresholdPercent - 10;
   const ringPercent = Math.min(100, Math.max(0, contextPercent ?? 0));
-  const roundedContextPercent = Math.round(contextPercent ?? 0);
-  const contextRingLabel = `${labels.context}: ${contextSummary} · ${roundedContextPercent}%${nearCompaction ? ` · ${labels.threshold}: ${compactionThresholdPercent}%` : ""}`;
+  const contextDetails = `${labels.context}: ${contextSummary}${contextPercent == null ? "" : ` · ${Math.round(contextPercent)}%`}`;
+  const thresholdDetails = compactionEnabled && compactionThresholdPercent != null
+    ? `${labels.threshold}: ${compactionThresholdPercent}%`
+    : "";
+  const contextRingLabel = [contextDetails, thresholdDetails, nearCompaction ? labels.nearThreshold : ""].filter(Boolean).join(" · ");
+  const triggerSummary = `${labels.model}: ${modelLabel} · ${labels.effort}: ${thinkingLabel} · ${contextRingLabel}`;
 
   const normalizedQuery = useDeferredValue(modelQuery.trim().toLowerCase());
   const visibleModels = useMemo(
@@ -259,48 +267,60 @@ export function ModelControlMenu({
         menuMaxHeight={360}
         data-side="top"
         aria-label={open ? labels.trigger : undefined}
+        footer={
+          <div className={cn("px-2 pb-1 pt-2 text-xs [overflow-wrap:anywhere]", nearCompaction ? "text-warn-text" : "text-muted")}>
+            <div>{contextDetails}</div>
+            {thresholdDetails && <div>{thresholdDetails}</div>}
+            {nearCompaction && <div>{labels.nearThreshold}</div>}
+          </div>
+        }
         renderTrigger={(triggerProps) => (
           <button
             {...triggerProps}
             type="button"
             disabled={disabled}
             aria-label={labels.trigger}
-            className="group flex h-7 min-h-0 min-w-0 max-w-[420px] items-center gap-2 rounded-input px-2.5 text-left text-xs text-text outline-none transition-colors hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent/25 disabled:cursor-not-allowed disabled:opacity-50"
+            aria-describedby={summaryId}
+            title={triggerSummary}
+            className="composer-model-trigger flex h-7 min-h-0 min-w-0 max-w-[420px] items-center gap-2 rounded-input px-2.5 text-left text-xs text-text outline-none transition-colors hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent/25 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <span className="flex min-w-0 flex-1 items-center gap-1.5">
-              <span className="min-w-0 truncate">{modelLabel}</span>
-              <span className="shrink-0 text-muted">{thinkingLabel}</span>
+            <span className={cn("composer-model-label min-w-0 truncate", needsModelSwitch && "text-warn-text")}>{modelLabel}</span>
+            <span className="composer-model-effort shrink-0 whitespace-nowrap text-muted">{thinkingLabel}</span>
+            <span className={cn("composer-model-indicator relative shrink-0", contextPercent == null && "composer-model-no-context")}>
+              <Cpu
+                aria-hidden="true"
+                size={12}
+                className={cn("composer-model-icon absolute inset-0 m-auto", needsModelSwitch && "text-warn-text")}
+                strokeWidth={needsModelSwitch ? 2.75 : 2}
+              />
               {contextPercent != null && (
-                <span
+                <svg
                   role="img"
                   aria-label={contextRingLabel}
-                  title={contextRingLabel}
-                  className="ml-1 shrink-0"
+                  viewBox="0 0 16 16"
+                  className="composer-model-ring h-3.5 w-3.5 -rotate-90"
+                  fill="none"
                 >
-                  <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 -rotate-90" fill="none">
-                    <circle cx="8" cy="8" r="5.5" stroke="var(--border)" strokeWidth="2" />
-                    <circle
-                      cx="8"
-                      cy="8"
-                      r="5.5"
-                      pathLength="100"
-                      stroke={nearCompaction ? "var(--warn)" : "var(--accent)"}
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeDasharray={`${ringPercent} 100`}
-                    />
-                  </svg>
-                </span>
+                  <circle cx="8" cy="8" r="5.5" stroke="var(--border)" strokeWidth="2" />
+                  <circle
+                    cx="8"
+                    cy="8"
+                    r="5.5"
+                    pathLength="100"
+                    stroke={nearCompaction ? "var(--warn)" : "var(--accent)"}
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeDasharray={`${ringPercent} 100`}
+                  />
+                </svg>
               )}
             </span>
             <ChevronDown
+              aria-hidden="true"
               size={13}
-              className={
-                open
-                  ? "shrink-0 rotate-180 text-muted transition-transform duration-150"
-                  : "shrink-0 text-muted transition-transform duration-150"
-              }
+              className={cn("composer-model-chevron shrink-0 text-muted transition-transform duration-150", open && "rotate-180")}
             />
+            <span id={summaryId} hidden>{triggerSummary}</span>
           </button>
         )}
       >
@@ -308,7 +328,7 @@ export function ModelControlMenu({
           label={
             <span className="flex w-full min-w-0 items-center gap-3">
               <span className="font-medium">{labels.model}</span>
-              <span className="ml-auto max-w-[120px] truncate text-muted">{modelLabel}</span>
+              <span className={cn("ml-auto max-w-[120px] truncate", needsModelSwitch ? "text-warn-text" : "text-muted")}>{modelLabel}</span>
             </span>
           }
           presentation={submenuPresentation}

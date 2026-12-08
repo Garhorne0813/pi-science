@@ -150,8 +150,10 @@ test("@accessibility composer model menu and its submenu keep Astryx 4px offsets
   await page.goto(workspaceRoute(VISUAL_CWD, `/session/${VISUAL_SESSION}`));
   const composer = page.getByRole("button", { name: "Select model and thinking level and view context", exact: true });
   await composer.click();
-  const root = page.getByRole("menu", { name: "Select model and thinking level and view context", exact: true });
-  await expect(root).toBeVisible();
+  const menu = page.getByRole("menu", { name: "Select model and thinking level and view context", exact: true });
+  await expect(menu).toBeVisible();
+  // The anchored surface includes the context footer outside the list of menu items.
+  const root = menu.locator("xpath=ancestor::*[@popover][1]");
   await settleBoxes(composer, root);
 
   const triggerBox = await box(composer);
