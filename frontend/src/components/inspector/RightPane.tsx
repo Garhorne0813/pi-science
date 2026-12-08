@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { INSPECTOR_MIN, useUiStore } from "@/lib/ui";
 import { cn } from "@/lib/ui";
+import { previewFocusables } from "./preview-focus";
 
 /** Dragging the divider below this pane width minimizes the pane while keeping
  *  its open tabs, matching the preview visibility button. */
@@ -22,11 +23,13 @@ export function RightPane({
   onMinimize,
   side = "right",
   inert = false,
+  visible = true,
 }: {
   children: React.ReactNode;
   onMinimize: () => void;
   side?: "left" | "right";
   inert?: boolean;
+  visible?: boolean;
 }) {
   const { t } = useTranslation();
   // Field-level selectors so unrelated UI-store writes do not re-render the pane.
@@ -107,28 +110,33 @@ export function RightPane({
   const restoreFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    if (!mobileOverlay || inert) return;
+    if (!visible || !mobileOverlay || inert) return;
     restoreFocusRef.current = document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null;
     paneRef.current?.focus();
     return () => {
-      restoreFocusRef.current?.focus();
+      const origin = restoreFocusRef.current;
+      if (origin?.isConnected) origin.focus();
+      else document.querySelector<HTMLElement>("[data-inspector-restore]")?.focus();
       restoreFocusRef.current = null;
     };
-  }, [mobileOverlay, inert]);
+  }, [mobileOverlay, inert, visible]);
 
   const onOverlayKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.defaultPrevented) return;
+    const nestedLayer = e.target instanceof Element ? e.target.closest('[popover], dialog, [role="dialog"]') : null;
+    if (e.defaultPrevented || (nestedLayer && nestedLayer !== e.currentTarget)) return;
     if (e.key === "Escape") {
+      const openTrigger = e.currentTarget.querySelector<HTMLButtonElement>('button[aria-haspopup][aria-expanded="true"]');
+      if (openTrigger && openTrigger !== e.target) return;
       e.preventDefault();
-      onMinimize();
+      e.stopPropagation();
+      if (openTrigger) openTrigger.click();
+      else onMinimize();
       return;
     }
     if (e.key !== "Tab") return;
-    const focusables = e.currentTarget.querySelectorAll<HTMLElement>(
-      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
-    );
+    const focusables = previewFocusables(e.currentTarget);
     if (focusables.length === 0) return;
     const first = focusables[0];
     const last = focusables[focusables.length - 1];
@@ -156,11 +164,12 @@ export function RightPane({
     // the right, so the same divider gesture maps to opposite width formulas.
     const w = side === "right" ? window.innerWidth - e.clientX : e.clientX - paneLeft;
     if (w < COLLAPSE_BELOW) {
-      // Snap to the hidden state without discarding tabs. The pane unmounts,
-      // which also ends the drag, and can be restored from the header button.
+      // End the drag before hiding the pane and preserving its mounted tabs.
       if (dragFrameRef.current !== null) cancelAnimationFrame(dragFrameRef.current);
       dragFrameRef.current = null;
       dragWidthRef.current = null;
+      e.currentTarget.releasePointerCapture(e.pointerId);
+      paneRef.current?.style.removeProperty("width");
       setInspectorResizing(false);
       onMinimize();
       return;
@@ -189,7 +198,7 @@ export function RightPane({
     if (dragFrameRef.current !== null) cancelAnimationFrame(dragFrameRef.current);
     dragFrameRef.current = null;
     if (nextWidth !== null) {
-      if (paneRef.current) paneRef.current.style.width = `${nextWidth}px`;
+      paneRef.current?.style.removeProperty("width");
       persistSplit(nextWidth);
     }
     dragWidthRef.current = null;
@@ -208,15 +217,22 @@ export function RightPane({
   return (
     <div
       ref={paneRef}
-      inert={inert}
+      hidden={!visible}
+      inert={inert || !visible}
       aria-hidden={inert || undefined}
       role={mobileOverlay ? "dialog" : undefined}
       aria-modal={(!inert && mobileOverlay) || undefined}
       aria-label={mobileOverlay ? t("filePreview.openFiles") : undefined}
       tabIndex={mobileOverlay ? -1 : undefined}
-      onKeyDown={mobileOverlay ? onOverlayKeyDown : undefined}
+      onKeyDownCapture={mobileOverlay ? (event) => {
+        if (event.key === "Escape") onOverlayKeyDown(event);
+      } : undefined}
+      onKeyDown={mobileOverlay ? (event) => {
+        if (event.key === "Tab") onOverlayKeyDown(event);
+      } : undefined}
       className={cn(
         "fixed inset-0 z-50 block h-full w-full bg-surface outline-none lg:relative lg:inset-auto lg:z-auto",
+        !visible && "!hidden",
         inspectorMaximized ? "min-w-0 lg:flex-1" : "lg:w-[var(--inspector-width)] lg:shrink-0",
         !inspectorMaximized && (side === "right" ? "lg:border-l lg:border-border" : "lg:border-r lg:border-border"),
         side === "left" && "order-1",

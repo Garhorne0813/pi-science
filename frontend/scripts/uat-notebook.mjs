@@ -56,18 +56,20 @@ async function seedWorkspace() {
 }
 
 
-async function waitForKernelCount(expected) {
+async function waitForNotebookKernel(cwd) {
   for (let attempt = 0; attempt < 40; attempt += 1) {
     const status = await api("/api/kernels/status");
-    if (status.active_count === expected) return status;
+    const kernel = status.sessions.find((item) => item.cwd === cwd && item.notebook_id.startsWith("file-"));
+    if (kernel) return kernel;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw new Error(`Kernel count did not become ${expected}`);
+  throw new Error(`No file notebook kernel started in ${cwd}`);
 }
 
 
 async function run() {
   await seedWorkspace();
+  const cwd = await realpath(workspace);
   const browser = await chromium.launch({ executablePath: chromePath, headless: true });
   const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 1000 } });
   const runtimeErrors = [];
@@ -87,24 +89,30 @@ async function run() {
     await page.getByRole("button", { name: "Run code cell 2" }).getByText("Run", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Run code cell 3" }).click();
     await page.locator('[data-variant="notebook-file"]').getByText("42", { exact: true }).waitFor();
-    const status = await waitForKernelCount(1);
-    const session = status.sessions.find((item) => item.notebook_id.startsWith("file-"));
-    if (!session || path.resolve(session.cwd) !== await realpath(workspace)) {
-      throw new Error(`Notebook kernel used the wrong workspace: ${JSON.stringify(status.sessions)}`);
-    }
+    const session = await waitForNotebookKernel(cwd);
     await page.screenshot({ path: screenshot, fullPage: true });
 
-    await page.getByRole("button", { name: "Close notebook" }).click();
-    await waitForKernelCount(0);
+    await page.getByRole("button", { name: "Close analysis.ipynb" }).click();
+    const confirmation = page.getByRole("dialog", { name: "Unsaved changes" });
+    await confirmation.getByRole("button", { name: "Discard changes" }).click();
+    await page.getByRole("tab", { name: "analysis.ipynb" }).waitFor({ state: "detached" });
+    const status = await api("/api/kernels/status");
+    if (!status.sessions.some((item) => item.cwd === cwd && item.notebook_id === session.notebook_id)) {
+      throw new Error("Closing the preview tab stopped its notebook kernel");
+    }
     if (runtimeErrors.length) throw new Error(`Browser runtime errors:\n${runtimeErrors.join("\n")}`);
 
     console.log("PASS notebook markdown and stored output rendered");
     console.log("PASS sequential cells shared a workspace-scoped kernel and returned 42");
-    console.log("PASS closing the inspector shut down the notebook kernel");
+    console.log("PASS closing the preview tab preserved the notebook kernel");
     console.log(`SCREENSHOT ${screenshot}`);
   } finally {
     await browser.close();
-    await api("/api/kernels/shutdown-all", { method: "POST" }).catch(() => undefined);
+    const status = await api("/api/kernels/status").catch(() => null);
+    const kernels = status?.sessions.filter((item) => item.cwd === cwd && item.notebook_id.startsWith("file-")) ?? [];
+    for (const kernel of kernels) {
+      await api(`/api/kernels/${encodeURIComponent(kernel.notebook_id)}/shutdown?cwd=${encodeURIComponent(cwd)}`, { method: "POST" }).catch(() => undefined);
+    }
     await rm(workspace, { recursive: true, force: true });
   }
 }

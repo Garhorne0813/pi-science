@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useEffect, useState } from "react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { createMemoryRouter, createRoutesFromElements, Route, RouterProvider } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../../i18n";
 import { FeedbackContext } from "../../components/feedback/feedback-context";
@@ -82,17 +82,12 @@ afterEach(() => {
 
 describe("ProjectsLayout cold preview stability (P1)", () => {
   it("does not remount InspectorTabs or lose unsaved draft and focus when parent re-renders after Suspense resolution", async () => {
-    render(
-      <FeedbackContext.Provider value={{ toast: vi.fn(), confirm: async () => true }}>
-        <MemoryRouter initialEntries={["/workspace/proj/files"]}>
-          <Routes>
-            <Route path="/workspace/:cwd" element={<WorkspaceProvider><ProjectsLayout /></WorkspaceProvider>}>
-              <Route path="files" element={<span>Files view</span>} />
-            </Route>
-          </Routes>
-        </MemoryRouter>
-      </FeedbackContext.Provider>,
-    );
+    const router = createMemoryRouter(createRoutesFromElements(
+      <Route path="/workspace/:cwd" element={<WorkspaceProvider><ProjectsLayout /></WorkspaceProvider>}>
+        <Route path="files" element={<span>Files view</span>} />
+      </Route>,
+    ), { initialEntries: ["/workspace/proj/files"] });
+    render(<FeedbackContext.Provider value={{ toast: vi.fn(), confirm: async () => true }}><RouterProvider router={router} /></FeedbackContext.Provider>);
 
     // Open a file tab BEFORE the lazy InspectorTabs chunk finishes resolving,
     // forcing the preview to mount via the Suspense path.

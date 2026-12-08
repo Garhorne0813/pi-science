@@ -1,8 +1,14 @@
 /** Inspector visual baselines: opening a workspace file from the sidebar and
  *  the markdown preview on the right side. */
 
+import type { Page } from "@playwright/test";
 import { expect, screenshot, test, waitForConversationSettled, workspaceRoute } from "./fixtures/app.fixture";
 import { VISUAL_CWD, VISUAL_LANDING_CWD } from "./fixtures/data.mjs";
+
+async function chooseLayout(page: Page, name: "Focus file" | "Expand preview panel" | "Split preview") {
+  await page.getByRole("button", { name: "Preview layout", exact: true }).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
 
 async function openSidebarFile(page: import("@playwright/test").Page, testInfo: import("@playwright/test").TestInfo) {
   // The mobile project renders the collapsed rail without the file browser,
@@ -27,7 +33,7 @@ async function openSidebarFile(page: import("@playwright/test").Page, testInfo: 
 
 test("sidebar file opens the inspector with a markdown preview", async ({ page }, testInfo) => {
   await openSidebarFile(page, testInfo);
-  await expect(page.locator('[data-variant="file"]')).toBeVisible();
+  await expect(page.getByRole("tabpanel").locator('[data-variant="file"]')).toBeVisible();
   await expect(page.getByText("Fold change report")).toBeVisible();
   // The composer stays usable with the inspector open — the same state the
   // former separate file-preview / with-composer tests both captured. They
@@ -42,17 +48,28 @@ import { previewFiles } from "./fixtures/preview-files";
 test("focus preserves the document and returns to the expanded workspace", async ({ page }, testInfo) => {
   test.skip(!testInfo.project.name.startsWith("desktop") && testInfo.project.name !== "wide", "focus is a desktop action");
   await openSidebarFile(page, testInfo);
-  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
-  await page.getByRole("button", { name: "Expand workspace", exact: true }).click();
-  await page.getByRole("button", { name: "Focus file", exact: true }).click();
+  await expect(page.getByText("Fold change report")).toBeVisible();
+  const viewport = page.getByRole("tabpanel").locator("[data-preview-viewport]");
+  await viewport.dispatchEvent("wheel", { deltaY: -48, ctrlKey: true, cancelable: true });
+  await chooseLayout(page, "Expand preview panel");
+  await chooseLayout(page, "Focus file");
   const dialog = page.getByRole("dialog", { name: "report.md", exact: true });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Reset zoom to 100%" })).toHaveText("110%");
+  await expect(dialog.getByRole("button", { name: "Zoom 110%" })).toHaveText("110%");
+  const more = dialog.getByRole("button", { name: "More file actions" });
+  await more.press("Enter");
+  await expect(page.getByRole("menuitem", { name: "Version history" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(more).toBeFocused();
   await screenshot(page, "inspector-document-focus.png");
   await page.keyboard.press("Escape");
   await expect(dialog).not.toBeVisible();
-  await expect(page.getByRole("button", { name: "Restore split layout" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Focus file" })).toBeFocused();
+  const layout = page.getByRole("button", { name: "Preview layout" });
+  await expect(layout).toBeFocused();
+  await layout.click();
+  await expect(page.getByRole("menuitem", { name: "Expand preview panel" })).toHaveAttribute("aria-current", "true");
+  await page.keyboard.press("Escape");
+  await expect(layout).toBeFocused();
 });
 
 test("representative ordinary and scientific previews share responsive chrome", async ({ page }, testInfo) => {
@@ -102,7 +119,7 @@ test("representative ordinary and scientific previews share responsive chrome", 
     if (testInfo.project.name !== "tablet" && ["sample.bed", "sample.stl", "sample.fits", "sample.pdb"].includes(name)) {
       const canvas = panel.locator("canvas, svg").last();
       await canvas.evaluate((element) => element.setAttribute("data-retained-view", "true"));
-      await panel.getByRole("button", { name: "Focus file", exact: true }).click();
+      await chooseLayout(page, "Focus file");
       const dialog = page.getByRole("dialog", { name, exact: true });
       await expect(dialog.locator('[data-retained-view="true"]')).toHaveCount(1);
       expect(await dialog.locator('[style*="zoom"]').count()).toBe(0);
@@ -120,11 +137,159 @@ test("mobile preview has one closable overlay without an extra focus layer", asy
   await page.getByRole("button", { name: /report\.md/ }).first().click();
   const dialog = page.getByRole("dialog", { name: "Open file previews" });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Focus file" })).not.toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Preview layout" })).not.toBeVisible();
   await expect(dialog.getByRole("button", { name: "Close report.md" })).toBeVisible();
   await screenshot(page, "inspector-mobile-preview.png");
   await page.keyboard.press("Escape");
   await expect(dialog).not.toBeVisible();
+});
+
+test("tab actions keep a hidden draft, preserve pins, and leave an open file tree", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "test the desktop tab and file tree together");
+  const copies = Array.from({ length: 7 }, (_, index) => `sample-${index + 1}.txt`);
+  await page.route("**/api/files**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/files" && !url.searchParams.get("subdir")) {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: [
+        ...await response.json(),
+        ...copies.map((name) => ({ path: name, name, isDir: false, size: 12 })),
+      ] });
+    } else if (copies.includes(url.pathname.split("/").at(-1) ?? "")) {
+      await route.fulfill({ json: { encoding: "utf8", data: "run output" } });
+    } else {
+      await route.continue();
+    }
+  });
+  await openSidebarFile(page, testInfo);
+  const tabs = page.getByRole("tablist", { name: "Open file previews" });
+  const report = tabs.getByRole("tab", { name: "report.md", exact: true });
+  await report.press("Shift+F10");
+  await page.getByRole("menuitem", { name: "Pin tab", exact: true }).click();
+  await expect(tabs.getByRole("tab", { name: "report.md (pinned)" })).toBeFocused();
+
+  const tree = page.getByRole("region", { name: "Workspace file tree" });
+  for (const filename of copies) await tree.getByRole("button", { name: filename, exact: true }).click();
+  const files = page.getByRole("button", { name: "Files 8", exact: true });
+  await files.press("Enter");
+  const list = page.getByRole("dialog", { name: "Open files", exact: true });
+  await expect(list.getByRole("searchbox")).toBeFocused();
+  await screenshot(page, "inspector-open-files.png");
+  await list.getByRole("searchbox").fill("sample-3");
+  await list.getByRole("button", { name: "sample-3.txt", exact: true }).click();
+  await expect(tabs.getByRole("tab", { name: "sample-3.txt", selected: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Edit file", exact: true }).click();
+  const draft = page.getByRole("textbox", { name: "Edit sample-3.txt" });
+  await draft.fill("draft retained when hidden");
+  await page.getByRole("button", { name: "Hide preview panel" }).click();
+  await expect(draft).toBeHidden();
+  await page.getByRole("button", { name: "Show preview panel" }).click();
+  await expect(draft).toHaveValue("draft retained when hidden");
+
+  await files.click();
+  await list.getByRole("button", { name: "Close other tabs", exact: true }).click();
+  await expect(tabs.getByRole("tab")).toHaveCount(2);
+  await expect(draft).toHaveValue("draft retained when hidden");
+  await page.getByRole("button", { name: "Files 2", exact: true }).click();
+  await list.getByRole("button", { name: "Close all tabs", exact: true }).click();
+  const confirm = page.getByRole("dialog", { name: "Unsaved changes" });
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(tabs.getByRole("tab")).toHaveCount(2);
+
+  await page.getByRole("button", { name: "Files 2", exact: true }).click();
+  await list.getByRole("button", { name: "Close all tabs", exact: true }).click();
+  await confirm.getByRole("button", { name: "Discard changes" }).click();
+  await expect(tabs).toHaveCount(0);
+  await expect(tree).toBeVisible();
+});
+
+test("workspace switching waits for the preview draft confirmation", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "exercise the workspace picker once");
+  await page.route("**/api/workspaces", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: [...await response.json(), {
+      name: "Second workspace", path: VISUAL_LANDING_CWD, last_modified: "2026-08-15T10:00:00Z",
+    }] });
+  });
+  await openSidebarFile(page, testInfo);
+  const originalUrl = page.url();
+  await page.getByRole("button", { name: "Edit file", exact: true }).click();
+  const draft = page.getByRole("textbox", { name: "Edit report.md" });
+  await draft.fill("Draft from workspace A");
+
+  const switchWorkspace = async () => {
+    await page.getByRole("button", { name: "Switch project", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Second workspace", exact: true }).click();
+  };
+  const dialog = page.getByRole("dialog", { name: "Unsaved changes" });
+  await switchWorkspace();
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL(originalUrl);
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(draft).toHaveValue("Draft from workspace A");
+  await expect(page).toHaveURL(originalUrl);
+
+  await switchWorkspace();
+  await dialog.getByRole("button", { name: "Discard changes", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(workspaceRoute(VISUAL_LANDING_CWD)));
+  await expect(page.getByRole("tab", { name: "report.md", exact: true })).toHaveCount(0);
+});
+
+test("Chinese toolbar responds to pane width with a left preview and right file tree", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "exercise both container breakpoints with a resized desktop preview");
+  await page.addInitScript(() => {
+    localStorage.setItem("pi-science.locale", JSON.stringify("zh-Hans"));
+    localStorage.setItem("pi-science.layout.previewPaneSide", JSON.stringify("left"));
+    localStorage.setItem("pi-science.layout.previewFileTreeSide", JSON.stringify("right"));
+    localStorage.setItem("pi-science.inspector.ratio", "0.3");
+  });
+  await page.goto(workspaceRoute(VISUAL_CWD));
+  await page.getByRole("button", { name: /report\.md/ }).first().click();
+  const panel = page.getByRole("tabpanel");
+  const toolbar = panel.getByRole("banner");
+  await expect(panel.getByText("Fold change report")).toBeVisible();
+  await expect(toolbar.getByRole("button", { name: "预览", exact: true })).toHaveAttribute("aria-haspopup", "menu");
+  expect((await panel.boundingBox())!.x).toBeLessThan((await page.locator("#main-content").boundingBox())!.x);
+  await toolbar.getByRole("button", { name: "更多文件操作" }).click();
+  await expect(page.getByRole("menuitem", { name: "放大", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(toolbar.getByRole("button", { name: "更多文件操作" })).toBeFocused();
+
+  await page.getByRole("button", { name: "预览布局" }).click();
+  await page.getByRole("menuitem", { name: "扩展预览栏" }).click();
+  const treeToggle = page.getByRole("button", { name: "显示文件树" });
+  if (await treeToggle.isVisible()) await treeToggle.click();
+  const tree = page.getByRole("region", { name: "工作区文件树" });
+  await expect(tree).toBeVisible();
+  await expect(toolbar.getByRole("button", { name: "预览", exact: true })).toHaveAttribute("aria-pressed", "true");
+  expect((await tree.boundingBox())!.x).toBeGreaterThan((await panel.boundingBox())!.x);
+  expect(await toolbar.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+});
+
+test.describe("touch input", () => {
+  test.use({ hasTouch: true });
+
+  test("opens bulk tab actions from the files button on mobile", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "mobile", "exercise the touch preview overlay");
+    await page.goto(workspaceRoute(VISUAL_CWD));
+    await waitForConversationSettled(page);
+    await page.getByRole("button", { name: /report\.md/ }).first().tap();
+    const preview = page.getByRole("dialog", { name: "Open file previews", exact: true });
+    const treeShow = preview.getByRole("button", { name: "Show file tree" });
+    expect((await treeShow.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await treeShow.tap();
+    const tree = preview.getByRole("region", { name: "Workspace file tree" });
+    await tree.getByRole("button", { name: "README.md", exact: true }).tap();
+    const files = preview.getByRole("button", { name: "Files 2", exact: true });
+    expect((await files.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await files.tap();
+    const closeOthers = page.getByRole("button", { name: "Close other tabs", exact: true });
+    await closeOthers.tap();
+    await expect(preview.getByRole("tab")).toHaveCount(1);
+    await expect(preview.getByRole("tab", { name: "README.md", selected: true })).toBeVisible();
+  });
 });
 
 function pdfFocusFixture() {
@@ -168,7 +333,7 @@ test("iframe keyboard navigation contains focus and prioritizes native dialogs",
   await page.locator("#workspace-context-panel").getByRole("button", { name: "Files", exact: true }).click();
   const tree = page.getByRole("region", { name: "Workspace file tree" });
   await tree.getByRole("button", { name: "focus.html", exact: true }).click();
-  await page.getByRole("button", { name: "Focus file", exact: true }).click();
+  await chooseLayout(page, "Focus file");
   const htmlDialog = page.getByRole("dialog", { name: "focus.html", exact: true });
   const embeddedInput = htmlDialog.frameLocator("iframe").getByRole("textbox", { name: "Embedded input" });
   // Enter the frame through the modal's normal Tab order, without clicking
@@ -199,11 +364,11 @@ test("iframe keyboard navigation contains focus and prioritizes native dialogs",
   await expect(htmlDialog).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(htmlDialog).not.toBeVisible();
-  await expect(page.getByRole("button", { name: "Focus file", exact: true })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Preview layout", exact: true })).toBeFocused();
 
   await tree.getByRole("button", { name: "focus.pdf", exact: true }).click();
   await expect(page.getByRole("tab", { name: "focus.pdf", selected: true })).toBeVisible();
-  await page.getByRole("button", { name: "Focus file", exact: true }).click();
+  await chooseLayout(page, "Focus file");
   const pdfDialog = page.getByRole("dialog", { name: "focus.pdf", exact: true });
   await expect(pdfDialog.getByRole("note")).toContainText("browser PDF viewer may handle Esc itself");
   // Tab from the dialog through the toolbar into the PDF browsing context.
@@ -218,7 +383,7 @@ test("iframe keyboard navigation contains focus and prioritizes native dialogs",
   await expect(exit).toBeVisible();
   await exit.click();
   await expect(pdfDialog).not.toBeVisible();
-  await expect(page.getByRole("button", { name: "Focus file", exact: true })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Preview layout", exact: true })).toBeFocused();
 });
 
 for (const newConversation of [false, true]) {
@@ -267,7 +432,7 @@ for (const newConversation of [false, true]) {
     const sidebar = page.locator("#workspace-context-panel");
     await sidebar.getByRole("button", { name: "Files", exact: true }).click();
     await page.getByRole("region", { name: "Workspace file tree" }).getByRole("button", { name: "sample.svg", exact: true }).click();
-    await page.getByRole("button", { name: "Expand workspace", exact: true }).click();
+    await chooseLayout(page, "Expand preview panel");
     const image = page.getByRole("img", { name: "sample.svg", exact: true });
     await page.getByRole("button", { name: "Select image region" }).click();
     const box = (await image.boundingBox())!;

@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
-import { AlertCircle, BookOpen, ExternalLink, Loader2, Pencil, Play, Save, Square, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
+import { AlertCircle, BookOpen, ExternalLink, Loader2, LocateFixed, Pencil, Play, Save, Square, X } from "lucide-react";
 import type { FileRoot } from "../../types/thread";
-import { readArtifact, writeArtifact } from "../../lib/files";
+import { readArtifact, revealWorkspaceFile, writeArtifact } from "../../lib/files";
 import { MarkdownViewer } from "../markdown-viewer/MarkdownViewer";
 import { cn } from "../../lib/ui";
 import {
@@ -20,6 +21,9 @@ import { apiRequest } from "../../lib/client/api";
 import { openJsonEventStream } from "../../lib/client/event-stream";
 import { NotebookCodePreview } from "./NotebookCodePreview";
 import { NotebookMimeOutput } from "./NotebookMimeOutput";
+import { useInspectorEdit } from "@/lib/ui/use-inspector-edit";
+import { FileToolbar, PreviewDownloadItem, PreviewMoreMenu } from "../inspector/PreviewFrame";
+import { Icon, IconButton } from "../ui/Icon";
 import { StoredOutputs } from "./NotebookOutputs";
 
 interface EditableCell extends NotebookCell {
@@ -31,6 +35,7 @@ interface EditableCell extends NotebookCell {
 
 export function NotebookEditor({
   path,
+  tabId,
   root,
   cwd,
   sessionId,
@@ -39,6 +44,7 @@ export function NotebookEditor({
   compactHeader = false,
 }: {
   path: string;
+  tabId?: string;
   root?: FileRoot;
   cwd: string;
   sessionId?: string;
@@ -53,7 +59,7 @@ export function NotebookEditor({
   const [loading, setLoading] = useState(true);
   const [document, setDocument] = useState<NotebookDocument | null>(null);
   const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const running = useRef(new Set<string>());
   const [openingJupyter, setOpeningJupyter] = useState(false);
   const [interrupting, setInterrupting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -96,7 +102,9 @@ export function NotebookEditor({
     return () => {
       cancelled = true;
     };
-  }, [cwd, path, root, t]);
+  // Locale changes do not reload a notebook or replace its cells.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cwd, path, root]);
 
   const updateCode = (cellId: string, code: string) => {
     setDirty(true);
@@ -105,9 +113,8 @@ export function NotebookEditor({
     )));
   };
 
-  const saveNotebook = async () => {
-    if (!document || saving) return;
-    setSaving(true);
+  const writeNotebook = async () => {
+    if (!document || running.current.size) return false;
     setError(null);
     try {
       const next: NotebookDocument = {
@@ -122,16 +129,20 @@ export function NotebookEditor({
       await writeArtifact(path, root, cwd, JSON.stringify(next, null, 2) + "\n");
       setDocument(next);
       setDirty(false);
+      return true;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSaving(false);
+      return false;
     }
   };
+  const canSave = Boolean(document) && !cells.some((cell) => cell.running);
+  const { saving, save: saveNotebook } = useInspectorEdit(tabId, dirty, canSave, writeNotebook);
 
   const runCell = async (cellId: string) => {
     const cell = cells.find((candidate) => candidate.id === cellId);
-    if (!cell || cell.cell_type !== "code" || !cell.code.trim() || language === "unsupported") return;
+    if (saving || running.current.has(cellId) || !cell || cell.cell_type !== "code" || !cell.code.trim() || language === "unsupported") return;
+    running.current.add(cellId);
+    setDirty(true);
     setCells((current) => current.map((candidate) => (
       candidate.id === cellId ? { ...candidate, running: true, liveResult: { ok: true, stdout: "", stderr: "", result: null, error: null } } : candidate
     )));
@@ -149,7 +160,6 @@ export function NotebookEditor({
           ? { ...candidate, running: false, liveResult: payload }
           : candidate
       )));
-      setDirty(true);
     } catch (cause) {
       setCells((current) => current.map((candidate) => (
         candidate.id === cellId
@@ -165,7 +175,8 @@ export function NotebookEditor({
             }
           : candidate
       )));
-      setDirty(true);
+    } finally {
+      running.current.delete(cellId);
     }
   };
 
@@ -178,7 +189,7 @@ export function NotebookEditor({
     finally { setInterrupting(false); }
   };
   const requestClose = () => {
-    if (!dirty || window.confirm(t("notebook.discardChanges"))) onClose();
+    if (!saving && (tabId || !dirty || window.confirm(t("notebook.discardChanges")))) onClose();
   };
 
   const openInJupyter = async () => {
@@ -199,35 +210,30 @@ export function NotebookEditor({
 
   return (
     <div className="flex h-full flex-col bg-surface">
-      <header className={compactHeader ? "preview-toolbar min-h-9" : "preview-toolbar min-h-12"}>
-        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent"><BookOpen size={14} /></div>
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-semibold text-text">{filename}</div>
-          <div className="truncate font-mono text-[9px] text-muted">{path}</div>
-        </div>
-        <span className={cn(
-          "rounded-full px-2 py-0.5 text-[11px] ring-1",
-          runnable ? "bg-ok/10 text-ok-text ring-ok/20" : "bg-warn/10 text-warn-text ring-warn/20",
-        )}>
-          {languageLabel}
-        </span>
-        {dirty && <span className="text-[11px] text-warn">{t("notebook.unsaved")}</span>}
-        <button type="button" onClick={() => void openInJupyter()} disabled={openingJupyter} className="flex h-9 items-center gap-1.5 rounded-input border border-border px-3 text-xs text-text hover:bg-surface-2 disabled:opacity-40">
-          {openingJupyter ? <Loader2 size={13} className="animate-spin" /> : <ExternalLink size={13} />} JupyterLab
+      <FileToolbar className={compactHeader ? undefined : "min-h-12"}>
+        {!compactHeader && (
+          <>
+            <Icon icon={BookOpen} className="shrink-0 text-accent" />
+            <div className="min-w-0 truncate font-medium" title={path}>{filename}</div>
+          </>
+        )}
+        <span className={cn("min-w-0 truncate text-ui-caption", runnable ? "text-muted" : "text-warn-text")}>{languageLabel}</span>
+        <div className="min-w-0 flex-1" />
+        {dirty && <span className="truncate text-ui-caption text-warn-text">{t("notebook.unsaved")}</span>}
+        <button type="button" onClick={() => void saveNotebook()} disabled={!dirty || !canSave || saving}
+          className="preview-action preview-touch-control px-2">
+          <Icon icon={saving ? Loader2 : Save} className={saving ? "animate-spin" : undefined} />{t("common.save")}
         </button>
-        <button type="button" onClick={() => void saveNotebook()} disabled={!dirty || saving} className="flex h-9 items-center gap-1.5 rounded-input border border-border px-3 text-xs text-text hover:bg-surface-2 disabled:opacity-40">
-          {saving ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />} Save
-        </button>
+        <PreviewMoreMenu>
+          <DropdownMenuItem icon={<Icon icon={ExternalLink} />} label={t("inspector.openJupyter")}
+            isDisabled={openingJupyter} onClick={() => void openInJupyter()} />
+          {root === "workspace" && <DropdownMenuItem icon={<Icon icon={LocateFixed} />} label={t("files.revealInTree")}
+            onClick={() => revealWorkspaceFile(cwd, path)} />}
+          {root === "workspace" && <PreviewDownloadItem cwd={cwd} path={path} filename={filename} />}
+        </PreviewMoreMenu>
         {controls}
-        <button
-          type="button"
-          onClick={requestClose}
-          aria-label={t("notebook.close")}
-          className="flex h-9 w-9 items-center justify-center rounded-input text-text hover:bg-surface-2"
-        >
-          <X size={14} strokeWidth={1.5} />
-        </button>
-      </header>
+        {!compactHeader && <IconButton icon={X} label={t("notebook.close")} onClick={requestClose} />}
+      </FileToolbar>
 
       <div className="min-h-0 flex-1 overflow-y-auto bg-surface">
         {loading && (
@@ -263,6 +269,7 @@ export function NotebookEditor({
               onRun={() => void runCell(cell.id)}
               onInterrupt={() => void interruptKernel()}
               interrupting={interrupting}
+              saving={saving}
             />
           ))}
         </div>
@@ -312,6 +319,7 @@ function NotebookCellView({
   onRun,
   onInterrupt,
   interrupting,
+  saving,
 }: {
   cell: EditableCell;
   index: number;
@@ -321,6 +329,7 @@ function NotebookCellView({
   onRun: () => void;
   onInterrupt: () => void;
   interrupting: boolean;
+  saving: boolean;
 }) {
   const { t } = useTranslation();
   const [editing, setEditing] = useState(false);
@@ -361,7 +370,7 @@ function NotebookCellView({
           <button
             type="button"
             onClick={onRun}
-            disabled={!runnable || !cell.code.trim()}
+            disabled={saving || !runnable || !cell.code.trim()}
             aria-label={t("notebook.runCell", { index: index + 1 })}
             className="flex min-h-8 items-center gap-1.5 rounded-input bg-accent px-3 text-xs font-medium text-accent-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
           >
@@ -373,6 +382,7 @@ function NotebookCellView({
         <textarea
           autoFocus
           value={cell.code}
+          readOnly={saving}
           onChange={(event) => onCodeChange(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {

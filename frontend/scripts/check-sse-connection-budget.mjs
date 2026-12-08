@@ -272,8 +272,8 @@ try {
   }));
   await openSession(notebookPage);
   await notebookPage.getByRole("button", { name: "Open session kernel", exact: true }).click();
-  await notebookPage.getByRole("button", { name: /Close notebook/i }).waitFor();
-  await notebookPage.locator("#inspector-panel-0").getByText(notebookOutput, { exact: true }).waitFor();
+  const notebookPanel = notebookPage.getByRole("tabpanel", { name: "Session Kernel", exact: true });
+  await notebookPanel.getByText(notebookOutput, { exact: true }).waitFor();
   await notebookPage.getByRole("button", { name: "1 execution in this session", exact: true }).click();
   await notebookPage.getByRole("heading", { name: "Executions", exact: true }).waitFor();
   await waitForOpenSource(notebookPage, executionEndpoint);
@@ -291,14 +291,14 @@ try {
     try { await route.continue(); } catch { /* navigation can abort the held request */ }
   });
   await setHidden(notebookPage, false);
-  await notebookPage.locator("#inspector-panel-0").getByText(notebookOutput, { exact: true }).waitFor();
+  await notebookPanel.getByText(notebookOutput, { exact: true }).waitFor();
   const connectingSource = (await sources(notebookPage)).findLast((source) => source.url.includes(executionEndpoint));
   assert(connectingSource && !connectingSource.opened, "The restored execution stream must still be CONNECTING");
   const runList = notebookPage.getByRole("list", { name: "Executions", exact: true });
   await runList.getByText("Running", { exact: true }).waitFor();
   notebookOutput = "polled notebook output";
   kernelStatus = "succeeded";
-  await notebookPage.locator("#inspector-panel-0").getByText(notebookOutput, { exact: true }).waitFor({ timeout: 15_000 });
+  await notebookPanel.getByText(notebookOutput, { exact: true }).waitFor({ timeout: 15_000 });
   await runList.getByText("Succeeded", { exact: true }).waitFor({ timeout: 15_000 });
   assert(!(await sources(notebookPage)).findLast((source) => source.url.includes(executionEndpoint))?.opened,
     "REST fallback must update Notebook before execution SSE reaches OPEN");
@@ -306,7 +306,8 @@ try {
   await notebookPage.unroute(executionRoute);
   await waitForOpenSource(notebookPage, executionEndpoint);
   await assertStreamBudget(notebookPage, "Notebook catch-up", notebookBudget);
-  await notebookPage.getByRole("button", { name: /Close notebook/i }).click();
+  await notebookPage.getByRole("button", { name: "Close Session Kernel", exact: true }).click();
+  await notebookPanel.waitFor({ state: "detached" });
   await assertStreamBudget(notebookPage, "Notebook cleanup keeps Runs subscribed", notebookBudget);
   await openSession(notebookPage);
   await waitForOpenSource(notebookPage, sessionEndpoint);

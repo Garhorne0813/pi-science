@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { PreviewLayoutMenu } from "./PreviewLayoutMenu";
 import { PreviewPaneControls } from "./PreviewPaneControls";
 import { useUiStore } from "@/lib/ui";
 import i18n from "@/i18n";
@@ -28,15 +29,14 @@ describe("PreviewPaneControls", () => {
 
     const hide = screen.getByRole("button", { name: "Hide preview panel" });
     const controls = hide.parentElement!;
-    expect(controls).toHaveClass("fixed", "right-card", "h-control", "gap-2");
-    expect(hide).toHaveClass("bg-surface", "text-text");
-    expect(hide.querySelector("svg")).toHaveAttribute("width", "14");
+    expect(controls).toHaveClass("fixed", "right-2", "h-control");
+    expect(hide.querySelector("svg")).toHaveAttribute("width", "16");
     expect(controls.lastElementChild).toBe(hide);
 
     fireEvent.click(hide);
     expect(useUiStore.getState().inspectorOpen).toBe(false);
     expect(useUiStore.getState().inspectorTabs).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "Expand workspace" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Preview layout" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Show preview panel" }));
     expect(useUiStore.getState().inspectorOpen).toBe(true);
@@ -44,15 +44,17 @@ describe("PreviewPaneControls", () => {
 
   it("expands and restores the preview while keeping the visibility toggle fixed", () => {
     useUiStore.getState().openInspector(file);
-    render(<PreviewPaneControls />);
+    render(<PreviewPaneControls embedded layoutControl={<PreviewLayoutMenu />} />);
 
-    const toggle = screen.getByRole("button", { name: "Hide preview panel" });
-    fireEvent.click(screen.getByRole("button", { name: "Expand workspace" }));
+    const layout = screen.getByRole("button", { name: "Preview layout" });
+    fireEvent.click(layout);
+    expect(screen.getByRole("menuitem", { name: "Split preview" })).toHaveAttribute("aria-current", "true");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Expand preview panel" }));
     expect(useUiStore.getState().inspectorMaximized).toBe(true);
-    expect(screen.getByRole("button", { name: "Restore split layout" })).toBeTruthy();
-    expect(toggle.parentElement?.lastElementChild).toBe(toggle);
 
-    fireEvent.click(screen.getByRole("button", { name: "Restore split layout" }));
+    fireEvent.click(layout);
+    expect(screen.getByRole("menuitem", { name: "Expand preview panel" })).toHaveAttribute("aria-current", "true");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Split preview" }));
     expect(useUiStore.getState().inspectorMaximized).toBe(false);
   });
 
@@ -62,7 +64,7 @@ describe("PreviewPaneControls", () => {
     render(<PreviewPaneControls embedded />);
 
     const hide = screen.getByRole("button", { name: "Hide preview panel" });
-    expect(hide.parentElement).toHaveClass("absolute", "right-card");
+    expect(hide.parentElement).toHaveClass("flex", "shrink-0");
     expect(hide.parentElement).not.toHaveClass("fixed");
   });
 

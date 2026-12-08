@@ -2,6 +2,7 @@ import { createBrowserRouter } from "react-router-dom";
 import { Suspense, lazy, type ReactElement } from "react";
 import { ProjectsLayout } from "./layout/ProjectsLayout";
 import { RoutedErrorBoundary } from "../components/ErrorBoundary";
+import { setFileTreeNavigator } from "../lib/files/file-tree-navigation";
 import { WorkspaceProvider } from "../lib/workspace";
 import { useTranslation } from "react-i18next";
 
@@ -35,3 +36,5 @@ export const router = createBrowserRouter([
     ],
   },
 ]);
+
+setFileTreeNavigator((url) => { void router.navigate(url); });

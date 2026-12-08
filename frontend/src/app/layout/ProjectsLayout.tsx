@@ -1,6 +1,6 @@
 import { blankComposerDraftKey } from "../../lib/client/session-key";
-import { Outlet, useLocation, useMatch } from "react-router-dom";
-import { lazy, Suspense, useState, useEffect, useRef, useCallback } from "react";
+import { matchPath, Outlet, useBlocker, useLocation, useMatch, type BlockerFunction } from "react-router-dom";
+import { lazy, Suspense, useState, useEffect, useRef, useCallback, useLayoutEffect } from "react";
 import { useUiStore } from "../../lib/ui";
 import { RightPane } from "../../components/inspector/RightPane";
 import { PreviewPaneControls } from "../../components/inspector/PreviewPaneControls";
@@ -28,6 +28,10 @@ const SidebarMainArea = lazy(() => import("../../components/sidebar/SidebarMainA
 
 // The settings bundle (dialog + tabs) only loads on first open.
 const SettingsDialog = lazy(() => import("../../components/settings/SettingsDialog").then((m) => ({ default: m.SettingsDialog })));
+
+const InspectorCloseDialog = lazy(() =>
+  import("../../components/inspector/InspectorCloseDialog").then((module) => ({ default: module.InspectorCloseDialog })),
+);
 
 type InspectorTabsComponent = typeof import("../../components/inspector/InspectorTabs").InspectorTabs;
 type InspectorTabsProps = React.ComponentProps<InspectorTabsComponent>;
@@ -106,6 +110,22 @@ import { rememberLastConversation } from "../../lib/conversation/last-conversati
 const SIDEBAR_MIN_WIDTH = 220;
 const SIDEBAR_MAX_WIDTH = 420;
 
+function workspaceForPath(pathname: string) {
+  const cwd = matchPath({ path: "/workspace/:cwd", end: false }, pathname)?.params.cwd;
+  if (!cwd) return null;
+  try {
+    return decodeURIComponent(cwd);
+  } catch {
+    return cwd;
+  }
+}
+
+const blockWorkspaceExit: BlockerFunction = ({ currentLocation, nextLocation }) => {
+  const { inspectorTabs, inspectorOpen, inspectorMaximized } = useUiStore.getState();
+  return (inspectorTabs.length > 0 || inspectorOpen || inspectorMaximized)
+    && workspaceForPath(currentLocation.pathname) !== workspaceForPath(nextLocation.pathname);
+};
+
 export function ProjectsLayout() {
   const { t } = useTranslation();
   const contextPanelCollapsed = useUiStore((s) => s.contextPanelCollapsed);
@@ -113,6 +133,7 @@ export function ProjectsLayout() {
   const previewPaneSide = useUiStore((s) => s.previewPaneSide);
   const setContextPanelCollapsed = useUiStore((s) => s.setContextPanelCollapsed);
   const inspectorOpen = useUiStore((s) => s.inspectorOpen);
+  const inspectorCloseRequest = useUiStore((s) => s.inspectorCloseRequest);
   const inspectorTabs = useUiStore((s) => s.inspectorTabs);
   const activeInspectorTabId = useUiStore((s) => s.activeInspectorTabId);
   const inspectorMaximized = useUiStore((s) => s.inspectorMaximized);
@@ -160,7 +181,7 @@ export function ProjectsLayout() {
   const fileReferenceScope = activeConversationSessionId
     ?? (activeCwd && isBlankConversationRoute ? blankComposerDraftKey(activeCwd, location.key) : undefined);
   const supportsFileTree = isWorkspace && !isFilesPage;
-  const previewOnLeft = supportsFileTree && previewPaneSide === "left";
+  const previewOnLeft = isWorkspace && previewPaneSide === "left";
   const hasActivePreview = !!activeInspectorTabId && inspectorTabs.length > 0;
   const showFileTree = supportsFileTree && fileTreeOpen;
   const shouldLoadFileTree = isConversationRoute || showFileTree;
@@ -193,11 +214,29 @@ export function ProjectsLayout() {
     setSidebarDragging(false);
   };
 
-  // Close the inspector when switching workspaces — stale inspector
-  // data from workspace A makes no sense after navigating to workspace B.
-  useEffect(() => {
+  const workspaceExit = useBlocker(blockWorkspaceExit);
+  const settledWorkspaceExit = useRef<typeof workspaceExit | null>(null);
+  const cancelWorkspaceExit = () => {
+    if (workspaceExit.state !== "blocked") return;
+    settledWorkspaceExit.current = workspaceExit;
+    workspaceExit.reset();
+  };
+  // Keep the current route mounted until its inspector tabs have closed. A
+  // save already in flight keeps its original targets until it settles.
+  // Store updates can render before the router publishes reset or proceed.
+  useLayoutEffect(() => {
+    if (workspaceExit.state !== "blocked") {
+      settledWorkspaceExit.current = null;
+      return;
+    }
+    if (settledWorkspaceExit.current === workspaceExit || inspectorCloseRequest?.saving) return;
     closeInspector();
-  }, [activeCwd, closeInspector]);
+    const current = useUiStore.getState();
+    if (!current.inspectorCloseRequest && current.inspectorTabs.length === 0) {
+      settledWorkspaceExit.current = workspaceExit;
+      workspaceExit.proceed();
+    }
+  }, [workspaceExit, inspectorCloseRequest, inspectorTabs, closeInspector]);
 
   // Start fetching the preview shell as soon as a workspace opens. File
   // clicks can then render immediately instead of paying for the whole
@@ -219,8 +258,8 @@ export function ProjectsLayout() {
   }, [fileTreeLoadAttempt, shouldLoadFileTree]);
 
   useEffect(() => {
-    if (!supportsFileTree && inspectorMaximized) setInspectorMaximized(false);
-  }, [inspectorMaximized, supportsFileTree, setInspectorMaximized]);
+    if (!isWorkspace && inspectorMaximized) setInspectorMaximized(false);
+  }, [inspectorMaximized, isWorkspace, setInspectorMaximized]);
 
   // A desktop sidebar left open becomes an overlay when the viewport crosses
   // the mobile breakpoint. Close it during that transition so it cannot cover
@@ -362,17 +401,18 @@ export function ProjectsLayout() {
       {/* Main */}
       <main id="main-content" tabIndex={-1} inert={drawerOpen} aria-hidden={drawerOpen || undefined} className={cn(
         "relative flex min-w-0 flex-1 flex-col overflow-hidden [container-type:inline-size]",
-        inspectorMaximized && "hidden",
+        showPreviewPane && inspectorMaximized && "hidden",
         previewOnLeft && "order-2",
       )}>
         <Outlet />
       </main>
 
-      {showPreviewControls && !showPreviewPane && <PreviewPaneControls inert={drawerOpen} showFileTreeToggle />}
+      {(showPreviewControls || (isWorkspace && hasActivePreview)) && !showPreviewPane && <PreviewPaneControls inert={drawerOpen} showFileTreeToggle={supportsFileTree} />}
 
       {/* Inspector — only in workspace context */}
-      {showPreviewPane && (
+      {(showPreviewPane || hasActivePreview || showFileTree) && (
         <RightPane
+          visible={showPreviewPane}
           inert={drawerOpen}
           side={previewOnLeft ? "left" : "right"}
           onMinimize={() => setInspectorVisible(false)}
@@ -429,7 +469,7 @@ export function ProjectsLayout() {
                     activeTabId={activeInspectorTabId}
                     cwd={activeCwd || undefined}
                     sessionId={activeConversationSessionId}
-                    reserveControls={showPreviewControls}
+                    visible={showPreviewPane}
                     showFileTreeToggle={supportsFileTree}
                   />
                 </ErrorBoundary>
@@ -437,6 +477,12 @@ export function ProjectsLayout() {
             )}
           </div>
         </RightPane>
+      )}
+
+      {inspectorCloseRequest && (
+        <Suspense fallback={null}>
+          <InspectorCloseDialog onCancel={cancelWorkspaceExit} />
+        </Suspense>
       )}
 
       {/* Settings dialog — floats above every page, one instance only */}

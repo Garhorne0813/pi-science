@@ -1,9 +1,9 @@
-import { useRef, type CSSProperties } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 
 import { cn, useUiStore } from "@/lib/ui";
 import { FileBrowser } from "../sidebar/FileBrowser";
-import { PreviewPaneControls } from "./PreviewPaneControls";
+import { PreviewFileTreeToggle, PreviewPaneControls } from "./PreviewPaneControls";
 
 const TREE_MIN_WIDTH = 180;
 const TREE_MAX_WIDTH = 340;
@@ -27,26 +27,41 @@ export function PreviewFileTreePane({
   const setWidth = useUiStore((state) => state.setPreviewFileTreeWidth);
   const dragRef = useRef<{ pointerId: number; x: number; width: number } | null>(null);
 
+  const treeRef = useRef<HTMLElement>(null);
+  const [overlay, setOverlay] = useState(false);
+  useLayoutEffect(() => {
+    const pane = treeRef.current?.parentElement;
+    if (!split || !pane || typeof ResizeObserver === "undefined") return;
+    const measure = () => setOverlay(pane.clientWidth > 0 && pane.clientWidth < TREE_MIN_WIDTH + 220);
+    const observer = new ResizeObserver(measure);
+    observer.observe(pane);
+    measure();
+    return () => observer.disconnect();
+  }, [split]);
+
   return (
     <section
+      ref={treeRef}
       aria-label={t("files.tree")}
       className={cn(
-        "relative flex h-full min-h-0 min-w-0 flex-col bg-surface",
+        "relative flex min-h-0 min-w-0 flex-col bg-surface",
         split
           ? cn(
-              "absolute inset-y-0 z-20 w-[min(82vw,var(--file-tree-width))] shadow-xl lg:relative lg:z-auto lg:w-[var(--file-tree-width)] lg:shrink-0 lg:shadow-none",
+              "absolute bottom-0 top-11 z-20 w-[min(82vw,100%,var(--file-tree-width))] shadow-xl",
+              !overlay && "lg:relative lg:inset-auto lg:z-auto lg:h-full lg:w-[min(var(--file-tree-width),calc(100%_-_220px))] lg:shrink-0 lg:shadow-none",
               side === "left"
                 ? "left-0 border-r border-faint lg:order-none"
                 : "right-0 border-l border-faint lg:order-2",
             )
-          : "min-w-0 flex-1",
+          : "h-full min-w-0 flex-1",
       )}
       style={{ "--file-tree-width": `${clampTreeWidth(width)}px` } as CSSProperties}
     >
       {!split && (
         <div className="relative flex h-11 shrink-0 items-center border-b border-faint bg-surface px-3">
-          <span className="text-ui-label font-medium text-text">{t("files.tree")}</span>
-          <PreviewPaneControls embedded showFileTreeToggle />
+          <PreviewFileTreeToggle />
+          <span className="flex-1 truncate text-ui-label font-medium text-text">{t("files.tree")}</span>
+          <PreviewPaneControls embedded />
         </div>
       )}
       <div className="min-h-0 flex-1 px-1 pb-1">
@@ -86,7 +101,8 @@ export function PreviewFileTreePane({
             setWidth(clampTreeWidth(width + delta));
           }}
           className={cn(
-            "group absolute inset-y-0 z-30 hidden w-2 cursor-col-resize touch-none lg:block",
+            "group absolute inset-y-0 z-30 hidden w-2 cursor-col-resize touch-none",
+            !overlay && "lg:block",
             side === "left" ? "right-0 translate-x-1/2" : "left-0 -translate-x-1/2",
           )}
         >

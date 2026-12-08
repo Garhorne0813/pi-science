@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import type { Inspector } from "../../types/thread";
 import { FilePreviewInspector } from "./FilePreviewInspector";
 import { ArtifactInspector } from "./ArtifactInspector";
@@ -9,6 +10,7 @@ import { useRuntimeStore } from "../../lib/agent-runtime";
 /** Right pane. Renders the correct inspector variant. */
 export function InspectorShell({
   inspector,
+  tabId,
   onClose,
   leadingControls,
   controls,
@@ -18,6 +20,7 @@ export function InspectorShell({
   focused = false,
 }: {
   inspector: Inspector;
+  tabId?: string;
   onClose: () => void;
   leadingControls?: React.ReactNode;
   controls?: React.ReactNode;
@@ -27,7 +30,8 @@ export function InspectorShell({
   focused?: boolean;
 }) {
   const runtimeCwd = useRuntimeStore((state) => state.cwd);
-  const cwd = cwdOverride || runtimeCwd;
+  const openingCwd = useRef(cwdOverride || runtimeCwd);
+  const cwd = tabId ? openingCwd.current : cwdOverride || runtimeCwd;
 
   return (
     <div className="h-full bg-surface" data-variant={inspector.variant}>
@@ -40,13 +44,13 @@ export function InspectorShell({
           cwd={inspector.cwd || cwd}
           showTitle={!compactHeader}
           showClose={!compactHeader}
-          showOpenExternally={!compactHeader}
+          tabId={tabId}
           focused={focused}
           compactHeader={compactHeader}
         />
       )}
       {inspector.variant === "notebook-panel" && (
-        <NotebookPanel onClose={onClose} cwd={cwd} sessionId={sessionId} />
+        <NotebookPanel compactHeader={compactHeader} controls={controls} onClose={onClose} cwd={cwd} sessionId={sessionId} />
       )}
       {inspector.variant === "artifact" && (
         <ArtifactInspector compactHeader={compactHeader} data={inspector} onClose={onClose} controls={controls} />
@@ -55,11 +59,12 @@ export function InspectorShell({
         <PdfInspector focused={focused} compactHeader={compactHeader} data={inspector} onClose={onClose} controls={controls} cwd={cwd} />
       )}
       {inspector.variant === "notebook" && (
-        <NotebookPanel onClose={onClose} cwd={cwd} notebookId={inspector.notebookId} sessionId={sessionId} />
+        <NotebookPanel compactHeader={compactHeader} controls={controls} onClose={onClose} cwd={cwd} notebookId={inspector.notebookId} sessionId={sessionId} />
       )}
       {inspector.variant === "notebook-file" && (
         <NotebookEditor
           compactHeader={compactHeader}
+          tabId={tabId}
           path={inspector.path}
           root={inspector.root}
           cwd={inspector.cwd || cwd}
