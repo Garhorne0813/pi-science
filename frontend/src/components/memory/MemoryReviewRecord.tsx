@@ -2,7 +2,7 @@ import type { MemoryRecord } from "@pi-science/contracts";
 import { useTranslation } from "react-i18next";
 import { MemorySources } from "./MemorySources";
 import { MemoryProposalDiff } from "./MemoryProposalDiff";
-import { memoryButton, memoryPrimary } from "./memory-ui";
+import { Button } from "../ui/controls";
 
 export function MemoryReviewRecord({
   record,
@@ -42,20 +42,18 @@ export function MemoryReviewRecord({
       <MemorySources sources={record.sources} cwd={cwd} projectId={projectId} />
       {stale && <p className="text-ui-caption text-error-text">{t("memory.staleProposal")}</p>}
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={memoryPrimary} disabled={busy || stale} onClick={onAccept}>
+        <Button primary disabled={busy || stale} onClick={onAccept}>
           {t("memory.accept")}
-        </button>
-        <button
-          type="button"
-          className={memoryButton}
+        </Button>
+        <Button
           disabled={busy || stale || record.status === "archived"}
           onClick={onEdit}
         >
           {t("memory.edit")}
-        </button>
-        <button type="button" className={memoryButton} disabled={busy} onClick={onIgnore}>
+        </Button>
+        <Button disabled={busy} onClick={onIgnore}>
           {t("memory.ignore")}
-        </button>
+        </Button>
       </div>
     </article>
   );

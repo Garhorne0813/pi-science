@@ -1,4 +1,4 @@
-/* Syntax highlighting for CodeViewer — token colors ride the app theme
+/* Syntax highlighting for read-only code previews — token colors ride the app theme
    variables instead of a fixed light stylesheet, so the same component reads
    correctly in light and dark mode. Kept intentionally small: only the token
    classes highlight.js emits for the common languages. */
@@ -9,24 +9,18 @@
   --hl-keyword: #2f5fd6;
   --hl-string: #0e7a52;
   --hl-number: #a43e8e;
-  --hl-comment: #667085;
+  --hl-comment: var(--muted);
   --hl-title: #9a4d0e;
   --hl-type: #7a3ee6;
-  --hl-meta: #667085;
-  --hl-literal: #c2410c;
-  --hl-symbol: #0f766e;
+  --hl-meta: var(--muted);
 }
 
 [data-theme="dark"] {
   --hl-keyword: #679efe;
   --hl-string: #4ed17e;
   --hl-number: #e87ba4;
-  --hl-comment: #8b9098;
   --hl-title: #f7ad31;
   --hl-type: #a78bfa;
-  --hl-meta: #adb2b8;
-  --hl-literal: #f97316;
-  --hl-symbol: #2dd4bf;
 }
 
 .hljs {
@@ -52,6 +46,7 @@
 }
 
 .hljs-string,
+.hljs-regexp,
 .hljs-attribute,
 .hljs-template-variable,
 .hljs-addition {

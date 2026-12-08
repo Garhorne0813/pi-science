@@ -1,5 +1,7 @@
 # Pi-Science 前端接入 Astryx 组件库技术方案
 
+当前主题、控件选型与页面验收见 [Pi-Science UI design system](design-system.md)。
+
 > **适用分支**：`dev`（基线提交 `300611dc`，PR #289）  
 > **目标组件库**：[Astryx Design System](https://astryx.atmeta.com/components)（`@astryxdesign/core`，Meta 开源，MIT 协议，当前 Beta `v0.7.x`）  
 > **前置决策**：

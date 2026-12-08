@@ -11,7 +11,7 @@
 
 @import "@astryxdesign/core/reset.css";
 @import "@astryxdesign/core/astryx.css";
-@import "@astryxdesign/theme-neutral/theme.css";
+@import "./theme/pi-science.css";
 @import "@astryxdesign/core/tailwind-theme.css";
 
 @import "tailwindcss/utilities.css" layer(utilities);
@@ -47,7 +47,7 @@
   --color-strong: var(--border-strong);
   --color-text: var(--text);
   --color-muted: var(--muted);
-  --color-settings-secondary: var(--settings-secondary);
+  --color-settings-secondary: var(--muted);
   --color-accent: var(--accent);
   --color-accent-fill: var(--accent-fill);
   --color-accent-fg: var(--accent-fg);
@@ -57,16 +57,12 @@
   --color-warn: var(--warn);
   --color-ok: var(--ok);
   --color-error: var(--error);
-  --color-ok-text: var(--ok-text);
-  --color-warn-text: var(--warn-text);
-  --color-error-text: var(--error-text);
+  --color-ok-text: var(--ok);
+  --color-warn-text: var(--warn);
+  --color-error-text: var(--error);
   --color-ok-fill: var(--ok-fill);
   --color-warn-fill: var(--warn-fill);
   --color-error-fill: var(--error-fill);
-  --text-color-error: var(--error);
-  --border-color-error: var(--error);
-  --outline-color-error: var(--error);
-  --ring-color-error: var(--error);
   --color-series-1: var(--series-1);
   --color-series-2: var(--series-2);
   --color-series-3: var(--series-3);
@@ -78,9 +74,9 @@
   --color-chart-grid: var(--chart-grid);
   --color-chart-axis: var(--chart-axis);
 
-  --font-serif: Inter, system-ui, sans-serif;
-  --font-sans: Inter, system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --font-serif: var(--font-family-body);
+  --font-sans: var(--font-family-body);
+  --font-mono: var(--font-family-code);
 
   --text-xs: 0.75rem;
   --text-xs--line-height: 1rem;
@@ -97,15 +93,15 @@
 
   --text-ui-micro: 0.625rem;
   --text-ui-micro--line-height: 0.875rem;
-  --text-ui-meta: 0.6875rem;
+  --text-ui-meta: var(--font-size-sm);
   --text-ui-meta--line-height: 1rem;
-  --text-ui-caption: 0.75rem;
+  --text-ui-caption: var(--font-size-sm);
   --text-ui-caption--line-height: 1rem;
   --text-ui-label: 0.8125rem;
   --text-ui-label--line-height: 1.125rem;
-  --text-ui-body: 0.875rem;
+  --text-ui-body: var(--font-size-base);
   --text-ui-body--line-height: 1.25rem;
-  --text-ui-title: 1.25rem;
+  --text-ui-title: var(--font-size-xl);
   --text-ui-title--line-height: 1.75rem;
 
   --spacing-compact: var(--space-compact);
@@ -126,9 +122,9 @@
   --radius-bubble: var(--radius-bubble);
   --radius-composer: var(--radius-composer);
 
-  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
-  --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
-  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+  --shadow-sm: var(--shadow-low);
+  --shadow-md: var(--shadow-med);
+  --shadow-lg: var(--shadow-high);
   --shadow-card: var(--shadow-card);
   --shadow-pop: var(--shadow-pop);
   --shadow-composer: var(--shadow-card-hover);
@@ -183,50 +179,6 @@
   .composer-model-ring { width: 1.5rem; height: 1.5rem; }
 }
 
-.workspace-brand {
-  @apply text-[18px] font-semibold leading-6 tracking-[-0.03em];
-}
-
-/* Match the context header's page coordinates: rail width + panel padding
-   + header padding horizontally, card padding + header padding vertically.
-   The containing brand box already starts at (4px, --space-panel). */
-.workspace-rail-brand {
-  position: absolute;
-  left: calc(var(--rail-width) + var(--space-panel) + 0.25rem);
-  top: calc(var(--space-card) + 0.25rem - var(--space-panel));
-  white-space: nowrap;
-  text-align: left;
-}
-
-/* Expand the desktop primary rail above the context/main panes without
-   changing the width reserved by its layout slot. Keyboard focus offers the
-   same labels; touch-sized rails keep their original compact presentation. */
-.workspace-rail {
-  background: color-mix(in srgb, var(--surface-2) 55%, var(--sidebar));
-  transition: width var(--motion-normal) var(--ease-standard), box-shadow var(--motion-normal) var(--ease-standard), background-color var(--motion-normal) var(--ease-standard);
-}
-.workspace-rail-label {
-  opacity: 0;
-  transition: opacity var(--motion-fast) var(--ease-standard);
-}
-@media (min-width: 768px) {
-  .workspace-rail:has(:focus-visible) {
-    width: 224px;
-    background: color-mix(in srgb, var(--surface-raised) 92%, var(--sidebar));
-    backdrop-filter: blur(14px);
-    box-shadow: var(--shadow-pop);
-  }
-  .workspace-rail:has(:focus-visible) .workspace-rail-label { opacity: 1; }
-}
-@media (min-width: 768px) and (hover: hover) {
-  .workspace-rail:hover {
-    width: 224px;
-    background: color-mix(in srgb, var(--surface-raised) 92%, var(--sidebar));
-    backdrop-filter: blur(14px);
-    box-shadow: var(--shadow-pop);
-  }
-  .workspace-rail:hover .workspace-rail-label { opacity: 1; }
-}
 @container (max-width: 220px) {
   .sidebar-tab-icon { display: none; }
 }
@@ -262,80 +214,61 @@
 @utility duration-normal { transition-duration: var(--motion-normal); }
 @utility duration-slow { transition-duration: var(--motion-slow); }
 
+/* Product aliases for the public Astryx tokens. Layout and scientific colors
+   are defined below. Tailwind v4 resolves opacity utilities with color-mix. */
+:root,
+[data-astryx-theme] {
+  --bg: var(--color-background-body);
+  --surface: var(--color-background-surface);
+  --surface-2: var(--color-neutral);
+  --surface-raised: var(--color-background-popover);
+  --surface-inset: var(--color-background-muted);
+  --surface-hover: color-mix(in srgb, var(--color-overlay-hover), var(--surface));
+  --surface-selected: var(--color-accent-muted);
+  --sidebar: color-mix(in srgb, var(--surface) 70%, var(--bg));
+  --bubble: color-mix(in srgb, var(--color-accent-muted) 80%, var(--bg));
+  --border: var(--color-border);
+  --border-faint: color-mix(in srgb, var(--color-border) 55%, transparent);
+  --border-strong: var(--color-border-emphasized);
+  --text: var(--color-text-primary);
+  --muted: var(--color-text-secondary);
+  --accent: var(--color-text-accent);
+  --accent-fill: var(--color-accent);
+  --accent-fg: var(--color-on-accent);
+  --accent-soft: var(--color-accent-muted);
+  --accent-border: color-mix(in srgb, var(--accent) 32%, var(--accent-soft));
+  --link: var(--color-text-accent);
+  --ok: var(--color-text-success);
+  --warn: var(--color-text-warning);
+  --error: var(--color-text-error);
+  --ok-fill: var(--color-success);
+  --warn-fill: var(--color-warning);
+  --error-fill: var(--color-error);
+  --radius-small: var(--radius-inner);
+  --radius-control: var(--radius-element);
+  --radius-card: var(--radius-container);
+  --radius-composer: var(--radius-chat);
+  --shadow-card: var(--shadow-low);
+  --shadow-card-hover: var(--shadow-med);
+  --shadow-pop: var(--shadow-high);
+  --motion-fast: var(--duration-fast);
+  --motion-normal: var(--duration-medium);
+  --motion-slow: var(--duration-slow);
+}
+
 :root,
 [data-theme="light"] {
-  /* Architectural neutral-slate scale + cobalt scientific accent.
-     RGB channel twins power Tailwind <alpha-value> utilities. */
-  --bg: #ffffff;
-  --bg-rgb: 255 255 255;
-  --surface: #f8f9fb;
-  --surface-rgb: 248 249 251;
-  --surface-2: #f1f4f8;
-  --surface-2-rgb: 241 244 248;
-  --surface-raised: #ffffff;
-  --surface-raised-rgb: 255 255 255;
-  --surface-inset: #ebeff5;
-  --surface-inset-rgb: 235 239 245;
-  --surface-hover: #edf1f7;
-  --surface-hover-rgb: 237 241 247;
-  --surface-selected: #e5ecf8;
-  --surface-selected-rgb: 229 236 248;
-  --sidebar: #f7f9fc;
-  --sidebar-rgb: 247 249 252;
-  --bubble: #ebf1fe;
-  --border: rgba(15, 23, 42, 0.09);
-  --border-faint: rgba(15, 23, 42, 0.05);
-  --border-strong: rgba(15, 23, 42, 0.16);
-  --text: #0e131b;
-  --text-rgb: 14 19 27;
-  --muted: #5a6472;
-  --settings-secondary: #5a6472;
-  --muted-rgb: 90 100 114;
-  /* Accent roles: --accent for interactive text/tint/icons; --accent-fill
-     for solid fills carrying white text (WCAG AA >= 4.5:1). */
-  --accent: #325df5;
-  --accent-rgb: 50 93 245;
-  --accent-fill: #325df5;
-  --accent-fill-rgb: 50 93 245;
-  --accent-fg: #ffffff;
-  --accent-fg-rgb: 255 255 255;
-  --accent-soft: #e7effe;
-  --accent-soft-rgb: 231 239 254;
-  --accent-border: #b6c9fe;
-  --accent-border-rgb: 182 201 254;
-  --link: #325df5;
-  --link-rgb: 50 93 245;
-  --warn: #f59e0b;
-  --warn-rgb: 245 158 11;
-  --ok: #22c55e;
-  --ok-rgb: 34 197 94;
-  --error: #dc2626;
-  --error-rgb: 220 38 38;
-  --ok-text: #15803d;
-  --ok-text-rgb: 21 128 61;
-  --warn-text: #b45309;
-  --warn-text-rgb: 180 83 9;
-  --error-text: #c81e1e;
-  --error-text-rgb: 200 30 30;
-  --ok-fill: #15803d;
-  --ok-fill-rgb: 21 128 61;
-  --warn-fill: #b45309;
-  --warn-fill-rgb: 180 83 9;
-  --error-fill: #c81e1e;
-  --error-fill-rgb: 200 30 30;
+  /* Scientific categorical colors and chart furniture. */
   --series-1: #2a78d6;
-  --series-2: #1baf7a;
-  --series-3: #eda100;
+  --series-2: #19855e;
+  --series-3: #a76600;
   --series-4: #008300;
   --series-5: #4a3aa7;
   --series-6: #e34948;
-  --series-7: #e87ba4;
-  --series-8: #eb6834;
+  --series-7: #b8487d;
+  --series-8: #c05323;
   --chart-grid: #e2e7f0;
-  --chart-axis: #98a2b3;
-  --shadow-card: 0 1px 2px rgb(14 19 27 / 4%), 0 4px 16px rgb(14 19 27 / 4%);
-  --shadow-card-hover: 0 2px 6px rgb(14 19 27 / 6%), 0 12px 30px rgb(14 19 27 / 7%);
-  --shadow-pop: 0 16px 40px rgb(14 19 27 / 13%), 0 2px 8px rgb(14 19 27 / 6%);
+  --chart-axis: #667085;
   /* Shared density scale. Components should use the semantic Tailwind aliases
      instead of introducing adjacent one-off heights and spacing values. */
   --density-icon: 1.5rem;
@@ -356,23 +289,8 @@
   --composer-fade-height: 36px;
   --send-button-size: 34px;
   --new-session-height: 38px;
-  /* V4 workspace shell geometry. */
-  --rail-width: 56px;
-  --rail-width-mobile: 56px;
-  --context-tab-indicator-height: 2px;
-  --rail-badge-size: 17px;
-  /* Radius scale. */
-  --radius-small: 8px;
-  --radius-control: 10px;
-  --radius-card: 14px;
-  --radius-large: 18px;
-  --radius-bubble: 20px;
-  --radius-composer: 22px;
-  /* Motion scale: brisk ease-out choreography. */
-  --motion-fast: 140ms;
-  --motion-normal: 200ms;
-  --motion-slow: 260ms;
-  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --radius-large: calc(var(--radius-card) + 0.25rem);
+  --radius-bubble: calc(var(--radius-composer) - 0.125rem);
   /* Document preview "paper" palette. Light theme = warm near-white paper
      with warm ink; the dark theme re-themes the same canvas to a warm dark
      paper so file/document previews follow the appearance setting instead
@@ -401,74 +319,16 @@
 }
 
 [data-theme="dark"] {
-  --bg: #111317;
-  --bg-rgb: 17 19 23;
-  --surface: #17191f;
-  --surface-rgb: 23 25 31;
-  --surface-2: #1e2129;
-  --surface-2-rgb: 30 33 41;
-  --surface-raised: #242832;
-  --surface-raised-rgb: 36 40 50;
-  --surface-inset: #15171c;
-  --surface-inset-rgb: 21 23 28;
-  --surface-hover: #2a2f3b;
-  --surface-hover-rgb: 42 47 59;
-  --surface-selected: #313a4d;
-  --surface-selected-rgb: 49 58 77;
-  --sidebar: #15171c;
-  --sidebar-rgb: 21 23 28;
-  --bubble: #232a3a;
-  --border: rgba(241, 245, 249, 0.11);
-  --border-faint: rgba(241, 245, 249, 0.06);
-  --border-strong: rgba(241, 245, 249, 0.2);
-  --text: #f3f5f8;
-  --text-rgb: 243 245 248;
-  --muted: #a6b0bf;
-  --settings-secondary: #c0c8d4;
-  --muted-rgb: 166 176 191;
-  --accent: #6ea3ff;
-  --accent-rgb: 110 163 255;
-  --accent-fill: #3868e0;
-  --accent-fill-rgb: 56 104 224;
-  --accent-fg: #ffffff;
-  --accent-fg-rgb: 255 255 255;
-  --accent-soft: #253452;
-  --accent-soft-rgb: 37 52 82;
-  --accent-border: #4465ad;
-  --accent-border-rgb: 68 101 173;
-  --link: #6ea3ff;
-  --link-rgb: 110 163 255;
-  --warn: #f7ad31;
-  --warn-rgb: 247 173 49;
-  --ok: #4ed17e;
-  --ok-rgb: 78 209 126;
-  --error: #f25a5a;
-  --error-rgb: 242 90 90;
-  --ok-text: var(--ok);
-  --ok-text-rgb: var(--ok-rgb);
-  --warn-text: var(--warn);
-  --warn-text-rgb: var(--warn-rgb);
-  --error-text: #ff7878;
-  --error-text-rgb: 255 120 120;
-  --ok-fill: #15803d;
-  --ok-fill-rgb: 21 128 61;
-  --warn-fill: #b45309;
-  --warn-fill-rgb: 180 83 9;
-  --error-fill: #d61010;
-  --error-fill-rgb: 214 16 16;
   --series-1: #3987e5;
   --series-2: #199e70;
   --series-3: #c98500;
-  --series-4: #008300;
+  --series-4: #269329;
   --series-5: #9085e9;
   --series-6: #e66767;
   --series-7: #d55181;
   --series-8: #d95926;
   --chart-grid: #272b35;
-  --chart-axis: #667085;
-  --shadow-card: 0 1px 2px rgb(0 0 0 / 28%), 0 8px 24px rgb(0 0 0 / 16%);
-  --shadow-card-hover: 0 2px 6px rgb(0 0 0 / 34%), 0 14px 32px rgb(0 0 0 / 24%);
-  --shadow-pop: 0 18px 48px rgb(0 0 0 / 44%), 0 3px 10px rgb(0 0 0 / 28%);
+  --chart-axis: #8994a6;
   /* Document preview paper in dark appearance: warm dark canvas, light ink.
      Keeps the same warm editorial palette family as the light paper. */
   --doc-paper: #232024;
@@ -500,39 +360,6 @@
 .notebook-code-preview {
   background: color-mix(in srgb, var(--surface-inset) 82%, var(--surface));
 }
-
-.notebook-code-preview .hljs { color: var(--text); background: transparent !important; padding: 0; }
-.notebook-code-preview .hljs-comment,
-.notebook-code-preview .hljs-quote { color: color-mix(in srgb, var(--muted) 82%, transparent); font-style: italic; }
-.notebook-code-preview .hljs-keyword,
-.notebook-code-preview .hljs-selector-tag,
-.notebook-code-preview .hljs-literal { color: #a14f9d; }
-.notebook-code-preview .hljs-string,
-.notebook-code-preview .hljs-doctag,
-.notebook-code-preview .hljs-regexp { color: #397648; }
-.notebook-code-preview .hljs-number,
-.notebook-code-preview .hljs-built_in,
-.notebook-code-preview .hljs-type { color: #b45b25; }
-.notebook-code-preview .hljs-title,
-.notebook-code-preview .hljs-function,
-.notebook-code-preview .hljs-attr { color: #2769a8; }
-.notebook-code-preview .hljs-variable,
-.notebook-code-preview .hljs-params { color: #75572d; }
-
-[data-theme="dark"] .notebook-code-preview .hljs-keyword,
-[data-theme="dark"] .notebook-code-preview .hljs-selector-tag,
-[data-theme="dark"] .notebook-code-preview .hljs-literal { color: #d99bd5; }
-[data-theme="dark"] .notebook-code-preview .hljs-string,
-[data-theme="dark"] .notebook-code-preview .hljs-doctag,
-[data-theme="dark"] .notebook-code-preview .hljs-regexp { color: #9acb9f; }
-[data-theme="dark"] .notebook-code-preview .hljs-number,
-[data-theme="dark"] .notebook-code-preview .hljs-built_in,
-[data-theme="dark"] .notebook-code-preview .hljs-type { color: #e4a06f; }
-[data-theme="dark"] .notebook-code-preview .hljs-title,
-[data-theme="dark"] .notebook-code-preview .hljs-function,
-[data-theme="dark"] .notebook-code-preview .hljs-attr { color: #91bce8; }
-[data-theme="dark"] .notebook-code-preview .hljs-variable,
-[data-theme="dark"] .notebook-code-preview .hljs-params { color: #d2b98c; }
 
 /* Surface hierarchy. Cards use a raised surface, embedded groups use an inset
    surface, and popovers receive the strongest edge and elevation. */
@@ -692,12 +519,15 @@
 
 @layer base {
   html, body, #root { height: 100%; }
+  /* Theme preview thumbnails can show either scheme within the current page. */
+  [data-theme="light"] { color-scheme: light; }
+  [data-theme="dark"] { color-scheme: dark; }
 
   body {
     margin: 0;
     background: var(--bg);
     color: var(--text);
-    font-family: Inter, system-ui, sans-serif;
+    font-family: var(--font-family-body);
     font-size: 15px;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
@@ -713,7 +543,7 @@
   /* Shared interaction typography and states. Individual components still own
      their semantic shape (icon, pill, tab, primary, or secondary). */
   button {
-    font-family: Inter, system-ui, sans-serif;
+    font-family: var(--font-family-body);
     font-weight: 500;
     transition-duration: var(--motion-fast);
     transition-property: color, background-color, border-color, opacity, box-shadow, transform;
@@ -721,8 +551,8 @@
   }
 
   :is(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+    outline: var(--focus-outline-width) var(--focus-outline-style) var(--focus-outline-color);
+    outline-offset: var(--focus-outline-offset);
   }
 
   button:disabled {
@@ -864,24 +694,14 @@
   scrollbar-gutter: stable both-edges;
 }
 
-/* Sidebar expand/collapse motion (reference: 150-200ms ease-in-out). The
-   expanded panel slides and fades in; the collapsed rail fades its controls
-   in from the rail edge, mirroring the upstream collapse choreography. */
+/* The expanded sidebar slides and fades in. */
 @keyframes sidebar-in {
   from { opacity: 0; transform: translateX(-10px); }
-  to { opacity: 1; transform: none; }
-}
-@keyframes rail-in {
-  from { opacity: 0; transform: translateX(-6px); }
   to { opacity: 1; transform: none; }
 }
 .sidebar-enter {
   animation: sidebar-in var(--motion-normal) var(--ease-standard);
 }
-.rail-enter {
-  animation: rail-in var(--motion-fast) var(--ease-standard);
-}
-
 @keyframes fade-in {
   from { opacity: 0; }
   to { opacity: 1; }

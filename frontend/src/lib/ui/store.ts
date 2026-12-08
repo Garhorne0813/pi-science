@@ -139,22 +139,28 @@ export function resolveSystemTheme(): "light" | "dark" {
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-// Attached once per app lifetime; the handler re-checks the store's current
-// theme, so switching away from "system" silently stops the follow behavior.
-let themeMedia: MediaQueryList | null = null;
-function attachThemeListener() {
-  if (themeMedia || typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+export function subscribeSystemTheme(onChange: () => void) {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
   const media = window.matchMedia("(prefers-color-scheme: dark)");
-  if (!media) return;
-  themeMedia = media;
-  const onChange = () => {
+  if (typeof media.addEventListener === "function") {
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }
+  media.addListener(onChange);
+  return () => media.removeListener(onChange);
+}
+
+// Attached once per app lifetime so the document also follows the OS when
+// rendered outside the provider (for example, while an app route loads).
+let themeListenerAttached = false;
+function attachThemeListener() {
+  if (themeListenerAttached || typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+  themeListenerAttached = true;
+  subscribeSystemTheme(() => {
     if (useUiStore.getState().theme === "system") {
       document.documentElement.setAttribute("data-theme", resolveSystemTheme());
     }
-  };
-  // Modern engines use addEventListener; older Safari uses addListener.
-  if (typeof media.addEventListener === "function") media.addEventListener("change", onChange);
-  else if (typeof media.addListener === "function") media.addListener(onChange);
+  });
 }
 
 /** Apply a theme choice to the document. "system" tracks the OS scheme

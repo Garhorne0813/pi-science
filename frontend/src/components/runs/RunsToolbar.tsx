@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
-import { Search } from "lucide-react";
+import { TextInput } from "@astryxdesign/core/TextInput";
 import { useTranslation } from "react-i18next";
-import { Button, inputClass } from "../ui/controls";
+import { Button } from "../ui/controls";
 
 export function RunsToolbar({
   sessionPicker,
@@ -20,21 +20,18 @@ export function RunsToolbar({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start gap-2">
-        <label className="relative min-w-0 flex-[2_1_16rem]">
-          <Search
-            size={16}
-            aria-hidden="true"
-            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted"
-          />
-          <input
-            type="search"
-            aria-label={t("runs.search")}
-            placeholder={t("runs.search")}
-            className={`${inputClass} w-full pl-9`}
-            value={search}
-            onChange={(event) => onSearch(event.target.value)}
-          />
-        </label>
+        <TextInput
+          type="search"
+          label={t("runs.search")}
+          isLabelHidden
+          placeholder={t("runs.search")}
+          startIcon="search"
+          size="lg"
+          width="100%"
+          containerClassName="min-w-0 flex-[2_1_16rem]"
+          value={search}
+          onChange={onSearch}
+        />
         <div className="min-w-0 flex-[1_1_16rem]">{sessionPicker}</div>
       </div>
       <div role="group" aria-label={t("runs.filter")} className="flex flex-wrap gap-2">
@@ -42,7 +39,7 @@ export function RunsToolbar({
           <Button
             key={String(value)}
             aria-pressed={onlyErrors === value}
-            className={onlyErrors === value ? "border-accent text-accent hover:border-accent" : undefined}
+            className="aria-pressed:border-accent aria-pressed:bg-accent-soft aria-pressed:text-accent"
             onClick={() => onOnlyErrors(value)}
           >
             {t(value ? "runs.onlyErrors" : "runs.all")}

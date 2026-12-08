@@ -1,11 +1,13 @@
-import { useId, useState } from "react";
+import { TextArea } from "@astryxdesign/core/TextArea";
+import { TextInput } from "@astryxdesign/core/TextInput";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import type { MemoryContent, MemoryRecord } from "@pi-science/contracts";
 import { useFeedback } from "../feedback/feedback-context";
 import { workspaceFiles } from "../../lib/workspace";
 import { MemorySources } from "./MemorySources";
-import { memoryButton, memoryInput, memoryPrimary } from "./memory-ui";
+import { Button, inputClass } from "../ui/controls";
 
 const kinds = [
   "preference",
@@ -36,7 +38,6 @@ export function MemoryEditor({
 }) {
   const { t } = useTranslation();
   const { confirm } = useFeedback();
-  const id = useId();
   const [body, setBody] = useState(record?.body ?? "");
   const [title, setTitle] = useState(record?.title ?? "");
   const [scope, setScope] = useState<MemoryContent["scope"]>(record?.scope ?? "project");
@@ -96,21 +97,20 @@ export function MemoryEditor({
         }
       }}
     >
-      <label className="block text-ui-label" htmlFor={id + "-body"}>
-        {t("memory.body")}
-      </label>
-      <textarea
-        id={id + "-body"}
-        className={memoryInput + " min-h-24"}
-        autoFocus
+      <TextArea
+        label={t("memory.body")}
+        aria-label={t("memory.body")}
+        width="100%"
+        rows={4}
+        hasAutoFocus
         value={body}
-        onChange={(event) => setBody(event.target.value)}
-        maxLength={4000}
-        required
+        onChange={setBody}
+        htmlMaxLength={4000}
+        isRequired
       />
       <div className="grid gap-2 sm:grid-cols-2">
         <input
-          className={memoryInput}
+          className={inputClass + " w-full"}
           aria-label={t("memory.optionalTitle")}
           placeholder={t("memory.optionalTitle")}
           value={title}
@@ -119,7 +119,7 @@ export function MemoryEditor({
         />
         <select
           aria-label={t("memory.scope")}
-          className={memoryInput}
+          className={inputClass + " w-full"}
           value={scope}
           onChange={(event) => setScope(event.target.value as MemoryContent["scope"])}
         >
@@ -142,7 +142,7 @@ export function MemoryEditor({
         <label className="block">
           {t("memory.kind")}
           <select
-            className={memoryInput}
+            className={inputClass + " w-full"}
             value={kind}
             onChange={(event) => setKind(event.target.value as MemoryContent["kind"])}
           >
@@ -158,30 +158,30 @@ export function MemoryEditor({
             <div className="min-w-0 flex-1">
               <MemorySources sources={[source]} cwd={cwd} projectId={projectId} />
             </div>
-            <button
-              type="button"
-              className={memoryButton}
+            <Button
               onClick={() => setSources((items) => items.filter((_, i) => i !== index))}
             >
               {t("memory.removeSource")}
-            </button>
+            </Button>
           </div>
         ))}
-        <input
-          className={memoryInput}
-          aria-label={t("memory.findSourceFile")}
+        <TextInput
+          type="search"
+          label={t("memory.findSourceFile")}
+          isLabelHidden
           placeholder={t("memory.findSourceFile")}
+          width="100%"
+          size="lg"
           value={fileQuery}
-          onChange={(event) => setFileQuery(event.target.value)}
+          onChange={setFileQuery}
         />
         {files.data
           ?.filter((file) => !file.isDir)
           .slice(0, 8)
           .map((file) => (
-            <button
+            <Button
               key={file.path}
-              type="button"
-              className={memoryButton + " mr-2"}
+              className="mr-2 max-w-full wrap-anywhere"
               disabled={
                 sources.length >= 20 ||
                 sources.some((source) => source.kind === "file" && source.locator === file.path)
@@ -192,16 +192,16 @@ export function MemoryEditor({
               }}
             >
               {file.path}
-            </button>
+            </Button>
           ))}
       </details>
       <div className="flex flex-wrap gap-2">
-        <button className={memoryPrimary} type="submit" disabled={busy || !body.trim()}>
+        <Button primary type="submit" disabled={busy || !body.trim()}>
           {t("common.save")}
-        </button>
-        <button className={memoryButton} type="button" disabled={busy} onClick={() => void dismiss()}>
+        </Button>
+        <Button disabled={busy} onClick={() => void dismiss()}>
           {t("common.cancel")}
-        </button>
+        </Button>
       </div>
     </form>
   );

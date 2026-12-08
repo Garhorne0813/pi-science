@@ -1,11 +1,11 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { InternationalizationProvider, type MessagesByLocale } from "@astryxdesign/core/i18n";
 import { LayerProvider } from "@astryxdesign/core/Layer";
 import { Theme } from "@astryxdesign/core/theme";
 import zhCatalogMessages from "@astryxdesign/core/locales/zh-CN.generated.js";
-import { neutralTheme } from "@astryxdesign/theme-neutral/built";
+import { piScienceTheme } from "../../theme/pi-science.js";
 import { resolveEffectiveLocale } from "../../i18n/config";
-import { resolveSystemTheme, useUiStore } from "../../lib/ui";
+import { resolveSystemTheme, subscribeSystemTheme, useUiStore } from "../../lib/ui";
 
 /** The zh-CN catalog ships in the bundle (about 5.3 kB gzip). Static import
  *  keeps the provider synchronous: no load state, no retry machine, and the
@@ -14,21 +14,7 @@ const zhCatalog = zhCatalogMessages as unknown as Record<string, string>;
 
 function useResolvedMode(): "light" | "dark" {
   const theme = useUiStore((state) => state.theme);
-  const [systemMode, setSystemMode] = useState<"light" | "dark">(() => resolveSystemTheme());
-
-  useEffect(() => {
-    if (theme !== "system" || typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    setSystemMode(media.matches ? "dark" : "light");
-    const onChange = () => setSystemMode(media.matches ? "dark" : "light");
-    if (typeof media.addEventListener === "function") {
-      media.addEventListener("change", onChange);
-      return () => media.removeEventListener("change", onChange);
-    }
-    media.addListener(onChange);
-    return () => media.removeListener(onChange);
-  }, [theme]);
-
+  const systemMode = useSyncExternalStore(subscribeSystemTheme, resolveSystemTheme, () => "light" as const);
   return theme === "system" ? systemMode : theme;
 }
 
@@ -74,7 +60,7 @@ export function AstryxAppProviders({ children }: { children: ReactNode }) {
   const mode = useResolvedMode();
 
   return (
-    <Theme theme={neutralTheme} mode={mode}>
+    <Theme theme={piScienceTheme} mode={mode}>
       <AstryxLocaleBridge>
         <LayerProvider toast={{ position: "topEnd", maxVisible: 4 }}>
           {children}

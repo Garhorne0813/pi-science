@@ -143,7 +143,8 @@ test("file provenance links straight to a historical execution", async ({ page }
   const tree = page.getByRole("region", { name: "Workspace file tree" });
   await tree.getByRole("button", { name: "analysis", exact: true }).click();
   await tree.getByRole("button", { name: "report.md", exact: true }).click();
-  await page.getByRole("button", { name: "Version history" }).click();
+  await page.getByRole("button", { name: "More file actions" }).click();
+  await page.getByRole("menuitem", { name: "Version history", exact: true }).click();
   await page.getByRole("button", { name: "exec-0", exact: true }).click();
   await expect(page).toHaveURL(`${root}/runs?execution=exec-0`);
   await expect(picker(page)).toHaveText(otherConversation);

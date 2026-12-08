@@ -124,3 +124,42 @@ describe("CodeViewer highlighting policy", () => {
     expect(screen.getByRole("status")).toHaveTextContent(i18n.t("filePreview.highlightSkipped"));
   });
 });
+
+describe("CodeViewer line numbers and selection", () => {
+  it.each(["\n", "\r\n", "\r"])("counts logical lines with %j separators", (newline) => {
+    const code = ["第一行", "", "🧪", ""].join(newline);
+    const { container } = render(<CodeViewer code={code} language="plaintext" startLine={98} />);
+    expect(codeText(container)).toBe("第一行\n\n🧪\n");
+    expect(container.querySelector("pre[aria-hidden]")?.textContent).toBe("98\n99\n100");
+  });
+
+  it("keeps one displayed line for an empty source", () => {
+    const { container } = render(<CodeViewer code="" language="plaintext" startLine={27} />);
+    expect(container.querySelector("pre[aria-hidden]")?.textContent).toBe("27");
+  });
+
+  it("copies partial and full selections with the source line endings", () => {
+    const code = "# 第一行\r\nx = 1\ry = 2\n";
+    const { container } = render(<CodeViewer code={code} language="python" />);
+    const element = container.querySelector("code")!;
+    expect(element.textContent).toBe("# 第一行\nx = 1\ny = 2\n");
+
+    const selection = window.getSelection()!;
+    const range = document.createRange();
+    // Start inside a highlighted comment and stop inside a later token.
+    range.setStart(element.firstElementChild!.firstChild!, 2);
+    range.setEnd(element.lastElementChild!.firstChild!, 1);
+    selection.addRange(range);
+    const copy = new Event("copy", { bubbles: true, cancelable: true });
+    const write = vi.fn();
+    Object.defineProperty(copy, "clipboardData", { value: { setData: write } });
+    element.dispatchEvent(copy);
+    expect(write).toHaveBeenLastCalledWith("text/plain", "第一行\r\nx = 1\ry = 2");
+
+    range.selectNodeContents(element);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    element.dispatchEvent(copy);
+    expect(write).toHaveBeenLastCalledWith("text/plain", code);
+  });
+});

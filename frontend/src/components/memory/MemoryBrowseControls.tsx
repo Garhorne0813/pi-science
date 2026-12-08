@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { memoryButton } from "./memory-ui";
+import { Button } from "../ui/controls";
 
 export type MemoryFilter = "all" | "profile" | "project" | "pending" | "archived";
 
@@ -18,16 +18,15 @@ export function MemoryBrowseControls({
   return (
     <div role="group" aria-label={t("memory.filter.label")} className="flex flex-wrap gap-2">
       {filters.map((value) => (
-        <button
+        <Button
           key={value}
-          type="button"
           aria-pressed={filter === value}
           onClick={() => onChange(value)}
-          className={memoryButton + (filter === value ? " border-accent text-accent" : "")}
+          className="aria-pressed:border-accent aria-pressed:bg-accent-soft aria-pressed:text-accent"
         >
           {t(`memory.browse.${value}`)}
           {value === "pending" ? ` (${pending === null ? t("common.unknownCount") : pending ?? "…"})` : ""}
-        </button>
+        </Button>
       ))}
     </div>
   );

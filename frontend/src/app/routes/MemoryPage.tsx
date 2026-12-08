@@ -1,3 +1,4 @@
+import { Button as AstryxButton } from "@astryxdesign/core/Button";
 import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { Ellipsis, Plus, Search } from "lucide-react";
 import { useCallback, useState } from "react";
@@ -5,7 +6,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { MemoryBrowseResult, MemoryRecord } from "@pi-science/contracts";
-import { Button, ErrorState } from "../../components/ui/controls";
+import { Button, ErrorState, inputClass } from "../../components/ui/controls";
 import { useFeedback } from "../../components/feedback/feedback-context";
 import { WorkspacePage, WorkspacePageHeader } from "../../components/layout/WorkspacePage";
 import {
@@ -19,7 +20,7 @@ import { MemoryHistory, type MemoryHistoryData } from "../../components/memory/M
 import { MemoryRecordCard } from "../../components/memory/MemoryRecordCard";
 import { MemoryReviewRecord } from "../../components/memory/MemoryReviewRecord";
 import { MemoryRunCard, type MemoryRun } from "../../components/memory/MemoryRunCard";
-import { memoryButton, memoryInput, memoryPrimary } from "../../components/memory/memory-ui";
+import { IconButton } from "../../components/ui/Icon";
 import { MemoryRequestError, memoryRequest, useMemorySummary } from "../../lib/memory";
 import { useUiStore } from "../../lib/ui";
 
@@ -321,8 +322,8 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
       fixedHeader={
         <div className="space-y-4">
           <WorkspacePageHeader title={t("memory.title")} />
-          <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2">
-            <label className="relative min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="relative min-w-0 flex-[1_1_16rem]">
               <Search
                 size={16}
                 aria-hidden="true"
@@ -330,7 +331,7 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
               />
               <input
                 type="search"
-                className={memoryInput + " pl-9"}
+                className={inputClass + " w-full pl-9"}
                 aria-label={t("memory.search")}
                 placeholder={t("memory.search")}
                 maxLength={500}
@@ -338,22 +339,18 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
                 onChange={(event) => browseTo(filter, event.target.value)}
               />
             </label>
-            <button
-              type="button"
-              className={memoryPrimary}
+            <AstryxButton
+              variant="primary"
+              label={t("memory.newRecord")}
+              icon={<Plus size={16} aria-hidden="true" />}
               onClick={() => setEditing({ type: "new" })}
-            >
-              <Plus size={16} />
-              {t("memory.newRecord")}
-            </button>
+            />
             <DropdownMenu
               placement="below"
               alignment="end"
               menuWidth={192}
               renderTrigger={(triggerProps) => (
-                <button {...triggerProps} type="button" className={memoryButton} aria-label={t("common.moreActions")}>
-                  <Ellipsis size={18} />
-                </button>
+                <IconButton {...triggerProps} icon={Ellipsis} label={t("common.moreActions")} />
               )}
             >
               <DropdownMenuItem label={t("memory.browse.archived")} onClick={() => browseTo("archived")} />
@@ -386,9 +383,9 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
           </div>
         )}
         {runFilter && (
-          <button type="button" className={memoryButton} onClick={() => setRunFilter(undefined)}>
+          <Button onClick={() => setRunFilter(undefined)}>
             {t("memory.backToList")}
-          </button>
+          </Button>
         )}
         {(proposals.length > 0 ||
           visible.some(
@@ -396,17 +393,15 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
           )) && <p className="text-ui-caption text-muted">{t("memory.approvalMeaning")}</p>}
         {!!selected.length && (
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              className={memoryButton}
+            <Button
               disabled={busy}
               onClick={() => void archive(selected)}
             >
               {t("memory.archiveSelected", { count: selected.length })}
-            </button>
-            <button type="button" className={memoryButton} onClick={() => setSelected([])}>
+            </Button>
+            <Button onClick={() => setSelected([])}>
               {t("memory.clearSelection")}
-            </button>
+            </Button>
           </div>
         )}
         {error && <p role="alert" className="text-error-text">{error}</p>}
@@ -483,23 +478,19 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
             aria-label={t("memory.pagination")}
             className="flex flex-wrap items-center gap-3 text-ui-label"
           >
-            <button
-              type="button"
-              className={memoryButton}
+            <Button
               disabled={currentPage <= 1}
               onClick={() => browseTo(filter, q, currentPage - 1)}
             >
               {t("memory.previousPage")}
-            </button>
+            </Button>
             <span>{t("memory.pageInfo", { page: currentPage, pages })}</span>
-            <button
-              type="button"
-              className={memoryButton}
+            <Button
               disabled={currentPage >= pages}
               onClick={() => browseTo(filter, q, currentPage + 1)}
             >
               {t("memory.nextPage")}
-            </button>
+            </Button>
           </nav>
         )}
       </div>

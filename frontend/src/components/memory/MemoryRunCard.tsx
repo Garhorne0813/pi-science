@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { memoryButton } from "./memory-ui";
+import { Button } from "../ui/controls";
 import { formatDateTime } from "../../i18n/format";
 export type MemoryRun = {
   id: string;
@@ -51,23 +51,23 @@ export function MemoryRunCard({
       )}
       <div className="flex flex-wrap gap-2">
         {["queued", "running"].includes(run.status) && (
-          <button type="button" className={memoryButton} disabled={busy} onClick={stop}>
+          <Button disabled={busy} onClick={stop}>
             {t("memory.stop")}
-          </button>
+          </Button>
         )}
         {run.retryable && (
-          <button type="button" className={memoryButton} disabled={busy} onClick={retry}>
+          <Button disabled={busy} onClick={retry}>
             {t("memory.retry")}
-          </button>
+          </Button>
         )}
         {run.kind === "dream" && !!run.results?.length && (
           <>
-            <button type="button" className={memoryButton} onClick={review}>
+            <Button onClick={review}>
               {t("memory.viewSuggestions")}
-            </button>
-            <button type="button" className={memoryButton} disabled={busy} onClick={apply}>
+            </Button>
+            <Button disabled={busy} onClick={apply}>
               {t("memory.applyLowRisk")}
-            </button>
+            </Button>
           </>
         )}
       </div>

@@ -4,5 +4,13 @@
   "rules": {
     "react/rules-of-hooks": "error",
     "react/only-export-components": "off"
-  }
+  },
+  "overrides": [
+    {
+      "files": ["src/theme/pi-science.d.ts"],
+      "rules": {
+        "typescript/triple-slash-reference": "off"
+      }
+    }
+  ]
 }

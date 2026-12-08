@@ -3,28 +3,18 @@ import { useSyncExternalStore } from "react";
 import { Check, Monitor, Moon, Sun } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { shippedLocales } from "../../i18n/config";
-import { cn, resolveSystemTheme, useUiStore } from "../../lib/ui";
+import { cn, resolveSystemTheme, subscribeSystemTheme, useUiStore } from "../../lib/ui";
 import { SettingsSelectMenu } from "./SettingsSelectMenu";
+import { piScienceTheme } from "../../theme/pi-science.js";
 
 const THEMES = [{ value: "system", icon: Monitor }, { value: "light", icon: Sun }, { value: "dark", icon: Moon }] as const;
-
-function subscribeSystemTheme(onChange: () => void) {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
-  const media = window.matchMedia("(prefers-color-scheme: dark)");
-  if (typeof media.addEventListener === "function") {
-    media.addEventListener("change", onChange);
-    return () => media.removeEventListener("change", onChange);
-  }
-  media.addListener(onChange);
-  return () => media.removeListener(onChange);
-}
 
 function ThemePreviewThumb({ mode, resolvedSystem }: { mode: "system" | "light" | "dark"; resolvedSystem: string }) {
   if (mode === "system") {
     return (
       <div aria-hidden="true" data-theme={resolvedSystem} className="relative flex h-[76px] overflow-hidden rounded-small border border-border">
         {/* Left half: crisp light workbench */}
-        <div data-theme="light" className="flex w-1/2 overflow-hidden bg-bg">
+        <div data-astryx-theme={piScienceTheme.name} data-theme="light" className="flex w-1/2 overflow-hidden bg-bg">
           <div className="flex w-6 shrink-0 flex-col gap-1.5 border-r border-faint bg-sidebar p-1.5">
             <div className="h-2.5 w-2.5 rounded-[4px] bg-accent" />
             <div className="h-1 w-3 rounded-full bg-muted/35" />
@@ -40,7 +30,7 @@ function ThemePreviewThumb({ mode, resolvedSystem }: { mode: "system" | "light" 
           </div>
         </div>
         {/* Right half: obsidian dark workbench */}
-        <div data-theme="dark" className="flex w-1/2 overflow-hidden border-l border-border/60 bg-bg">
+        <div data-astryx-theme={piScienceTheme.name} data-theme="dark" className="flex w-1/2 overflow-hidden border-l border-border/60 bg-bg">
           <div className="flex flex-1 flex-col justify-between p-2">
             <div className="space-y-1">
               <div className="ml-auto h-2 w-10 rounded-full bg-accent-soft" />
@@ -56,7 +46,7 @@ function ThemePreviewThumb({ mode, resolvedSystem }: { mode: "system" | "light" 
     );
   }
   return (
-    <div aria-hidden="true" data-theme={mode} className="flex h-[76px] overflow-hidden rounded-small border border-border bg-bg">
+    <div aria-hidden="true" data-astryx-theme={piScienceTheme.name} data-theme={mode} className="flex h-[76px] overflow-hidden rounded-small border border-border bg-bg">
       <div className="flex w-11 shrink-0 flex-col gap-1.5 border-r border-faint bg-sidebar p-2">
         <div className="flex items-center gap-1">
           <span className="h-2.5 w-2.5 rounded-[4px] bg-accent" />

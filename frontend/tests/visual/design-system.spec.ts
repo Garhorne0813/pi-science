@@ -1,0 +1,128 @@
+import { expect, selectSettingsSection, test } from "./fixtures/app.fixture";
+
+test("appearance keeps the product canvas, theme previews and Astryx controls in sync", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "switches both schemes in one run");
+  await page.goto("/settings");
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await selectSettingsSection(dialog, "General & appearance");
+
+  const root = page.locator("html");
+  const canvas = page.locator("body");
+  const light = dialog.getByRole("button", { name: "Light", exact: true });
+  const dark = dialog.getByRole("button", { name: "Dark", exact: true });
+  const system = dialog.getByRole("button", { name: "Follow system", exact: true });
+  const lightThumb = light.locator('[data-theme="light"]');
+  const darkThumb = dark.locator('[data-theme="dark"]');
+  await expect(root).toHaveAttribute("data-astryx-theme", "pi-science");
+  await expect(lightThumb).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(darkThumb).toHaveCSS("background-color", "rgb(17, 19, 23)");
+
+  await dark.click();
+  await expect(root).toHaveAttribute("data-theme", "dark");
+  await expect(canvas).toHaveCSS("background-color", "rgb(17, 19, 23)");
+  let releaseEntry!: () => void;
+  const entryHeld = new Promise<void>((release) => { releaseEntry = release; });
+  await page.route(/\/assets\/index-[^.]+\.js$/, async (route) => {
+    await entryHeld;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await page.reload({ waitUntil: "commit" });
+    await expect(canvas).toHaveCSS("background-color", "rgb(17, 19, 23)");
+    await expect(page.locator("#root")).toBeEmpty();
+  } finally {
+    releaseEntry();
+  }
+  await selectSettingsSection(dialog, "General & appearance");
+
+  await system.click();
+  await expect(canvas).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(canvas).toHaveCSS("background-color", "rgb(17, 19, 23)");
+  const control = dialog.getByRole("button", { name: /^Language:/ });
+  await control.click();
+  await expect(page.getByRole("menuitemradio").first()).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(control).toBeFocused();
+
+  await light.click();
+  await expect(canvas).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(light).toHaveAttribute("aria-pressed", "true");
+  await expect(darkThumb).toHaveCSS("background-color", "rgb(17, 19, 23)");
+});
+
+test("inspector code keeps the gutter aligned and copies mixed line endings", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "resizes the desktop preview");
+  const { VISUAL_CWD, VISUAL_SESSION } = await import("./fixtures/data.mjs");
+  const filename = "mixed.py";
+  const longLine = "x".repeat(420);
+  const source = `# 研究 🧪\r\n\rprint(1)\n${longLine}\r\n`;
+  await page.route("**/api/files**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/files" && !url.searchParams.get("subdir")) {
+      const response = await route.fetch();
+      const entries = await response.json();
+      await route.fulfill({ response, json: [...entries, { path: filename, name: filename, isDir: false, size: source.length, modified: 1755268800000 }] });
+    } else if (url.pathname === "/api/files/" + filename) {
+      await route.fulfill({ json: { encoding: "utf8", data: source } });
+    } else {
+      await route.continue();
+    }
+  });
+  await page.goto(`/workspace/${encodeURIComponent(VISUAL_CWD)}/session/${VISUAL_SESSION}`);
+  await page.locator("#workspace-context-panel").getByRole("button", { name: "Files", exact: true }).click();
+  await page.getByRole("region", { name: "Workspace file tree" }).getByRole("button", { name: filename, exact: true }).click();
+  const panel = page.getByRole("tabpanel").filter({ has: page.locator('[data-variant="file"]') });
+  const code = panel.locator("pre code.hljs");
+  const gutter = panel.locator('pre[aria-hidden="true"]');
+  await expect(code).toBeVisible();
+  expect(await gutter.textContent()).toBe("1\n2\n3\n4");
+  expect(await code.textContent()).toBe(source.replace(/\r\n?/g, "\n"));
+  await page.evaluate(() => document.fonts.ready);
+
+  async function verifyGeometry() {
+    const measurements = await code.evaluate((element) => {
+      const pre = element.closest("pre")!;
+      const numbers = pre.previousElementSibling!;
+      const scroller = pre.parentElement!;
+      const range = document.createRange();
+      const gutterText = numbers.firstChild!;
+      range.setStart(gutterText, 0);
+      range.setEnd(gutterText, 1);
+      const gutterStart = range.getBoundingClientRect().top;
+      range.setStart(gutterText, 6);
+      range.setEnd(gutterText, 7);
+      const gutterDelta = range.getBoundingClientRect().top - gutterStart;
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      const first = walker.nextNode()!;
+      let last = first;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) last = node;
+      range.setStart(first, 0);
+      range.setEnd(first, 1);
+      const codeStart = range.getBoundingClientRect().top;
+      const lastLineIndex = (last.nodeValue ?? "").indexOf("xxx");
+      range.setStart(last, lastLineIndex);
+      range.setEnd(last, lastLineIndex + 1);
+      const codeDelta = range.getBoundingClientRect().top - codeStart;
+      scroller.scrollLeft = 200;
+      return { gutterDelta, codeDelta, scrollLeft: scroller.scrollLeft };
+    });
+    expect(measurements.gutterDelta).toBeGreaterThan(0);
+    expect(Math.abs(measurements.gutterDelta - measurements.codeDelta)).toBeLessThanOrEqual(1);
+    expect(measurements.scrollLeft).toBeGreaterThan(0);
+  }
+  await verifyGeometry();
+  await panel.locator("[data-preview-viewport]").dispatchEvent("wheel", { deltaY: -48, ctrlKey: true, cancelable: true });
+  await expect(code).toHaveCSS("font-size", "13.75px");
+  await verifyGeometry();
+
+  const viewer = code.locator("../..");
+  await viewer.focus();
+  await viewer.press("ControlOrMeta+a");
+  const copied = await code.evaluate((element) => {
+    const clipboardData = new DataTransfer();
+    element.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData }));
+    return clipboardData.getData("text/plain");
+  });
+  expect(copied).toBe(source);
+});

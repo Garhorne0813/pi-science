@@ -1,3 +1,4 @@
+import { inputClass } from "../ui/controls";
 import { useEffect, useRef, useState } from "react";
 import { useNewWorkspaceConversation } from "../sidebar/workspace-navigation";
 import { Loader2, MessageSquarePlus, Upload } from "lucide-react";
@@ -15,7 +16,6 @@ function ErrorNote({ message }: { message: string | null }) {
   return <p role="alert" className="rounded-input bg-error/10 px-3 py-2 text-ui-caption text-error-text">{message}</p>;
 }
 
-const inputClass = "h-10 w-full rounded-input border border-border bg-surface-2 px-3 text-ui-label text-text outline-none focus:border-accent focus:ring-1 focus:ring-accent/25";
 const textareaClass = "w-full rounded-input border border-border bg-surface-2 px-3 py-2 text-ui-label text-text outline-none focus:border-accent focus:ring-1 focus:ring-accent/25";
 
 function useInstallTarget(open: boolean, cwd: string, workspaces: string[], initialScope: SkillScope = "user") {
@@ -40,7 +40,7 @@ function WorkspaceSelect({ cwd, workspaces, setWorkspace, disabled }: {
   return (
     <label className="block text-ui-label text-muted">
       {t("skills.chatWorkspace")}
-      <select className={`${inputClass} mt-1`} value={cwd} disabled={disabled} onChange={(event) => setWorkspace(event.target.value)}>
+      <select className={`${inputClass} mt-1 w-full`} value={cwd} disabled={disabled} onChange={(event) => setWorkspace(event.target.value)}>
         {workspaces.map((path) => <option key={path} value={path}>{path}</option>)}
       </select>
     </label>
@@ -58,7 +58,7 @@ function ScopeSelect({ target, fixedCwd, workspaces, disabled }: {
     <>
       <label className="block text-ui-label text-muted">
         {t("skills.installScope")}
-        <select className={`${inputClass} mt-1`} value={target.scope} disabled={disabled} onChange={(event) => target.setScope(event.target.value === "project" ? "project" : "user")}>
+        <select className={`${inputClass} mt-1 w-full`} value={target.scope} disabled={disabled} onChange={(event) => target.setScope(event.target.value === "project" ? "project" : "user")}>
           <option value="user">{t("skills.scopeUser")}</option>
           <option value="project" disabled={!target.cwd}>{t("skills.scopeProject")}</option>
         </select>
@@ -129,7 +129,7 @@ export function SkillEditorDialog({
         <ScopeSelect target={target} fixedCwd={cwd} workspaces={workspaces} disabled={saving || Boolean(initial)} />
         <label className="block text-ui-label text-muted">
           {t("skills.formName")}
-          <input className={`${inputClass} mt-1`} value={name} disabled={Boolean(initial?.name)} onChange={(event) => setName(event.target.value)} />
+          <input className={`${inputClass} mt-1 w-full`} value={name} disabled={Boolean(initial?.name)} onChange={(event) => setName(event.target.value)} />
         </label>
         <label className="block text-ui-label text-muted">
           {t("skills.formDescription")}
@@ -317,7 +317,7 @@ export function SkillGithubDialog({ open, cwd, workspaces, onClose, onSaved }: I
         <ScopeSelect target={target} fixedCwd={cwd} workspaces={workspaces} disabled={busy} />
         <label className="block text-ui-label text-muted">
           {t("skills.githubRepo")}
-          <input className={`${inputClass} mt-1 font-mono`} value={repo} onChange={(event) => setRepo(event.target.value)} placeholder="owner/repo, owner/repo@ref, or https://github.com/..." />
+          <input className={`${inputClass} mt-1 w-full font-mono`} value={repo} onChange={(event) => setRepo(event.target.value)} placeholder="owner/repo, owner/repo@ref, or https://github.com/..." />
         </label>
         <button type="button" disabled={busy || !repo.trim()} onClick={() => void preview()} className="flex min-h-10 items-center gap-1.5 rounded-input bg-accent px-3 text-ui-caption text-white disabled:opacity-50">
           {busy && <Loader2 size={12} className="animate-spin" />}
