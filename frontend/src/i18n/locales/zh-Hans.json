@@ -1113,7 +1113,6 @@
   "files.uploadResult": "上传成功：{{succeeded}}；失败/跳过：{{failed}}。",
   "files.loadError": "无法加载文件",
   "files.searchError": "无法搜索文件",
-  "files.noMatches": "没有匹配的文件",
   "files.deleteFileTitle": "删除文件？",
   "files.deleteFolderTitle": "删除文件夹？",
   "files.deleteConfirm": "“{{name}}”将被永久删除，此操作无法撤销。",

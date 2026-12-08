@@ -479,9 +479,11 @@ export function FileBrowser({
       return;
     }
     const controller = new AbortController();
+    // Treat the debounce window as loading; otherwise an empty result flashes
+    // before the search has actually run.
+    setSearchLoading(true);
+    setSearchError(null);
     const timer = window.setTimeout(() => {
-      setSearchLoading(true);
-      setSearchError(null);
       void workspaceFiles.search(cwd, normalizedSearch, controller.signal)
         .then((results) => {
           if (controller.signal.aborted) return;
@@ -1269,7 +1271,7 @@ export function FileBrowser({
                   </div>
                 ) : (
                   <p className="px-2 py-5 text-center text-ui-meta text-muted/75">
-                    {searchLoading ? t("common.loading") : t("files.noMatches")}
+                    {searchLoading ? t("common.loading") : t("files.noSearchResults")}
                   </p>
                 )
               ) : loadError ? (

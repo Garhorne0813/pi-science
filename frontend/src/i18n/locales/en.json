@@ -1113,7 +1113,6 @@
   "files.uploadResult": "Uploaded: {{succeeded}}; failed/skipped: {{failed}}.",
   "files.loadError": "Unable to load files",
   "files.searchError": "Unable to search files",
-  "files.noMatches": "No matching files",
   "files.deleteFileTitle": "Delete file?",
   "files.deleteFolderTitle": "Delete folder?",
   "files.deleteConfirm": "“{{name}}” will be permanently deleted. This cannot be undone.",
