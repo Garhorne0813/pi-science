@@ -97,14 +97,14 @@ describe("SettingsContent", () => {
     expect(panel.querySelector(":scope > div > div")).not.toHaveClass("md:px-6");
   });
 
-  it("marks the active tab with the elevated raised surface and the rest with hover surfaces", async () => {
+  it("marks the active tab with the selected surface and the rest with hover surfaces", async () => {
     renderContent(null);
     const nav = await screen.findByRole("tablist", { name: "Settings" });
     expect(nav).toHaveClass("gap-1");
     const general = screen.getByRole("tab", { name: "General & appearance" });
     const models = screen.getByRole("tab", { name: "Model connections" });
-    expect(general).toHaveClass("bg-surface-raised");
-    expect(models).not.toHaveClass("bg-surface-raised");
+    expect(general).toHaveClass("bg-surface-selected");
+    expect(models).not.toHaveClass("bg-surface-selected");
     expect(models).toHaveClass("hover:bg-surface-hover");
   });
 
@@ -117,7 +117,7 @@ describe("SettingsContent", () => {
     expect(screen.getByRole("heading", { name: "Settings" })).toHaveClass("font-semibold", "text-text");
     const general = screen.getByRole("tab", { name: "General & appearance" });
     expect(general).toHaveClass("h-11", "w-full", "rounded-card", "px-3", "md:h-9", "md:rounded-input", "md:gap-2.5");
-    expect(general).toHaveClass("bg-surface-raised", "text-text");
+    expect(general).toHaveClass("bg-surface-selected", "text-text");
     expect(screen.getByRole("tab", { name: "Agent Capabilities" })).toHaveClass("hover:bg-surface-hover");
     expect(screen.getByRole("tab", { name: "Project environment" })).toBeInTheDocument();
     // Every nav item uses a different outline icon (distinct svg content).

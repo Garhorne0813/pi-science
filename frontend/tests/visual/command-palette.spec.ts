@@ -41,8 +41,8 @@ test("opens command palette via shortcut and button, filters and navigates @acce
   ).violations.filter((v) => v.impact === "critical" || v.impact === "serious");
   expect(violations, `command palette axe (${testInfo.project.name})`).toEqual([]);
 
-  await dialog.getByRole("combobox").fill("Run history");
-  await expect(dialog.getByRole("option", { name: "Run history" })).toBeVisible();
+  await dialog.getByRole("combobox").fill("Executions");
+  await expect(dialog.getByRole("option", { name: "Executions" })).toBeVisible();
 
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);

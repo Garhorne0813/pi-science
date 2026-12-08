@@ -39,7 +39,7 @@ export function RunsToolbar({
           <Button
             key={String(value)}
             aria-pressed={onlyErrors === value}
-            className="aria-pressed:border-accent aria-pressed:bg-accent-soft aria-pressed:text-accent"
+            className="text-ui-label aria-pressed:border-strong aria-pressed:bg-surface-selected aria-pressed:text-text"
             onClick={() => onOnlyErrors(value)}
           >
             {t(value ? "runs.onlyErrors" : "runs.all")}

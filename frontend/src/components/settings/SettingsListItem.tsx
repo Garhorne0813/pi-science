@@ -42,7 +42,7 @@ export function SettingsListItem({
           <Icon aria-hidden="true" size={16} className="mt-0.5 shrink-0 text-muted" />
           <span className="min-w-0">
             <span className="block text-ui-body font-medium text-text [overflow-wrap:anywhere]">{name}</span>
-            {summary && <span id={summaryId} className="flex flex-wrap gap-x-2 text-ui-caption text-muted [overflow-wrap:anywhere]">{summary}</span>}
+            {summary && <span id={summaryId} className="flex flex-wrap gap-x-2 text-[12px] leading-4 text-muted [overflow-wrap:anywhere]">{summary}</span>}
             {issue && (
               <span id={issueId} className="mt-0.5 flex items-start gap-1 text-ui-caption text-error-text">
                 <AlertTriangle aria-hidden="true" size={13} className="mt-0.5 shrink-0" />

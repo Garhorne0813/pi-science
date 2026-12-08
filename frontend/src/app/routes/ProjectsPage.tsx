@@ -357,70 +357,70 @@ export function ProjectsPage() {
                 <span className="hidden sm:inline">{t("projects.openFolder")}</span>
               </button>
               <button type="button" onClick={openCreateDialog} disabled={creating || importingFolder}
-                className="inline-flex h-control items-center gap-1.5 whitespace-nowrap rounded-input bg-accent-fill px-3 text-ui-caption font-semibold text-accent-fg shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50 sm:gap-2 sm:px-4 sm:text-ui-label">
+                className="inline-flex h-control items-center gap-1.5 whitespace-nowrap rounded-input bg-text px-3 text-ui-caption font-medium text-bg transition-opacity hover:opacity-90 disabled:opacity-50 sm:gap-2 sm:px-4 sm:text-ui-label">
                 {creating ? <Loader2 size={15} className="shrink-0 animate-spin" /> : <Plus size={15} className="shrink-0" />}
                 {t("projects.newWorkspace")}
               </button>
             </div>
           </nav>
 
-          <header className="mb-8">
-            <h1 className="text-[32px] font-semibold leading-[1.15] tracking-[-0.035em] text-text sm:text-[38px]">{t("nav.projects")}</h1>
+          <header className="mb-6">
+            <h1 className="text-[24px] font-semibold leading-8 tracking-[-0.03em] text-text sm:text-[28px]">{t("nav.projects")}</h1>
           </header>
 
           {workspacesFailed ? (
             <div role="alert" className="rounded-large border border-border bg-surface px-6 py-16 text-center">
               <p className="text-ui-body text-muted">{t("projects.loadError")}</p>
               <button type="button" onClick={() => void loadWorkspaces()} disabled={workspacesResult.isFetching}
-                className="mt-4 inline-flex h-control items-center rounded-input bg-accent-fill px-4 text-ui-label font-medium text-accent-fg disabled:opacity-50">{t("common.refresh")}</button>
+                className="mt-4 inline-flex h-control items-center rounded-input bg-text px-4 text-ui-label font-medium text-bg disabled:opacity-50">{t("common.refresh")}</button>
             </div>
           ) : (
           <>
-          <div className="mb-10 hidden gap-4 lg:grid lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
-            <section className="flex min-h-[196px] flex-col justify-between rounded-large bg-surface p-6 shadow-sm sm:p-7">
+          <div className="mb-8 hidden gap-4 lg:grid lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
+            <section className="flex min-h-[160px] flex-col justify-between rounded-large border border-faint bg-surface p-5 sm:p-6">
               <div>
-                <h2 className="max-w-lg text-ui-title font-semibold leading-snug tracking-[-0.025em] text-text sm:text-[22px]">{t("projects.overviewTitle")}</h2>
+                <h2 className="max-w-lg text-[16px] font-semibold leading-6 tracking-[-0.015em] text-text">{t("projects.overviewTitle")}</h2>
               </div>
-              <div className="mt-6 flex flex-wrap items-end gap-x-10 gap-y-4 border-t border-faint pt-5">
+              <div className="mt-5 flex flex-wrap items-end gap-x-10 gap-y-4 border-t border-faint pt-4">
                 <div>
-                  <p className="text-2xl font-semibold tracking-[-0.03em] tabular-nums text-text">{workspaces.length}</p>
-                  <p className="mt-0.5 text-ui-caption text-muted">{t("projects.totalProjects")}</p>
+                  <p className="text-[20px] font-semibold leading-7 tracking-[-0.02em] tabular-nums text-text">{workspaces.length}</p>
+                  <p className="mt-0.5 text-[12px] leading-4 text-muted">{t("projects.totalProjects")}</p>
                 </div>
                 <div>
-                  <p className="text-2xl font-semibold tracking-[-0.03em] tabular-nums text-text">{sessionsTotal}</p>
-                  <p className="mt-0.5 text-ui-caption text-muted">{t("projects.totalSessions")}</p>
+                  <p className="text-[20px] font-semibold leading-7 tracking-[-0.02em] tabular-nums text-text">{sessionsTotal}</p>
+                  <p className="mt-0.5 text-[12px] leading-4 text-muted">{t("projects.totalSessions")}</p>
                 </div>
                 <div>
-                  <p className="text-2xl font-semibold tracking-[-0.03em] tabular-nums text-text">{pinnedTotal}</p>
-                  <p className="mt-0.5 text-ui-caption text-muted">{t("projects.pinnedProjects")}</p>
+                  <p className="text-[20px] font-semibold leading-7 tracking-[-0.02em] tabular-nums text-text">{pinnedTotal}</p>
+                  <p className="mt-0.5 text-[12px] leading-4 text-muted">{t("projects.pinnedProjects")}</p>
                 </div>
               </div>
             </section>
-            <section className="flex min-h-[196px] flex-col justify-between rounded-large border border-border bg-surface-raised p-6 shadow-card sm:p-7">
-              <div className="flex items-center gap-2 text-ui-caption font-medium text-muted">
-                <Clock3 size={14} className="text-accent" />
+            <section className="flex min-h-[160px] flex-col justify-between rounded-large border border-faint bg-surface p-5 sm:p-6">
+              <div className="flex items-center gap-2 text-[12px] font-medium leading-4 text-muted">
+                <Clock3 size={13} className="text-muted" />
                 <span>{t("projects.lastEdited")}</span>
               </div>
               {lastWorkspace ? (
-                <div className="mt-5 flex flex-1 flex-col justify-between min-w-0">
+                <div className="mt-4 flex flex-1 flex-col justify-between min-w-0">
                   <div className="min-w-0">
-                    <h3 className="truncate text-ui-title font-semibold tracking-[-0.025em] text-text" title={lastWorkspace.name}>{lastWorkspace.name}</h3>
-                    <p className="mt-1 truncate text-ui-caption text-muted" title={lastWorkspace.path}>
+                    <h3 className="truncate text-[16px] font-semibold leading-6 tracking-[-0.015em] text-text" title={lastWorkspace.name}>{lastWorkspace.name}</h3>
+                    <p className="mt-1 truncate text-[12px] leading-4 text-muted" title={lastWorkspace.path}>
                       {t("projects.editedAgo", { time: timeAgo(lastWorkspace.last_activity_at ?? lastWorkspace.last_modified) })}
                     </p>
                   </div>
-                  <div className="mt-5 border-t border-faint pt-4">
+                  <div className="mt-4 border-t border-faint pt-3">
                     <Link to={"/workspace/" + encodeURIComponent(lastWorkspace.path)}
-                      className="group/resume inline-flex items-center gap-2 text-ui-body font-semibold text-accent transition-colors hover:text-accent/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+                      className="group/resume inline-flex items-center gap-1.5 text-ui-label font-medium text-accent transition-colors hover:text-accent/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
                       {t("projects.continueProject")}
-                      <ArrowRight size={15} className="transition-transform duration-fast ease-standard group-hover/resume:translate-x-0.5" />
+                      <ArrowRight size={14} className="transition-transform duration-fast ease-standard group-hover/resume:translate-x-0.5" />
                     </Link>
                   </div>
                 </div>
               ) : (
-                <div className="mt-5">
-                  <h3 className="text-ui-title font-semibold tracking-[-0.025em] text-text">{t("projects.startHere")}</h3>
-                  <p className="mt-2 text-ui-body leading-relaxed text-muted">{t("projects.startHereDescription")}</p>
+                <div className="mt-4">
+                  <h3 className="text-[16px] font-semibold leading-6 tracking-[-0.015em] text-text">{t("projects.startHere")}</h3>
+                  <p className="mt-1.5 text-ui-label leading-5 text-muted">{t("projects.startHereDescription")}</p>
                 </div>
               )}
             </section>
@@ -429,8 +429,8 @@ export function ProjectsPage() {
           <section aria-labelledby="projects-library-title">
             <div className="mb-5 flex flex-col justify-between gap-4 border-b border-faint pb-4 lg:flex-row lg:items-end">
               <div className="flex items-baseline gap-3">
-                <h2 id="projects-library-title" className="text-ui-title font-semibold tracking-[-0.025em] text-text">{t("projects.library")}</h2>
-                <p className="text-ui-label tabular-nums text-muted">{t("projects.workspaceCount", { count: workspaces.length })}</p>
+                <h2 id="projects-library-title" className="text-[16px] font-semibold leading-6 tracking-[-0.015em] text-text">{t("projects.library")}</h2>
+                <p className="text-[12px] leading-4 tabular-nums text-muted">{t("projects.workspaceCount", { count: workspaces.length })}</p>
               </div>
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                 <div className="relative min-w-0 sm:w-64">
@@ -469,10 +469,10 @@ export function ProjectsPage() {
 
             {workspaces.length === 0 ? (
               <div className="flex flex-col items-center rounded-large border border-dashed border-border bg-surface/60 px-6 py-16 text-center">
-                <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-card bg-accent-soft text-accent"><FolderOpen size={22} /></div>
+                <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-card bg-surface-2 text-muted"><FolderOpen size={20} /></div>
                 <h3 className="text-ui-title font-semibold tracking-tight text-text">{t("projects.emptyTitle")}</h3>
                 <p className="mt-2 max-w-[44ch] text-ui-body leading-relaxed text-muted">{t("projects.empty")}</p>
-                <button type="button" onClick={openCreateDialog} disabled={creating || importingFolder} className="mt-5 inline-flex h-primary items-center gap-2 rounded-input bg-accent-fill px-4 text-ui-label font-semibold text-accent-fg shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"><Plus size={15} />{t("projects.newWorkspace")}</button>
+                <button type="button" onClick={openCreateDialog} disabled={creating || importingFolder} className="mt-5 inline-flex h-primary items-center gap-2 rounded-input bg-text px-4 text-ui-label font-medium text-bg transition-opacity hover:opacity-90 disabled:opacity-50"><Plus size={15} />{t("projects.newWorkspace")}</button>
               </div>
             ) : visible.length === 0 ? (
               <div className="rounded-large border border-dashed border-border bg-surface/60 px-6 py-14 text-center">
@@ -486,8 +486,8 @@ export function ProjectsPage() {
                 {pinnedWs.length > 0 && (
                   <div>
                     <div className="mb-3 flex items-baseline gap-2.5">
-                      <h3 className="text-ui-body font-semibold text-text">{t("projects.pinned")}</h3>
-                      <span className="text-ui-caption tabular-nums text-muted">{pinnedWs.length}</span>
+                      <h3 className="text-ui-label font-semibold text-text">{t("projects.pinned")}</h3>
+                      <span className="text-[12px] leading-4 tabular-nums text-muted">{pinnedWs.length}</span>
                     </div>
                     {cards(pinnedWs)}
                   </div>
@@ -495,8 +495,8 @@ export function ProjectsPage() {
                 {unpinnedWs.length > 0 && (
                   <div>
                     <div className="mb-3 flex items-baseline gap-2.5">
-                      <h3 className="text-ui-body font-semibold text-text">{t("projects.otherProjects")}</h3>
-                      <span className="text-ui-caption tabular-nums text-muted">{unpinnedWs.length}</span>
+                      <h3 className="text-ui-label font-semibold text-text">{t("projects.otherProjects")}</h3>
+                      <span className="text-[12px] leading-4 tabular-nums text-muted">{unpinnedWs.length}</span>
                     </div>
                     {cards(unpinnedWs)}
                   </div>
@@ -550,7 +550,7 @@ export function ProjectsPage() {
           />
         </AnchoredDropdownMenu>
       )}
-      {createDialogOpen && <Modal title={t("projects.createTitle")} onClose={() => { if (!creating) setCreateDialogOpen(false); }} footer={<div className="flex justify-end gap-2"><button type="button" disabled={creating} onClick={() => setCreateDialogOpen(false)} className="min-h-9 rounded-input border border-border px-3 text-ui-caption text-text hover:bg-surface-hover disabled:opacity-40">{t("common.cancel")}</button><button type="button" disabled={creating || !createName.trim()} onClick={() => void handleCreate()} className="min-h-9 rounded-input bg-accent-fill px-3 text-ui-caption font-medium text-accent-fg disabled:opacity-40">{creating ? <Loader2 size={14} className="animate-spin" /> : t("projects.createAction")}</button></div>}>
+      {createDialogOpen && <Modal title={t("projects.createTitle")} onClose={() => { if (!creating) setCreateDialogOpen(false); }} footer={<div className="flex justify-end gap-2"><button type="button" disabled={creating} onClick={() => setCreateDialogOpen(false)} className="min-h-9 rounded-input border border-border px-3 text-ui-caption text-text hover:bg-surface-hover disabled:opacity-40">{t("common.cancel")}</button><button type="button" disabled={creating || !createName.trim()} onClick={() => void handleCreate()} className="min-h-9 rounded-input bg-text px-3 text-ui-caption font-medium text-bg disabled:opacity-40">{creating ? <Loader2 size={14} className="animate-spin" /> : t("projects.createAction")}</button></div>}>
         <label className="block text-ui-caption font-medium text-text" htmlFor="new-project-name">{t("projects.nameLabel")}</label>
         <input id="new-project-name" autoFocus data-autofocus disabled={creating} value={createName} onChange={event => setCreateName(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void handleCreate(); } }} placeholder={t("projects.namePlaceholder")} className="mt-2 min-h-10 w-full rounded-input border border-border bg-bg px-3 py-2 text-ui-label text-text outline-none focus:border-accent disabled:opacity-60" />
       </Modal>}
@@ -559,19 +559,6 @@ export function ProjectsPage() {
 }
 
 /* ── Workspace Card ── */
-
-const WORKSPACE_ICON_TONES = [
-  "bg-accent-soft text-accent ring-accent/15",
-  "bg-ok/10 text-ok-text ring-ok/20",
-  "bg-warn/10 text-warn-text ring-warn/20",
-  "bg-surface-selected text-text ring-border",
-] as const;
-
-function workspaceIconTone(seed: string): string {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i += 1) hash = (hash * 31 + seed.charCodeAt(i)) | 0;
-  return WORKSPACE_ICON_TONES[Math.abs(hash) % WORKSPACE_ICON_TONES.length]!;
-}
 
 interface SharedCardMenuBinding {
   isOpen: boolean;
@@ -629,9 +616,9 @@ export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingNam
 
   return (
     <article className={cn(
-      "group relative min-w-0 overflow-hidden rounded-card border border-border bg-surface-raised transition-[border-color,box-shadow,transform] duration-normal ease-standard hover:-translate-y-0.5 hover:border-accent-border hover:shadow-card focus-within:border-accent-border",
-      isPinned && "border-accent/25",
-      isList ? "flex flex-wrap items-center gap-4 px-4 py-3.5 sm:px-5" : "flex min-h-[188px] flex-col p-5",
+      "group relative min-w-0 overflow-hidden rounded-card border border-border bg-surface-raised transition-[border-color,background-color] duration-normal ease-standard hover:border-strong hover:bg-surface",
+      isPinned && "border-strong",
+      isList ? "flex flex-wrap items-center gap-4 px-4 py-3 sm:px-5" : "flex min-h-[160px] flex-col p-5",
     )}>
       <Link
         to={"/workspace/" + encodeURIComponent(w.path)}
@@ -640,8 +627,8 @@ export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingNam
       >
         <span className="sr-only">{t("projects.open", { name: w.name })}</span>
       </Link>
-      <div className={cn("flex h-10 w-10 shrink-0 items-center justify-center rounded-input ring-1 ring-inset transition-transform duration-fast ease-standard group-hover:scale-[1.03]", workspaceIconTone(w.project_id || w.name))}>
-        <FolderOpen size={19} strokeWidth={1.75} />
+      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-input bg-surface-2 text-muted ring-1 ring-inset ring-border">
+        <FolderOpen size={18} strokeWidth={1.75} />
       </div>
       <div className={cn("min-w-0", isList ? "min-w-[110px] flex-1" : "mt-4 flex flex-1 flex-col justify-between")}>
         <div className="min-w-0">
@@ -661,14 +648,14 @@ export function WorkspaceCard({ w, pinned, togglePin, editingName, setEditingNam
               className="relative z-20 w-full rounded-input border border-accent bg-surface px-2.5 py-1 text-ui-body font-semibold text-text outline-none"
             />
           ) : (
-            <h4 className="truncate text-ui-body font-semibold tracking-tight text-text transition-colors group-hover:text-accent" title={w.name}>{w.name}</h4>
+            <h4 className="truncate text-ui-body font-semibold tracking-tight text-text" title={w.name}>{w.name}</h4>
           )}
-          <p className="mt-1 truncate text-ui-caption text-muted" title={w.path}>{w.path}</p>
+          <p className="mt-1 truncate text-[12px] leading-4 text-muted" title={w.path}>{w.path}</p>
         </div>
-        <div className={cn("flex flex-wrap items-center gap-x-4 gap-y-1 text-ui-caption tabular-nums text-muted", isList ? "mt-1.5" : "mt-4 border-t border-faint pt-3")}>
+        <div className={cn("flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] leading-4 tabular-nums text-muted", isList ? "mt-1.5" : "mt-4 border-t border-faint pt-3")}>
           <span className="inline-flex items-center gap-1.5"><MessageSquare size={13} />{t("projects.sessionCount", { count: w.session_count })}</span>
           <span className="inline-flex items-center gap-1.5"><Clock3 size={13} />{timeAgo(w.last_activity_at ?? w.last_modified)}</span>
-          {!isList && <ArrowRight size={14} aria-hidden="true" className="ml-auto text-accent opacity-0 transition-[opacity,transform] duration-fast ease-standard group-hover:translate-x-0.5 group-hover:opacity-100" />}
+          {!isList && <ArrowRight size={14} aria-hidden="true" className="ml-auto text-muted opacity-0 transition-[opacity,transform] duration-fast ease-standard group-hover:translate-x-0.5 group-hover:opacity-100" />}
         </div>
       </div>
       <div className={cn("relative z-10 flex shrink-0 items-center gap-0.5", isList ? "ml-auto" : "absolute right-3 top-3")}>

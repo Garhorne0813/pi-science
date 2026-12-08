@@ -41,7 +41,7 @@ it("keeps the conversation list and search across routes, collapse and breakpoin
   const row = await screen.findByRole("button", { name: "Loaded A" });
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Loaded" } });
   await act(async () => router.navigate("/workspace/proj/runs"));
-  expect(screen.getByRole("link", { name: "Run history" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("link", { name: "Executions" })).toHaveAttribute("aria-current", "page");
   fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
   expect(container.querySelector("aside")).toHaveAttribute("hidden");
   fireEvent.click(screen.getByRole("button", { name: "Expand sidebar" }));

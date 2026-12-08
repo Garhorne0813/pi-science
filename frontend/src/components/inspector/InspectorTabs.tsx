@@ -221,7 +221,7 @@ export function InspectorTabs({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="preview-tab-bar flex h-11 shrink-0 items-center border-b border-border bg-surface px-1">
+      <div className="preview-tab-bar flex h-10 shrink-0 items-center border-b border-border bg-surface px-1">
         {showFileTreeToggle && <PreviewFileTreeToggle />}
         <div ref={tabScrollRef} role="tablist" aria-label={t("filePreview.openFiles")}
           className="h-full min-w-0 flex-1 overflow-x-auto overflow-y-hidden [container-type:inline-size] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">

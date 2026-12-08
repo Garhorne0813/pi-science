@@ -242,7 +242,7 @@ export function LiveSessionPage() {
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
-      {!showRuns && <header className="relative flex h-11 shrink-0 items-center justify-between gap-2 border-b border-faint bg-bg/95 px-6 pr-24 backdrop-blur-sm">
+      {!showRuns && <header className="relative flex h-10 shrink-0 items-center justify-between gap-2 border-b border-faint bg-bg px-5 pr-24">
         <div className="flex min-w-0 items-center gap-2.5">
           <span className={cn("h-2 w-2 shrink-0 rounded-full transition-colors duration-normal",
             working ? "bg-accent" : status === "ready" ? "bg-ok" : status === "connecting" ? "bg-warn" : status === "error" ? "bg-error" : "bg-muted"

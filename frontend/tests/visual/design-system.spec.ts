@@ -76,10 +76,10 @@ test("Composer guides model and approval setup above the input card", async ({ p
   await page.screenshot({ path: testInfo.outputPath("composer-setup.png"), animations: "disabled" });
   await expect(page.getByRole("button", { name: "Send message" })).toBeDisabled();
 
-  await page.getByRole("button", { name: "Choose approval mode", exact: true }).click();
+  await page.getByRole("button", { name: "Approval mode", exact: true }).click();
   await page.getByRole("menuitem", { name: /Ask for approval/ }).click();
   await expect(approval).toBeHidden();
-  await page.getByRole("button", { name: "Choose model", exact: true }).click();
+  await page.getByRole("button", { name: "Select model and thinking level and view context", exact: true }).click();
   await expect(page.getByRole("menuitem", { name: /^Model/ })).toBeVisible();
 });
 

@@ -32,23 +32,23 @@ export const piScienceTheme = defineTheme({
   },
   tokens: {
     "--color-background-body": ["#ffffff", "#111317"],
-    "--color-background-surface": ["#f8f9fb", "#17191f"],
+    "--color-background-surface": ["#f6f7f9", "#17191f"],
     "--color-background-card": ["#ffffff", "#1e2129"],
     "--color-background-popover": ["#ffffff", "#242832"],
-    "--color-background-muted": ["#ebeff5", "#15171c"],
-    "--color-neutral": ["#f1f4f8", "#242832"],
+    "--color-background-muted": ["#eceff3", "#15171c"],
+    "--color-neutral": ["#f0f2f5", "#232731"],
     "--color-overlay-hover": ["#0f172a0c", "#f1f5f914"],
     "--color-overlay-pressed": ["#0f172a18", "#f1f5f926"],
     "--color-tint-hover": ["#0f172a", "#f1f5f9"],
     "--color-text-primary": ["#0e131b", "#f3f5f8"],
-    "--color-text-secondary": ["#5a6472", "#a6b0bf"],
+    "--color-text-secondary": ["#596170", "#a3adbb"],
     "--color-icon-primary": "var(--color-text-primary)",
     "--color-icon-secondary": "var(--color-text-secondary)",
     "--color-accent": ["#325df5", "#3868e0"],
     "--color-on-accent": "#ffffff",
     "--color-text-accent": ["#2651dd", "#6ea3ff"],
     "--color-icon-accent": "var(--color-text-accent)",
-    "--color-accent-muted": ["#e7effe", "#253452"],
+    "--color-accent-muted": ["#e8eefb", "#243044"],
     "--focus-outline-color": "var(--color-text-accent)",
     "--focus-outline-offset": "2px",
     "--color-border": ["#0f172a17", "#f1f5f91c"],
@@ -71,14 +71,13 @@ export const piScienceTheme = defineTheme({
     "--color-border-warning": "var(--color-text-warning)",
     "--radius-inner": "0.5rem",
     "--radius-element": "0.625rem",
-    "--radius-container": "0.875rem",
+    "--radius-container": "0.75rem",
     "--radius-chat": "1.375rem",
     "--shadow-low":
-      "0 1px 2px light-dark(rgb(14 19 27 / 4%), rgb(0 0 0 / 28%)), " +
-      "0 4px 16px light-dark(rgb(14 19 27 / 4%), rgb(0 0 0 / 16%))",
+      "0 1px 2px light-dark(rgb(14 19 27 / 4%), rgb(0 0 0 / 24%))",
     "--shadow-med":
-      "0 2px 6px light-dark(rgb(14 19 27 / 6%), rgb(0 0 0 / 34%)), " +
-      "0 12px 30px light-dark(rgb(14 19 27 / 7%), rgb(0 0 0 / 24%))",
+      "0 2px 6px light-dark(rgb(14 19 27 / 6%), rgb(0 0 0 / 30%)), " +
+      "0 10px 26px light-dark(rgb(14 19 27 / 6%), rgb(0 0 0 / 22%))",
     "--shadow-high":
       "0 16px 40px light-dark(rgb(14 19 27 / 13%), rgb(0 0 0 / 44%)), " +
       "0 2px 8px light-dark(rgb(14 19 27 / 6%), rgb(0 0 0 / 28%))",

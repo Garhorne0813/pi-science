@@ -344,7 +344,7 @@ export function ProjectsLayout() {
                       className="flex min-w-0 flex-1 items-center gap-2 rounded-input px-2 py-1.5 text-left text-text transition-colors hover:bg-surface-hover"
                       aria-label={t("projects.switchProject")}
                     >
-                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-input bg-accent-soft text-accent"><FolderOpen size={15} /></span>
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-input bg-surface-2 text-muted"><FolderOpen size={15} /></span>
                       <span className="min-w-0 flex-1 truncate text-ui-body font-semibold tracking-[-0.015em]">{workspacePathLeaf(activeCwd)}</span>
                       <ChevronDown size={15} className="shrink-0 text-muted" />
                     </button>
@@ -360,7 +360,7 @@ export function ProjectsLayout() {
                 onClick={openCommandPalette}
                 onPointerEnter={preloadCommandPalette}
                 onFocus={preloadCommandPalette}
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-input border border-faint bg-surface-2 p-0 text-muted transition-colors hover:bg-surface-hover hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-input p-0 text-muted transition-colors hover:bg-surface-hover hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <Search size={13} aria-hidden="true" />
               </button>

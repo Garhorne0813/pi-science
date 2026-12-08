@@ -61,7 +61,26 @@ export function ErrorState({
   );
 }
 
-export function EmptyState({ children }: { children: ReactNode }) {
+export function EmptyState({
+  title,
+  description,
+  actions,
+  compact = false,
+  children,
+}: {
+  title?: string;
+  description?: string;
+  actions?: ReactNode;
+  compact?: boolean;
+  children?: ReactNode;
+}) {
+  if (title !== undefined) {
+    return (
+      <div role="status">
+        <AstryxEmptyState title={title} description={description} actions={actions} isCompact={compact} />
+      </div>
+    );
+  }
   if (typeof children === "string") {
     return (
       <div role="status">

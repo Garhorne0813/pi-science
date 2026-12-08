@@ -19,7 +19,7 @@ export function BackToConversationLink({ to: destination, state }: { to?: string
   const sessionId = querySessionId || runtimeSessionId || readLastConversation(cwd);
   const root = `/workspace/${encodeURIComponent(cwd)}`;
   const to = destination ?? (targetsNewConversation ? `${root}/new` : sessionId ? `${root}/session/${encodeURIComponent(sessionId)}` : root);
-  return <Link to={to} state={state} className="mb-2 inline-flex min-h-8 items-center gap-1.5 rounded-input pr-2 text-sm font-medium text-accent hover:bg-surface-2"><ArrowLeft size={15} />{t("conversation.backToConversation")}</Link>;
+  return <Link to={to} state={state} className="mb-1.5 inline-flex min-h-7 items-center gap-1.5 rounded-input pr-2 text-ui-label font-medium text-accent transition-colors hover:bg-surface-hover"><ArrowLeft size={14} />{t("conversation.backToConversation")}</Link>;
 }
 
 const pageWidth = "mx-auto w-full max-w-[1120px] px-4 sm:px-6 lg:px-8";
@@ -72,11 +72,11 @@ export function WorkspacePageHeader({
   className?: string;
 }) {
   return (
-    <header className={cn("flex flex-col gap-4 border-b border-faint pb-5 md:flex-row md:items-start md:justify-between", className)}>
+    <header className={cn("flex flex-col gap-3 border-b border-faint pb-4 md:flex-row md:items-start md:justify-between", className)}>
       <div className="min-w-0">
         <BackToConversationLink to={backTo} state={backState} />
-        <h1 className="text-[24px] font-semibold leading-tight tracking-[-0.03em] text-text sm:text-[28px]">{title}</h1>
-        {description && <div className="mt-1.5 max-w-[65ch] text-ui-body leading-relaxed text-muted md:overflow-hidden md:text-ellipsis md:whitespace-nowrap">{description}</div>}
+        <h1 className="text-[20px] font-semibold leading-7 tracking-[-0.02em] text-text">{title}</h1>
+        {description && <div className="mt-1 max-w-[65ch] text-ui-label leading-5 text-muted md:overflow-hidden md:text-ellipsis md:whitespace-nowrap">{description}</div>}
       </div>
       {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
     </header>

@@ -56,7 +56,7 @@ export function ExecutionLedger({
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block break-words text-ui-body font-semibold text-text">{label}</span>
-                <span className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-ui-caption tabular-nums text-muted">
+                <span className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[12px] leading-4 tabular-nums text-muted">
                   <span>{t(`runs.status.${run.status}`)}</span>
                   <span className="min-w-0 break-words">
                     {tool && tool !== label ? tool : t(`runs.kind.${run.kind}`)}

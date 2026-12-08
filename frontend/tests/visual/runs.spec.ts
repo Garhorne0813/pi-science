@@ -173,9 +173,13 @@ test("Ask Agent opens the owning conversation with its original draft and no sen
   // Move from B to A without a reload so the existing draft remains in memory.
   await page.getByRole("button", { name: "Markdown rendering demo", exact: true }).click();
   await expect(page).toHaveURL(`${root}/session/${VISUAL_SESSION}`);
+  // Wait for the composer to bind to A's empty draft before typing; the URL
+  // can change a frame before React re-renders the composer's draft key.
+  await expect(composer).toHaveValue("");
   await composer.fill("A's unsent draft");
   await page.getByRole("button", { name: "0 executions in this session" }).click();
   await selectConversation(page, otherConversation);
+  await expect(page.getByText("125 recorded executions")).toBeVisible();
   await page.getByRole("searchbox", { name: "Search executions" }).fill("analysis-0");
   await page.getByRole("button", { name: /Analysis 0\b/ }).click();
   await expect(page.getByText("Incomplete log · Recorded preview")).toBeVisible();
