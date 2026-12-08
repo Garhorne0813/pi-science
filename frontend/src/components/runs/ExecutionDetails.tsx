@@ -4,8 +4,8 @@ import { ArrowUpRight, Crosshair } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import type { ExecutionLog, ExecutionRecord } from "@pi-science/contracts";
-import { cn } from "../../lib/ui";
-import { Button, buttonClass } from "../ui/controls";
+import { Button } from "../ui/controls";
+import { IconButton } from "../ui/Icon";
 import { executionArguments, isActiveExecution, runLogQuery } from "../../lib/runs";
 import { executionDuration, executionShortLabel, formatTimestamp } from "./run-formatters";
 
@@ -181,7 +181,7 @@ export function ExecutionDetails({
             </Button>
           )}
           {locateHref && (
-            <Link to={locateHref} className={buttonClass}>
+            <Link to={locateHref} className="inline-flex min-h-control items-center rounded-input px-3 text-ui-label font-medium text-link hover:bg-surface-hover hover:underline">
               {t("runs.locateExecution")}
             </Link>
           )}
@@ -220,15 +220,7 @@ function FileList({
               <span className="min-w-0 break-all font-mono">{file.path}</span>
               <ArrowUpRight size={13} aria-hidden="true" className="shrink-0" />
             </button>
-            <button
-              type="button"
-              onClick={() => onLocate(file.path)}
-              aria-label={t("files.revealInTree")}
-              title={t("files.revealInTree")}
-              className={cn(buttonClass, "min-h-8 px-2 py-1")}
-            >
-              <Crosshair size={14} aria-hidden="true" />
-            </button>
+            <IconButton icon={Crosshair} label={t("files.revealInTree")} onClick={() => onLocate(file.path)} />
           </li>
         ))}
       </ul>

@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "theme:build": "astryx theme build src/theme/piScienceTheme.ts --out src/theme/pi-science.css",
+    "theme:check": "pnpm theme:build --check",
     "test:bundle": "node scripts/check-bundle-budget.mjs",
     "check:sse-budget": "pnpm build && node scripts/check-sse-connection-budget.mjs",
     "test:sse-budget": "node scripts/check-sse-connection-budget.mjs",

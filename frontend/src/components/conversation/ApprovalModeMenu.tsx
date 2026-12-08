@@ -1,12 +1,14 @@
 import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Button } from "@astryxdesign/core/Button";
 import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
-import { Check, CircleAlert, Hand, Loader2, ShieldAlert, ShieldCheck } from "lucide-react";
+import { Check, CircleAlert, Hand, Info, Loader2, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { sessionApprovalSchema, approvalPreferencesSchema, type ApprovalMode } from "@pi-science/contracts";
 import { request, responseError } from "../../lib/client/http";
 import { useRuntimeStore } from "../../lib/agent-runtime";
 import { Dialog, DialogHeaderInset, Layout, LayoutContent, LayoutFooter } from "../ui/Dialog";
+import { ComposerNotice } from "./ComposerNotice";
 
 type Approval = { mode: ApprovalMode; revision: number };
 type ApprovalFailure = { kind: "change" | "transition"; message: string; retry: Approval | null };
@@ -15,6 +17,7 @@ type ApprovalState = {
   confirmed: boolean;
   readError: string | null;
   failure: ApprovalFailure | null;
+  requiresSetup?: boolean;
 };
 
 function confirmedApproval(approval: Approval, failure: ApprovalFailure | null = null): ApprovalState {
@@ -27,16 +30,16 @@ type ApprovalRequests = {
   refresh: () => void;
 };
 
-type ApprovalModeMenuProps = { cwd: string; sessionId: string | null; disabled: boolean };
+type ApprovalModeMenuProps = { cwd: string; sessionId: string | null; disabled: boolean; noticeTarget?: HTMLElement | null };
 
 export function ApprovalModeMenu(props: ApprovalModeMenuProps) {
   return <ScopedApprovalModeMenu key={`${props.cwd}\0${props.sessionId ?? ""}`} {...props} />;
 }
 
-function ScopedApprovalModeMenu({ cwd, sessionId, disabled }: ApprovalModeMenuProps) {
+function ScopedApprovalModeMenu({ cwd, sessionId, disabled, noticeTarget }: ApprovalModeMenuProps) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
-  const [{ approval, confirmed, readError, failure }, setPolicy] = useState<ApprovalState>({
+  const [{ approval, confirmed, readError, failure, requiresSetup }, setPolicy] = useState<ApprovalState>({
     approval: { mode: "ask", revision: 0 },
     confirmed: false,
     readError: null,
@@ -48,6 +51,7 @@ function ScopedApprovalModeMenu({ cwd, sessionId, disabled }: ApprovalModeMenuPr
   const [resetKind, setResetKind] = useState<"runtime" | "kernel" | null>(null);
   const requests = useRef<ApprovalRequests | null>(null);
   const channel = useRef<BroadcastChannel | null>(null);
+  const menuTrigger = useRef<HTMLButtonElement | null>(null);
   const labels = { ask: zh ? "请求批准" : "Ask for approval", auto: zh ? "帮我批准" : "Approve safe actions", full: zh ? "完全访问" : "Full access" };
   const descriptions = {
     ask: zh ? "新增网络权限和需要审批的工具调用时询问" : "Ask for new network permissions and approval-gated tools",
@@ -58,14 +62,16 @@ function ScopedApprovalModeMenu({ cwd, sessionId, disabled }: ApprovalModeMenuPr
   const statusId = useId();
   const busy = loading || saving;
   const readFailed = sessionId !== null && readError !== null;
-  const defaultUnavailable = sessionId === null && readError !== null;
+  const defaultUnavailable = sessionId === null && (requiresSetup || readError !== null);
   const retry = readError === null ? failure?.retry : null;
   const error = readError ?? failure?.message;
   const modeConfirmed = !busy && confirmed;
-  const Icon = busy ? Loader2 : modeConfirmed ? icons[approval.mode] : CircleAlert;
+  const Icon = busy ? Loader2 : modeConfirmed ? icons[approval.mode] : requiresSetup ? Info : CircleAlert;
+  const chooseLabel = zh ? "选择审批模式" : "Choose approval mode";
+  const setupMessage = zh ? "为当前会话选择审批模式。" : "Choose an approval mode for this conversation.";
   const statusLabel = saving ? (zh ? "切换中…" : "Switching…")
     : loading ? (zh ? "加载模式…" : "Loading policy…")
-    : defaultUnavailable ? (zh ? "选择审批模式" : "Choose approval mode")
+    : defaultUnavailable ? chooseLabel
     : !confirmed ? (zh ? "审批模式未确认" : "Approval mode unconfirmed")
     : labels[approval.mode];
   const menuLabel = zh ? "审批模式" : "Approval mode";
@@ -77,7 +83,8 @@ function ScopedApprovalModeMenu({ cwd, sessionId, disabled }: ApprovalModeMenuPr
     defaultUnavailable: zh ? "无法读取默认审批模式，请明确选择模式。" : "Could not load the default approval mode. Choose a mode explicitly.",
     defaultInvalid: zh ? "默认审批配置无效，请明确选择模式。" : "Default approval settings are invalid. Choose a mode explicitly.",
   }));
-  const statusDescription = !modeConfirmed && error ? `${statusLabel} · ${error}` : statusLabel;
+  const statusMessage = error ?? (requiresSetup ? setupMessage : null);
+  const statusDescription = !modeConfirmed && statusMessage ? `${statusLabel} · ${statusMessage}` : statusLabel;
   const endpoint = sessionId && `/api/sessions/${encodeURIComponent(sessionId)}/approval-mode?${new URLSearchParams({ cwd })}`;
 
   useEffect(() => {
@@ -128,6 +135,12 @@ function ScopedApprovalModeMenu({ cwd, sessionId, disabled }: ApprovalModeMenuPr
           return;
         }
 
+        if (res.status === 404) {
+          if (isCurrent() && useRuntimeStore.getState().draftApproval?.cwd !== cwd) {
+            setPolicy((current) => ({ ...current, confirmed: false, readError: null, failure: null, requiresSetup: true }));
+          }
+          return;
+        }
         if (!res.ok) throw new Error(readMessages().defaultUnavailable);
         const preferences = approvalPreferencesSchema.safeParse(await res.json());
         if (!preferences.success) throw new Error(readMessages().defaultInvalid);
@@ -136,7 +149,7 @@ function ScopedApprovalModeMenu({ cwd, sessionId, disabled }: ApprovalModeMenuPr
         }
       }).catch((err) => {
         if (isCurrent() && (endpoint || useRuntimeStore.getState().draftApproval?.cwd !== cwd)) {
-          setPolicy((current) => ({ ...current, confirmed: false, readError: String(err.message ?? err) }));
+          setPolicy((current) => ({ ...current, confirmed: false, requiresSetup: false, readError: String(err.message ?? err) }));
         }
       }).finally(() => { if (isCurrent()) setLoading(false); });
     }
@@ -235,6 +248,23 @@ function ScopedApprovalModeMenu({ cwd, sessionId, disabled }: ApprovalModeMenuPr
       }
     }
   };
+  const notice = (
+    <>
+      {resetKind && <ComposerNotice>{resetKind === "runtime" ? (zh ? "已重置运行环境以重新绑定权限，内核变量已清除。" : "Runtime reset to rebind permissions; kernel variables were cleared.") : (zh ? "已回收旧权限内核，内核变量已清除；会话运行环境保持连接。" : "Old kernel permissions were revoked; kernel variables were cleared. The conversation runtime remains connected.")}</ComposerNotice>}
+      {statusMessage && (
+        <ComposerNotice error={Boolean(error)} actions={<>
+          {defaultUnavailable && <button type="button" disabled={busy || disabled} onClick={() => menuTrigger.current?.click()}>{chooseLabel}</button>}
+          {retry && <button type="button" disabled={busy || disabled} onClick={() => void change(retry.mode, retry.revision)}>{zh ? "重试" : "Retry"}</button>}
+          {(readFailed || (defaultUnavailable && error) || (!retry && failure?.kind === "change")) && (
+            <button type="button" disabled={busy} onClick={reload}>{reloadLabel}</button>
+          )}
+          {modeConfirmed && failure && (
+            <button type="button" onClick={() => setPolicy((current) => current.failure === failure ? { ...current, failure: null } : current)}>{zh ? "放弃重试" : "Dismiss retry"}</button>
+          )}
+        </>}>{statusMessage}</ComposerNotice>
+      )}
+    </>
+  );
   return (
     <>
       <DropdownMenu
@@ -245,6 +275,7 @@ function ScopedApprovalModeMenu({ cwd, sessionId, disabled }: ApprovalModeMenuPr
         renderTrigger={(triggerProps) => (
           <button
             {...triggerProps}
+            ref={(element) => { triggerProps.ref(element); menuTrigger.current = element; }}
             type="button"
             aria-label={menuLabel}
             aria-describedby={statusId}
@@ -281,21 +312,7 @@ function ScopedApprovalModeMenu({ cwd, sessionId, disabled }: ApprovalModeMenuPr
           );
         })}
       </DropdownMenu>
-      {resetKind && <span role="status" className="w-full max-w-60 [overflow-wrap:anywhere] text-xs text-muted">{resetKind === "runtime" ? (zh ? "已重置运行环境以重新绑定权限，内核变量已清除。" : "Runtime reset to rebind permissions; kernel variables were cleared.") : (zh ? "已回收旧权限内核，内核变量已清除；会话运行环境保持连接。" : "Old kernel permissions were revoked; kernel variables were cleared. The conversation runtime remains connected.")}</span>}
-      {error && (
-        <span role="alert" className="w-full max-w-60 [overflow-wrap:anywhere] text-xs text-error-text">
-          {error}
-          {retry && (
-            <button type="button" disabled={busy || disabled} className="ml-2 min-h-7 text-link" onClick={() => void change(retry.mode, retry.revision)}>{zh ? "重试" : "Retry"}</button>
-          )}
-          {(readFailed || (!retry && failure?.kind === "change")) && (
-            <button type="button" disabled={busy} className="ml-2 min-h-7 text-link" onClick={reload}>{reloadLabel}</button>
-          )}
-          {modeConfirmed && failure && (
-            <button type="button" className="ml-2 min-h-7 text-link" onClick={() => setPolicy((current) => current.failure === failure ? { ...current, failure: null } : current)}>{zh ? "放弃重试" : "Dismiss retry"}</button>
-          )}
-        </span>
-      )}
+      {noticeTarget ? createPortal(notice, noticeTarget) : noticeTarget === undefined ? notice : null}
       {confirmFull && (
         <Dialog
           isOpen

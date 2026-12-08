@@ -387,6 +387,8 @@
   "notebooks.environmentError": "Unable to inspect workspace environment",
   "notebooks.environmentCreateError": "Unable to create workspace environment",
   "conversation.configureProvider": "Configure a provider and model in Settings before sending a message.",
+  "conversation.chooseModelBeforeSending": "Choose a model before sending a message.",
+  "conversation.chooseModel": "Choose model",
   "conversation.modelListError": "Unable to load model list",
   "conversation.modelSetError": "Unable to set model",
   "conversation.unavailableModel": "Model {{model}} is unavailable. Switch models to continue.",

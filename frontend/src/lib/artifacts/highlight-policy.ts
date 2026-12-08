@@ -30,7 +30,9 @@ export function shouldSkipHighlight(code: string): boolean {
   if (code.length > MAX_HIGHLIGHT_CHARS) return true;
   let lines = 1;
   for (let i = 0; i < code.length; i += 1) {
-    if (code.charCodeAt(i) === 10) {
+    const char = code.charCodeAt(i);
+    // Count LF and bare CR. The LF in a CRLF pair accounts for both.
+    if (char === 10 || (char === 13 && code.charCodeAt(i + 1) !== 10)) {
       lines += 1;
       if (lines > MAX_HIGHLIGHT_LINES) return true;
     }

@@ -39,10 +39,12 @@ Current green baseline, known build warnings, and the characterization-test inve
 in `docs/refactoring-baseline.md`. The batch plan is `docs/refactoring-plan.md`.
 
 ## UI design standard
-- Frontend UI primitives, overlays, menus, controls, tables, and Tailwind v4 bridge tokens follow
-  `docs/ui/astryx-integration-plan.md` and `@astryxdesign/core` (`@astryxdesign/theme-neutral`).
-  Prefer thin wrappers in `frontend/src/components/ui/` and subpath imports from
-  `@astryxdesign/core/<Component>` (never barrel imports from `@astryxdesign/core`).
+- Follow `docs/ui/design-system.md` for the Pi-Science Astryx theme, Tailwind
+  bridge, shared controls, scientific surfaces, and page verification.
+- Prefer public subpath imports from `@astryxdesign/core/<Component>` and existing
+  product components. Retain native and domain controls where they carry required
+  behavior. Edit the theme source and regenerate its static outputs with
+  `pnpm --filter frontend theme:build`.
 - `docs/ui/deepseek-harness-reference.md` is retained as a **Historical / Deprecated** reference for
   domain-specific conversation and progress geometry only; do not enforce DeepSeek parameters on
   general UI controls.

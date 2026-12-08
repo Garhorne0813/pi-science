@@ -19,8 +19,10 @@ describe("shouldSkipHighlight", () => {
     expect(shouldSkipHighlight("x".repeat(MAX_HIGHLIGHT_CHARS + 1))).toBe(true);
   });
 
-  it("skips files above the line guard even when they are small in bytes", () => {
-    expect(shouldSkipHighlight(Array.from({ length: MAX_HIGHLIGHT_LINES + 1 }, () => "x").join("\n"))).toBe(true);
+  it.each(["\n", "\r\n", "\r"])("enforces the same line guard with %j separators", (newline) => {
+    const atLimit = ("x" + newline).repeat(MAX_HIGHLIGHT_LINES - 1) + "x";
+    expect(shouldSkipHighlight(atLimit)).toBe(false);
+    expect(shouldSkipHighlight(atLimit + newline + "x")).toBe(true);
   });
 });
 

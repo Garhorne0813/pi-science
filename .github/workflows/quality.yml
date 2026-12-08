@@ -65,6 +65,8 @@ jobs:
         run: node --test .github/scripts/changes.test.mjs
       - name: Lint server and frontend
         run: pnpm lint
+      - name: Verify generated Astryx theme
+        run: pnpm --filter frontend theme:check
       - name: Typecheck all packages
         run: pnpm typecheck
       - name: Check shell scripts
@@ -284,6 +286,10 @@ jobs:
       - name: Run frontend accessibility smoke
         if: runner.os == 'Linux'
         run: pnpm --filter frontend exec playwright test --config playwright.visual.config.ts --grep @accessibility
+
+      - name: Run design system browser regressions
+        if: runner.os == 'Linux'
+        run: pnpm --filter frontend exec playwright test --config playwright.visual.config.ts design-system.spec.ts --project desktop-light
 
       - name: Run workspace sidebar interaction tests
         if: runner.os == 'Linux'

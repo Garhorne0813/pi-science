@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { InternationalizationProvider } from "@astryxdesign/core/i18n";
 import { LayerProvider } from "@astryxdesign/core/Layer";
 import { Theme } from "@astryxdesign/core/theme";
-import { neutralTheme } from "@astryxdesign/theme-neutral/built";
+import { piScienceTheme } from "../theme/pi-science.js";
 
 /** Minimal Astryx provider wrapper for unit/component tests. */
 export function AstryxTestWrapper({
@@ -15,7 +15,7 @@ export function AstryxTestWrapper({
   locale?: string;
 }) {
   return (
-    <Theme theme={neutralTheme} mode={mode}>
+    <Theme theme={piScienceTheme} mode={mode}>
       <InternationalizationProvider locale={locale}>
         <LayerProvider toast={{ position: "topEnd", maxVisible: 4 }}>
           {children}

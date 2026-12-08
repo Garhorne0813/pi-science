@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { MemoryRecord } from "@pi-science/contracts";
 import { MemoryProposalDiff } from "./MemoryProposalDiff";
 import { MemorySources } from "./MemorySources";
-import { memoryButton } from "./memory-ui";
+import { Button } from "../ui/controls";
 import { formatDateTime } from "../../i18n/format";
 export type MemoryHistoryData = {
   revisions: MemoryRecord[];
@@ -95,14 +95,12 @@ export function MemoryHistory({
                 </p>
               </div>
               {previous && (
-                <button
-                  type="button"
-                  className={memoryButton}
+                <Button
                   aria-pressed={compare}
                   onClick={() => setCompare(!compare)}
                 >
                   {t(compare ? "memory.showVersion" : "memory.comparePrevious")}
-                </button>
+                </Button>
               )}
             </div>
             {compare && previous ? (
@@ -163,9 +161,9 @@ export function MemoryHistory({
           <summary className="cursor-pointer text-ui-caption text-muted">
             {t("memory.advancedData")}
           </summary>
-          <button type="button" className={memoryButton + " my-3"} onClick={exportJson}>
+          <Button className="my-3" onClick={exportJson}>
             {t("memory.export")}
-          </button>
+          </Button>
           <pre className="whitespace-pre-wrap break-all text-ui-caption text-muted">
             {JSON.stringify(data, null, 2)}
           </pre>

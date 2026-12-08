@@ -5,7 +5,6 @@ import { EmptyState as AstryxEmptyState } from "@astryxdesign/core/EmptyState";
 import { cn } from "../../lib/ui";
 
 export const inputClass = "min-h-control min-w-0 rounded-input border border-border bg-surface-raised px-3 py-2 text-ui-label text-text outline-none transition-[border-color,box-shadow,background-color] duration-fast ease-standard placeholder:text-muted/75 focus:border-accent focus:ring-2 focus:ring-accent/15 disabled:opacity-50";
-export const buttonClass = "inline-flex min-h-control items-center justify-center gap-2 rounded-input border border-border bg-surface-raised px-3.5 py-2 text-ui-label font-medium text-text transition-[color,background-color,border-color,box-shadow] duration-fast ease-standard hover:border-strong hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50";
 
 export function Button({
   primary,

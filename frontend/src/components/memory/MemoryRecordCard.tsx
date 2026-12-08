@@ -6,7 +6,8 @@ import { useTranslation } from "react-i18next";
 import type { MemoryRecord } from "@pi-science/contracts";
 import { cn } from "../../lib/ui";
 import { MemorySources } from "./MemorySources";
-import { memoryButton, memoryPrimary } from "./memory-ui";
+import { Button } from "../ui/controls";
+import { IconButton } from "../ui/Icon";
 
 export function MemoryRecordCard({
   record,
@@ -52,7 +53,7 @@ export function MemoryRecordCard({
       <div
         className={cn(
           "flex flex-wrap items-start gap-2 px-4 pt-4",
-          expanded && "bg-surface-selected pb-4 dark:bg-surface",
+          expanded && "bg-surface-selected pb-4",
         )}
       >
         {!archived && (
@@ -74,54 +75,31 @@ export function MemoryRecordCard({
         <div className="ml-auto flex items-center gap-1">
           {!archived && (
             <>
-              <button
-                type="button"
-                className={memoryButton}
-                aria-label={pinLabel}
-                title={pinLabel}
+              <IconButton
+                icon={record.pinned ? PinOff : Pin}
+                label={pinLabel}
+                className="aria-pressed:text-accent"
                 aria-pressed={record.pinned}
                 disabled={busy}
                 onClick={onPin}
-              >
-                {record.pinned ? <PinOff size={15} className="text-accent" /> : <Pin size={15} />}
-              </button>
+              />
               {!pending && (
-                <button
-                  type="button"
-                  className={memoryButton}
-                  aria-label={t("memory.edit")}
-                  title={t("memory.edit")}
-                  disabled={busy}
-                  onClick={onEdit}
-                >
-                  <Pencil size={15} />
-                </button>
+                <IconButton icon={Pencil} label={t("memory.edit")} disabled={busy} onClick={onEdit} />
               )}
-              <button
-                type="button"
-                className={memoryButton}
-                aria-label={t("memory.archive")}
-                title={t("memory.archive")}
-                disabled={busy}
-                onClick={onArchive}
-              >
-                <Archive size={15} />
-              </button>
+              <IconButton icon={Archive} label={t("memory.archive")} disabled={busy} onClick={onArchive} />
             </>
           )}
           {record.status === "archived" && (
-            <button className={memoryButton} type="button" disabled={busy} onClick={onRestore}>
+            <Button disabled={busy} onClick={onRestore}>
               {t("memory.restore")}
-            </button>
+            </Button>
           )}
           <DropdownMenu
             placement="below"
             alignment="end"
             menuWidth={160}
             renderTrigger={(triggerProps) => (
-              <button {...triggerProps} type="button" className={memoryButton} aria-label={t("common.moreActions")}>
-                <Ellipsis size={16} />
-              </button>
+              <IconButton {...triggerProps} icon={Ellipsis} label={t("common.moreActions")} />
             )}
           >
             <DropdownMenuItem label={t("memory.history")} onClick={onHistory} />
@@ -164,7 +142,7 @@ export function MemoryRecordCard({
             <MemorySources sources={record.sources} cwd={cwd} projectId={projectId} />
           ) : (
             <details className="group text-ui-caption text-muted open:rounded-input open:bg-surface-2">
-              <summary className="cursor-pointer group-open:rounded-t-input group-open:bg-surface-selected group-open:px-3 group-open:py-2 dark:group-open:bg-surface">
+              <summary className="cursor-pointer group-open:rounded-t-input group-open:bg-surface-selected group-open:px-3 group-open:py-2">
                 {t("memory.sourceReferences")}
               </summary>
               <div className="p-3">
@@ -174,15 +152,15 @@ export function MemoryRecordCard({
           ))}
         {pending && (
           <div className="flex flex-wrap gap-2">
-            <button type="button" className={memoryPrimary} disabled={busy} onClick={onApprove}>
+            <Button primary disabled={busy} onClick={onApprove}>
               {t("memory.accept")}
-            </button>
-            <button type="button" className={memoryButton} disabled={busy} onClick={onEdit}>
+            </Button>
+            <Button disabled={busy} onClick={onEdit}>
               {t("memory.edit")}
-            </button>
-            <button type="button" className={memoryButton} disabled={busy} onClick={onReject}>
+            </Button>
+            <Button disabled={busy} onClick={onReject}>
               {t("memory.ignore")}
-            </button>
+            </Button>
           </div>
         )}
       </div>

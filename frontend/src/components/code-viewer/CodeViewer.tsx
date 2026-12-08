@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, type ClipboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import hljs from "highlight.js/lib/common";
 import { cn } from "@/lib/ui";
@@ -14,35 +14,65 @@ interface Props {
   fontSize?: number;
 }
 
-/** Read-only code with a line-number gutter. Scrolls horizontally; no wrapping. */
+/** Index in the original string for an offset in the LF display string. Only
+ * CRLF changes length. A bare CR consumes one character in both strings. */
+function originalOffset(source: string, displayOffset: number) {
+  let offset = displayOffset;
+  for (let cr = source.indexOf("\r\n"); cr !== -1 && cr < offset; cr = source.indexOf("\r\n", cr + 2)) {
+    offset += 1;
+  }
+  return offset;
+}
+
+/** Read-only code with a line-number gutter. Scrolls horizontally without wrapping. */
 export function CodeViewer({ code, language, startLine = 1, className, fontSize = 12.5 }: Props) {
   const { t } = useTranslation();
   const codeRef = useRef<HTMLElement>(null);
-  const lineCount = useMemo(() => code.replace(/\n$/, "").split("\n").length, [code]);
-  const skipHighlight = shouldSkipHighlight(code);
-  const skipAuto = !language && !skipHighlight && shouldSkipAutoDetect(code);
-  const skipReason = skipHighlight ? "size" : skipAuto ? "noLanguage" : null;
-
-  const html = useMemo(() => {
-    if (skipHighlight || skipAuto) return escapeHtml(code);
+  const { display, skipReason, html } = useMemo(() => {
+    const display = code.replace(/\r\n?/g, "\n");
+    if (shouldSkipHighlight(code)) return { display, skipReason: "size" };
+    if (!language && shouldSkipAutoDetect(code)) return { display, skipReason: "noLanguage" };
     try {
-      // An explicit plaintext request and an unknown declared language both
-      // render unhighlighted. Auto-detection is only for text files with no
-      // declared language, and is capped by the size guards above.
-      if (language === "plaintext") return escapeHtml(code);
-      if (!language) return hljs.highlightAuto(code).value;
-      if (!hljs.getLanguage(language)) return escapeHtml(code);
-      return hljs.highlight(code, { language }).value;
+      if (!language) return { display, html: hljs.highlightAuto(display).value };
+      if (language !== "plaintext" && hljs.getLanguage(language)) {
+        return { display, html: hljs.highlight(display, { language }).value };
+      }
     } catch {
-      return escapeHtml(code);
+      // A failed grammar still leaves the source available as plain text.
     }
-  }, [code, language, skipHighlight, skipAuto]);
+    return { display };
+  }, [code, language]);
+
+  const gutter = useMemo(() => {
+    let lines = 1;
+    for (let lf = display.indexOf("\n"); lf !== -1 && lf < display.length - 1; lf = display.indexOf("\n", lf + 1)) {
+      lines += 1;
+    }
+    return Array.from({ length: lines }, (_, index) => startLine + index).join("\n");
+  }, [display, startLine]);
+
+  function copySourceSelection(event: ClipboardEvent<HTMLDivElement>) {
+    const element = codeRef.current;
+    const selection = element?.ownerDocument.getSelection();
+    if (!element || !selection || selection.isCollapsed || selection.rangeCount !== 1) return;
+    const selected = selection.getRangeAt(0);
+    if (!element.contains(selected.startContainer) || !element.contains(selected.endContainer)) return;
+
+    const prefix = selected.cloneRange();
+    prefix.selectNodeContents(element);
+    prefix.setEnd(selected.startContainer, selected.startOffset);
+    const start = prefix.toString().length;
+    const end = start + selected.toString().length;
+    event.clipboardData.setData("text/plain", code.slice(originalOffset(code, start), originalOffset(code, end)));
+    event.preventDefault();
+  }
 
   const viewer = (
     <div
-      className={cn("flex overflow-x-auto rounded-input border border-border bg-surface font-mono text-[12.5px] leading-[1.55] outline-none focus-visible:ring-2 focus-visible:ring-accent/40", className)}
+      className={cn("flex overflow-x-auto rounded-input border border-border bg-surface font-mono leading-[1.55] outline-none focus-visible:ring-2 focus-visible:ring-accent/40", className)}
       style={{ fontSize: Math.round(fontSize * 100) / 100 }}
       tabIndex={0}
+      onCopy={copySourceSelection}
       onKeyDown={(event) => {
         if (!isSelectAllShortcut(event.nativeEvent) || !codeRef.current) return;
         if (selectAllWithin(codeRef.current)) {
@@ -51,16 +81,20 @@ export function CodeViewer({ code, language, startLine = 1, className, fontSize 
         }
       }}
     >
-      <div
-        aria-hidden
-        className="select-none border-r border-border bg-surface-2 px-3 py-3 text-right text-muted"
+      <pre
+        aria-hidden="true"
+        className="shrink-0 select-none whitespace-pre border-r border-border bg-surface-2 px-3 py-3 text-right text-muted tabular-nums"
       >
-        {Array.from({ length: lineCount }, (_, i) => (
-          <div key={i}>{startLine + i}</div>
-        ))}
-      </div>
-      <pre className="flex-1 overflow-visible px-4 py-3">
-        <code ref={codeRef} className="hljs bg-transparent" dangerouslySetInnerHTML={{ __html: html }} />
+        {gutter}
+      </pre>
+      <pre className="min-w-max flex-1 overflow-visible whitespace-pre px-4 py-3">
+        <code
+          ref={codeRef}
+          className="hljs bg-transparent"
+          dangerouslySetInnerHTML={html === undefined ? undefined : { __html: html }}
+        >
+          {html === undefined ? display : undefined}
+        </code>
       </pre>
     </div>
   );
@@ -77,11 +111,4 @@ export function CodeViewer({ code, language, startLine = 1, className, fontSize 
       {viewer}
     </div>
   );
-}
-
-function escapeHtml(s: string) {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
 }

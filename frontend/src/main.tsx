@@ -26,7 +26,7 @@ void i18nReady.catch(() => undefined);
 function AppLoading() {
   const { t } = useTranslation(undefined, { useSuspense: false });
   return (
-    <div role="status" style={{ padding: "2rem", color: "#666", fontFamily: "system-ui, sans-serif" }}>
+    <div role="status" className="p-8 text-muted">
       {t("app.loading", { defaultValue: "Loading Pi-Science…" })}
     </div>
   );
@@ -36,12 +36,12 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ErrorBoundary
       fallback={
-        <div style={{ padding: "2rem", textAlign: "center", fontFamily: "system-ui, sans-serif" }}>
-          <h2 style={{ color: "#e24b4a" }}>{i18n.t("errors.applicationTitle")}</h2>
-          <p style={{ color: "#666" }}>{i18n.t("errors.applicationUnexpected")}</p>
+        <div className="p-8 text-center">
+          <h2 className="text-error-text">{i18n.t("errors.applicationTitle")}</h2>
+          <p className="text-muted">{i18n.t("errors.applicationUnexpected")}</p>
           <button
             onClick={() => window.location.reload()}
-            style={{ marginTop: "1rem", padding: "0.5rem 1rem", cursor: "pointer", borderRadius: "6px", border: "1px solid #ccc" }}
+            className="mt-4 cursor-pointer rounded-input border border-border px-4 py-2"
           >
             {i18n.t("errors.reloadApplication")}
           </button>
