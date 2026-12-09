@@ -1,74 +1,50 @@
-import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
-import { ArrowLeft, ArrowRight, Bot, Boxes, Search, Unplug, WandSparkles, type LucideIcon } from "lucide-react";
+import { Kbd } from "@astryxdesign/core/Kbd";
+import { ArrowLeft, LayoutGrid, Search } from "lucide-react";
 import { WorkspacePage, WorkspacePageHeader } from "../../components/layout/WorkspacePage";
 import { SubagentSettings } from "../../components/settings/SubagentSettings";
 import { inputClass } from "../../components/ui/controls";
-import { useUiStore } from "../../lib/ui";
+import { cn, useUiStore } from "../../lib/ui";
 import { useRequiredWorkspaceCwd } from "../../lib/workspace";
+import { TOOL_SECTIONS, isToolSection, matchesToolQuery, type ToolSection, type ToolSectionDefinition } from "./tool-sections";
+import { useToolSummaries, type ToolSectionSummary } from "./useToolSummaries";
 
 const SkillsTab = lazy(() => import("../../components/settings/SkillsTab").then((module) => ({ default: module.SkillsTab })));
 const MCPTab = lazy(() => import("../../components/settings/MCPTab").then((module) => ({ default: module.MCPTab })));
 const EnvironmentSettings = lazy(() => import("../../components/settings/EnvironmentSettings").then((module) => ({ default: module.EnvironmentSettings })));
 
-export type ToolSection = "agents" | "skills" | "mcp" | "environment";
+const QUICK_ACTION_KEYS: Record<ToolSection, string> = {
+  agents: "tools.quick.agents",
+  skills: "tools.quick.skills",
+  mcp: "tools.quick.mcp",
+  environment: "tools.quick.environment",
+};
 
-const TOOL_SECTIONS: {
-  id: ToolSection;
-  titleKey: string;
-  descriptionKey: string;
-  icon: LucideIcon;
-  keywords: string[];
-}[] = [
-  {
-    id: "agents",
-    titleKey: "settings.subagents.title",
-    descriptionKey: "tools.section.agents",
-    icon: Bot,
-    keywords: ["agent", "agents", "subagent", "subagents", "delegation", "智能体", "子智能体", "代理", "委派"],
-  },
-  {
-    id: "skills",
-    titleKey: "skills.title",
-    descriptionKey: "tools.section.skills",
-    icon: WandSparkles,
-    keywords: ["skill", "skills", "import", "dependency", "validation", "技能", "导入", "依赖", "校验"],
-  },
-  {
-    id: "mcp",
-    titleKey: "settings.mcp",
-    descriptionKey: "tools.section.mcp",
-    icon: Unplug,
-    keywords: ["mcp", "connector", "connectors", "authentication", "permission", "tool", "连接器", "认证", "权限", "工具"],
-  },
-  {
-    id: "environment",
-    titleKey: "settings.environments",
-    descriptionKey: "tools.section.environment",
-    icon: Boxes,
-    keywords: ["environment", "environments", "compute", "kernel", "software", "capability", "capabilities", "web search", "环境", "计算", "内核", "软件", "能力", "网页搜索"],
-  },
-];
+const railRowClass = (active: boolean) => cn(
+  "relative w-full rounded-input px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+  active
+    ? "bg-surface-selected text-text before:absolute before:left-0 before:top-2.5 before:h-4 before:w-[3px] before:rounded-r-full before:bg-accent before:content-['']"
+    : "text-muted hover:bg-surface-hover hover:text-text",
+);
 
-function isToolSection(value: string | null): value is ToolSection {
-  return TOOL_SECTIONS.some((section) => section.id === value);
-}
+const chipClass = (active: boolean) => cn(
+  "inline-flex shrink-0 items-center gap-1.5 rounded-input border px-2.5 py-1.5 text-ui-label transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+  active ? "border-border bg-surface-selected font-medium text-text" : "border-transparent text-muted hover:bg-surface-hover hover:text-text",
+);
 
-function matchesQuery(
-  section: (typeof TOOL_SECTIONS)[number],
-  query: string,
-  t: (key: string) => string,
-): boolean {
-  const normalized = query.trim().toLocaleLowerCase();
-  if (!normalized) return true;
-  return [t(section.titleKey), t(section.descriptionKey), ...section.keywords]
-    .some((value) => value.toLocaleLowerCase().includes(normalized));
+const quickActionClass = "inline-flex min-h-8 items-center rounded-input px-2 text-ui-caption font-medium text-link transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40";
+
+function formatCount(summary: ToolSectionSummary): string {
+  if (summary.state === "loading") return "…";
+  if (summary.state === "error" || summary.count === null) return "—";
+  return String(summary.count);
 }
 
 /** First-phase Research Hub: a category directory over the capability managers
- *  that already exist in Settings. The page reuses those managers instead of
- *  duplicating their data, dialogs, or mutation paths. */
+ *  that already exist in Settings, with real inventory in the rail and cards.
+ *  The managers own their data, dialogs, and mutation paths. */
 export function ToolsPage() {
   const cwd = useRequiredWorkspaceCwd();
   const { t } = useTranslation();
@@ -76,10 +52,12 @@ export function ToolsPage() {
   const rawSection = searchParams.get("section");
   const section = isToolSection(rawSection) ? rawSection : null;
   const active = section ? TOOL_SECTIONS.find((item) => item.id === section) : undefined;
+  const summaries = useToolSummaries(cwd);
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const previousSection = useRef(section);
+  const openSettings = useUiStore((state) => state.openSettings);
 
   useEffect(() => {
     if (previousSection.current === section) return;
@@ -88,6 +66,20 @@ export function ToolsPage() {
       if (section) headingRef.current?.focus();
       else searchRef.current?.focus();
     });
+  }, [section]);
+
+  useEffect(() => {
+    if (section) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.key !== "/") return;
+      const target = event.target as HTMLElement | null;
+      if (target && typeof target.closest === "function" && target.closest("input, textarea, select, [contenteditable='true']")) return;
+      if (!searchRef.current) return;
+      event.preventDefault();
+      searchRef.current.focus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, [section]);
 
   const openSection = (id: ToolSection) => {
@@ -106,86 +98,272 @@ export function ToolsPage() {
     });
   };
 
-  const visibleSections = TOOL_SECTIONS.filter((item) => matchesQuery(item, query, t));
+  const selectSection = (id: ToolSection | null) => {
+    if (id) openSection(id);
+    else closeSection();
+  };
+
+  const visibleSections = TOOL_SECTIONS.filter((item) => matchesToolQuery(item, query, t));
 
   return (
     <WorkspacePage>
-      <div className="mx-auto w-full max-w-[980px]">
+      <div className="mx-auto w-full max-w-[1120px]">
         <WorkspacePageHeader title={t("tools.title")} description={t("tools.description")} />
-        {active ? (
-          <section className="pt-5" aria-labelledby="tools-section-title">
-            <button
-              type="button"
-              onClick={closeSection}
-              className="-ml-2 mb-3 inline-flex min-h-8 items-center gap-1.5 rounded-input px-2 text-ui-label font-medium text-link transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 [@media(pointer:coarse)]:min-h-11"
-            >
-              <ArrowLeft size={14} />
-              {t("tools.all")}
-            </button>
-            <div className="flex items-start gap-3">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-input bg-surface-selected text-accent" aria-hidden="true">
-                <active.icon size={18} />
-              </span>
-              <div className="min-w-0">
-                <h2 id="tools-section-title" ref={headingRef} tabIndex={-1} className="text-[18px] font-semibold leading-6 tracking-[-0.01em] text-text outline-none">
-                  {t(active.titleKey)}
-                </h2>
-                <p className="mt-1 max-w-[70ch] text-ui-label leading-5 text-muted">{t(active.descriptionKey)}</p>
-              </div>
+        <div className="mt-5 flex flex-col gap-5 xl:flex-row xl:gap-6">
+          <aside className="hidden w-[212px] shrink-0 xl:block" data-tool-rail="">
+            <div className="xl:sticky xl:top-4">
+              <ToolRail section={section} summaries={summaries} onSelect={selectSection} />
             </div>
-            <div className="mt-5">
-              <Suspense fallback={<p role="status" className="py-4 text-ui-label text-muted">{t("common.loading")}</p>}>
-                {active.id === "agents" && <SubagentSettings workspaceCwd={cwd} />}
-                {active.id === "skills" && <SkillsTab workspaceCwd={cwd} />}
-                {active.id === "mcp" && <MCPTab workspaceCwd={cwd} />}
-                {active.id === "environment" && <EnvironmentPanel cwd={cwd} onOpenMcp={() => openSection("mcp")} />}
-              </Suspense>
-            </div>
-          </section>
-        ) : (
-          <div className="pt-5">
-            <label className="relative block max-w-[420px]">
-              <Search size={16} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-              <input
-                ref={searchRef}
-                type="search"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                aria-label={t("tools.search")}
-                placeholder={t("tools.search")}
-                className={`${inputClass} w-full pl-9`}
+          </aside>
+          <div className="min-w-0 flex-1">
+            <ToolChips section={section} summaries={summaries} onSelect={selectSection} />
+            {active ? (
+              <ToolDetail
+                active={active}
+                summary={summaries[active.id]}
+                cwd={cwd}
+                headingRef={headingRef}
+                onClose={closeSection}
+                onOpenMcp={() => openSection("mcp")}
               />
-            </label>
-            {visibleSections.length > 0 ? (
-              <ul role="list" className="mt-4 grid list-none gap-3 sm:grid-cols-2">
-                {visibleSections.map((item) => (
-                  <li key={item.id} className="min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => openSection(item.id)}
-                      aria-describedby={`tool-section-description-${item.id}`}
-                      className="group flex h-full w-full flex-col items-start gap-2.5 rounded-card border border-border bg-surface-raised p-4 text-left transition-colors hover:border-accent/40 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-                    >
-                      <span className="flex h-9 w-9 items-center justify-center rounded-input bg-surface-selected text-accent" aria-hidden="true">
-                        <item.icon size={17} />
-                      </span>
-                      <span className="text-ui-body font-semibold text-text">{t(item.titleKey)}</span>
-                      <span id={`tool-section-description-${item.id}`} className="text-ui-caption leading-relaxed text-muted">{t(item.descriptionKey)}</span>
-                      <span className="mt-auto inline-flex items-center gap-1 pt-1 text-ui-label font-medium text-link">
-                        {t("tools.open")}
-                        <ArrowRight size={14} className="transition-transform group-hover:translate-x-0.5" />
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
             ) : (
-              <p role="status" className="mt-6 text-ui-label text-muted">{t("tools.noMatches")}</p>
+              <ToolOverview
+                sections={visibleSections}
+                summaries={summaries}
+                query={query}
+                onQueryChange={setQuery}
+                searchRef={searchRef}
+                onOpen={openSection}
+                onWebAccess={() => openSettings(cwd, "web-search")}
+              />
             )}
           </div>
-        )}
+        </div>
       </div>
     </WorkspacePage>
+  );
+}
+
+function ToolRail({
+  section,
+  summaries,
+  onSelect,
+}: {
+  section: ToolSection | null;
+  summaries: Record<ToolSection, ToolSectionSummary>;
+  onSelect: (id: ToolSection | null) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <nav aria-label={t("tools.categories")} className="flex flex-col gap-0.5">
+      <button type="button" aria-current={!section ? "page" : undefined} onClick={() => onSelect(null)} className={railRowClass(!section)}>
+        <span className="flex items-center gap-2">
+          <LayoutGrid size={15} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate text-ui-label font-medium">{t("tools.overview")}</span>
+        </span>
+      </button>
+      {TOOL_SECTIONS.map((item) => {
+        const summary = summaries[item.id];
+        return (
+          <button
+            key={item.id}
+            type="button"
+            data-tool-rail={item.id}
+            aria-current={section === item.id ? "page" : undefined}
+            onClick={() => onSelect(item.id)}
+            className={railRowClass(section === item.id)}
+          >
+            <span className="flex items-center gap-2">
+              <item.icon size={15} className="shrink-0" />
+              <span className="min-w-0 flex-1 truncate text-ui-label">{t(item.titleKey)}</span>
+              <span className="shrink-0 text-ui-micro tabular-nums text-muted">{formatCount(summary)}</span>
+            </span>
+            <span className="mt-0.5 block truncate pl-[23px] text-[11px] leading-4 text-muted">{summary.shortHint}</span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+function ToolChips({
+  section,
+  summaries,
+  onSelect,
+}: {
+  section: ToolSection | null;
+  summaries: Record<ToolSection, ToolSectionSummary>;
+  onSelect: (id: ToolSection | null) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <nav aria-label={t("tools.categories")} data-tool-chips="" className="flex items-center gap-1 overflow-x-auto pb-1 xl:hidden">
+      <button type="button" aria-current={!section ? "page" : undefined} onClick={() => onSelect(null)} className={chipClass(!section)}>
+        {t("tools.overview")}
+      </button>
+      {TOOL_SECTIONS.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          aria-current={section === item.id ? "page" : undefined}
+          onClick={() => onSelect(item.id)}
+          className={chipClass(section === item.id)}
+        >
+          <item.icon size={14} />
+          <span>{t(item.titleKey)}</span>
+          <span className="tabular-nums text-ui-micro text-muted">{formatCount(summaries[item.id])}</span>
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+function ToolOverview({
+  sections,
+  summaries,
+  query,
+  onQueryChange,
+  searchRef,
+  onOpen,
+  onWebAccess,
+}: {
+  sections: ToolSectionDefinition[];
+  summaries: Record<ToolSection, ToolSectionSummary>;
+  query: string;
+  onQueryChange: (value: string) => void;
+  searchRef: RefObject<HTMLInputElement | null>;
+  onOpen: (id: ToolSection) => void;
+  onWebAccess: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <label className="relative block w-full max-w-[420px] flex-1">
+          <Search size={16} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+          <input
+            ref={searchRef}
+            type="search"
+            value={query}
+            onChange={(event) => onQueryChange(event.target.value)}
+            aria-label={t("tools.search")}
+            placeholder={t("tools.search")}
+            className={`${inputClass} w-full pl-9 pr-10`}
+          />
+          <span className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 sm:block">
+            <Kbd keys="/" />
+          </span>
+        </label>
+        <p role="status" className="text-ui-caption text-muted">{t("tools.results", { shown: sections.length, total: TOOL_SECTIONS.length })}</p>
+      </div>
+      {sections.length > 0 ? (
+        <ul role="list" data-tool-cards="" className="mt-4 grid list-none gap-3 sm:grid-cols-2">
+          {sections.map((item) => (
+            <li key={item.id} className="min-w-0">
+              <ToolCard item={item} summary={summaries[item.id]} onOpen={() => onOpen(item.id)} onWebAccess={onWebAccess} />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <div className="mt-6 rounded-card border border-dashed border-border px-4 py-8 text-center">
+          <p role="status" className="text-ui-label text-muted">{t("tools.noMatches")}</p>
+          <button type="button" onClick={() => onQueryChange("")} className={`${quickActionClass} mt-2`}>{t("tools.clearSearch")}</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ToolCard({
+  item,
+  summary,
+  onOpen,
+  onWebAccess,
+}: {
+  item: ToolSectionDefinition;
+  summary: ToolSectionSummary;
+  onOpen: () => void;
+  onWebAccess: () => void;
+}) {
+  const { t } = useTranslation();
+  const descriptionId = `tool-section-description-${item.id}`;
+  return (
+    <article className="flex h-full flex-col rounded-card border border-border bg-surface-raised transition-colors hover:border-accent/40">
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-describedby={descriptionId}
+        className="group flex flex-1 flex-col items-start gap-2.5 rounded-t-card p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40"
+      >
+        <span className="flex w-full items-start justify-between gap-2">
+          <span className="flex h-9 w-9 items-center justify-center rounded-input bg-surface-selected text-accent" aria-hidden="true">
+            <item.icon size={17} />
+          </span>
+          <span className="text-ui-micro tabular-nums text-muted">{formatCount(summary)}</span>
+        </span>
+        <span className="text-ui-body font-semibold text-text">{t(item.titleKey)}</span>
+        <span id={descriptionId} className="text-ui-caption leading-relaxed text-muted">{t(item.descriptionKey)}</span>
+        <span className="text-[11px] leading-4 text-muted">{summary.hint}</span>
+      </button>
+      <div className="flex flex-wrap items-center gap-1 border-t border-faint px-2.5 py-2">
+        {item.id === "environment" && (
+          <button type="button" onClick={onWebAccess} className={quickActionClass}>{t("tools.quick.web")}</button>
+        )}
+        <button type="button" onClick={onOpen} className={`${quickActionClass} ml-auto`}>{t(QUICK_ACTION_KEYS[item.id])}</button>
+      </div>
+    </article>
+  );
+}
+
+function ToolDetail({
+  active,
+  summary,
+  cwd,
+  headingRef,
+  onClose,
+  onOpenMcp,
+}: {
+  active: ToolSectionDefinition;
+  summary: ToolSectionSummary;
+  cwd: string;
+  headingRef: RefObject<HTMLHeadingElement | null>;
+  onClose: () => void;
+  onOpenMcp: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <section className="pt-1" aria-labelledby="tools-section-title">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={onClose}
+          className="-ml-2 inline-flex min-h-8 items-center gap-1.5 rounded-input px-2 text-ui-label font-medium text-link transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 [@media(pointer:coarse)]:min-h-11"
+        >
+          <ArrowLeft size={14} />
+          {t("tools.all")}
+        </button>
+        <p className="text-ui-caption text-muted">{summary.hint}</p>
+      </div>
+      <div className="mt-3 flex items-start gap-3">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-input bg-surface-selected text-accent" aria-hidden="true">
+          <active.icon size={18} />
+        </span>
+        <div className="min-w-0">
+          <h2 id="tools-section-title" ref={headingRef} tabIndex={-1} className="text-[18px] font-semibold leading-6 tracking-[-0.01em] text-text outline-none">
+            {t(active.titleKey)}
+          </h2>
+          <p className="mt-1 max-w-[70ch] text-ui-label leading-5 text-muted">{t(active.descriptionKey)}</p>
+        </div>
+      </div>
+      <div className="mt-5">
+        <Suspense fallback={<p role="status" className="py-4 text-ui-label text-muted">{t("common.loading")}</p>}>
+          {active.id === "agents" && <SubagentSettings workspaceCwd={cwd} />}
+          {active.id === "skills" && <SkillsTab workspaceCwd={cwd} />}
+          {active.id === "mcp" && <MCPTab workspaceCwd={cwd} />}
+          {active.id === "environment" && <EnvironmentPanel cwd={cwd} onOpenMcp={onOpenMcp} />}
+        </Suspense>
+      </div>
+    </section>
   );
 }
 

@@ -99,6 +99,29 @@ test("research memory toggles back to its source research and the file tree stay
 
 test("research tools opens capability managers and returns to the source research", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-light", "Desktop tools coverage");
+  await page.route("**/api/settings/subagents?*", (route) => route.fulfill({
+    json: { agents: [{ name: "reviewer", path: ".pi/agents/reviewer.md" }] },
+  }));
+  await page.route("**/api/settings/skills?*", (route) => route.fulfill({
+    json: {
+      configured: true,
+      workspaces: [VISUAL_CWD],
+      skills: [
+        { skill_id: "literature-review", name: "Literature review", enabled: true, source: "builtin", effective: true, runtime_discoverable: true, validation: { valid: true } },
+        { skill_id: "protein-structure", name: "Protein structure analysis", enabled: false, source: "project", workspace: VISUAL_CWD, effective: true, runtime_discoverable: true, validation: { valid: false } },
+      ],
+    },
+  }));
+  await page.route("**/api/mcp/connectors*", (route) => route.fulfill({
+    json: { connectors: [{ connector_id: "mcp-1", runtime_state: "ready", config_state: "valid", error: null }] },
+  }));
+  await page.route("**/api/environments/workspace*", (route) => route.fulfill({
+    json: { revision_id: "rev-1", display_name: "Python 3.11", ready: true },
+  }));
+  await page.route("**/api/environments", (route) => route.fulfill({
+    json: { environments: [{ revision_id: "rev-1", display_name: "Python 3.11", status: "ready" }] },
+  }));
+
   await page.goto(`${root}/session/${VISUAL_SESSION}`);
   await waitForConversationSettled(page);
   const panel = page.locator(PANEL);
@@ -106,18 +129,24 @@ test("research tools opens capability managers and returns to the source researc
   await panel.getByRole("button", { name: "Research tools", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`${root}/tools$`));
   await expect(page.getByRole("heading", { name: "Research tools", exact: true })).toBeVisible();
-  for (const name of ["Project Subagents", "Skills", "MCP connectors", "Project environment"]) {
-    await expect(page.getByRole("button", { name: new RegExp(name) })).toBeVisible();
-  }
+  await expect(page.getByText("4 of 4 tools")).toBeVisible();
+
+  const rail = page.locator("[data-tool-rail]");
+  await expect(rail.getByRole("button", { name: /Project Subagents/ })).toContainText("1 defined");
+  await expect(rail.getByRole("button", { name: /Skills/ })).toContainText("1/2 enabled · 1 attention");
+  await expect(rail.getByRole("button", { name: /MCP connectors/ })).toContainText("1 configured");
+  await expect(rail.getByRole("button", { name: /Project environment/ })).toContainText("Bound: Python 3.11");
 
   const search = page.getByRole("searchbox", { name: "Search research tools" });
+  const cards = page.locator("[data-tool-cards]");
   await search.fill("connector");
-  await expect(page.getByRole("button", { name: /MCP connectors/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /Project Subagents/ })).toHaveCount(0);
+  await expect(page.getByText("1 of 4 tools")).toBeVisible();
+  await expect(cards.getByRole("button", { name: /MCP connectors/ })).toBeVisible();
+  await expect(cards.getByRole("button", { name: /Project Subagents/ })).toHaveCount(0);
   await search.fill("");
-  await page.getByRole("button", { name: /Project Subagents/ }).click();
-  await expect(page).toHaveURL(new RegExp(`${root}/tools\\?section=agents$`));
-  await expect(page.getByText("Inspect project subagents and the configuration guidance for delegating work.")).toBeVisible();
+  await cards.getByRole("button", { name: "Manage skills" }).click();
+  await expect(page).toHaveURL(new RegExp(`${root}/tools\\?section=skills$`));
+  await expect(page.getByText("Literature review").first()).toBeVisible();
 
   await panel.getByRole("button", { name: "Research tools", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`${root}/session/${VISUAL_SESSION}$`));

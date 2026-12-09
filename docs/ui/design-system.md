@@ -110,7 +110,16 @@ history stays reachable.
 `/workspace/:cwd/tools` is the first-phase capability directory. It reuses the
 existing Settings managers instead of copying their data, dialogs, or mutation
 paths: Project Subagents, Skills, MCP connectors, and Software & environment
-open inside the hub, while the overview search filters the real categories.
+open inside the hub. Desktop uses a persistent category rail with real
+inventory counts and status hints; below 1280px the categories become a
+scrollable chip row. The overview search filters the categories, shows the
+result count, and uses `/` to focus; inside a category the manager keeps its
+own search and `Mod+K` stays owned by the command palette. Category cards show
+the same real count, a status hint (enabled skills, connector errors,
+environment binding), and a quick action into the manager. Counts come from
+the managers' reads, never from fixtures or guesses; loading and failed reads
+render a placeholder instead of a fabricated number.
+
 The Environment category shows the built-in capability guidance and sends Web
 access to the Settings dialog, keeping MCP management inside the hub. Deep
 links use `?section=agents|skills|mcp|environment`.
