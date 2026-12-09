@@ -193,7 +193,7 @@ async function run() {
 
     // New conversation returns to the blank landing. With lazy creation there
     // is no session in the URL until the next prompt is sent.
-    await page.getByRole("button", { name: "New conversation", exact: true }).click();
+    await page.locator("#workspace-context-panel").getByRole("button", { name: "New research", exact: true }).click();
     await page.waitForFunction(() => !/\/session\//.test(window.location.pathname), undefined, { timeout: 20_000 });
     if (sessionIdFromUrl(page.url())) {
       throw new Error("New conversation should land on the blank landing, not a session route");

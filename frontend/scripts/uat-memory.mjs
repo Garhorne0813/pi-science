@@ -71,7 +71,7 @@ try {
   page.setDefaultTimeout(12000);
   const route = frontend + "/workspace/" + cwd + "/memory";
   await page.goto(route);
-  await page.getByRole("heading", { name: "Memory", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Research memory", exact: true }).waitFor();
 
   // The complete candidate is visible on the default list and needs one adoption click.
   const candidate = card(page, finding.id);
@@ -144,7 +144,7 @@ try {
   const phone = await mobile.newPage();
   phone.setDefaultTimeout(12000);
   await phone.goto(route);
-  await phone.getByRole("heading", { name: "记忆", exact: true }).waitFor();
+  await phone.getByRole("heading", { name: "研究记忆", exact: true }).waitFor();
   await button(phone, "新建记忆").waitFor();
   await card(phone, created.id)
     .getByText("Use the Okabe–Ito plot palette.", { exact: true })
