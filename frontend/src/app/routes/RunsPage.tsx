@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import type { ArtifactManifest, ExecutionLog, ExecutionRecord } from "@pi-science/contracts";
 import { useFeedback } from "../../components/feedback/feedback-context";
 import { WorkspacePage, WorkspacePageHeader } from "../../components/layout/WorkspacePage";
+import { useResearchReturnTarget } from "../../components/sidebar/workspace-navigation";
 import { SettingsSelectMenu } from "../../components/settings/SettingsSelectMenu";
 import { Button, EmptyState } from "../../components/ui/controls";
 import { ExecutionDetails } from "../../components/runs/ExecutionDetails";
@@ -44,6 +45,10 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
   const openInspector = useUiStore((state) => state.openInspector);
   const revealInFileTree = useUiStore((state) => state.revealInFileTree);
   const [liveConnected, setLiveConnected] = useState(false);
+  const sessionScoped = Boolean(sessionId);
+  const researchReturn = useResearchReturnTarget(cwd, sessionScoped && sessionId
+    ? { sessionId, search: location.search }
+    : undefined);
   const workspaceSessions = sessions.filter((session) => session.cwd === cwd);
   const latestSession = workspaceSessions.reduce<(typeof workspaceSessions)[number] | undefined>(
     (latest, session) => {
@@ -91,9 +96,12 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
   }, [cwd, hasExecutionQuery]);
 
   function selectSession(id: string) {
-    const next = new URLSearchParams({ session_id: id });
-    if (sessionId) next.set("view", "runs");
-    setParams(next, { replace: true, state: location.state });
+    setParams((previous) => {
+      const next = new URLSearchParams(previous);
+      next.set("session_id", id);
+      if (sessionId) next.set("view", "runs");
+      return next;
+    }, { replace: true, state: location.state });
   }
 
   function openFile(path: string, artifact?: ArtifactManifest) {
@@ -187,7 +195,8 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
   const header = (
     <WorkspacePageHeader
       title={t("runs.title")}
-      backTo={currentSessionId ? sessionHref(currentSessionId) : root}
+      backTo={researchReturn.to}
+      backState={researchReturn.state}
     />
   );
 

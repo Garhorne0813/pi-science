@@ -5,7 +5,7 @@ test("file references stay scoped to their conversation and remain visible in th
   test.skip(testInfo.project.name !== "desktop-light", "One desktop baseline is sufficient for this focused workflow.");
   await page.goto(workspaceRoute(VISUAL_CWD, `/session/${VISUAL_ACTIVITY_SESSION}`));
   await expect(page.getByText("Validation recovered after one retry.")).toBeVisible();
-  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await page.getByRole("button", { name: "Show file tree", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/session/${VISUAL_ACTIVITY_SESSION}$`));
 
   const tree = page.getByRole("region", { name: "Workspace file tree" }).getByRole("tree");
@@ -34,7 +34,7 @@ for (const route of ["memory", "runs"]) {
   test(`@accessibility the Files panel on ${route} requires a conversation before adding references`, async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-light", "One browser project covers the route behavior.");
     await page.goto(workspaceRoute(VISUAL_CWD, `/${route}`));
-    await page.getByRole("button", { name: "Files", exact: true }).click();
+    await page.getByRole("button", { name: "Show file tree", exact: true }).click();
 
     const tree = page.getByRole("region", { name: "Workspace file tree" }).getByRole("tree");
     const file = tree.getByRole("button", { name: "README.md" });

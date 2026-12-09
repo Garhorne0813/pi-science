@@ -1,7 +1,7 @@
 import { DropdownMenu, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { Ellipsis, Plus, Search } from "lucide-react";
-import { useCallback, useState } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useBlocker, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { MemoryBrowseResult, MemoryRecord } from "@pi-science/contracts";
@@ -87,6 +87,27 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
   const [history, setHistory] = useState<{ record: MemoryRecord; data?: MemoryHistoryData }>();
   const [runsOpen, setRunsOpen] = useState(false);
   const [runFilter, setRunFilter] = useState<string>();
+  const leavingWithEditor = useRef(false);
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    editing !== undefined && currentLocation.pathname !== nextLocation.pathname);
+  useEffect(() => {
+    if (blocker.state !== "blocked") {
+      leavingWithEditor.current = false;
+      return;
+    }
+    if (leavingWithEditor.current) return;
+    leavingWithEditor.current = true;
+    void confirm({
+      title: t("memory.leaveTitle"),
+      message: t("memory.leaveMessage"),
+      confirmLabel: t("memory.leaveDiscard"),
+      destructive: true,
+    }).then((approved) => {
+      leavingWithEditor.current = false;
+      if (approved) blocker.proceed();
+      else blocker.reset();
+    });
+  }, [blocker, confirm, t]);
   const browse = new URLSearchParams({ q, page: String(page) });
   if (filter === "profile" || filter === "project") browse.set("scope", filter);
   if (filter === "pending") browse.set("pending", "true");

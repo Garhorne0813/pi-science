@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import i18n from "@/i18n";
@@ -19,8 +19,8 @@ vi.mock("../../components/sidebar/FileBrowser", () => ({
 
 vi.mock("../../components/layout/WorkspacePage", () => ({
   WorkspacePage: ({ children }: { children: React.ReactNode }) => <main>{children}</main>,
-  WorkspacePageHeader: ({ title, description }: { title: React.ReactNode; description?: React.ReactNode }) => (
-    <header><h1>{title}</h1><p>{description}</p></header>
+  WorkspacePageHeader: ({ title, description, backTo, backState }: { title: React.ReactNode; description?: React.ReactNode; backTo?: string; backState?: unknown }) => (
+    <header><h1>{title}</h1><p>{description}</p><output data-testid="page-back" data-back-to={backTo} data-back-state={JSON.stringify(backState)} /></header>
   ),
 }));
 
@@ -30,6 +30,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
   useRuntimeStore.setState({ cwd: "proj", activeSessionId: null, sessions: [] });
   useUiStore.setState({ workspaceReferences: [] });
 });
@@ -54,6 +55,19 @@ describe("FilesPage", () => {
     expect(screen.getByTestId("file-browser")).toHaveAttribute("data-file-type", "notebook");
   });
 
+  it("carries a direct file visit's reference scope into a fresh research", () => {
+    renderPage();
+    const scope = screen.getByTestId("file-browser").getAttribute("data-conversation-key")!;
+    act(() => {
+      useUiStore.setState({ workspaceReferences: [{ cwd: "proj", conversationKey: scope, path: "data/a.csv", name: "a.csv", isDir: false }] });
+    });
+
+    expect(screen.getByText("1 referenced item")).toBeInTheDocument();
+    const back = screen.getByTestId("page-back");
+    expect(back).toHaveAttribute("data-back-to", "/workspace/proj/new");
+    expect(JSON.parse(back.getAttribute("data-back-state")!)).toMatchObject({ workspaceReferenceSource: scope });
+  });
+
   it("shows pending references with their explicit target conversation", () => {
     useRuntimeStore.setState({ sessions: [{ id: "session-a", cwd: "proj", name: "Analysis notes", created_at: "", updated_at: "" }] });
     useUiStore.setState({ workspaceReferences: [{ cwd: "proj", conversationKey: "session-a", path: "data/a.csv", name: "a.csv", isDir: false }] });
@@ -62,6 +76,6 @@ describe("FilesPage", () => {
     expect(screen.getByTestId("file-browser")).toHaveAttribute("data-conversation-key", "session-a");
     expect(screen.getByText("1 referenced item")).toBeInTheDocument();
     expect(screen.getByText("For Analysis notes")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Return to conversation/ })).toHaveAttribute("href", "/workspace/proj/session/session-a");
+    expect(screen.getByRole("link", { name: /Return to research/ })).toHaveAttribute("href", "/workspace/proj/session/session-a");
   });
 });

@@ -186,7 +186,7 @@ export function ProjectsLayout() {
   const hasActivePreview = !!activeInspectorTabId && inspectorTabs.length > 0;
   const showFileTree = supportsFileTree && fileTreeOpen;
   const shouldLoadFileTree = isConversationRoute || showFileTree;
-  const showPreviewControls = supportsFileTree && (isConversationRoute || showFileTree || hasActivePreview);
+  const showPreviewControls = supportsFileTree;
   const showPreviewPane = isWorkspace && inspectorOpen && (showFileTree || hasActivePreview);
   const showFloatingPreviewControls = (showPreviewControls || (isWorkspace && hasActivePreview)) && !showPreviewPane;
   const clampSidebarWidth = (width: number) => Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width));
@@ -395,7 +395,7 @@ export function ProjectsLayout() {
               <IconButton icon={ChevronsLeft} label={t("shell.collapseContextPanel")} title={t("shell.collapseContextPanel")} aria-controls="workspace-context-panel" aria-expanded={!contextPanelCollapsed} onClick={closeContextPanel} className="hover:bg-surface-hover" />
             </header>
             <Suspense fallback={<div role="status" className="min-h-0 flex-1 p-2 text-ui-label text-muted">{t("inspector.loading")}</div>}>
-              <SidebarMainArea key={activeCwd} cwd={activeCwd} supportsFileTree={supportsFileTree} />
+              <SidebarMainArea key={activeCwd} cwd={activeCwd} />
             </Suspense>
           </div>
             <div

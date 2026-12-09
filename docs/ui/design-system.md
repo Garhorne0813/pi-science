@@ -74,6 +74,36 @@ semantic status. It is not the default fill for large areas.
   animation, or viewer behavior, and scientific chart and document palettes
   remain unchanged.
 
+## Research workspace navigation (issue #340)
+
+Research is the workspace's organizing unit, so the Sidebar is one flat
+navigation column plus the research history list. New research and Research
+memory are its only destinations; Files, Executions, and search are not Sidebar
+entries. New research uses the Compass icon and the shared 38px navigation row.
+Research memory uses the Brain icon, shows a pending badge, marks itself with
+the accent indicator while open, and returns to the source research when
+activated again. The project switcher exposes All executions so the execution
+history stays reachable.
+
+- **Files.** The conversation header's file-tree control is the main file entry.
+  It stays visible on research, Memory, Executions, and future tool pages and
+  toggles the Inspector tree without leaving the current route. Files remains a
+  full page only for direct navigation, and its back link returns to the
+  research that opened it.
+- **Search.** Search lives in the command palette, not the Sidebar. Research
+  history results come from the loaded session list, and the footer's
+  Search older research history action loads another page without closing the
+  palette while the current query re-runs.
+- **Return routing.** Auxiliary pages remember the per-workspace source
+  research route, including its query string. A blank `/new` entry restores its
+  composer draft and workspace references; auxiliary pages never replace the
+  source, so switching among them returns to the same research. If the source
+  research was deleted, return falls back to the active or last research, then
+  to a fresh blank entry.
+- **Terminology.** User-facing copy says Research, Research history, Research
+  memory, and Executions. The shell keeps one 240px context panel and its drag
+  and collapse behavior.
+
 ## Choosing controls
 
 Import public components from `@astryxdesign/core/<Component>`. Use Astryx

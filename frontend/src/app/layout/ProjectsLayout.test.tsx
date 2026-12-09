@@ -5,7 +5,6 @@ import { SidebarMainArea } from "../../components/sidebar/SidebarMainArea";
 import userEvent from "@testing-library/user-event";
 import { ProjectsLayout } from "./ProjectsLayout";
 import { WorkspaceSessionList } from "../../components/sidebar/WorkspaceSessionList";
-import { useWorkspaceSidebar } from "../../components/sidebar/workspace-navigation";
 import { useUiStore } from "../../lib/ui";
 import { useRuntimeStore } from "../../lib/agent-runtime";
 import { FeedbackContext } from "../../components/feedback/feedback-context";
@@ -20,11 +19,16 @@ vi.mock("../../components/sidebar/FileBrowser", () => ({
   FileBrowser: ({ conversationKey }: { conversationKey?: string }) =>
     <span data-reference-scope={conversationKey}>Embedded file tree</span>,
 }));
-vi.mock("../../components/inspector/InspectorTabs", () => ({ InspectorTabs: () => <button>Inspector control</button> }));
+vi.mock("../../components/inspector/InspectorTabs", async () => {
+  const { PreviewFileTreeToggle } = await import("../../components/inspector/PreviewPaneControls");
+  return { InspectorTabs: () => <><PreviewFileTreeToggle /><button>Inspector control</button></> };
+});
 
 function SidebarFixture() {
-  return <SidebarMainArea cwd="proj" renderSessions={query => <WorkspaceSessionList cwd="proj" query={query} />} />;
+  return <SidebarMainArea cwd="proj" renderSessions={() => <WorkspaceSessionList cwd="proj" />} />;
 }
+
+function treeToggle() { return document.querySelector("[data-preview-tree-toggle]") as HTMLElement; }
 
 function LocationProbe() {
   const location = useLocation();
@@ -45,9 +49,9 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   cleanup();
+  sessionStorage.clear();
   useUiStore.getState().closeInspector();
   pendingKnowledge.count = 0;
-  useWorkspaceSidebar.setState({ cwd: null, tab: "sessions", query: "" });
   useUiStore.setState({ settingsOpen: false, settingsScope: null, contextPanelCollapsed: false, sidebarWidth: 240, fileTreeOpen: false, inspectorOpen: false });
   useRuntimeStore.setState({
     sessions: [],
@@ -79,18 +83,20 @@ function renderWorkspaceShell(initialEntry = "/workspace/proj/runs") {
       </Route>
     </>,
   ), { initialEntries: [initialEntry] });
-  return render(<FeedbackContext.Provider value={{ toast: vi.fn(), confirm: async () => true }}><RouterProvider router={router} /></FeedbackContext.Provider>);
+  const view = render(<FeedbackContext.Provider value={{ toast: vi.fn(), confirm: async () => true }}><RouterProvider router={router} /></FeedbackContext.Provider>);
+  return { ...view, router };
 }
 
 describe("single workspace sidebar", () => {
-  it("uses one sidebar with a project switcher and text navigation", async () => {
+  it("uses one sidebar with a project switcher and research navigation", async () => {
     const { container } = renderWorkspaceShell();
     expect(await screen.findByRole("button", { name: "Switch project" })).toHaveTextContent("proj");
     expect(container.querySelector("[data-workspace-rail-slot]")).toBeNull();
     expect(screen.queryByRole("link", { name: "Conversations" })).toBeNull();
-    expect(await screen.findByRole("button", { name: "Files" })).toHaveAttribute("aria-pressed", "false");
-    expect(await screen.findByRole("button", { name: "New conversation" })).toHaveClass("bg-surface-raised");
-    expect(screen.getByRole("link", { name: "Executions" })).toHaveAttribute("aria-current", "page");
+    expect(await screen.findByRole("button", { name: "New research" })).toHaveClass("h-nav");
+    expect(screen.queryByRole("button", { name: "Files" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Research memory" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Executions" })).toBeNull();
     expect(screen.getAllByRole("button", { name: "Settings" })).toHaveLength(1);
     const settings = screen.getByRole("button", { name: "Settings" });
     expect(settings).toHaveClass("h-nav", "w-full", "text-left");
@@ -98,18 +104,41 @@ describe("single workspace sidebar", () => {
     expect(settings.parentElement).toHaveClass("border-t", "pt-2");
   });
 
+  it("returns from research memory to the source research on a second click", async () => {
+    useRuntimeStore.setState({ sessions: [session("s1", "Session A")], activeSessionId: "s1" });
+    renderWorkspaceShell("/workspace/proj/session/s1");
+    await screen.findByRole("button", { name: "Session A" });
+
+    await userEvent.click(screen.getByRole("button", { name: "Research memory" }));
+    expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/memory");
+    await userEvent.click(screen.getByRole("button", { name: "Research memory" }));
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/session/s1"));
+  });
+
+  it("keeps the original research source across auxiliary pages", async () => {
+    useRuntimeStore.setState({ sessions: [session("s1", "Session A")], activeSessionId: "s1" });
+    const { router } = renderWorkspaceShell("/workspace/proj/session/s1");
+    await screen.findByRole("button", { name: "Session A" });
+
+    await act(async () => { await router.navigate("/workspace/proj/memory"); });
+    await act(async () => { await router.navigate("/workspace/proj/runs"); });
+    await act(async () => { await router.navigate("/workspace/proj/memory"); });
+    await userEvent.click(screen.getByRole("button", { name: "Research memory" }));
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/session/s1"));
+  });
+
   it("shows pending Memory proposals in the primary navigation", async () => {
     pendingKnowledge.count = 2;
     renderWorkspaceShell();
-    const memory = await screen.findByRole("link", { name: "Memory (2 pending proposals)" });
+    const memory = await screen.findByRole("button", { name: "Research memory (2 pending proposals)" });
     expect(memory).toHaveTextContent("2");
   });
 
-  it.each(["memory", "runs"])("opens the sidebar Files panel without leaving %s", async (page) => {
+  it.each(["memory", "runs"])("opens the file tree without leaving %s", async (page) => {
     const path = `/workspace/proj/${page}`;
     renderWorkspaceShell(path);
 
-    await userEvent.click(await screen.findByRole("button", { name: "Files" }));
+    await userEvent.click(treeToggle());
 
     expect(await screen.findByRole("region", { name: "Workspace file tree" })).toHaveTextContent("Embedded file tree");
     expect(screen.getByText("Embedded file tree")).not.toHaveAttribute("data-reference-scope");
@@ -118,30 +147,28 @@ describe("single workspace sidebar", () => {
 
   it("toggles the file tree and closes the maximized pane when there are no preview tabs", async () => {
     renderWorkspaceShell();
-    const files = await screen.findByRole("button", { name: "Files" });
     const tree = { name: "Workspace file tree" };
 
-    expect(files).toHaveAttribute("aria-pressed", "false");
-    await userEvent.click(files);
+    expect(treeToggle()).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(treeToggle());
     expect(await screen.findByRole("region", tree)).toBeInTheDocument();
-    expect(files).toHaveAttribute("aria-pressed", "true");
+    expect(treeToggle()).toHaveAttribute("aria-pressed", "true");
 
     act(() => useUiStore.getState().setInspectorMaximized(true));
-    await userEvent.click(files);
+    await userEvent.click(treeToggle());
     expect(screen.queryByRole("region", tree)).not.toBeInTheDocument();
     expect(screen.queryByRole("separator", { name: "Resize preview panel" })).not.toBeInTheDocument();
-    expect(files).toHaveAttribute("aria-pressed", "false");
+    expect(treeToggle()).toHaveAttribute("aria-pressed", "false");
     expect(useUiStore.getState()).toMatchObject({ inspectorOpen: false, inspectorMaximized: false });
 
-    await userEvent.click(files);
+    await userEvent.click(treeToggle());
     expect(await screen.findByRole("region", tree)).toBeInTheDocument();
-    expect(files).toHaveAttribute("aria-pressed", "true");
+    expect(treeToggle()).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("keeps the active preview mounted when the sidebar Files button closes the tree", async () => {
+  it("keeps the active preview mounted when the file tree closes", async () => {
     renderWorkspaceShell();
-    const files = await screen.findByRole("button", { name: "Files" });
-    await userEvent.click(files);
+    await userEvent.click(treeToggle());
     await screen.findByRole("region", { name: "Workspace file tree" });
     act(() => useUiStore.getState().openInspector({
       variant: "file", path: "notes.md", filename: "notes.md", root: "workspace", cwd: "proj", content: "# Notes",
@@ -149,44 +176,34 @@ describe("single workspace sidebar", () => {
     const preview = await screen.findByRole("button", { name: "Inspector control" });
     const { inspectorTabs, activeInspectorTabId } = useUiStore.getState();
 
-    await userEvent.click(files);
+    act(() => useUiStore.getState().setFileTreeOpen(false));
 
     expect(screen.queryByRole("region", { name: "Workspace file tree" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Inspector control" })).toBe(preview);
     expect(useUiStore.getState()).toMatchObject({ inspectorOpen: true, inspectorTabs, activeInspectorTabId });
   });
 
-  it("reopens the file tree on the first sidebar click after hiding the inspector", async () => {
+  it("reopens the file tree after hiding the inspector", async () => {
     renderWorkspaceShell();
-    const files = await screen.findByRole("button", { name: "Files" });
     const tree = { name: "Workspace file tree" };
-    await userEvent.click(files);
+    await userEvent.click(treeToggle());
     await screen.findByRole("region", tree);
 
     await userEvent.click(screen.getByRole("button", { name: "Hide preview panel" }));
     expect(useUiStore.getState().fileTreeOpen).toBe(true);
     expect(screen.queryByRole("region", tree)).not.toBeInTheDocument();
-    expect(files).toHaveAttribute("aria-pressed", "false");
-    expect(files).not.toHaveClass("bg-surface-selected");
+    expect(treeToggle()).toHaveAttribute("aria-pressed", "false");
 
-    await userEvent.click(files);
+    await userEvent.click(treeToggle());
     expect(await screen.findByRole("region", tree)).toBeInTheDocument();
-    expect(files).toHaveAttribute("aria-pressed", "true");
-    expect(files).toHaveClass("bg-surface-selected");
+    expect(treeToggle()).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("keeps the embedded tree hidden on the standalone Files route", async () => {
+  it("hides the embedded tree on the standalone Files route", async () => {
     renderWorkspaceShell("/workspace/proj/files");
-    const files = await screen.findByRole("button", { name: "Files" });
-    await userEvent.click(files);
-    await userEvent.click(files);
-
-    expect(files).toHaveAttribute("aria-pressed", "false");
+    expect(document.querySelector("[data-preview-tree-toggle]")).toBeNull();
     expect(screen.queryByRole("region", { name: "Workspace file tree" })).not.toBeInTheDocument();
     expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/files");
-
-    await userEvent.click(screen.getByRole("link", { name: "Executions" }));
-    expect(await screen.findByRole("region", { name: "Workspace file tree" })).toBeInTheDocument();
   });
 
   it.each([
@@ -195,7 +212,7 @@ describe("single workspace sidebar", () => {
     ["/session/s1?view=runs", "s1"],
   ])("scopes references on %s to its composer", async (suffix, scope) => {
     renderWorkspaceShell(`/workspace/proj${suffix}`);
-    await userEvent.click(await screen.findByRole("button", { name: "Files" }));
+    await userEvent.click(treeToggle());
     expect(await screen.findByText("Embedded file tree")).toHaveAttribute("data-reference-scope", scope);
   });
 
@@ -214,12 +231,11 @@ describe("single workspace sidebar", () => {
     expect(screen.getByRole("button", { name: "Switch project" })).toBeInTheDocument();
   });
 
-  it("opens a durable blank URL without clearing the conversation search", async () => {
+  it("opens a durable blank URL without creating a session", async () => {
     renderWorkspaceShell("/workspace/proj/session/s1");
-    fireEvent.change(await screen.findByRole("searchbox"), { target: { value: "history" } });
-    fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+    fireEvent.click(screen.getByRole("button", { name: "New research" }));
     expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/new");
-    expect(screen.getByRole("searchbox")).toHaveValue("history");
+    expect(useRuntimeStore.getState().createNewSession).not.toHaveBeenCalled();
   });
 });
 
@@ -263,8 +279,8 @@ describe("WorkspaceSessionList", () => {
   }
 
   async function deleteConversation(name: string) {
-    await userEvent.click(screen.getByRole("button", { name: `Manage conversation: ${name}` }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete conversation" }));
+    await userEvent.click(screen.getByRole("button", { name: `Manage research: ${name}` }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete research" }));
   }
 
   it("marks the active session with an accent dot and hides the placeholder dots", () => {
@@ -280,11 +296,11 @@ describe("WorkspaceSessionList", () => {
     expect(screen.getByRole("button", { name: "Session A" })).toHaveAttribute("aria-current", "page");
   });
 
-  it("runtime connected session on Runs has a dot but no URL-current selection", async () => { useRuntimeStore.setState({ sessions: [session("s1", "Session A")], activeSessionId: "s1" }); renderWorkspaceShell(); const button = await screen.findByRole("button", { name: "Session A" }); expect(button).not.toHaveAttribute("aria-current"); expect(button).not.toHaveClass("font-medium"); expect(rowFor("Session A")).not.toHaveClass("bg-surface-selected"); expect(rowFor("Session A").querySelector("span[aria-hidden]")).toHaveClass("bg-accent"); expect(screen.getByRole("link", { name: "Executions" })).toHaveAttribute("aria-current", "page"); });
+  it("runtime connected session on Runs has a dot but no URL-current selection", async () => { useRuntimeStore.setState({ sessions: [session("s1", "Session A")], activeSessionId: "s1" }); renderWorkspaceShell(); const button = await screen.findByRole("button", { name: "Session A" }); expect(button).not.toHaveAttribute("aria-current"); expect(button).not.toHaveClass("font-medium"); expect(rowFor("Session A")).not.toHaveClass("bg-surface-selected"); expect(rowFor("Session A").querySelector("span[aria-hidden]")).toHaveClass("bg-accent"); });
 
   it("URL-current session selects independently from the runtime connection", () => { useRuntimeStore.setState({ sessions: [session("s1", "Session A"), session("s2", "Session B")], activeSessionId: "s2" }); renderList(); expect(screen.getByRole("button", { name: "Session A" })).toHaveAttribute("aria-current", "page"); expect(rowFor("Session A")).toHaveClass("bg-surface-selected"); expect(rowFor("Session A").querySelector("span[aria-hidden]")).toHaveClass("bg-transparent"); expect(screen.getByRole("button", { name: "Session B" })).not.toHaveAttribute("aria-current"); expect(rowFor("Session B")).not.toHaveClass("bg-surface-selected"); expect(rowFor("Session B").querySelector("span[aria-hidden]")).toHaveClass("bg-accent"); });
 
-  it("confirms deletion with FeedbackProvider and leaves sessions intact on cancel", async () => { const confirm = vi.fn(async () => false); useRuntimeStore.setState({ sessions: [session("s1", "Session A")], activeSessionId: "s1" }); renderList("/workspace/proj/session/s1", confirm); await deleteConversation("Session A"); expect(confirm).toHaveBeenCalledWith({ title: "Delete conversation", message: "“Session A” will be permanently deleted. This cannot be undone.", confirmLabel: "Delete", destructive: true }); expect(useRuntimeStore.getState().deleteSession).toHaveBeenCalledTimes(0); expect(screen.getByTestId("path").textContent).toBe("/workspace/proj/session/s1"); expect(screen.getByRole("button", { name: "Session A" })).toBeInTheDocument(); });
+  it("confirms deletion with FeedbackProvider and leaves sessions intact on cancel", async () => { const confirm = vi.fn(async () => false); useRuntimeStore.setState({ sessions: [session("s1", "Session A")], activeSessionId: "s1" }); renderList("/workspace/proj/session/s1", confirm); await deleteConversation("Session A"); expect(confirm).toHaveBeenCalledWith({ title: "Delete research", message: "“Session A” will be permanently deleted. This cannot be undone.", confirmLabel: "Delete", destructive: true }); expect(useRuntimeStore.getState().deleteSession).toHaveBeenCalledTimes(0); expect(screen.getByTestId("path").textContent).toBe("/workspace/proj/session/s1"); expect(screen.getByRole("button", { name: "Session A" })).toBeInTheDocument(); });
 
   it("abandons a confirmed delete when the workspace switched while the dialog was open", async () => {
     let approve: (value: boolean) => void = () => undefined;
@@ -413,20 +429,21 @@ describe("WorkspaceSessionList", () => {
     });
     renderList();
 
-    fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+    fireEvent.click(screen.getByRole("button", { name: "New research" }));
 
     await waitFor(() => expect(screen.getByTestId("path").textContent).toBe("/workspace/proj/new"));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.getByTestId("path").textContent).toBe("/workspace/proj/new");
   });
 
-  it("renders one prominent New conversation action in the sidebar", () => {
+  it("renders one prominent New research action in the sidebar", () => {
     useRuntimeStore.setState({ sessions: [session("s1", "Session A")], activeSessionId: "s1" });
     renderList();
 
-    const button = screen.getByRole("button", { name: "New conversation" });
-    expect(button).toHaveClass("bg-surface-raised", "text-text");
-    expect(screen.getAllByRole("button", { name: "New conversation" })).toHaveLength(1);
+    const button = screen.getByRole("button", { name: "New research" });
+    expect(button).toHaveClass("h-nav", "font-medium", "text-text");
+    expect(button).not.toHaveClass("h-new-session");
+    expect(screen.getAllByRole("button", { name: "New research" })).toHaveLength(1);
   });
 
   it("reveals session actions when the row receives keyboard focus", () => {
@@ -435,7 +452,7 @@ describe("WorkspaceSessionList", () => {
 
     const row = rowFor("Session A");
     expect(row.className).toContain("focus-within:bg-surface-hover");
-    const menuButton = screen.getByRole("button", { name: "Manage conversation: Session A" });
+    const menuButton = screen.getByRole("button", { name: "Manage research: Session A" });
     expect(menuButton.className).toContain("group-focus-within:opacity-100");
   });
 
@@ -461,8 +478,8 @@ describe("WorkspaceSessionList", () => {
     );
 
     await waitFor(() => expect(loadSessions).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
-    fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+    fireEvent.click(screen.getByRole("button", { name: "New research" }));
+    fireEvent.click(screen.getByRole("button", { name: "New research" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Go projects" }));
     expect(screen.getByTestId("path").textContent).toBe("/");
@@ -471,74 +488,54 @@ describe("WorkspaceSessionList", () => {
     await waitFor(() => expect(loadSessions).toHaveBeenCalledTimes(2));
   });
 
-  it("uses concise search copy without weakening the loaded-only accessible label", () => {
-    renderList();
-    const search = screen.getByRole("searchbox", { name: "Search loaded conversations" });
-    expect(search).toHaveAttribute("placeholder", "Search conversations…");
-    expect(search).toHaveAttribute("aria-describedby");
-    expect(search.closest("label")).toHaveClass("bg-surface-2");
-  });
 
-  it("keeps the conversation list and search mounted while toggling the file tree", async () => {
+  it("keeps research history mounted while toggling the file tree", async () => {
     const loadSessions = vi.fn(async () => []);
     useRuntimeStore.setState({ sessions: [session("s1", "Protein study"), session("s2", "Genome study")], activeSessionId: "s1", sessionsHasMore: true, loadSessions });
     renderWorkspaceShell("/workspace/proj/session/s1");
-    fireEvent.change(await screen.findByRole("searchbox"), { target: { value: "Protein" } });
-    expect(screen.queryByRole("button", { name: "Genome study" })).not.toBeInTheDocument();
-    expect(screen.getAllByText(/Search covers loaded conversations only;/)).toHaveLength(2);
-    const row = screen.getByRole("button", { name: "Protein study" });
-    const files = screen.getByRole("button", { name: "Files" });
-    await userEvent.click(files);
+    const row = await screen.findByRole("button", { name: "Protein study" });
+    expect(screen.getByRole("button", { name: "Genome study" })).toBeInTheDocument();
+    await userEvent.click(treeToggle());
     expect(row).toBeInTheDocument();
     expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/session/s1");
     expect(useUiStore.getState()).toMatchObject({ fileTreeOpen: true, inspectorOpen: true });
-    expect(screen.getByRole("searchbox")).toHaveValue("Protein");
     expect(screen.getByRole("button", { name: "Protein study" })).toBe(row);
-    await userEvent.click(files);
+    await userEvent.click(treeToggle());
     expect(useUiStore.getState().fileTreeOpen).toBe(false);
     expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/session/s1");
-    expect(screen.getByRole("searchbox")).toHaveValue("Protein");
     expect(screen.getByRole("button", { name: "Protein study" })).toBe(row);
-    expect(screen.queryByRole("button", { name: "Genome study" })).not.toBeInTheDocument();
     expect(loadSessions).not.toHaveBeenCalled();
     act(() => useRuntimeStore.setState({ sessions: [...useRuntimeStore.getState().sessions, session("s3", "Protein follow-up")] }));
     expect(screen.getByRole("button", { name: "Protein follow-up" })).toBeInTheDocument();
   });
 
-  it("closes the narrow drawer when opening or closing the file tree", async () => {
+  it("closes the narrow drawer when navigating from it", async () => {
     vi.stubGlobal("innerWidth", 375);
     useUiStore.setState({ contextPanelCollapsed: false });
     renderList();
-    const files = screen.getByRole("button", { name: "Files" });
-    await userEvent.click(files);
-    expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/session/s1");
-    expect(useUiStore.getState().fileTreeOpen).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "New research" }));
+    expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/new");
     expect(useUiStore.getState().contextPanelCollapsed).toBe(true);
-
-    act(() => useUiStore.getState().setContextPanelCollapsed(false));
-    await userEvent.click(files);
-    expect(useUiStore.getState()).toMatchObject({ fileTreeOpen: false, contextPanelCollapsed: true });
-    expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/session/s1");
   });
 
   it("supports keyboard menu navigation, Escape focus return, and fork", async () => {
     useRuntimeStore.setState({ sessions: [session("s1", "Session A")], activeSessionId: "s1" });
     renderList();
-    const trigger = screen.getByRole("button", { name: "Manage conversation: Session A" });
+    const trigger = screen.getByRole("button", { name: "Manage research: Session A" });
     trigger.focus();
     await userEvent.keyboard("{Enter}");
-    const renameItem = await screen.findByRole("menuitem", { name: "Rename conversation" });
+    const renameItem = await screen.findByRole("menuitem", { name: "Rename research" });
     await waitFor(() => expect(renameItem).toHaveFocus());
     await userEvent.keyboard("{ArrowDown}");
-    expect(screen.getByRole("menuitem", { name: "Regenerate title with AI" })).toHaveFocus();
+    expect(screen.getByRole("menuitem", { name: "Regenerate research title with AI" })).toHaveFocus();
     await userEvent.keyboard("{ArrowDown}{ArrowDown}");
-    expect(screen.getByRole("menuitem", { name: "Delete conversation" })).toHaveFocus();
+    expect(screen.getByRole("menuitem", { name: "Delete research" })).toHaveFocus();
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(trigger).toHaveFocus());
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     // Fork sits third, after rename and regenerate: reopen, move twice, activate.
     await userEvent.keyboard("{Enter}");
-    const reopenedFirst = await screen.findByRole("menuitem", { name: "Rename conversation" });
+    const reopenedFirst = await screen.findByRole("menuitem", { name: "Rename research" });
     await waitFor(() => expect(reopenedFirst).toHaveFocus());
     await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
     await waitFor(() => expect(useRuntimeStore.getState().forkSession).toHaveBeenCalledWith("s1"));
@@ -546,7 +543,7 @@ describe("WorkspaceSessionList", () => {
     await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/session/forked"));
   });
 
-  it("does not replace Runs after an in-flight connected-session delete", async () => { let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; }); useRuntimeStore.setState({ sessions: [session("s1", "Session A"), session("s2", "Session B")], activeSessionId: "s1", deleteSession: vi.fn(async () => { await gate; useRuntimeStore.setState({ sessions: [session("s2", "Session B")], activeSessionId: null }); }) }); renderWorkspaceShell("/workspace/proj/session/s1"); await screen.findByRole("button", { name: "Session A" }); await deleteConversation("Session A"); await userEvent.click(screen.getByRole("link", { name: "Executions" })); await act(async () => { release(); await gate; }); expect(screen.getByTestId("path").textContent).toBe("/workspace/proj/runs"); expect(JSON.parse(screen.getByTestId("location-state").textContent!)).toEqual({ currentSessionId: "s1" }); });
+  it("does not replace Runs after an in-flight connected-session delete", async () => { let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; }); useRuntimeStore.setState({ sessions: [session("s1", "Session A"), session("s2", "Session B")], activeSessionId: "s1", deleteSession: vi.fn(async () => { await gate; useRuntimeStore.setState({ sessions: [session("s2", "Session B")], activeSessionId: null }); }) }); const view = renderWorkspaceShell("/workspace/proj/session/s1"); await screen.findByRole("button", { name: "Session A" }); await deleteConversation("Session A"); await act(async () => { await view.router.navigate("/workspace/proj/runs", { state: { currentSessionId: "s1" } }); }); await act(async () => { release(); await gate; }); expect(screen.getByTestId("path").textContent).toBe("/workspace/proj/runs"); expect(JSON.parse(screen.getByTestId("location-state").textContent!)).toEqual({ currentSessionId: "s1" }); });
 
   it("does not kick the user out of a session they opened while the delete was in flight", async () => {
     let releaseDelete!: () => void;
@@ -596,7 +593,7 @@ describe("ProjectsLayout workbench navigation", () => {
     expect(screen.queryByRole("navigation", { name: "Primary navigation" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Enter workspace" }));
     await waitFor(() => expect(container.querySelector("aside")).toBeInTheDocument());
-    expect(await screen.findByRole("button", { name: i18n.t("nav.files") })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: i18n.t("conversation.newSession") })).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Primary navigation" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Return home" }));
     await waitFor(() => expect(container.querySelector("aside")).toBeNull());

@@ -18,15 +18,12 @@ import { closeSidebarOnNarrow } from "./workspace-navigation";
 import { blocksRootAutoNavigation, deletedSessionLandingState } from "./blank-landing";
 import { conversationSessionId } from "../../lib/conversation/session-route";
 
-export function groupSessions(sessions: SessionInfo[], query: string, now = new Date(), newTitle = "New Session") {
-  const normalized = query.trim().toLocaleLowerCase();
+export function groupSessions(sessions: SessionInfo[], now = new Date()) {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const yesterday = new Date(today); yesterday.setDate(today.getDate() - 1);
   const week = new Date(today); week.setDate(today.getDate() - 7);
   const groups = ["today", "yesterday", "week", "earlier"].map(key => ({ key, sessions: [] as SessionInfo[] }));
   for (const session of sessions) {
-    const title = session.name === "New Session" ? newTitle : session.name || session.id.slice(0, 8);
-    if (normalized && !title.toLocaleLowerCase().includes(normalized)) continue;
     const raw = session.updated_at || session.created_at;
     const timestamp = raw ? new Date(raw).getTime() : NaN;
     const index = !Number.isFinite(timestamp) ? 3 : timestamp >= +today ? 0 : timestamp >= +yesterday ? 1 : timestamp >= +week ? 2 : 3;
@@ -35,7 +32,7 @@ export function groupSessions(sessions: SessionInfo[], query: string, now = new 
   return groups.filter(group => group.sessions.length > 0);
 }
 
-export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?: string }) {
+export function WorkspaceSessionList({ cwd }: { cwd: string }) {
   const { t } = useTranslation();
   const { toast, confirm } = useFeedback();
   const loadedSessions = useRuntimeStore((s) => s.sessions);
@@ -73,7 +70,7 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
   const activeAnchorRef = useRef<HTMLButtonElement | null>(null);
   const clickSuppression = usePointerClickSuppression();
   const localDay = useLocalDay();
-  const groups = useMemo(() => groupSessions(sessions, query, new Date(localDay), t("conversation.newSession")), [sessions, query, localDay, t]);
+  const groups = useMemo(() => groupSessions(sessions, new Date(localDay)), [sessions, localDay]);
   const visibleSessions = useMemo(() => groups.flatMap((group) => group.sessions), [groups]);
 
   useEffect(() => () => { if (settleTimer.current !== null) window.clearTimeout(settleTimer.current); }, []);
@@ -232,7 +229,7 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
     <div className="flex h-full min-h-0 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto pr-0.5" aria-label={t("sidebar.sessionList")}>
         {groups.length === 0 && (
-          <p className="px-2.5 py-6 text-center text-ui-caption text-muted">{t(query.trim() ? "sidebar.noMatches" : "conversation.noSessions")}</p>
+          <p className="px-2.5 py-6 text-center text-ui-caption text-muted">{t("conversation.noSessions")}</p>
         )}
         {groups.map(group => <section key={group.key} className="mb-3.5">
           <h2 className="px-2.5 pb-1.5 pt-1 text-[12px] font-medium leading-4 text-muted">{t(`sidebar.${group.key}`)}</h2>
@@ -310,7 +307,6 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
           </div>
         </section>)}
         {sessionsHasMore && <button type="button" disabled={sessionsLoading} onClick={() => void loadMoreSessions().catch(error => toast(error instanceof Error ? error.message : t("sidebar.loadError"), "error"))} className="mx-2 mb-2 rounded-input px-2 py-2 text-ui-meta text-muted hover:bg-surface-hover disabled:opacity-60">{t(sessionsLoading ? "conversation.loadingSessions" : "conversation.loadMoreSessions")}</button>}
-        {query.trim() && sessionsHasMore && <p className="px-2 pb-2 text-ui-micro text-muted">{t("sidebar.searchScope")}</p>}
       </div>
       {openMenu && (() => {
         const activeSession = visibleSessions.find((item) => item.id === openMenu.sessionId);

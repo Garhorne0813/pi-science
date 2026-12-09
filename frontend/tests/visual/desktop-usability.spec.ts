@@ -90,7 +90,7 @@ test("memory settings updates survive switching tabs", async ({ page }, info) =>
   await proactive.click();
   await expect(proactive).not.toBeChecked();
   await dialog.getByRole("tab", { name: "General & appearance", exact: true }).click();
-  await dialog.getByRole("tab", { name: "Memory", exact: true }).click();
+  await dialog.getByRole("tab", { name: "Research memory", exact: true }).click();
   await expect(proactive).not.toBeChecked();
   expect(settings.proactive).toBe(false);
   await expect(dialog.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);

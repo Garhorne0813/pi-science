@@ -69,7 +69,7 @@ test.describe("touch file actions", () => {
     expect(viewerRequests).toEqual([]);
     await page.keyboard.press("Escape");
     await expect(dialog).not.toBeVisible();
-    await main.getByRole("link", { name: "Return to conversation" }).click();
+    await main.getByRole("link", { name: "Return to research" }).click();
     await expect(page.getByLabel(`Remove reference ${filename}`)).toBeVisible();
   });
 });
@@ -285,7 +285,7 @@ test("workspace tools remain navigable at narrow widths", async ({ page }, info)
     for (const route of ["files", "memory", "runs"]) {
       await page.goto(workspaceRoute(VISUAL_CWD, `/${route}`));
       const main = page.locator("#main-content");
-      const back = main.getByRole("link", { name: "Back to conversation" });
+      const back = main.getByRole("link", { name: "Back to research" });
       await expect(back).toBeVisible();
       await expect(async () => {
         const box = await back.boundingBox();

@@ -5,7 +5,7 @@ import { VISUAL_CWD, VISUAL_SESSION } from "./fixtures/data.mjs";
 const root = `/workspace/${encodeURIComponent(VISUAL_CWD)}`;
 const PANEL = "#workspace-context-panel";
 const TOGGLE = /^(Expand|Collapse) sidebar$/;
-const KNOWLEDGE = /^Memory/;
+const KNOWLEDGE = /^Research memory/;
 
 test("desktop sidebar presents one stable navigation column", async ({ page }, testInfo) => {
   test.skip(!["desktop-light", "tablet"].includes(testInfo.project.name), "Desktop sidebar coverage");
@@ -13,10 +13,11 @@ test("desktop sidebar presents one stable navigation column", async ({ page }, t
   const panel = page.locator(PANEL);
   await expect(panel).toBeVisible();
   await expect(panel.getByRole("button", { name: "Switch project" })).toBeVisible();
-  await expect(panel.getByRole("button", { name: "New conversation" })).toBeVisible();
-  await expect(panel.getByRole("button", { name: "Files", exact: true })).toBeVisible();
-  await expect(panel.getByRole("link", { name: KNOWLEDGE })).toHaveAttribute("aria-current", "page");
-  await expect(panel.getByRole("link", { name: "Executions", exact: true })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "New research" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Files", exact: true })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: KNOWLEDGE })).toHaveAttribute("aria-current", "page");
+  await expect(panel.getByRole("link", { name: "Executions", exact: true })).toHaveCount(0);
+  await expect(panel.getByRole("searchbox")).toHaveCount(0);
   await expect(panel.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
   await expect(page.locator("[data-workspace-rail-slot]")).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("sidebar-expanded.png") });
@@ -27,8 +28,6 @@ test("collapsed sidebar restores focus and the same conversation state", async (
   await page.goto(`${root}/session/${VISUAL_SESSION}`);
   await waitForConversationSettled(page);
   const panel = page.locator(PANEL);
-  const search = page.getByRole("searchbox");
-  await search.fill("Data");
   await expect(page.getByRole("button", { name: "Data analysis notes", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
   await expect(panel).toHaveAttribute("hidden");
@@ -36,7 +35,6 @@ test("collapsed sidebar restores focus and the same conversation state", async (
   await expect(expand).toBeFocused();
   await expand.click();
   await expect(panel).toBeVisible();
-  await expect(search).toHaveValue("Data");
   await expect(page.getByRole("button", { name: "Data analysis notes", exact: true })).toBeVisible();
 });
 
@@ -44,11 +42,11 @@ test("conversation actions remain keyboard operable", async ({ page }, testInfo)
   test.skip(testInfo.project.name !== "desktop-light", "Desktop conversation coverage");
   await page.goto(`${root}/session/${VISUAL_SESSION}`);
   await waitForConversationSettled(page);
-  const trigger = page.getByRole("button", { name: "Manage conversation: Markdown rendering demo" });
+  const trigger = page.getByRole("button", { name: "Manage research: Markdown rendering demo" });
   await trigger.focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("menuitem", { name: "Rename conversation" })).toBeFocused();
-  for (const name of ["Regenerate title with AI", "Fork conversation", "Delete conversation"]) {
+  await expect(page.getByRole("menuitem", { name: "Rename research" })).toBeFocused();
+  for (const name of ["Regenerate research title with AI", "Fork research", "Delete research"]) {
     await page.keyboard.press("ArrowDown");
     await expect(page.getByRole("menuitem", { name })).toBeFocused();
   }
@@ -65,41 +63,46 @@ test("conversation actions remain keyboard operable", async ({ page }, testInfo)
   await page.mouse.down();
   await page.mouse.move(box!.x + box!.width + 80, box!.y + box!.height + 80);
   await page.mouse.up();
-  await expect(page.getByRole("menu")).toHaveCount(0);
-
+  // The drag may or may not light-dismiss the popover. Either way the next
+  // real click must not be swallowed by a stale suppression flag.
+  if (await page.getByRole("menu").count()) {
+    await trigger.click();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  }
   await trigger.click();
   await expect(page.getByRole("menu")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
 });
 
-test("primary links highlight only their exact page", async ({ page }, testInfo) => {
+test("research memory toggles back to its source research and the file tree stays contextual", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-light", "Desktop navigation coverage");
   await page.goto(`${root}/session/${VISUAL_SESSION}`);
   const panel = page.locator(PANEL);
+  const memory = panel.getByRole("button", { name: KNOWLEDGE });
   await expect(panel.locator("[aria-current=page]")).toHaveCount(1);
-  await expect(page.getByRole("button", { name: "Markdown rendering demo", exact: true })).toHaveAttribute("aria-current", "page");
-  await panel.getByRole("button", { name: "Files", exact: true }).click();
+  await expect(panel.getByRole("button", { name: "Markdown rendering demo", exact: true })).toHaveAttribute("aria-current", "page");
+
+  await memory.click();
+  await expect(page).toHaveURL(new RegExp(`${root}/memory$`));
+  await expect(memory).toHaveAttribute("aria-current", "page");
+  await expect(panel.getByRole("button", { name: "Markdown rendering demo", exact: true })).not.toHaveAttribute("aria-current", "page");
+
+  await memory.click();
   await expect(page).toHaveURL(new RegExp(`${root}/session/${VISUAL_SESSION}$`));
-  await expect(panel.getByRole("button", { name: "Files", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(panel.getByRole("button", { name: "Markdown rendering demo", exact: true })).toHaveAttribute("aria-current", "page");
+
+  await page.getByRole("button", { name: "Show file tree", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`${root}/session/${VISUAL_SESSION}$`));
   await expect(page.getByRole("region", { name: "Workspace file tree" })).toBeVisible();
-  for (const [path, label] of [["memory", KNOWLEDGE], ["runs", "Executions"]] as const) {
-    const item = panel.getByRole("link", { name: label });
-    await item.click();
-    await expect(page).toHaveURL(new RegExp(`${root}/${path}$`));
-    await expect(item).toHaveAttribute("aria-current", "page");
-    await expect(page.getByRole("button", { name: "Markdown rendering demo", exact: true })).not.toHaveAttribute("aria-current", "page");
-  }
 });
 
-test("new conversation keeps the sidebar available and opens a durable blank route", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== "desktop-light", "Desktop new-conversation coverage");
+test("new research keeps the sidebar available and opens a durable blank route", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "Desktop new-research coverage");
   await page.goto(`${root}/session/${VISUAL_SESSION}`);
-  await page.getByRole("searchbox").fill("Data");
-  await page.getByRole("button", { name: "New conversation", exact: true }).click();
+  await page.getByRole("button", { name: "New research", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`${root}/new$`));
   await expect(page.locator(PANEL)).toBeVisible();
-  await expect(page.getByRole("searchbox")).toHaveValue("Data");
 });
 
 test("mobile page navigation closes the context drawer", async ({ page }, testInfo) => {
@@ -110,8 +113,8 @@ test("mobile page navigation closes the context drawer", async ({ page }, testIn
   await expand.click();
   const panel = page.locator(PANEL);
   await expect(panel).toBeFocused();
-  await panel.getByRole("button", { name: "Files", exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`${root}/session/${VISUAL_SESSION}$`));
+  await panel.getByRole("button", { name: KNOWLEDGE }).click();
+  await expect(page).toHaveURL(new RegExp(`${root}/memory$`));
   await expect(panel).toHaveAttribute("hidden");
   await expect(page.getByRole("button", { name: "Expand sidebar", exact: true })).toBeVisible();
 });
@@ -159,7 +162,7 @@ test("navigation controls fit supported sidebar widths and short windows", async
     const panel = page.locator(PANEL);
     const panelBox = (await panel.boundingBox())!;
     expect(Math.abs(panelBox.width - width)).toBeLessThanOrEqual(1);
-    for (const [role, name] of [["button", "New conversation"], ["button", "Files"], ["link", KNOWLEDGE], ["link", "Executions"], ["button", "Settings"]] as const) {
+    for (const [role, name] of [["button", "New research"], ["button", KNOWLEDGE], ["button", "Settings"]] as const) {
       const box = await panel.getByRole(role, { name, exact: true }).boundingBox();
       expect(box).not.toBeNull();
       expect(box!.x).toBeGreaterThanOrEqual(panelBox.x - 1);

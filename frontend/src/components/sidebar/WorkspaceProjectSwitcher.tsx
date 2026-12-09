@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { DropdownMenu, DropdownMenuDivider, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
-import { Check, ChevronDown, FolderOpen, LayoutGrid } from "lucide-react";
+import { Activity, Check, ChevronDown, FolderOpen, LayoutGrid } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { apiRequest } from "../../lib/client/api";
@@ -53,6 +53,11 @@ export function WorkspaceProjectSwitcher({ cwd }: { cwd: string }) {
         />
       ))}
       {recent.length > 0 && <DropdownMenuDivider />}
+      <DropdownMenuItem
+        icon={<Activity size={14} />}
+        label={t("runs.allExecutions")}
+        onClick={() => open(`/workspace/${encodeURIComponent(cwd)}/runs`)}
+      />
       <DropdownMenuItem
         icon={<LayoutGrid size={14} />}
         label={t("projects.manageAll")}

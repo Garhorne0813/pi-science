@@ -27,8 +27,8 @@ test("the General panel scrolls cleanly without backdrop blur", async ({ page })
   await expect.poll(() => panel.evaluate((element) => element.scrollTop)).toBeGreaterThanOrEqual(0);
   await panel.evaluate((element) => { element.scrollTop = 0; });
   await expect.poll(() => panel.evaluate((element) => element.scrollTop)).toBe(0);
-  await openSettingsTab(dialog, "Memory");
-  await expect(dialog.getByRole("tabpanel", { name: "Memory" })).toBeVisible();
+  await openSettingsTab(dialog, "Research memory");
+  await expect(dialog.getByRole("tabpanel", { name: "Research memory" })).toBeVisible();
 });
 
 test("settings navigation, model facts and saved compaction across viewports", async ({ page }, testInfo) => {

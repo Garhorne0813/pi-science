@@ -6,7 +6,6 @@ import { WorkspaceProvider } from "../../lib/workspace";
 import { useRuntimeStore } from "../../lib/agent-runtime";
 import { useUiStore } from "../../lib/ui";
 import { FeedbackContext } from "../feedback/feedback-context";
-import { useWorkspaceSidebar } from "./workspace-navigation";
 import i18n from "../../i18n";
 
 vi.mock("../../lib/memory", () => ({ useMemorySummary: () => ({ data: { pendingCount: 0 } }) }));
@@ -31,22 +30,19 @@ beforeEach(async () => {
   vi.stubGlobal("innerWidth", 1280);
   vi.stubGlobal("matchMedia", (query: string) => ({ get matches() { return query.includes("767") && narrow; }, media: query, addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => { if (query.includes("767")) listeners.add(listener); }, removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => listeners.delete(listener) }));
   useUiStore.setState({ contextPanelCollapsed: false, sidebarWidth: 299, inspectorOpen: false, inspectorTabs: [], settingsOpen: false });
-  useWorkspaceSidebar.setState({ cwd: null, tab: "sessions", query: "" });
   useRuntimeStore.setState({ cwd: "proj", sessions: [{ id: "a", cwd: "proj", name: "Loaded A" }], activeSessionId: "a", sessionsHasMore: true, sessionsLoading: false, loadSessions: vi.fn(async () => []) });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-it("keeps the conversation list and search across routes, collapse and breakpoint changes", async () => {
+it("keeps research history mounted across routes, collapse and breakpoint changes", async () => {
   const { container, router } = mount();
   const row = await screen.findByRole("button", { name: "Loaded A" });
-  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Loaded" } });
   await act(async () => router.navigate("/workspace/proj/runs"));
-  expect(screen.getByRole("link", { name: "Executions" })).toHaveAttribute("aria-current", "page");
+  expect(screen.queryByRole("link", { name: "Executions" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
   expect(container.querySelector("aside")).toHaveAttribute("hidden");
   fireEvent.click(screen.getByRole("button", { name: "Expand sidebar" }));
   expect(screen.getByRole("button", { name: "Loaded A" })).toBe(row);
-  expect(screen.getByRole("searchbox")).toHaveValue("Loaded");
   resize(767);
   expect(container.querySelector("aside")).toHaveAttribute("hidden");
   fireEvent.click(screen.getByRole("button", { name: "Expand sidebar" }));
@@ -54,15 +50,13 @@ it("keeps the conversation list and search across routes, collapse and breakpoin
   expect(screen.getByRole("button", { name: "Loaded A" })).toBe(row);
 });
 
-it("replaces old conversations and clears search after switching projects", async () => {
+it("replaces old conversations after switching projects", async () => {
   const { router } = mount();
   await screen.findByRole("button", { name: "Loaded A" });
-  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Loaded" } });
   await act(async () => router.navigate("/workspace/other/research"));
   act(() => useRuntimeStore.setState({ cwd: "other", sessions: [{ id: "b", cwd: "other", name: "Loaded B" }], activeSessionId: null, sessionsHasMore: false }));
   expect(screen.queryByRole("button", { name: "Loaded A" })).toBeNull();
   expect(screen.getByRole("button", { name: "Loaded B" })).toBeInTheDocument();
-  expect(screen.getByRole("searchbox")).toHaveValue("");
 });
 
 it("loads the conversation list when opening the Files page directly", async () => {

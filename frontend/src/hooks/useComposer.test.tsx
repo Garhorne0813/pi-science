@@ -12,7 +12,7 @@ import type { ResearchStarter } from "../components/conversation/ResearchModePic
 
 const { navigateMock, locationMock } = vi.hoisted(() => ({
   navigateMock: vi.fn(),
-  locationMock: { key: "blank", pathname: "/workspace/w", state: null as { workspaceReferenceSource: string } | null },
+  locationMock: { key: "blank", pathname: "/workspace/w", state: null as { workspaceReferenceSource?: string; composerDraftSource?: string } | null },
 }));
 
 vi.mock("react-router-dom", () => ({
@@ -569,6 +569,18 @@ describe("useComposer draft identity", () => {
     locationMock.key = "blank";
     rerender({ cwd: "/w", conversationKey: null });
     expect(result.current.workspaceReferences).toEqual([{ ...reference, conversationKey: blankDraftKey }]);
+  });
+
+  it("restores the saved blank draft when an auxiliary page returns", () => {
+    const source = "/w\0\0source";
+    useRuntimeStore.setState({
+      composerDrafts: { [source]: { ...EMPTY_COMPOSER_DRAFT, value: "saved draft" } },
+    });
+    locationMock.state = { composerDraftSource: source };
+    const { result } = renderDraft("/w", null);
+    expect(result.current.input).toBe("saved draft");
+    expect(useRuntimeStore.getState().composerDrafts[blankDraftKey]?.value).toBe("saved draft");
+    expect(useRuntimeStore.getState().composerDrafts[source]).toBeUndefined();
   });
 
   it("moves the Files page handoff into the new draft only", () => {

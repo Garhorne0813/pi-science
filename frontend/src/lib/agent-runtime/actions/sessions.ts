@@ -3,6 +3,8 @@ import type { ThreadBlock } from "../../../types/thread";
 import { getClient, type HistoryMessage, type SessionInfo } from "../../client/pi-science-client";
 import { sessionKey } from "../../client/session-key";
 import { EMPTY_COMPOSER_DRAFT } from "../../conversation/composer-document";
+import { forgetLastConversation } from "../../conversation/last-conversation";
+import { forgetResearchRoute } from "../../conversation/research-return";
 import { appendRuntimeError } from "../errors";
 import { attachTurnArtifacts } from "../folding/artifacts";
 import { emptyThread, resetTurnBuffer } from "../folding/state";
@@ -184,6 +186,8 @@ export function createSessionActions(set: SetState, get: GetState): Pick<Runtime
     deleteSession: async (sessionId: string) => {
       const { cwd, activeSessionId } = get();
       await getClient().deleteSession(sessionId, cwd);
+      forgetLastConversation(cwd, sessionId);
+      forgetResearchRoute(cwd, sessionId);
       get().updateComposerDraft(sessionKey(cwd, sessionId), () => EMPTY_COMPOSER_DRAFT);
       if (activeSessionId === sessionId) {
         // Deleting the active conversation must clear its cursor/history/thread
