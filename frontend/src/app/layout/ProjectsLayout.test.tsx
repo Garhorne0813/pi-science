@@ -205,7 +205,7 @@ describe("single workspace sidebar", () => {
     expect(container.querySelector("aside")).toHaveAttribute("hidden");
     const expand = screen.getByRole("button", { name: "Expand sidebar" });
     const slot = container.querySelector("[data-workspace-sidebar-toggle-slot]");
-    expect(slot).toHaveClass("w-12", "shrink-0");
+    expect(slot).toHaveClass("w-12", "absolute", "md:relative", "md:shrink-0");
     expect(slot).toContainElement(expand);
     expect(expand).toHaveClass("absolute");
     expect(expand).not.toHaveClass("fixed");

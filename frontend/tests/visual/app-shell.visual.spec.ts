@@ -19,7 +19,7 @@ test("workspace landing shows the hero composer", async ({ page }) => {
   // Real landing hero: welcome copy plus the centered composer.
   const greeting = page.getByRole("heading", { name: "What are you researching today?" });
   const logo = page.getByRole("img", { name: "Pi Science" });
-  const input = page.getByPlaceholder("Enter a research question or drop a data file", { exact: true });
+  const input = page.getByPlaceholder((page.viewportSize()?.width ?? 0) < 768 ? "Ask a research question" : "Enter a research question or drop a data file", { exact: true });
   await expect(greeting).toBeVisible();
   await expect(logo).toBeVisible();
   await expect(input).toBeVisible();
@@ -41,7 +41,13 @@ test("workspace landing shows the hero composer", async ({ page }) => {
   expect(Math.abs(logoBox.y + logoBox.height / 2 - headingBox.y - headingBox.height / 2)).toBeLessThan(2);
   expect(Math.max(headingBox.y + headingBox.height, logoBox.y + logoBox.height)).toBeLessThan(cardTop);
   expect(Math.abs((logoBox.x + headingBox.x + headingBox.width) / 2 - cardCenter)).toBeLessThan(2);
-  expect(Math.abs(cardMiddle - areaCenter)).toBeLessThan(2);
+  if ((page.viewportSize()?.width ?? 0) < 768) {
+    const card = (await input.locator(".rounded-composer").count()) ? input.locator(".rounded-composer") : input.locator("xpath=ancestor::*[contains(@class, 'rounded-composer')]");
+    const box = (await card.boundingBox())!;
+    expect((page.viewportSize()?.height ?? 0) - (box.y + box.height)).toBeLessThan(40);
+  } else {
+    expect(Math.abs(cardMiddle - areaCenter)).toBeLessThan(2);
+  }
   // No auto-navigation: the URL still points at the workspace root and the
   // session list for this cwd is empty.
   await expect(page).toHaveURL(new RegExp(`/workspace/${encodeURIComponent(VISUAL_LANDING_CWD).replace(/\//g, "\\/")}$`));
@@ -64,4 +70,23 @@ test("collapsed context panel leaves a stable expand control", async ({ page }, 
   await expect(page.getByRole("button", { name: "Expand sidebar", exact: true })).toBeVisible();
   await expect(page.locator('nav[aria-label="Primary navigation"]')).toBeHidden();
   await screenshot(page, "sidebar-collapsed.png");
+});
+
+test("narrow landing keeps the composer and navigation within the viewport", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile", "narrow viewport coverage");
+  for (const width of [320, 375, 390, 430, 700, 768]) {
+    await page.setViewportSize({ width, height: 812 });
+    await page.goto(workspaceRoute(VISUAL_LANDING_CWD));
+    const input = page.getByPlaceholder((page.viewportSize()?.width ?? 0) < 768 ? "Ask a research question" : "Enter a research question or drop a data file", { exact: true });
+    await expect(input).toBeVisible();
+    if (width < 768) await expect(page.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+    const box = (await input.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+    if (width < 768) {
+      const card = (await input.locator("xpath=ancestor::*[contains(@class, 'rounded-composer')]").boundingBox())!;
+      expect(812 - card.y - card.height).toBeLessThan(40);
+    }
+  }
 });

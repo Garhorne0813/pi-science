@@ -243,7 +243,7 @@ export function LiveSessionPage() {
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
-      {!showRuns && <header className="conversation-header relative flex shrink-0 items-center justify-between gap-2 border-b border-faint bg-bg pl-5" style={{ paddingRight: "var(--conversation-header-pr, 1rem)" }}>
+      {!showRuns && <header className="conversation-header relative flex shrink-0 items-center justify-between gap-2 border-b border-faint bg-bg pl-14 md:pl-5" style={{ paddingRight: "var(--conversation-header-pr, 1rem)" }}>
         <div className="flex min-w-0 items-center gap-2.5">
           <span className={cn("h-2 w-2 shrink-0 rounded-full transition-colors duration-normal",
             working ? "bg-accent" : status === "ready" ? "bg-ok" : status === "connecting" ? "bg-warn" : status === "error" ? "bg-error" : "bg-muted"
@@ -275,7 +275,7 @@ export function LiveSessionPage() {
             thread.blocks.length > 0
               ? "h-full w-full"
               : cn(
-                "mx-auto flex w-full max-w-[calc(var(--conversation-content-width)+4rem)] flex-col px-8",
+                "mx-auto flex w-full max-w-[calc(var(--conversation-content-width)+4rem)] flex-col px-4 sm:px-8",
                 showWelcome ? "pb-5" : "gap-4 py-6",
               ),
           )}>
@@ -302,7 +302,7 @@ export function LiveSessionPage() {
                   increaseViewportBy={{ top: 600, bottom: 800 }}
                   components={{
                     Header: () => (
-                      <div className="mx-auto flex w-full max-w-[calc(var(--conversation-content-width)+4rem)] flex-col gap-4 px-8 pb-2 pt-6">
+                      <div className="mx-auto flex w-full max-w-[calc(var(--conversation-content-width)+4rem)] flex-col gap-4 px-4 pb-2 pt-6 sm:px-8">
                         {(historyLoading || navigationLoading) && (
                           <div className="flex items-center gap-2 text-xs text-muted" role="status">
                             <Loader2 size={13} className="animate-spin text-accent" />
@@ -387,7 +387,7 @@ export function LiveSessionPage() {
           </div>
         </div>
 
-        {showWelcome && <div className="flex-1" aria-hidden />}
+        {showWelcome && <div className="hidden flex-1 md:block" aria-hidden />}
       </div>
       </>
       )}

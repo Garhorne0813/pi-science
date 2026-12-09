@@ -54,6 +54,14 @@ afterEach(() => {
 });
 
 describe("InspectorTabs", () => {
+  it("shows the mobile fallback for notebook files without opening the notebook editor", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 767px)", media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    useUiStore.getState().openInspector({ variant: "notebook-file", path: "analysis.ipynb", root: "workspace", cwd: "project" });
+    render(<Harness />);
+    expect(await screen.findByText(/Preview is available on desktop/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /run cell/i })).not.toBeInTheDocument();
+  });
+
   it("switches and closes file tabs", () => {
     const first = file("one.txt");
     const second = file("two.txt");

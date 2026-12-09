@@ -437,7 +437,7 @@ export function ProjectsPage() {
                   <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
                   <input type="search" value={search} onChange={e => setSearch(e.target.value)}
                     placeholder={t("projects.searchPlaceholder")} aria-label={t("projects.searchPlaceholder")}
-                    className="h-control w-full rounded-input border border-border bg-surface-raised pl-9 pr-9 text-ui-label text-text outline-none transition-[border-color,box-shadow] duration-fast ease-standard placeholder:text-muted/75 focus:border-accent focus:ring-2 focus:ring-accent/15" />
+                    className="h-control w-full rounded-input border border-border bg-surface-raised pl-9 pr-9 text-ui-label text-text outline-none max-md:text-base transition-[border-color,box-shadow] duration-fast ease-standard placeholder:text-muted/75 focus:border-accent focus:ring-2 focus:ring-accent/15" />
                   {search && <button type="button" onClick={() => setSearch("")} aria-label={t("projects.clearSearch")}
                     className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted hover:text-text"><X size={14} /></button>}
                 </div>

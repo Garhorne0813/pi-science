@@ -1,10 +1,15 @@
-import { useRef } from "react";
+import { lazy, Suspense, useRef } from "react";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
+import { useTranslation } from "react-i18next";
+import { X } from "lucide-react";
+import { IconButton } from "../ui/Icon";
+import { FileToolbar } from "./PreviewFrame";
 import type { Inspector } from "../../types/thread";
 import { FilePreviewInspector } from "./FilePreviewInspector";
 import { ArtifactInspector } from "./ArtifactInspector";
 import { PdfInspector } from "./PdfInspector";
-import { NotebookPanel } from "./NotebookPanel";
-import { NotebookEditor } from "../notebook/NotebookEditor";
+const NotebookPanel = lazy(() => import("./NotebookPanel").then((module) => ({ default: module.NotebookPanel })));
+const NotebookEditor = lazy(() => import("../notebook/NotebookEditor").then((module) => ({ default: module.NotebookEditor })));
 import { useRuntimeStore } from "../../lib/agent-runtime";
 
 /** Right pane. Renders the correct inspector variant. */
@@ -29,6 +34,8 @@ export function InspectorShell({
   compactHeader?: boolean;
   focused?: boolean;
 }) {
+  const { t } = useTranslation();
+  const mobile = useMediaQuery("(max-width: 767px)", false);
   const runtimeCwd = useRuntimeStore((state) => state.cwd);
   const openingCwd = useRef(cwdOverride || runtimeCwd);
   const cwd = tabId ? openingCwd.current : cwdOverride || runtimeCwd;
@@ -49,7 +56,14 @@ export function InspectorShell({
           compactHeader={compactHeader}
         />
       )}
-      {inspector.variant === "notebook-panel" && (
+      <Suspense fallback={null}>
+      {(inspector.variant === "notebook-panel" || inspector.variant === "notebook") && mobile && (
+        <div className="flex h-full flex-col">
+          <FileToolbar><span className="min-w-0 flex-1 truncate text-sm font-medium">{t("notebook.sessionKernel")}</span>{controls}{!compactHeader && <IconButton icon={X} label={t("common.close")} size="standard" onClick={onClose} />}</FileToolbar>
+          <p role="status" className="p-4 text-sm text-muted">{t("notebook.mobileDesktopOnly")}</p>
+        </div>
+      )}
+      {inspector.variant === "notebook-panel" && !mobile && (
         <NotebookPanel compactHeader={compactHeader} controls={controls} onClose={onClose} cwd={cwd} sessionId={sessionId} />
       )}
       {inspector.variant === "artifact" && (
@@ -58,10 +72,12 @@ export function InspectorShell({
       {inspector.variant === "pdf" && (
         <PdfInspector focused={focused} compactHeader={compactHeader} data={inspector} onClose={onClose} controls={controls} cwd={cwd} />
       )}
-      {inspector.variant === "notebook" && (
+      {inspector.variant === "notebook" && !mobile && (
         <NotebookPanel compactHeader={compactHeader} controls={controls} onClose={onClose} cwd={cwd} notebookId={inspector.notebookId} sessionId={sessionId} />
       )}
-      {inspector.variant === "notebook-file" && (
+      {inspector.variant === "notebook-file" && (mobile ? (
+        <FilePreviewInspector data={{ variant: "file", path: inspector.path, filename: inspector.path.split(/[\\/]/).pop() || inspector.path, root: inspector.root }} onClose={onClose} controls={controls} leadingControls={leadingControls} cwd={inspector.cwd || cwd} showTitle={!compactHeader} showClose={!compactHeader} compactHeader={compactHeader} />
+      ) : (
         <NotebookEditor
           compactHeader={compactHeader}
           tabId={tabId}
@@ -72,7 +88,8 @@ export function InspectorShell({
           onClose={onClose}
           controls={controls}
         />
-      )}
+      ))}
+      </Suspense>
       {!["file", "artifact", "pdf", "notebook", "notebook-file", "notebook-panel"].includes(inspector.variant) && (
         <div className="flex items-center justify-center h-full text-muted text-sm">
           Unknown inspector type: {inspector.variant}

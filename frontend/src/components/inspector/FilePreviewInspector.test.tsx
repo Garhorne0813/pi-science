@@ -41,6 +41,7 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {})
     return jsonResponse({ path: "x.txt", encoding: "utf8", data: "published version one", size: 21 });
   }
   if (missingPath && url.includes(`/api/files/${missingPath}`)) return jsonResponse({ error: "File not found" }, 404);
+  if (url.includes("/api/files/unknown.bin")) return jsonResponse({ path: "unknown.bin", encoding: "base64", data: "AAE=", size: 2 });
   if (url.includes("/api/files/")) return jsonResponse({ path: "x.txt", encoding: "utf8", data: "line1\nline2\n", size: 12 });
   return jsonResponse({ error: `unhandled ${method} ${url}` }, 404);
 });
@@ -269,5 +270,30 @@ describe("FilePreviewInspector edit capability", () => {
     const bTextarea = await screen.findByLabelText("Edit b.txt") as HTMLTextAreaElement;
     expect(bTextarea.value).toContain("line1");
     expect(bTextarea.value).not.toContain("content from a.txt");
+  });
+});
+
+
+describe("mobile lightweight preview", () => {
+  beforeEach(() => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 767px)", media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  });
+
+  it.each(["structure.pdb", "data.h5", "model.nc", "analysis.ipynb"])("does not read %s and shows the desktop fallback", async (filename) => {
+    renderInspector(filename, filename);
+    expect(await screen.findByRole("status")).toHaveTextContent("Preview is available on desktop");
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes(filename))).toBe(false);
+  });
+
+  it("offers the desktop fallback for an unrecognized binary file", async () => {
+    renderInspector("unknown.bin", "unknown.bin");
+    expect(await screen.findByRole("status")).toHaveTextContent("Preview is available on desktop");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("renders a CSV as read-only text", async () => {
+    renderInspector("data.csv", "data.csv", "text", "a,b\n1,2");
+    expect(await screen.findByText(/a,b/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
   });
 });

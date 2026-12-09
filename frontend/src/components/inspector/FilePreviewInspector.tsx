@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { Check, ChevronDown, Code2, Eye, ExternalLink, FileSearch, GitCompare, History, Loader2, LocateFixed, Pencil, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuGroup, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { useTranslation } from "react-i18next";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
 import type { FilePreviewInspector as FilePreviewInspectorT, FileRoot } from "../../types/thread";
 import { previewKindForName, type PreviewKind } from "@/lib/artifacts";
 import { codeViewLanguage } from "@/lib/artifacts/highlight-policy";
@@ -26,20 +27,20 @@ import { PreviewZoomControls, PreviewZoomItems, clampPreviewScale } from "./Prev
 import { ProvenancePanel } from "./ProvenancePanel";
 import { ArtifactDiffPanel } from "./ArtifactDiffPanel";
 import { getLoadedTablePreview, LazyTablePreview, preloadTablePreview } from "./table-preview-loader";
-import { TableChart } from "./TableChart";
+const TableChart = lazy(() => import("./TableChart").then((module) => ({ default: module.TableChart })));
 import { canChart } from "@/lib/shared";
 const DocxView = lazy(() => import("./OfficePreview").then((module) => ({ default: module.DocxView })));
 const PptxView = lazy(() => import("./OfficePreview").then((module) => ({ default: module.PptxView })));
 const XlsxView = lazy(() => import("./OfficePreview").then((module) => ({ default: module.XlsxView })));
 const MoleculeView = lazy(() => import("./MoleculeView").then((module) => ({ default: module.MoleculeView })));
 const MeshView = lazy(() => import("./MeshView").then((module) => ({ default: module.MeshView })));
-import { GenomeView } from "./GenomeView";
-import { FitsView } from "./FitsView";
-import { DosView } from "./DosView";
-import { BandView } from "./BandView";
-import { QCodeView } from "./QCodeView";
-import { AnomalyMapView } from "./AnomalyMapView";
-import { PhaseView } from "./PhaseView";
+const GenomeView = lazy(() => import("./GenomeView").then((module) => ({ default: module.GenomeView })));
+const FitsView = lazy(() => import("./FitsView").then((module) => ({ default: module.FitsView })));
+const DosView = lazy(() => import("./DosView").then((module) => ({ default: module.DosView })));
+const BandView = lazy(() => import("./BandView").then((module) => ({ default: module.BandView })));
+const QCodeView = lazy(() => import("./QCodeView").then((module) => ({ default: module.QCodeView })));
+const AnomalyMapView = lazy(() => import("./AnomalyMapView").then((module) => ({ default: module.AnomalyMapView })));
+const PhaseView = lazy(() => import("./PhaseView").then((module) => ({ default: module.PhaseView })));
 import { cn, useScrollMemory } from "@/lib/ui";
 import { previewPolicy } from "@/lib/artifacts/preview-policy";
 import { isSelectAllShortcut, selectAllWithin } from "@/lib/ui/select-all-within";
@@ -105,12 +106,16 @@ export function FilePreviewInspector({
   }, []);
   const narrow = width > 0 && width < 420;
   const wide = width >= 720;
-  const kind = previewKindForName(data.filename);
+  const mobile = useMediaQuery("(max-width: 767px)", false);
+  const fileKind = previewKindForName(data.filename);
+  const kind = mobile && fileKind === "table" ? "text" : fileKind;
+  const mobileFallback = mobile && (/\.(ipynb|h5|h5ad|he5|hdf5?|nc|nc4|netcdf|parquet)$/i.test(data.filename) || !["text", "markdown", "image", "pdf"].includes(kind));
   const policy = previewPolicy(kind);
-  const needsUrl = policy.load.includes("url");
-  const needsText = policy.load.includes("text");
-  const needsBytes = policy.load.includes("bytes");
+  const needsUrl = !mobileFallback && policy.load.includes("url");
+  const needsText = !mobileFallback && policy.load.includes("text");
+  const needsBytes = !mobileFallback && policy.load.includes("bytes");
 
+  const [binaryFallback, setBinaryFallback] = useState(false);
   const [url, setUrl] = useState<string | null>(null);
   const [text, setText] = useState<string | null>(data.content ?? null);
   const [textTruncated, setTextTruncated] = useState(false);
@@ -133,6 +138,7 @@ export function FilePreviewInspector({
   useEffect(() => {
     let cancelled = false;
     setError(null);
+    setBinaryFallback(false);
     setLoading(true);
     // Reset per-file state up front: the same inspector instance is reused when
     // the user opens a different file, and the async loads below only fill in
@@ -179,6 +185,7 @@ export function FilePreviewInspector({
             setText(f.data);
             setTextTruncated(Boolean(f.truncated));
           }
+          else if (f && mobile) setBinaryFallback(true);
           else if (f) setError(t("filePreview.binaryTextUnsupported"));
           else setError(t("filePreview.fileUnavailable"));
         }
@@ -201,7 +208,7 @@ export function FilePreviewInspector({
     // locale switch mid-load shouldn't re-trigger a network/disk read to refresh
     // an error string.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cwd, data.path, data.content, data.root, data.sha256, kind, needsUrl, needsText, needsBytes]);
+  }, [cwd, data.path, data.content, data.root, data.sha256, kind, needsUrl, needsText, needsBytes, mobile]);
 
   const loadFullText = async () => {
     if (!textTruncated || fullTextLoading) return;
@@ -232,11 +239,11 @@ export function FilePreviewInspector({
     }
   };
 
-  const canToggle = policy.supportsCode;
+  const canToggle = !mobileFallback && policy.supportsCode;
 
   // Editable text files: plain code/text, markdown, csv and html (html stays
   // read-only in its browser preview tab — editing happens on the code tab).
-  const editable = (kind === "text" || kind === "markdown" || kind === "table" || kind === "html")
+  const editable = !mobile && (kind === "text" || kind === "markdown" || kind === "table" || kind === "html")
     && !loading
     && !error
     && !textTruncated
@@ -445,7 +452,7 @@ export function FilePreviewInspector({
           />
         )}
         {!showHistory && !showDiff && !editing && !loading && !error && (
-          <Suspense fallback={<Note text={t("filePreview.loading")} />}>
+          (mobileFallback || binaryFallback) ? <div role="status" className="p-4 text-sm text-muted">{t("filePreview.mobileDesktopOnly", { defaultValue: "Preview is available on desktop. You can download this file or ask the agent to analyze it." })}</div> : <Suspense fallback={<Note text={t("filePreview.loading")} />}>
             <Body
               source={data}
               textScale={textScale}
