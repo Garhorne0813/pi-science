@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Brain, Compass, Settings } from "lucide-react";
+import { Brain, Compass, FlaskConical, Settings } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useUiStore } from "../../lib/ui";
@@ -22,6 +22,8 @@ export function SidebarMainArea({ cwd, renderSessions }: {
   const root = `/workspace/${encodeURIComponent(cwd)}`;
   const memoryPath = `${root}/memory`;
   const memoryActive = location.pathname === memoryPath;
+  const toolsPath = `${root}/tools`;
+  const toolsActive = location.pathname === toolsPath;
   const researchReturn = useResearchReturnTarget(cwd);
   useRememberResearchRoute(cwd);
   const linkClass = "flex h-nav items-center gap-2 rounded-input px-2 text-ui-label text-muted transition-colors hover:bg-surface-hover hover:text-text";
@@ -55,6 +57,20 @@ export function SidebarMainArea({ cwd, renderSessions }: {
         <Brain size={15} />
         <span className="min-w-0 flex-1 truncate">{memoryLabel}</span>
         {pendingMemoryCount > 0 && <span aria-hidden="true" className="flex min-w-5 items-center justify-center rounded-full bg-accent-fill px-1.5 text-ui-micro font-medium tabular-nums text-accent-fg">{pendingMemoryCount}</span>}
+      </button>
+      <button
+        type="button"
+        aria-label={t("nav.tools")}
+        aria-current={toolsActive ? "page" : undefined}
+        onClick={() => {
+          if (toolsActive) navigate(researchReturn.to, { state: researchReturn.state });
+          else navigate(toolsPath);
+          closeSidebarOnNarrow();
+        }}
+        className={`${linkClass} relative w-full text-left ${toolsActive ? selectedClass : ""}`}
+      >
+        <FlaskConical size={15} />
+        <span className="min-w-0 flex-1 truncate">{t("nav.tools")}</span>
       </button>
     </nav>
     <div className="mb-1.5 px-1.5"><span className="text-[12px] font-medium leading-4 text-muted">{t("sidebar.conversations")}</span></div>

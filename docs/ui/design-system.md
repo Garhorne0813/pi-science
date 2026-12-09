@@ -77,9 +77,10 @@ semantic status. It is not the default fill for large areas.
 ## Research workspace navigation (issue #340)
 
 Research is the workspace's organizing unit, so the Sidebar is one flat
-navigation column plus the research history list. New research and Research
-memory are its only destinations; Files, Executions, and search are not Sidebar
-entries. New research uses the Compass icon and the shared 38px navigation row.
+navigation column plus the research history list. New research, Research
+memory, and Research tools are its destinations; Files, Executions, and search
+are not Sidebar entries. New research uses the Compass icon and the shared 38px
+navigation row.
 Research memory uses the Brain icon, shows a pending badge, marks itself with
 the accent indicator while open, and returns to the source research when
 activated again. The project switcher exposes All executions so the execution
@@ -101,8 +102,26 @@ history stays reachable.
   research was deleted, return falls back to the active or last research, then
   to a fresh blank entry.
 - **Terminology.** User-facing copy says Research, Research history, Research
-  memory, and Executions. The shell keeps one 240px context panel and its drag
-  and collapse behavior.
+  memory, Research tools, and Executions. The shell keeps one 240px context
+  panel and its drag and collapse behavior.
+
+## Research tools hub
+
+`/workspace/:cwd/tools` is the first-phase capability directory. It reuses the
+existing Settings managers instead of copying their data, dialogs, or mutation
+paths: Project Subagents, Skills, MCP connectors, and Software & environment
+open inside the hub, while the overview search filters the real categories.
+The Environment category shows the built-in capability guidance and sends Web
+access to the Settings dialog, keeping MCP management inside the hub. Deep
+links use `?section=agents|skills|mcp|environment`.
+
+The Sidebar entry uses the FlaskConical icon and the same flat navigation row
+as New research and Research memory. It is marked current while open and
+returns to the source research on a second activation. Research tools is an
+auxiliary route, so the source research, drafts, and references are preserved.
+Do not add empty categories or placeholder resources; a category appears only
+when an existing manager backs it. Web search, network policy, models, and
+execution permissions stay in Settings.
 
 ## Choosing controls
 

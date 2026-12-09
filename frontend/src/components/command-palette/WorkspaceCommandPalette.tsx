@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { CommandPalette, CommandPaletteFooter, CommandPaletteInput } from "@astryxdesign/core/CommandPalette";
 import { Kbd } from "@astryxdesign/core/Kbd";
 import type { SearchSource, SearchableItem } from "@astryxdesign/core/Typeahead";
-import { Compass, FileText, FolderOpen, Globe, MessageSquare, Moon, Plus, Settings, Sun } from "lucide-react";
+import { Compass, FileText, FlaskConical, FolderOpen, Globe, MessageSquare, Moon, Plus, Settings, Sun } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { useRuntimeStore } from "../../lib/agent-runtime";
@@ -15,7 +15,7 @@ import { preloadSettingsContent } from "../settings/settings-loading";
 import type { FileListEntry } from "../sidebar/FileContextMenu";
 import { closeSidebarOnNarrow, useNewWorkspaceConversation } from "../sidebar/workspace-navigation";
 
-type CommandIconKind = "new" | "session" | "file" | "folder" | "settings" | "nav" | "sun" | "moon" | "locale";
+type CommandIconKind = "new" | "session" | "file" | "folder" | "settings" | "nav" | "tools" | "sun" | "moon" | "locale";
 
 interface PaletteItemAux {
   group: string;
@@ -41,6 +41,7 @@ function renderCommandIcon(kind: CommandIconKind) {
     case "moon": return <Moon size={15} className="shrink-0 text-muted" aria-hidden="true" />;
     case "locale": return <Globe size={15} className="shrink-0 text-muted" aria-hidden="true" />;
     case "nav": return <Compass size={15} className="shrink-0 text-muted" aria-hidden="true" />;
+    case "tools": return <FlaskConical size={15} className="shrink-0 text-muted" aria-hidden="true" />;
   }
 }
 
@@ -328,6 +329,19 @@ export function WorkspaceCommandPalette({
             icon: "nav",
             run: () => {
               navigate(`${root}/memory`);
+              closeSidebarOnNarrow();
+            },
+          },
+        },
+        {
+          id: "nav:tools",
+          label: t("nav.tools"),
+          auxiliaryData: {
+            group: groups.navigation,
+            keywords: ["tools", "research tools", "capabilities", "agents", "skills", "mcp", "environment", "科研工具", "能力", "技能", "连接器", "环境"],
+            icon: "tools",
+            run: () => {
+              navigate(`${root}/tools`);
               closeSidebarOnNarrow();
             },
           },

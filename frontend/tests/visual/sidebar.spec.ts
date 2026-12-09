@@ -97,6 +97,32 @@ test("research memory toggles back to its source research and the file tree stay
   await expect(page.getByRole("region", { name: "Workspace file tree" })).toBeVisible();
 });
 
+test("research tools opens capability managers and returns to the source research", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "Desktop tools coverage");
+  await page.goto(`${root}/session/${VISUAL_SESSION}`);
+  await waitForConversationSettled(page);
+  const panel = page.locator(PANEL);
+
+  await panel.getByRole("button", { name: "Research tools", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`${root}/tools$`));
+  await expect(page.getByRole("heading", { name: "Research tools", exact: true })).toBeVisible();
+  for (const name of ["Project Subagents", "Skills", "MCP connectors", "Project environment"]) {
+    await expect(page.getByRole("button", { name: new RegExp(name) })).toBeVisible();
+  }
+
+  const search = page.getByRole("searchbox", { name: "Search research tools" });
+  await search.fill("connector");
+  await expect(page.getByRole("button", { name: /MCP connectors/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Project Subagents/ })).toHaveCount(0);
+  await search.fill("");
+  await page.getByRole("button", { name: /Project Subagents/ }).click();
+  await expect(page).toHaveURL(new RegExp(`${root}/tools\\?section=agents$`));
+  await expect(page.getByText("Inspect project subagents and the configuration guidance for delegating work.")).toBeVisible();
+
+  await panel.getByRole("button", { name: "Research tools", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`${root}/session/${VISUAL_SESSION}$`));
+});
+
 test("new research keeps the sidebar available and opens a durable blank route", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-light", "Desktop new-research coverage");
   await page.goto(`${root}/session/${VISUAL_SESSION}`);
