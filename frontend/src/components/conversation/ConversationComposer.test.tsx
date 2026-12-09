@@ -161,11 +161,9 @@ function Harness({ working, initialInput = "", queued = [], onSend = noop, onAbo
           interactionPending={false}
           modelControlsDisabled={false}
           showWelcome={false}
-          showScrollDown={false}
           composer={composer}
           model={model}
           research={{ prompt: "Ask anything" } as unknown as ResearchState}
-          onScrollToBottom={vi.fn()}
           onAbort={onAbort}
           onRemoveWorkspaceReference={vi.fn()}
         />

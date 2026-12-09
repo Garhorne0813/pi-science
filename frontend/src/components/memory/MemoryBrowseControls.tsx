@@ -16,13 +16,13 @@ export function MemoryBrowseControls({
   const filters: MemoryFilter[] = ["all", "profile", "project", "pending"];
   if (filter === "archived") filters.push("archived");
   return (
-    <div role="group" aria-label={t("memory.filter.label")} className="flex flex-wrap gap-2">
+    <div role="group" aria-label={t("memory.filter.label")} className="flex gap-2 overflow-x-auto sm:flex-wrap">
       {filters.map((value) => (
         <Button
           key={value}
           aria-pressed={filter === value}
           onClick={() => onChange(value)}
-          className="text-ui-label aria-pressed:border-strong aria-pressed:bg-surface-selected aria-pressed:text-text"
+          className="shrink-0 max-sm:min-h-11 text-ui-label aria-pressed:border-strong aria-pressed:bg-surface-selected aria-pressed:text-text"
         >
           {t(`memory.browse.${value}`)}
           {value === "pending" ? ` (${pending === null ? t("common.unknownCount") : pending ?? "…"})` : ""}

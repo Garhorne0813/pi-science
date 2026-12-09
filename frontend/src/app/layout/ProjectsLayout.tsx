@@ -166,6 +166,7 @@ export function ProjectsLayout() {
   const isFilesPage = useMatch("/workspace/:cwd/files") !== null;
   const activeCwd = useWorkspaceCwd();
   const isWorkspace = !!activeCwd;
+  const shellRef = useRef<HTMLDivElement>(null);
   const isProjectsHome = !isWorkspace && location.pathname === "/";
   const drawerOpen = isWorkspace && narrowViewport && !contextPanelCollapsed;
   const workspaceRoot = activeCwd ? `/workspace/${encodeURIComponent(activeCwd)}` : "";
@@ -323,15 +324,41 @@ export function ProjectsLayout() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [drawerOpen, closeContextPanel]);
 
+  useEffect(() => {
+    const shell = shellRef.current;
+    const viewport = window.visualViewport;
+    if (!isWorkspace || !shell || !viewport) return;
+    const updateViewport = () => {
+      // Mobile browsers can resize or pan only the visual viewport for the
+      // on-screen keyboard. Keep the workspace within that visible area.
+      if (viewport.scale === 1 && viewport.height < window.innerHeight - 1) {
+        shell.style.setProperty("--workspace-viewport-height", `${viewport.height}px`);
+        shell.style.top = `${viewport.offsetTop}px`;
+      } else {
+        shell.style.removeProperty("--workspace-viewport-height");
+        shell.style.removeProperty("top");
+      }
+    };
+    updateViewport();
+    viewport.addEventListener("resize", updateViewport);
+    viewport.addEventListener("scroll", updateViewport);
+    return () => {
+      viewport.removeEventListener("resize", updateViewport);
+      viewport.removeEventListener("scroll", updateViewport);
+      shell.style.removeProperty("--workspace-viewport-height");
+      shell.style.removeProperty("top");
+    };
+  }, [isWorkspace]);
+
   return (
-    <div className="relative flex h-dvh w-screen overflow-hidden bg-bg text-text">
+    <div ref={shellRef} className="relative flex h-[var(--workspace-viewport-height,100dvh)] w-screen overflow-hidden bg-bg text-text">
       <a href="#main-content" inert={drawerOpen} aria-hidden={drawerOpen || undefined} className="fixed left-3 top-3 z-[200] -translate-y-20 rounded-input bg-accent-fill px-3 py-2 text-sm text-accent-fg transition-transform focus:translate-y-0">
         {t("common.skipToContent", { defaultValue: "Skip to content" })}
       </a>
       {/* The project workbench is full-width; workspace routes retain navigation. */}
       {!isProjectsHome && isWorkspace && <>
-        {contextPanelCollapsed && <div data-workspace-sidebar-toggle-slot className="relative h-full w-12 shrink-0">
-          <button ref={toggleRef} type="button" aria-label={t("shell.expandContextPanel")} title={t("shell.expandContextPanel")} aria-controls="workspace-context-panel" aria-expanded={false} onClick={event => expandContextPanel(event.currentTarget)} className="absolute left-2 top-1.5 z-40 flex h-8 w-8 items-center justify-center rounded-input text-muted transition-colors hover:bg-surface-hover hover:text-text"><PanelLeftOpen size={18} /></button>
+        {contextPanelCollapsed && <div data-workspace-sidebar-toggle-slot className="absolute left-0 top-0 z-40 h-12 w-12 md:relative md:h-full md:shrink-0">
+          <button ref={toggleRef} type="button" aria-label={t("shell.expandContextPanel")} title={t("shell.expandContextPanel")} aria-controls="workspace-context-panel" aria-expanded={false} onClick={event => expandContextPanel(event.currentTarget)} className="absolute left-0 top-0 z-40 flex h-11 w-11 md:left-2 md:top-1.5 md:h-8 md:w-8 items-center justify-center rounded-input text-muted transition-colors hover:bg-surface-hover hover:text-text"><PanelLeftOpen size={18} /></button>
         </div>}
         <div data-context-panel-shade aria-hidden="true" hidden={!drawerOpen} onPointerDown={closeContextPanel} onMouseDown={(event) => event.preventDefault()} className={cn(!drawerOpen && "!hidden", "absolute inset-0 z-50 bg-black/45 md:hidden")} />
         <aside ref={panelRef} tabIndex={-1} id="workspace-context-panel" aria-label={t("sidebar.workspaceContent")} hidden={contextPanelCollapsed} className={cn(contextPanelCollapsed && "!hidden", "app-sidebar sidebar-enter absolute inset-y-0 left-0 z-[60] flex h-full shrink-0 flex-col overflow-hidden border-r border-faint md:relative md:z-auto")} style={{ width: sidebarDragWidth ?? sidebarWidth, maxWidth: "min(88vw, 420px)" }}>

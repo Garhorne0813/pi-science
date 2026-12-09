@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useTreeFocus } from "@astryxdesign/core/hooks";
-import { AtSign, Folder, FolderOpen, ChevronRight, ChevronDown, RefreshCw, FolderPlus, FilePlus, Loader2, Search, X, ListFilter, Link2 } from "lucide-react";
+import { useMediaQuery, useTreeFocus } from "@astryxdesign/core/hooks";
+import { AtSign, MoreHorizontal, Folder, FolderOpen, ChevronRight, ChevronDown, RefreshCw, FolderPlus, FilePlus, Loader2, Search, X, ListFilter, Link2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { cn, copyTextToClipboard, useUiStore } from "../../lib/ui";
 import { pinnedFileInspector, previewKindForName } from "../../lib/artifacts";
 import { preloadTablePreview } from "../inspector/table-preview-loader";
+import { useLightweightPreview } from "../inspector/use-lightweight-preview";
 import { absoluteWorkspacePath } from "../../lib/files/workspace-path";
 import { SIDEBAR_FILE_LIMIT, downloadWorkspaceFile, sortFileEntries, subscribeWorkspaceFileEvents, workspaceFiles, type WorkspaceGitLineStats } from "../../lib/workspace";
 import { baseName, createDraft, editErrorFor, parentDir, planCommit, projectEditRows, renameDraft, type EditRow, type FileKind, type InlineEditDraft } from "../../lib/workspace/inline-file-edit";
@@ -110,6 +111,8 @@ export function FileBrowser({
 }) {
   const { t } = useTranslation();
   const { confirm, toast } = useFeedback();
+  const coarsePointer = useMediaQuery("(pointer: coarse)", false);
+  const lightweight = useLightweightPreview();
   const fullTreeMode = mode === "page" || mode === "pane";
   const [entries, setEntries] = useState<FileListEntry[]>([]);
   // One inline name editor at a time, so no combination of state can render two inputs.
@@ -514,7 +517,7 @@ export function FileBrowser({
       toggleFolder(entry.compactRootPath ?? entry.path);
       return;
     }
-    if (previewKindForName(entry.name) === "table") {
+    if (!lightweight && previewKindForName(entry.name) === "table") {
       void preloadTablePreview().catch(() => undefined);
     }
     // File-tree clicks resolve the newest published version first so the
@@ -1049,7 +1052,7 @@ export function FileBrowser({
             data-file-drop-directory={e.isDir}
             data-drop-state={dropTarget?.path === e.path && dropTarget.valid ? "valid" : dropTarget?.path === e.path && !dropTarget.valid ? "invalid" : undefined}
             className={cn(
-              "relative flex h-8 w-full min-w-0 items-center gap-2 truncate rounded-small px-2 text-left text-ui-caption transition-[color,background-color,box-shadow] duration-fast ease-standard focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
+              "relative flex h-8 w-full min-w-0 items-center gap-2 truncate [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:pr-12 rounded-small px-2 text-left text-ui-caption transition-[color,background-color,box-shadow] duration-fast ease-standard focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40",
               isActiveFile
                 ? "bg-surface-selected font-medium text-text before:absolute before:left-0 before:h-4 before:w-[2.5px] before:rounded-r-full before:bg-accent before:content-['']"
                 : "text-text/85 hover:bg-surface-hover hover:text-text",
@@ -1104,16 +1107,30 @@ export function FileBrowser({
             ) : null}
             {isLoading && <Icon icon={Loader2} size="xs" className="ml-auto shrink-0 animate-spin text-muted" />}
           </button>
-          {!isLoading && hoveredPath === e.path && (
+          {!isLoading && !coarsePointer && hoveredPath === e.path && (
             <button
               type="button"
               aria-label={e.isDir ? t("files.referenceFolder") : t("files.referenceFile")}
               title={canReference ? t(e.isDir ? "files.referenceFolder" : "files.referenceFile") : t("files.referenceRequiresConversation")}
               disabled={!canReference}
               onClick={(ev) => { ev.stopPropagation(); toggleReferenceEntry(e); }}
-              className="absolute right-1 flex h-6 w-6 items-center justify-center rounded-small bg-surface-raised/95 text-muted shadow-sm transition-[color,background-color] duration-fast ease-standard hover:bg-surface-hover hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
+              className={cn("absolute right-1 h-6 w-6 items-center justify-center rounded-small bg-surface-raised/95 text-muted shadow-sm transition-[color,background-color] duration-fast ease-standard hover:bg-surface-hover hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50 [@media(pointer:coarse)]:flex [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11", hoveredPath === e.path ? "flex" : "hidden")}
             >
               <AtSign size={12} aria-hidden="true" />
+            </button>
+          )}
+          {!isLoading && coarsePointer && (
+            <button
+              type="button"
+              aria-label={`${t("common.moreActions")}: ${e.name}`}
+              aria-haspopup="menu"
+              onClick={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect();
+                setContextMenu({ entry: e, point: { x: rect.left, y: rect.bottom } });
+              }}
+              className="absolute right-0 flex h-11 w-11 items-center justify-center rounded-small bg-surface-raised text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-accent/40"
+            >
+              <MoreHorizontal size={18} aria-hidden="true" />
             </button>
           )}
         </div>
@@ -1161,9 +1178,9 @@ export function FileBrowser({
         <div className="h-px shrink-0 bg-faint" />
       ))}
       <div className="flex min-h-0 flex-1 flex-col pt-2">
-        <div className={cn("flex items-center gap-1.5", fullTreeMode ? "mx-2 mb-2" : "px-1")}>
+        <div className={cn("flex flex-wrap items-center gap-1.5", fullTreeMode ? "mx-2 mb-2" : "px-1")}>
           {fullTreeMode ? (
-            <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-input bg-surface-2 px-2.5 text-muted transition-[background-color,box-shadow] duration-fast ease-standard focus-within:bg-surface-raised focus-within:shadow-sm">
+            <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-input max-sm:basis-full max-sm:h-11 bg-surface-2 px-2.5 text-muted transition-[background-color,box-shadow] duration-fast ease-standard focus-within:bg-surface-raised focus-within:shadow-sm">
               <Icon icon={Search} size="sm" className="shrink-0" />
               <input
                 type="search"
@@ -1171,7 +1188,7 @@ export function FileBrowser({
                 onChange={(event) => setSearchQuery(event.target.value)}
                 aria-label={t("files.search")}
                 placeholder={t("files.searchPlaceholder")}
-                className="min-w-0 flex-1 bg-transparent text-ui-label text-text outline-none placeholder:text-muted/70"
+                className="min-w-0 flex-1 bg-transparent text-ui-label text-text outline-none placeholder:text-muted/70 max-md:text-base"
               />
               {searchLoading ? <Icon icon={Loader2} size="xs" className="shrink-0 animate-spin" /> : searchQuery && (
                 <button
@@ -1199,7 +1216,7 @@ export function FileBrowser({
               aria-label={t("files.newFile")}
               title={t("files.newFile")}
               onClick={() => startCreate("file", null)}
-              className="flex h-tool w-tool shrink-0 items-center justify-center rounded-small text-muted transition-[color,background-color] duration-fast ease-standard hover:bg-surface-hover hover:text-text"
+              className="flex h-tool w-tool shrink-0 items-center justify-center rounded-small text-muted [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 transition-[color,background-color] duration-fast ease-standard hover:bg-surface-hover hover:text-text"
             >
               <Icon icon={FilePlus} size="xs" />
             </button>
@@ -1208,7 +1225,7 @@ export function FileBrowser({
               aria-label={t("files.newFolder")}
               title={t("files.newFolder")}
               onClick={() => startCreate("dir", null)}
-              className="flex h-tool w-tool shrink-0 items-center justify-center rounded-small text-muted transition-[color,background-color] duration-fast ease-standard hover:bg-surface-hover hover:text-text"
+              className="flex h-tool w-tool shrink-0 items-center justify-center rounded-small text-muted [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 transition-[color,background-color] duration-fast ease-standard hover:bg-surface-hover hover:text-text"
             >
               <Icon icon={FolderPlus} size="xs" />
             </button>
@@ -1219,7 +1236,7 @@ export function FileBrowser({
                 title={t("files.changedOnly")}
                 aria-pressed={changedOnly}
                 onClick={() => setChangedOnly((value) => !value)}
-                className={cn("flex h-tool w-tool shrink-0 items-center justify-center rounded-input text-muted transition-colors hover:bg-surface-hover hover:text-text", changedOnly && "bg-surface-selected text-text")}
+                className={cn("flex h-tool w-tool shrink-0 items-center justify-center rounded-input text-muted [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 transition-colors hover:bg-surface-hover hover:text-text", changedOnly && "bg-surface-selected text-text")}
               >
                 <Icon icon={ListFilter} size="xs" />
               </button>
@@ -1229,7 +1246,7 @@ export function FileBrowser({
               aria-label={t("files.refresh", { defaultValue: "Refresh files" })}
               title={t("files.refresh", { defaultValue: "Refresh files" })}
               onClick={refreshFiles}
-              className="flex h-tool w-tool shrink-0 items-center justify-center rounded-small text-muted transition-[color,background-color] duration-fast ease-standard hover:bg-surface-hover hover:text-text"
+              className="flex h-tool w-tool shrink-0 items-center justify-center rounded-small text-muted [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 transition-[color,background-color] duration-fast ease-standard hover:bg-surface-hover hover:text-text"
             >
               <Icon icon={RefreshCw} size="xs" className={loading ? "animate-spin" : ""} />
             </button>

@@ -43,7 +43,7 @@ test("sidebar file opens the inspector with a markdown preview", async ({ page }
   await screenshot(page, "inspector-file-preview.png");
 });
 
-import { previewFiles } from "./fixtures/preview-files";
+import { previewFiles, previewPdf } from "./fixtures/preview-files";
 
 test("focus preserves the document and returns to the expanded workspace", async ({ page }, testInfo) => {
   test.skip(!testInfo.project.name.startsWith("desktop") && testInfo.project.name !== "wide", "focus is a desktop action");
@@ -305,28 +305,11 @@ test.describe("touch input", () => {
   });
 });
 
-function pdfFocusFixture() {
-  const stream = "BT /F1 20 Tf 30 160 Td (PDF focus test) Tj ET";
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
-  ];
-  let pdf = "%PDF-1.4\n";
-  const offsets = [0];
-  objects.forEach((object, index) => { offsets.push(pdf.length); pdf += `${index + 1} 0 obj\n${object}\nendobj\n`; });
-  const xref = pdf.length;
-  pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.slice(1).map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
-  return pdf;
-}
-
 test("iframe keyboard navigation contains focus and prioritizes native dialogs", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-light", "browsing-context keyboard regression");
   const files = {
     "focus.html": { mime: "text/html", data: '<!doctype html><html><body><input aria-label="Embedded input"><button onclick="document.querySelector(\'dialog\').showModal()">Open embedded dialog</button><dialog><input aria-label="Dialog input"><button onclick="this.closest(\'dialog\').close()">Close dialog</button></dialog></body></html>' },
-    "focus.pdf": { mime: "application/pdf", data: pdfFocusFixture() },
+    "focus.pdf": previewPdf,
   };
   await page.route("**/api/files**", async (route) => {
     const url = new URL(route.request().url());

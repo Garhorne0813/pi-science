@@ -6,7 +6,8 @@ import { ComposerNotice } from "./ComposerNotice";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { ArrowDown, ArrowUp, File, FolderOpen, Plus, Square, X } from "lucide-react";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
+import { ArrowUp, File, FolderOpen, Plus, Square, X } from "lucide-react";
 import type { QueuedMessage, SessionStats } from "../../lib/client/pi-science-client";
 import type { useComposer } from "../../hooks/useComposer";
 import type { useModelConfig } from "../../hooks/useModelConfig";
@@ -52,19 +53,18 @@ export interface ConversationComposerProps {
   interactionPending: boolean;
   modelControlsDisabled: boolean;
   showWelcome: boolean;
-  showScrollDown: boolean;
   composer: ComposerState;
   model: ModelState;
   research: ResearchState;
-  onScrollToBottom: () => void;
   onAbort: () => Promise<unknown>;
   onRemoveWorkspaceReference: (cwd: string, path: string, conversationKey?: string | null) => void;
 }
 
 /** The composer seat is kept separate from the route so streamed transcript
  * updates do not make the page's orchestration code own every control detail. */
-export function ConversationComposer({ workspaceCwd, status, activeSessionId, sessionStats, contextTokens, contextWindow, contextPercent, compactionEnabled, compactionThresholdPercent, working, promptDeliveryNotice, interactionPending, modelControlsDisabled, showWelcome, showScrollDown, composer, model, research, onScrollToBottom, onAbort, onRemoveWorkspaceReference }: ConversationComposerProps) {
+export function ConversationComposer({ workspaceCwd, status, activeSessionId, sessionStats, contextTokens, contextWindow, contextPercent, compactionEnabled, compactionThresholdPercent, working, promptDeliveryNotice, interactionPending, modelControlsDisabled, showWelcome, composer, model, research, onAbort, onRemoveWorkspaceReference }: ConversationComposerProps) {
   const { i18n, t } = useTranslation();
+  const mobile = useMediaQuery("(max-width: 767px)", false);
   const supportsSpeechRecognition = typeof window !== "undefined" && ("SpeechRecognition" in window || "webkitSpeechRecognition" in window);
   const { key: locationKey } = useLocation();
   const { sessionId: routeSessionId } = useParams();
@@ -220,21 +220,7 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
   };
 
   return (
-    <div className={cn("px-4 sm:px-8 shrink-0", showWelcome ? "py-0" : "pb-1 pt-1")}>
-      {!showWelcome && (
-        <div className="relative mx-auto max-w-[var(--conversation-composer-width)]">
-          {showScrollDown && (
-            <button
-              type="button"
-              aria-label={t("conversation.scrollToLatest")}
-              onClick={onScrollToBottom}
-              className="ui-popover absolute -top-11 left-1/2 z-10 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full text-muted transition-[background-color,color,transform,box-shadow] duration-fast ease-standard hover:-translate-y-0.5 hover:bg-surface-hover hover:text-text"
-            >
-              <ArrowDown size={15} />
-            </button>
-          )}
-        </div>
-      )}
+    <div className={cn("px-4 sm:px-8 shrink-0 max-md:max-h-[calc(var(--workspace-viewport-height,100dvh)*0.7)] max-md:overflow-y-auto pb-[max(0.5rem,env(safe-area-inset-bottom))] md:pb-1", showWelcome ? "pt-0 md:py-0" : "pt-1")}>
       <Suspense fallback={null}>
         <ComposerTodo />
       </Suspense>
@@ -353,7 +339,7 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
             inputRef={composer.inputRef}
             composing={composing}
             composingRef={composer.composingRef}
-            placeholder={composer.dragOver ? t("conversation.dropFiles") : research.prompt}
+            placeholder={composer.dragOver ? t("conversation.dropFiles") : mobile && research.prompt === t("conversation.defaultPrompt") ? t("conversation.mobilePrompt") : research.prompt}
           />
           <div className="composer-toolbar flex items-center justify-between gap-2 px-3 pb-2">
             <div className="composer-toolbar-start flex min-w-0 flex-wrap items-center gap-2">
@@ -362,7 +348,7 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
                 onClick={() => composer.fileInputRef.current?.click()}
                 aria-label={t("conversation.attach")}
                 title={t("conversation.attach")}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-input text-muted transition-colors hover:bg-surface-2 hover:text-text"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-input text-muted [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 transition-colors hover:bg-surface-2 hover:text-text"
               >
                 <Plus size={15} />
               </button>
@@ -410,14 +396,14 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
                     onClick={() => { void composer.handleSend().catch(() => undefined); }}
                     disabled={model.configuringModel || interactionPending || !model.selectedModel}
                     className={cn(
-                      "flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform,opacity] duration-fast ease-standard",
+                      "flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 transition-[background-color,color,transform,opacity] duration-fast ease-standard",
                       (model.selectedModel && !model.configuringModel && !interactionPending) ? "bg-text text-bg hover:opacity-90 active:scale-95" : "cursor-default bg-surface-2 text-muted",
                     )}
                   >
                     <ArrowUp size={16} />
                   </button>
                 ) : (
-                  <button type="button" aria-label={t("conversation.stopGeneration")} title={t("conversation.stopGeneration")} onClick={() => void onAbort().catch(() => undefined)} className="flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full bg-text text-bg transition-[background-color,color,transform] duration-fast ease-standard hover:bg-error-fill hover:text-accent-fg active:scale-95">
+                  <button type="button" aria-label={t("conversation.stopGeneration")} title={t("conversation.stopGeneration")} onClick={() => void onAbort().catch(() => undefined)} className="flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 bg-text text-bg transition-[background-color,color,transform] duration-fast ease-standard hover:bg-error-fill hover:text-accent-fg active:scale-95">
                     <Square size={14} fill="currentColor" />
                   </button>
                 )
@@ -428,7 +414,7 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
                   onClick={() => { void composer.handleSend().catch(() => undefined); }}
                   disabled={working || model.configuringModel || interactionPending || !model.selectedModel || (!activeSessionId && status === "connecting") || !canSend}
                   className={cn(
-                    "flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full transition-[background-color,color,transform,opacity] duration-fast ease-standard",
+                    "flex h-[var(--send-button-size)] w-[var(--send-button-size)] shrink-0 items-center justify-center rounded-full [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 transition-[background-color,color,transform,opacity] duration-fast ease-standard",
                     (model.selectedModel && !model.configuringModel && !interactionPending && (activeSessionId || status !== "connecting") && canSend) ? "bg-text text-bg hover:opacity-90 active:scale-95" : "cursor-default bg-surface-2 text-muted",
                   )}
                 >

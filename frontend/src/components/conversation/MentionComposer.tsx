@@ -372,7 +372,7 @@ export function MentionComposer({ cwd, value, mentions = [], entities, onChange,
         <div
           ref={mirrorRef}
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words p-3 text-sm leading-6 text-text [clip-path:inset(12px)]"
+          className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words p-3 text-base leading-6 md:text-sm text-text [clip-path:inset(12px)]"
         >
           {renderHighlighted(value, activeEntities)}
           {value.endsWith("\n") ? "\n" : null}
@@ -397,7 +397,7 @@ export function MentionComposer({ cwd, value, mentions = [], entities, onChange,
           onScroll={(event) => syncScroll(event.currentTarget)}
           placeholder={placeholder}
           rows={1}
-          className="relative z-10 block max-h-[160px] w-full resize-none bg-transparent p-3 text-sm leading-6 text-transparent caret-text outline-none placeholder:text-muted selection:bg-accent/25 focus-visible:outline-none"
+          className="relative z-10 block max-h-[160px] w-full resize-none bg-transparent p-3 text-base leading-6 md:text-sm text-transparent caret-text outline-none placeholder:text-muted selection:bg-accent/25 focus-visible:outline-none"
         />
       </div>
     </>

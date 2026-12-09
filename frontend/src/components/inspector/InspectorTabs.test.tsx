@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within, waitFor } from "@testi
 import { FeedbackContext } from "../feedback/feedback-context";
 import { InspectorCloseDialog } from "./InspectorCloseDialog";
 import { InspectorTabs } from "./InspectorTabs";
+import { LIGHTWEIGHT_PREVIEW_QUERY } from "./use-lightweight-preview";
 import { inspectorTabId, useUiStore } from "@/lib/ui";
 import type { FilePreviewInspector } from "../../types/thread";
 import i18n from "../../i18n";
@@ -54,6 +55,14 @@ afterEach(() => {
 });
 
 describe("InspectorTabs", () => {
+  it("shows the mobile fallback for notebook files without opening the notebook editor", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === LIGHTWEIGHT_PREVIEW_QUERY, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    useUiStore.getState().openInspector({ variant: "notebook-file", path: "analysis.ipynb", root: "workspace", cwd: "project" });
+    render(<Harness />);
+    expect(await screen.findByText(/Preview is available on desktop/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /run cell/i })).not.toBeInTheDocument();
+  });
+
   it("switches and closes file tabs", () => {
     const first = file("one.txt");
     const second = file("two.txt");

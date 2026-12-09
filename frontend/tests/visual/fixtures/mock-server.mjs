@@ -55,7 +55,7 @@ async function sendFile(res, filePath) {
   res.end(data);
 }
 
-function sendSse(res, sessionId) {
+function sendSse(res, sessionId, withApproval = false) {
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-cache, no-transform",
@@ -69,6 +69,17 @@ function sendSse(res, sessionId) {
   // the socket open (with periodic comments) holds EventSource in OPEN state,
   // so the UI shows the deterministic "ready" state instead of reconnecting.
   send("operation.settled", { type: "operation.settled", status: "completed", sessionId });
+  if (withApproval) {
+    send("interaction.requested", {
+      type: "interaction.requested",
+      sessionId,
+      requestId: "keyboard-approval",
+      kind: "permission",
+      method: "confirm",
+      title: "Allow file write?",
+      message: "Write a summary in the project workspace?",
+    });
+  }
   const keepAlive = setInterval(() => res.write(": keep-alive\n\n"), 15_000);
   const stop = () => clearInterval(keepAlive);
   res.on("close", stop);
@@ -188,7 +199,7 @@ async function handleApi(req, res, url) {
     }
     if (method === "GET" && sub === "/events") {
       log();
-      return sendSse(res, sessionId);
+      return sendSse(res, sessionId, req.headers["x-visual-pending-approval"] === "1");
     }
     if ((method === "POST" || method === "PATCH" || method === "PUT") && sub === "/title") {
       log();

@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NotebookEditor } from "./NotebookEditor";
+import { InspectorShell } from "../inspector/InspectorShell";
+import { LIGHTWEIGHT_PREVIEW_QUERY } from "../inspector/use-lightweight-preview";
 import { InspectorCloseDialog } from "../inspector/InspectorCloseDialog";
 import { useUiStore, inspectorTabId } from "@/lib/ui";
 import { readArtifact, writeArtifact } from "../../lib/files";
@@ -20,11 +22,13 @@ vi.mock("../../lib/notebook", () => ({
 const data = { variant: "notebook-file" as const, path: "notes.ipynb", cwd: "project", root: "workspace" as const };
 const id = inspectorTabId(data);
 
-function Harness() {
+function Harness({ responsive = false }: { responsive?: boolean }) {
   const isOpen = useUiStore((state) => state.inspectorTabs.some((tab) => tab.id === id));
   return (
     <>
-      {isOpen && <NotebookEditor path={data.path} root={data.root} cwd={data.cwd} tabId={id} compactHeader
+      {isOpen && responsive && <InspectorShell inspector={data} tabId={id} compactHeader
+        onClose={() => useUiStore.getState().closeInspectorTab(id)} />}
+      {isOpen && !responsive && <NotebookEditor path={data.path} root={data.root} cwd={data.cwd} tabId={id} compactHeader
         onClose={() => useUiStore.getState().closeInspectorTab(id)} />}
       <InspectorCloseDialog />
     </>
@@ -46,6 +50,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   useUiStore.getState().closeInspector();
 });
 
@@ -54,6 +59,33 @@ describe("NotebookEditor tab closing", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "print(2)" } });
   }
+
+  it("keeps notebook drafts registered while the lightweight fallback is displayed", async () => {
+    const media = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal("matchMedia", (query: string) => query === LIGHTWEIGHT_PREVIEW_QUERY ? media : { matches: false });
+    vi.mocked(writeArtifact).mockResolvedValue({ ok: true, path: data.path, size: 128 });
+    render(<Harness responsive />);
+    await editCell();
+
+    const setLightweight = (matches: boolean) => act(() => {
+      media.matches = matches;
+      media.dispatchEvent(new Event("change"));
+    });
+    setLightweight(true);
+    expect(await screen.findByText(/Preview is available on desktop/)).toBeVisible();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(useUiStore.getState().inspectorEdits[id]?.dirty).toBe(true);
+    setLightweight(false);
+    expect(await screen.findByText("2", { selector: ".hljs-number" })).toBeInTheDocument();
+    expect(readArtifact).toHaveBeenCalledTimes(1);
+
+    setLightweight(true);
+    act(() => useUiStore.getState().closeInspectorTab(id));
+    const dialog = await screen.findByRole("dialog", { name: "Unsaved changes" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save and close" }));
+    await vi.waitFor(() => expect(useUiStore.getState().inspectorTabs).toHaveLength(0));
+    expect(writeArtifact).toHaveBeenCalledExactlyOnceWith(data.path, data.root, data.cwd, expect.stringContaining("print(2)"));
+  });
 
   it("keeps the draft after a failed batch save and retries without duplicating a write", async () => {
     vi.mocked(writeArtifact).mockRejectedValueOnce(new Error("Write failed"))

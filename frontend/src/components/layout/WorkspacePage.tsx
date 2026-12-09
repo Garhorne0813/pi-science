@@ -19,7 +19,7 @@ export function BackToConversationLink({ to: destination, state }: { to?: string
   const sessionId = querySessionId || runtimeSessionId || readLastConversation(cwd);
   const root = `/workspace/${encodeURIComponent(cwd)}`;
   const to = destination ?? (targetsNewConversation ? `${root}/new` : sessionId ? `${root}/session/${encodeURIComponent(sessionId)}` : root);
-  return <Link to={to} state={state} className="mb-1.5 inline-flex min-h-7 items-center gap-1.5 rounded-input pr-2 text-ui-label font-medium text-accent transition-colors hover:bg-surface-hover"><ArrowLeft size={14} />{t("conversation.backToConversation")}</Link>;
+  return <Link to={to} state={state} className="mb-1.5 inline-flex min-h-7 items-center gap-1.5 [@media(pointer:coarse)]:min-h-11 rounded-input pr-2 text-ui-label font-medium text-accent transition-colors hover:bg-surface-hover"><ArrowLeft size={14} />{t("conversation.backToConversation")}</Link>;
 }
 
 const pageWidth = "mx-auto w-full max-w-[1120px] px-4 sm:px-6 lg:px-8";
@@ -39,7 +39,7 @@ export function WorkspacePage({
     return (
       <div className={cn("flex h-full min-h-0 flex-col bg-bg", className)}>
         <div className="shrink-0 overflow-hidden [scrollbar-gutter:stable]">
-          <div className={cn(pageWidth, "pt-6 lg:pt-8")}>{fixedHeader}</div>
+          <div className={cn(pageWidth, "pt-12 md:pt-6 lg:pt-8")}>{fixedHeader}</div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
           <div className={cn(pageWidth, "pb-6 pt-4 lg:pb-8", contentClassName)}>{children}</div>
@@ -49,7 +49,7 @@ export function WorkspacePage({
   }
   return (
     <div className={cn("h-full overflow-y-auto bg-bg [scrollbar-gutter:stable]", className)}>
-      <div className={cn(pageWidth, "py-6 lg:py-8", contentClassName)}>
+      <div className={cn(pageWidth, "pb-6 pt-12 md:pt-6 lg:py-8", contentClassName)}>
         {children}
       </div>
     </div>
@@ -73,7 +73,7 @@ export function WorkspacePageHeader({
 }) {
   return (
     <header className={cn("flex flex-col gap-3 border-b border-faint pb-4 md:flex-row md:items-start md:justify-between", className)}>
-      <div className="min-w-0">
+      <div className="min-w-0 max-md:pl-10">
         <BackToConversationLink to={backTo} state={backState} />
         <h1 className="text-[20px] font-semibold leading-7 tracking-[-0.02em] text-text">{title}</h1>
         {description && <div className="mt-1 max-w-[65ch] text-ui-label leading-5 text-muted md:overflow-hidden md:text-ellipsis md:whitespace-nowrap">{description}</div>}
