@@ -6,6 +6,7 @@ import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { cn, copyTextToClipboard, useUiStore } from "../../lib/ui";
 import { pinnedFileInspector, previewKindForName } from "../../lib/artifacts";
 import { preloadTablePreview } from "../inspector/table-preview-loader";
+import { useLightweightPreview } from "../inspector/use-lightweight-preview";
 import { absoluteWorkspacePath } from "../../lib/files/workspace-path";
 import { SIDEBAR_FILE_LIMIT, downloadWorkspaceFile, sortFileEntries, subscribeWorkspaceFileEvents, workspaceFiles, type WorkspaceGitLineStats } from "../../lib/workspace";
 import { baseName, createDraft, editErrorFor, parentDir, planCommit, projectEditRows, renameDraft, type EditRow, type FileKind, type InlineEditDraft } from "../../lib/workspace/inline-file-edit";
@@ -111,7 +112,7 @@ export function FileBrowser({
   const { t } = useTranslation();
   const { confirm, toast } = useFeedback();
   const coarsePointer = useMediaQuery("(pointer: coarse)", false);
-  const mobile = useMediaQuery("(max-width: 767px)", false);
+  const lightweight = useLightweightPreview();
   const fullTreeMode = mode === "page" || mode === "pane";
   const [entries, setEntries] = useState<FileListEntry[]>([]);
   // One inline name editor at a time, so no combination of state can render two inputs.
@@ -516,7 +517,7 @@ export function FileBrowser({
       toggleFolder(entry.compactRootPath ?? entry.path);
       return;
     }
-    if (!mobile && previewKindForName(entry.name) === "table") {
+    if (!lightweight && previewKindForName(entry.name) === "table") {
       void preloadTablePreview().catch(() => undefined);
     }
     // File-tree clicks resolve the newest published version first so the

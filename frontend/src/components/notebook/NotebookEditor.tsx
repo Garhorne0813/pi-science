@@ -42,6 +42,7 @@ export function NotebookEditor({
   onClose,
   controls,
   compactHeader = false,
+  suspended = false,
 }: {
   path: string;
   tabId?: string;
@@ -51,6 +52,7 @@ export function NotebookEditor({
   onClose: () => void;
   controls?: React.ReactNode;
   compactHeader?: boolean;
+  suspended?: boolean;
 }) {
   const { t } = useTranslation();
   const [cells, setCells] = useState<EditableCell[]>([]);
@@ -207,6 +209,10 @@ export function NotebookEditor({
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally { setOpeningJupyter(false); }
   };
+
+  // Keep a dirty draft and its save registration alive while the shell shows
+  // the lightweight fallback. The editor and its renderers can resume later.
+  if (suspended) return null;
 
   return (
     <div className="flex h-full flex-col bg-surface">

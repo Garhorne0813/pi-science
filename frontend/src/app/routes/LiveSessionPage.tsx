@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from "react";
 import type { ComponentType, ReactNode, Ref } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Braces, Loader2 } from "lucide-react";
+import { ArrowDown, Braces, Loader2 } from "lucide-react";
 import type { VirtuosoHandle, VirtuosoProps } from "react-virtuoso";
 import { getClient, getSessionName } from "../../lib/client/pi-science-client";
 import { queryClient } from "../../lib/client/query-client";
@@ -313,7 +313,7 @@ export function LiveSessionPage() {
                     ),
                   }}
                   itemContent={(_index, turn) => renderConversationTurnSlot(turn, (safeTurn) => (
-                    <div className="mx-auto w-full max-w-[calc(var(--conversation-content-width)+4rem)] px-8 pb-3">
+                    <div className="mx-auto w-full max-w-[calc(var(--conversation-content-width)+4rem)] px-4 pb-3 sm:px-8">
                       {renderTurn(safeTurn, conversationCodeRunner, actionTextByBlock)}
                       {showSuggestions && safeTurn.blocks.some((block) => block.id === suggestionAnchorBlockId) && (
                         <div className="mt-3 flex flex-wrap gap-2" aria-label={t("conversation.suggestions")}>
@@ -360,7 +360,17 @@ export function LiveSessionPage() {
             questionnaire={pendingQuestionnaire}
             onRespond={respondToInteraction}
           />
-          <div hidden={interactionPending}>
+          <div hidden={interactionPending} className="relative">
+            {!showWelcome && showScrollDown && (
+              <button
+                type="button"
+                aria-label={t("conversation.scrollToLatest")}
+                onClick={scrollToBottom}
+                className="ui-popover absolute bottom-full left-1/2 z-10 mb-2 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full text-muted transition-[background-color,color,transform,box-shadow] duration-fast ease-standard hover:-translate-y-0.5 hover:bg-surface-hover hover:text-text [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+              >
+                <ArrowDown size={15} />
+              </button>
+            )}
             <ConversationComposer
               workspaceCwd={workspaceCwd}
               status={status}
@@ -376,11 +386,9 @@ export function LiveSessionPage() {
               interactionPending={interactionPending}
               modelControlsDisabled={modelControlsDisabled}
               showWelcome={showWelcome}
-              showScrollDown={showScrollDown}
               composer={composer}
               model={model}
               research={research}
-              onScrollToBottom={scrollToBottom}
               onAbort={abort}
               onRemoveWorkspaceReference={removeWorkspaceReference}
             />

@@ -330,7 +330,7 @@ function WorkspaceMemory({ cwd }: { cwd: string }) {
               />
               <input
                 type="search"
-                className={inputClass + " w-full pl-9"}
+                className={inputClass + " w-full pl-9 max-md:text-base"}
                 aria-label={t("memory.search")}
                 placeholder={t("memory.search")}
                 maxLength={500}

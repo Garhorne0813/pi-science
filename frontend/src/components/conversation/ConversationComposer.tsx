@@ -7,7 +7,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "re
 import { useLocation, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
-import { ArrowDown, ArrowUp, File, FolderOpen, Plus, Square, X } from "lucide-react";
+import { ArrowUp, File, FolderOpen, Plus, Square, X } from "lucide-react";
 import type { QueuedMessage, SessionStats } from "../../lib/client/pi-science-client";
 import type { useComposer } from "../../hooks/useComposer";
 import type { useModelConfig } from "../../hooks/useModelConfig";
@@ -53,18 +53,16 @@ export interface ConversationComposerProps {
   interactionPending: boolean;
   modelControlsDisabled: boolean;
   showWelcome: boolean;
-  showScrollDown: boolean;
   composer: ComposerState;
   model: ModelState;
   research: ResearchState;
-  onScrollToBottom: () => void;
   onAbort: () => Promise<unknown>;
   onRemoveWorkspaceReference: (cwd: string, path: string, conversationKey?: string | null) => void;
 }
 
 /** The composer seat is kept separate from the route so streamed transcript
  * updates do not make the page's orchestration code own every control detail. */
-export function ConversationComposer({ workspaceCwd, status, activeSessionId, sessionStats, contextTokens, contextWindow, contextPercent, compactionEnabled, compactionThresholdPercent, working, promptDeliveryNotice, interactionPending, modelControlsDisabled, showWelcome, showScrollDown, composer, model, research, onScrollToBottom, onAbort, onRemoveWorkspaceReference }: ConversationComposerProps) {
+export function ConversationComposer({ workspaceCwd, status, activeSessionId, sessionStats, contextTokens, contextWindow, contextPercent, compactionEnabled, compactionThresholdPercent, working, promptDeliveryNotice, interactionPending, modelControlsDisabled, showWelcome, composer, model, research, onAbort, onRemoveWorkspaceReference }: ConversationComposerProps) {
   const { i18n, t } = useTranslation();
   const mobile = useMediaQuery("(max-width: 767px)", false);
   const supportsSpeechRecognition = typeof window !== "undefined" && ("SpeechRecognition" in window || "webkitSpeechRecognition" in window);
@@ -222,21 +220,7 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
   };
 
   return (
-    <div className={cn("px-4 sm:px-8 shrink-0 max-md:max-h-[70dvh] max-md:overflow-y-auto pb-[max(0.5rem,env(safe-area-inset-bottom))] md:pb-1", showWelcome ? "pt-0 md:py-0" : "pt-1")}>
-      {!showWelcome && (
-        <div className="relative mx-auto max-w-[var(--conversation-composer-width)]">
-          {showScrollDown && (
-            <button
-              type="button"
-              aria-label={t("conversation.scrollToLatest")}
-              onClick={onScrollToBottom}
-              className="ui-popover absolute -top-11 left-1/2 z-10 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full text-muted transition-[background-color,color,transform,box-shadow] duration-fast ease-standard hover:-translate-y-0.5 hover:bg-surface-hover hover:text-text"
-            >
-              <ArrowDown size={15} />
-            </button>
-          )}
-        </div>
-      )}
+    <div className={cn("px-4 sm:px-8 shrink-0 max-md:max-h-[calc(var(--workspace-viewport-height,100dvh)*0.7)] max-md:overflow-y-auto pb-[max(0.5rem,env(safe-area-inset-bottom))] md:pb-1", showWelcome ? "pt-0 md:py-0" : "pt-1")}>
       <Suspense fallback={null}>
         <ComposerTodo />
       </Suspense>

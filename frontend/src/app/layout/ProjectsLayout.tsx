@@ -166,6 +166,7 @@ export function ProjectsLayout() {
   const isFilesPage = useMatch("/workspace/:cwd/files") !== null;
   const activeCwd = useWorkspaceCwd();
   const isWorkspace = !!activeCwd;
+  const shellRef = useRef<HTMLDivElement>(null);
   const isProjectsHome = !isWorkspace && location.pathname === "/";
   const drawerOpen = isWorkspace && narrowViewport && !contextPanelCollapsed;
   const workspaceRoot = activeCwd ? `/workspace/${encodeURIComponent(activeCwd)}` : "";
@@ -323,8 +324,34 @@ export function ProjectsLayout() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [drawerOpen, closeContextPanel]);
 
+  useEffect(() => {
+    const shell = shellRef.current;
+    const viewport = window.visualViewport;
+    if (!isWorkspace || !shell || !viewport) return;
+    const updateViewport = () => {
+      // Mobile browsers can resize or pan only the visual viewport for the
+      // on-screen keyboard. Keep the workspace within that visible area.
+      if (viewport.scale === 1 && viewport.height < window.innerHeight - 1) {
+        shell.style.setProperty("--workspace-viewport-height", `${viewport.height}px`);
+        shell.style.top = `${viewport.offsetTop}px`;
+      } else {
+        shell.style.removeProperty("--workspace-viewport-height");
+        shell.style.removeProperty("top");
+      }
+    };
+    updateViewport();
+    viewport.addEventListener("resize", updateViewport);
+    viewport.addEventListener("scroll", updateViewport);
+    return () => {
+      viewport.removeEventListener("resize", updateViewport);
+      viewport.removeEventListener("scroll", updateViewport);
+      shell.style.removeProperty("--workspace-viewport-height");
+      shell.style.removeProperty("top");
+    };
+  }, [isWorkspace]);
+
   return (
-    <div className="relative flex h-dvh w-screen overflow-hidden bg-bg text-text">
+    <div ref={shellRef} className="relative flex h-[var(--workspace-viewport-height,100dvh)] w-screen overflow-hidden bg-bg text-text">
       <a href="#main-content" inert={drawerOpen} aria-hidden={drawerOpen || undefined} className="fixed left-3 top-3 z-[200] -translate-y-20 rounded-input bg-accent-fill px-3 py-2 text-sm text-accent-fg transition-transform focus:translate-y-0">
         {t("common.skipToContent", { defaultValue: "Skip to content" })}
       </a>

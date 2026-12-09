@@ -3,10 +3,11 @@
  *  write API, and binary files never offer editing. */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { FilePreviewInspector } from "./FilePreviewInspector";
+import { LIGHTWEIGHT_PREVIEW_QUERY } from "./use-lightweight-preview";
 import { FeedbackContext } from "../feedback/feedback-context";
 import type { FilePreviewInspector as FilePreviewInspectorT } from "../../types/thread";
 import i18n from "../../i18n";
@@ -83,6 +84,29 @@ afterEach(() => {
 });
 
 describe("FilePreviewInspector edit capability", () => {
+  it.each(["data.csv", "data.txt"])("preserves the %s draft when preview capabilities change", async filename => {
+    const media = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal("matchMedia", (query: string) => query === LIGHTWEIGHT_PREVIEW_QUERY ? media : { matches: false });
+    renderInspector(filename, filename, "text", "a,b\n1,2");
+    fireEvent.click(await screen.findByRole("button", { name: "Edit file" }));
+    const draft = screen.getByRole("textbox", { name: `Edit ${filename}` });
+    fireEvent.change(draft, { target: { value: "a,b\n3,4" } });
+    act(() => {
+      media.matches = true;
+      media.dispatchEvent(new Event("change"));
+    });
+    expect(draft).toHaveValue("a,b\n3,4");
+    expect(draft).toHaveAttribute("readonly");
+
+    act(() => {
+      media.matches = false;
+      media.dispatchEvent(new Event("change"));
+    });
+    expect(draft).toHaveValue("a,b\n3,4");
+    expect(draft).not.toHaveAttribute("readonly");
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
+    await waitFor(() => expect(writeCalls).toEqual([{ path: filename, content: "a,b\n3,4" }]));
+  });
   it("reveals the previewed workspace file in the file tree", () => {
     renderInspector("reports/final.md", "final.md", "text", "done");
     fireEvent.click(screen.getByRole("button", { name: "More file actions" }));
@@ -276,10 +300,10 @@ describe("FilePreviewInspector edit capability", () => {
 
 describe("mobile lightweight preview", () => {
   beforeEach(() => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 767px)", media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === LIGHTWEIGHT_PREVIEW_QUERY, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   });
 
-  it.each(["structure.pdb", "data.h5", "model.nc", "analysis.ipynb"])("does not read %s and shows the desktop fallback", async (filename) => {
+  it.each(["structure.pdb", "data.h5", "model.nc", "analysis.ipynb", "table.parquet", "sample.dos", "sample.qcode", "sample.anom", "sample.phase", "EIGENVAL", "slides.pptx"])("does not read %s and shows the desktop fallback", async (filename) => {
     renderInspector(filename, filename);
     expect(await screen.findByRole("status")).toHaveTextContent("Preview is available on desktop");
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes(filename))).toBe(false);

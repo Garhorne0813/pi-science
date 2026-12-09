@@ -357,9 +357,10 @@ export function ProjectsPage() {
                 <span className="hidden sm:inline">{t("projects.openFolder")}</span>
               </button>
               <button type="button" onClick={openCreateDialog} disabled={creating || importingFolder}
-                className="inline-flex h-control items-center gap-1.5 whitespace-nowrap rounded-input bg-text px-3 text-ui-caption font-medium text-bg transition-opacity hover:opacity-90 disabled:opacity-50 sm:gap-2 sm:px-4 sm:text-ui-label">
+                title={t("projects.newWorkspace")}
+                className="inline-flex h-control items-center gap-1.5 whitespace-nowrap rounded-input bg-text px-3 text-ui-caption font-medium text-bg transition-opacity hover:opacity-90 disabled:opacity-50 sm:gap-2 sm:px-4 sm:text-ui-label max-[420px]:w-control max-[420px]:justify-center max-[420px]:px-0">
                 {creating ? <Loader2 size={15} className="shrink-0 animate-spin" /> : <Plus size={15} className="shrink-0" />}
-                {t("projects.newWorkspace")}
+                <span className="max-[420px]:sr-only">{t("projects.newWorkspace")}</span>
               </button>
             </div>
           </nav>
@@ -441,29 +442,31 @@ export function ProjectsPage() {
                   {search && <button type="button" onClick={() => setSearch("")} aria-label={t("projects.clearSearch")}
                     className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted hover:text-text"><X size={14} /></button>}
                 </div>
-                <SettingsSelectMenu
-                  variant="compact"
-                  align="end"
-                  ariaLabel={t("projects.sortLabel")}
-                  value={sort}
-                  options={[
-                    { value: "recent", label: t("projects.sortRecent") },
-                    { value: "name", label: t("projects.sortName") },
-                    { value: "sessions", label: t("projects.sortSessions") },
-                  ]}
-                  onSelect={(next) => setSort(next as ProjectSort)}
-                  className="h-control bg-surface-2/85 hover:bg-surface-hover"
-                />
-                <ToggleButtonGroup
-                  type="single"
-                  size="sm"
-                  label={t("projects.viewLabel")}
-                  value={viewMode}
-                  onChange={(next) => { if (next === "grid" || next === "list") setViewMode(next); }}
-                >
-                  <ToggleButton value="grid" label={t("projects.gridView")} icon={<Grid2X2 size={15} />} isIconOnly />
-                  <ToggleButton value="list" label={t("projects.listView")} icon={<LayoutList size={15} />} isIconOnly />
-                </ToggleButtonGroup>
+                <div className="flex flex-wrap items-center gap-2">
+                  <SettingsSelectMenu
+                    variant="compact"
+                    align="end"
+                    ariaLabel={t("projects.sortLabel")}
+                    value={sort}
+                    options={[
+                      { value: "recent", label: t("projects.sortRecent") },
+                      { value: "name", label: t("projects.sortName") },
+                      { value: "sessions", label: t("projects.sortSessions") },
+                    ]}
+                    onSelect={(next) => setSort(next as ProjectSort)}
+                    className="h-control bg-surface-2/85 hover:bg-surface-hover"
+                  />
+                  <ToggleButtonGroup
+                    type="single"
+                    size="sm"
+                    label={t("projects.viewLabel")}
+                    value={viewMode}
+                    onChange={(next) => { if (next === "grid" || next === "list") setViewMode(next); }}
+                  >
+                    <ToggleButton value="grid" label={t("projects.gridView")} icon={<Grid2X2 size={15} />} isIconOnly />
+                    <ToggleButton value="list" label={t("projects.listView")} icon={<LayoutList size={15} />} isIconOnly />
+                  </ToggleButtonGroup>
+                </div>
               </div>
             </div>
 
@@ -552,7 +555,7 @@ export function ProjectsPage() {
       )}
       {createDialogOpen && <Modal title={t("projects.createTitle")} onClose={() => { if (!creating) setCreateDialogOpen(false); }} footer={<div className="flex justify-end gap-2"><button type="button" disabled={creating} onClick={() => setCreateDialogOpen(false)} className="min-h-9 rounded-input border border-border px-3 text-ui-caption text-text hover:bg-surface-hover disabled:opacity-40">{t("common.cancel")}</button><button type="button" disabled={creating || !createName.trim()} onClick={() => void handleCreate()} className="min-h-9 rounded-input bg-text px-3 text-ui-caption font-medium text-bg disabled:opacity-40">{creating ? <Loader2 size={14} className="animate-spin" /> : t("projects.createAction")}</button></div>}>
         <label className="block text-ui-caption font-medium text-text" htmlFor="new-project-name">{t("projects.nameLabel")}</label>
-        <input id="new-project-name" autoFocus data-autofocus disabled={creating} value={createName} onChange={event => setCreateName(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void handleCreate(); } }} placeholder={t("projects.namePlaceholder")} className="mt-2 min-h-10 w-full rounded-input border border-border bg-bg px-3 py-2 text-ui-label text-text outline-none focus:border-accent disabled:opacity-60" />
+        <input id="new-project-name" autoFocus data-autofocus disabled={creating} value={createName} onChange={event => setCreateName(event.target.value)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void handleCreate(); } }} placeholder={t("projects.namePlaceholder")} className="mt-2 min-h-10 w-full rounded-input border border-border bg-bg px-3 py-2 text-ui-label text-text outline-none focus:border-accent disabled:opacity-60 max-md:text-base" />
       </Modal>}
     </ErrorBoundary>
   );
