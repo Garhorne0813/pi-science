@@ -72,6 +72,7 @@ export function ToolsPage() {
     if (section) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.key !== "/") return;
+      if (document.querySelector('[role="dialog"]')) return;
       const target = event.target as HTMLElement | null;
       if (target && typeof target.closest === "function" && target.closest("input, textarea, select, [contenteditable='true']")) return;
       if (!searchRef.current) return;
