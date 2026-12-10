@@ -92,6 +92,10 @@ export interface RuntimeState {
   sessionsCursor: string | null;
   sessionsHasMore: boolean;
   sessionsLoading: boolean;
+  /** The current workspace's first session page has loaded successfully. */
+  sessionsLoaded: boolean;
+  /** First-page failure for the current workspace; null after a successful load. */
+  sessionsLoadError: string | null;
   activeSessionId: string | null;
   draftApproval?: { cwd: string; approval: NonNullable<CreateSessionRequest["initialApproval"]> } | null;
   draftModelSelection?: { cwd: string; selection: ModelSelection } | null;

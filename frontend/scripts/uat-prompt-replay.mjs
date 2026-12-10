@@ -109,7 +109,7 @@ try {
   // explicit blank landing, whose history state also survives the reload below
   // and keeps the app from auto-navigating away after it.
   await page.waitForTimeout(3_000);
-  await page.getByTitle("New conversation").click();
+  await page.locator("#workspace-context-panel").getByRole("button", { name: "New research", exact: true }).click();
   await page.waitForFunction(() => !/\/session\//.test(window.location.pathname), undefined, { timeout: 20_000 });
   if (sessionIdFromUrl(page.url())) failure(`Could not reach the blank landing: ${page.url()}`);
   const composer = page.getByPlaceholder(/Enter a research question|Ask anything/);

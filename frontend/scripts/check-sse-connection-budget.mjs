@@ -241,7 +241,7 @@ try {
   await memoryPage.route("**/api/memory/summary**", (route) =>
     route.fulfill({ json: { pendingCount, enabled:true, count:pendingCount } }));
   await openSession(memoryPage);
-  const badge = memoryPage.getByRole("link", { name: /^Memory/ });
+  const badge = memoryPage.getByRole("button", { name: /^Research memory/ });
   await badge.getByText("1", { exact: true }).waitFor();
   await setHidden(memoryPage, true);
   await waitForNoActiveSources(memoryPage, "Memory hidden");

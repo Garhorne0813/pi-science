@@ -23,7 +23,7 @@ async function openSidebarFile(page: import("@playwright/test").Page, testInfo: 
   // embedded tree. Scoping to the panel element guarantees the click lands on
   // the real file browser row, not on the conversation's artifact strip
   // (which would render report.md without the panel being involved).
-  await page.locator("#workspace-context-panel").getByRole("button", { name: "Files", exact: true }).click();
+  await page.getByRole("button", { name: "Show file tree", exact: true }).click();
   const tree = page.getByRole("region", { name: "Workspace file tree" });
   await tree.getByRole("button", { name: "analysis", exact: true }).click();
   const fileRow = tree.getByRole("button", { name: "report.md" });
@@ -93,11 +93,11 @@ test("representative ordinary and scientific previews share responsive chrome", 
   });
   await page.goto(workspaceRoute(VISUAL_CWD));
   await waitForConversationSettled(page);
-  await page.locator("#workspace-context-panel").getByRole("button", { name: "Files", exact: true }).click();
+  await page.getByRole("button", { name: "Show file tree", exact: true }).click();
   const tree = page.getByRole("region", { name: "Workspace file tree" });
   for (const name of Object.keys(previewFiles)) {
     if (!(await tree.isVisible())) {
-      await page.locator("#workspace-context-panel").getByRole("button", { name: "Files", exact: true }).click();
+      await page.getByRole("button", { name: "Show file tree", exact: true }).click();
     }
     await tree.getByRole("button", { name, exact: true }).click();
     const panel = page.getByRole("tabpanel").filter({ has: page.locator('[data-variant="file"]') });
@@ -326,7 +326,7 @@ test("iframe keyboard navigation contains focus and prioritizes native dialogs",
   });
   await page.goto(workspaceRoute(VISUAL_CWD));
   await waitForConversationSettled(page);
-  await page.locator("#workspace-context-panel").getByRole("button", { name: "Files", exact: true }).click();
+  await page.getByRole("button", { name: "Show file tree", exact: true }).click();
   const tree = page.getByRole("region", { name: "Workspace file tree" });
   await tree.getByRole("button", { name: "focus.html", exact: true }).click();
   await chooseLayout(page, "Focus file");
@@ -425,8 +425,7 @@ for (const newConversation of [false, true]) {
     const initialPath = new URL(page.url()).pathname;
     const input = page.getByRole("combobox", { name: "Message", exact: true });
     await input.fill("Keep this chat draft");
-    const sidebar = page.locator("#workspace-context-panel");
-    await sidebar.getByRole("button", { name: "Files", exact: true }).click();
+    await page.getByRole("button", { name: "Show file tree", exact: true }).click();
     await page.getByRole("region", { name: "Workspace file tree" }).getByRole("button", { name: "sample.svg", exact: true }).click();
     await chooseLayout(page, "Expand preview panel");
     const image = page.getByRole("img", { name: "sample.svg", exact: true });

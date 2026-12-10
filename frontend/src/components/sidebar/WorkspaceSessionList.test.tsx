@@ -22,6 +22,9 @@ beforeEach(() => {
     cwd,
     sessions: [{ id: "session-a", cwd, name: "Alpha" }, { id: "session-b", cwd, name: "Beta" }],
     activeSessionId: null,
+    sessionsLoading: false,
+    sessionsLoaded: false,
+    sessionsLoadError: null,
     working: false,
   });
 });
@@ -41,11 +44,11 @@ function LocationProbe() {
   return <p data-testid="location">{useLocation().pathname}</p>;
 }
 
-function renderList(query = "") {
+function renderList() {
   return render(
     <MemoryRouter initialEntries={["/elsewhere"]}>
       <FeedbackProvider>
-        <WorkspaceSessionList cwd={cwd} query={query} />
+        <WorkspaceSessionList cwd={cwd} />
         <LocationProbe />
       </FeedbackProvider>
     </MemoryRouter>,
@@ -53,7 +56,7 @@ function renderList(query = "") {
 }
 
 async function openMenu(name: string) {
-  const trigger = screen.getByRole("button", { name: `Manage conversation: ${name}` });
+  const trigger = screen.getByRole("button", { name: `Manage research: ${name}` });
   fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
   fireEvent.click(trigger);
   return screen.findByRole("menu");
@@ -61,8 +64,8 @@ async function openMenu(name: string) {
 
 async function openRename(name: string) {
   const menu = await openMenu(name);
-  fireEvent.click(within(menu).getByRole("menuitem", { name: "Rename conversation" }));
-  return within(await screen.findByRole("dialog")).getByLabelText("Rename conversation");
+  fireEvent.click(within(menu).getByRole("menuitem", { name: "Rename research" }));
+  return within(await screen.findByRole("dialog")).getByLabelText("Rename research");
 }
 
 it.each(["text", "references"] as const)("stays on a workspace history entry that owns unsent %s", async (kind) => {
@@ -105,13 +108,13 @@ describe("conversation menu actions", () => {
 
     const menu = await openMenu("Alpha");
     expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
-      "Rename conversation",
-      "Regenerate title with AI",
-      "Fork conversation",
-      "Delete conversation",
+      "Rename research",
+      "Regenerate research title with AI",
+      "Fork research",
+      "Delete research",
     ]);
 
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "Rename conversation" }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Rename research" }));
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
     expect(screen.getByTestId("location")).toHaveTextContent("/elsewhere");
     expect(fetchMock).not.toHaveBeenCalled();
@@ -173,7 +176,7 @@ describe("conversation menu actions", () => {
     fireEvent.change(input, { target: { value: "Renamed" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    expect(await screen.findByRole("button", { name: "Manage conversation: Renamed" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Manage research: Renamed" })).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(String(fetchMock.mock.calls[0][0])).toBe(`/api/sessions/session-a/title?cwd=${encodeURIComponent(cwd)}`);
@@ -190,7 +193,7 @@ describe("conversation menu actions", () => {
     expect(await within(screen.getByRole("dialog")).findByRole("alert")).toHaveTextContent("boom");
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByRole("textbox")).toHaveValue("Renamed");
-    expect(screen.getByRole("button", { name: "Manage conversation: Alpha" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Manage research: Alpha" })).toBeInTheDocument();
   });
 
   it("disables only the regenerating session while its title request is pending", async () => {
@@ -198,17 +201,17 @@ describe("conversation menu actions", () => {
     renderList();
 
     const menu = await openMenu("Alpha");
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "Regenerate title with AI" }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Regenerate research title with AI" }));
     await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
 
     const pendingMenu = await openMenu("Alpha");
-    const pendingItem = within(pendingMenu).getByRole("menuitem", { name: "Regenerate title with AI" });
+    const pendingItem = within(pendingMenu).getByRole("menuitem", { name: "Regenerate research title with AI" });
     expect(pendingItem).toHaveAttribute("aria-disabled", "true");
     expect(pendingItem.querySelector(".animate-spin")).not.toBeNull();
     fireEvent.keyDown(pendingMenu, { key: "Escape" });
 
     const otherMenu = await openMenu("Beta");
-    expect(within(otherMenu).getByRole("menuitem", { name: "Regenerate title with AI" })).not.toHaveAttribute("aria-disabled", "true");
+    expect(within(otherMenu).getByRole("menuitem", { name: "Regenerate research title with AI" })).not.toHaveAttribute("aria-disabled", "true");
   });
 
   it("disables regenerate for the running session only", async () => {
@@ -217,11 +220,11 @@ describe("conversation menu actions", () => {
     renderList();
 
     const menu = await openMenu("Alpha");
-    expect(within(menu).getByRole("menuitem", { name: "Regenerate title with AI" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(menu).getByRole("menuitem", { name: "Regenerate research title with AI" })).toHaveAttribute("aria-disabled", "true");
     fireEvent.keyDown(menu, { key: "Escape" });
 
     const otherMenu = await openMenu("Beta");
-    expect(within(otherMenu).getByRole("menuitem", { name: "Regenerate title with AI" })).not.toHaveAttribute("aria-disabled", "true");
+    expect(within(otherMenu).getByRole("menuitem", { name: "Regenerate research title with AI" })).not.toHaveAttribute("aria-disabled", "true");
   });
 
   it("shows the title the regeneration produced", async () => {
@@ -230,9 +233,9 @@ describe("conversation menu actions", () => {
     renderList();
 
     const menu = await openMenu("Alpha");
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "Regenerate title with AI" }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Regenerate research title with AI" }));
 
-    expect(await screen.findByRole("button", { name: "Manage conversation: AlphaFold structural analysis" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Manage research: AlphaFold structural analysis" })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: "POST" });
   });
@@ -243,16 +246,16 @@ describe("conversation menu actions", () => {
     renderList();
 
     const menu = await openMenu("Alpha");
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "Regenerate title with AI" }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Regenerate research title with AI" }));
     await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
 
     // The menu is gone, the request is not: the row still says so.
     expect(screen.getByText("Generating title").closest("[role=status]")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Manage conversation: Alpha" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Manage research: Alpha" })).toBeInTheDocument();
 
     release(jsonResponse({ ok: true, title: "AlphaFold", revision: 1 }));
     await waitFor(() => expect(screen.queryByText("Generating title")).not.toBeInTheDocument());
-    expect(await screen.findByRole("button", { name: "Manage conversation: AlphaFold" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Manage research: AlphaFold" })).toBeInTheDocument();
   });
 
   it("drops the generating indicator on failure and keeps the old title", async () => {
@@ -260,10 +263,10 @@ describe("conversation menu actions", () => {
     renderList();
 
     const menu = await openMenu("Alpha");
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "Regenerate title with AI" }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Regenerate research title with AI" }));
 
     await waitFor(() => expect(screen.queryByText("Generating title")).not.toBeInTheDocument());
-    expect(screen.getByRole("button", { name: "Manage conversation: Alpha" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Manage research: Alpha" })).toBeInTheDocument();
     expect(await screen.findByText("Unable to generate a title")).toBeInTheDocument();
   });
 
@@ -272,10 +275,10 @@ describe("conversation menu actions", () => {
     renderList();
 
     const menu = await openMenu("Alpha");
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "Regenerate title with AI" }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Regenerate research title with AI" }));
 
     await waitFor(() => expect(screen.queryByText("Generating title")).not.toBeInTheDocument());
-    expect(screen.getByRole("button", { name: "Manage conversation: Alpha" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Manage research: Alpha" })).toBeInTheDocument();
     expect(screen.queryByText("Unable to generate a title")).not.toBeInTheDocument();
   });
 
@@ -294,7 +297,7 @@ describe("conversation menu actions", () => {
     expect(input).toBeDisabled();
 
     release(jsonResponse({ ok: true, title: "Renamed" }));
-    expect(await screen.findByRole("button", { name: "Manage conversation: Renamed" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Manage research: Renamed" })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
@@ -303,7 +306,7 @@ describe("conversation menu actions", () => {
     renderList();
 
     expect(screen.queryByRole("menu")).toBeNull();
-    const triggerBefore = screen.getByRole("button", { name: "Manage conversation: Alpha" });
+    const triggerBefore = screen.getByRole("button", { name: "Manage research: Alpha" });
     expect(triggerBefore).toHaveAttribute("aria-haspopup", "menu");
     expect(triggerBefore).toHaveAttribute("aria-expanded", "false");
 
@@ -311,18 +314,18 @@ describe("conversation menu actions", () => {
     fireEvent.keyDown(triggerBefore, { key: "Enter" });
     const menu = await screen.findByRole("menu");
     expect(triggerBefore).toHaveAttribute("aria-expanded", "true");
-    expect(within(menu).getByRole("menuitem", { name: "Rename conversation" })).toHaveFocus();
+    expect(within(menu).getByRole("menuitem", { name: "Rename research" })).toHaveFocus();
 
     fireEvent.keyDown(menu, { key: "ArrowDown" });
-    expect(within(menu).getByRole("menuitem", { name: "Regenerate title with AI" })).toHaveFocus();
+    expect(within(menu).getByRole("menuitem", { name: "Regenerate research title with AI" })).toHaveFocus();
     fireEvent.keyDown(menu, { key: "End" });
-    expect(within(menu).getByRole("menuitem", { name: "Delete conversation" })).toHaveFocus();
+    expect(within(menu).getByRole("menuitem", { name: "Delete research" })).toHaveFocus();
     fireEvent.keyDown(menu, { key: "Home" });
-    expect(within(menu).getByRole("menuitem", { name: "Rename conversation" })).toHaveFocus();
+    expect(within(menu).getByRole("menuitem", { name: "Rename research" })).toHaveFocus();
 
     fireEvent.keyDown(menu, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    const triggerAfter = screen.getByRole("button", { name: "Manage conversation: Alpha" });
+    const triggerAfter = screen.getByRole("button", { name: "Manage research: Alpha" });
     expect(triggerAfter).toBe(triggerBefore);
     await waitFor(() => expect(triggerAfter).toHaveFocus());
   });
@@ -342,34 +345,21 @@ describe("conversation menu actions", () => {
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   });
 
-  it("closes the shared menu when the active session is filtered out by query or title change", async () => {
+  it("closes the shared menu when the open session leaves the list", async () => {
     vi.stubGlobal("fetch", vi.fn());
-    const view = renderList("");
+    renderList();
 
     await openMenu("Alpha");
     expect(screen.getByRole("menu")).toBeInTheDocument();
-
-    // Filter out Alpha via search query without removing it from store sessions.
-    view.rerender(
-      <MemoryRouter initialEntries={["/elsewhere"]}>
-        <FeedbackProvider>
-          <WorkspaceSessionList cwd={cwd} query="Beta" />
-          <LocationProbe />
-        </FeedbackProvider>
-      </MemoryRouter>,
-    );
+    act(() => {
+      useRuntimeStore.setState({ sessions: [{ id: "session-b", cwd, name: "Beta" }] });
+    });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 
-    // Open menu on Beta while filtered, then change Beta's title so it no longer matches "Beta".
     await openMenu("Beta");
     expect(screen.getByRole("menu")).toBeInTheDocument();
     act(() => {
-      useRuntimeStore.setState({
-        sessions: [
-          { id: "session-a", cwd, name: "Alpha" },
-          { id: "session-b", cwd, name: "Gamma" },
-        ],
-      });
+      useRuntimeStore.setState({ sessions: [] });
     });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   });
@@ -378,7 +368,7 @@ describe("conversation menu actions", () => {
     vi.stubGlobal("fetch", vi.fn());
     renderList();
 
-    const trigger = screen.getByRole("button", { name: "Manage conversation: Alpha" });
+    const trigger = screen.getByRole("button", { name: "Manage research: Alpha" });
     await openMenu("Alpha");
     expect(screen.getByRole("menu")).toBeInTheDocument();
 

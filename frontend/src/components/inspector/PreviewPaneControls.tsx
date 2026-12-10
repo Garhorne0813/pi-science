@@ -7,9 +7,11 @@ import { IconButton } from "../ui/Icon";
 export function PreviewFileTreeToggle() {
   const { t } = useTranslation();
   const open = useUiStore((state) => state.fileTreeOpen);
+  const inspectorOpen = useUiStore((state) => state.inspectorOpen);
   const setOpen = useUiStore((state) => state.setFileTreeOpen);
-  return <IconButton icon={FolderTree} iconSize="sm" label={t(open ? "files.hideTree" : "files.showTree")} size="standard"
-    data-preview-tree-toggle="" className="preview-touch-control" aria-pressed={open} onClick={() => setOpen(!open)} />;
+  const visible = open && inspectorOpen;
+  return <IconButton icon={FolderTree} iconSize="sm" label={t(visible ? "files.hideTree" : "files.showTree")} size="standard"
+    data-preview-tree-toggle="" className="preview-touch-control" aria-pressed={visible} onClick={() => setOpen(!visible)} />;
 }
 
 export function PreviewPaneControls({ embedded = false, inert = false, showFileTreeToggle = false, layoutControl }: {

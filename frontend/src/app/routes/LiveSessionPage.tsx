@@ -255,7 +255,11 @@ export function LiveSessionPage() {
             <IconButton icon={Braces} iconSize="sm" size="standard" label={t("notebook.openSessionKernel")}
               className="preview-touch-control" onClick={() => openInspector({ variant: "notebook-panel" })} />
           )}
-          <SessionExecutionButton cwd={workspaceCwd} sessionId={sessionId} onOpen={() => setSearchParams({ view: "runs" })} />
+          <SessionExecutionButton cwd={workspaceCwd} sessionId={sessionId} onOpen={() => setSearchParams((previous) => {
+            const next = new URLSearchParams(previous);
+            next.set("view", "runs");
+            return next;
+          })} />
         </div>
         {working && <div aria-hidden="true" className="stream-header-bar" />}
       </header>}

@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { useEffect } from "react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { FeedbackContext } from "../../components/feedback/feedback-context";
@@ -6,6 +7,7 @@ import i18n from "../../i18n";
 import { readArtifact, writeArtifact } from "../../lib/files";
 import { notebookRuntime } from "../../lib/notebook";
 import { inspectorTabId, useUiStore } from "../../lib/ui";
+import { clearNavigationGuards, registerNavigationGuard } from "../../lib/navigation-guard";
 import { WorkspaceProvider } from "../../lib/workspace";
 import { ProjectsLayout } from "./ProjectsLayout";
 
@@ -46,9 +48,22 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearNavigationGuards();
   useUiStore.setState({ inspectorCloseRequest: null, inspectorEdits: {}, fileTreeOpen: false });
   useUiStore.getState().closeInspector();
 });
+
+let pageGuardAllows = false;
+const pageGuardResolve = vi.fn(async () => pageGuardAllows);
+function PageGuardProbe() {
+  useEffect(() => registerNavigationGuard({
+    id: "test-page-guard",
+    order: 0,
+    shouldBlock: ({ current, next }) => current.pathname !== next.pathname,
+    resolve: pageGuardResolve,
+  }), []);
+  return <span>Workspace session</span>;
+}
 
 async function mountWithDrafts() {
   const router = createMemoryRouter([{
@@ -82,6 +97,34 @@ async function expectDrafts() {
 }
 
 describe("workspace navigation with open inspector drafts", () => {
+  it("resolves a page guard before the inspector save guard", async () => {
+    pageGuardAllows = false;
+    pageGuardResolve.mockClear();
+    const router = createMemoryRouter([{
+      element: <WorkspaceProvider><ProjectsLayout /></WorkspaceProvider>,
+      children: [{ path: "workspace/:cwd/session/:sessionId", element: <PageGuardProbe /> }],
+    }], { initialEntries: [route(destination), route(source)], initialIndex: 1 });
+    render(<FeedbackContext.Provider value={{ toast: vi.fn(), confirm: async () => true }}>
+      <RouterProvider router={router} />
+    </FeedbackContext.Provider>);
+
+    act(() => useUiStore.getState().openInspector(text));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit file" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Edit report.txt" }), { target: { value: textDraft } });
+
+    await act(async () => router.navigate(route(destination)));
+    await waitFor(() => expect(pageGuardResolve).toHaveBeenCalledTimes(1));
+    expect(router.state.location.pathname).toBe(route(source));
+    expect(screen.queryByRole("dialog", { name: "Unsaved changes" })).not.toBeInTheDocument();
+    expect(useUiStore.getState().inspectorEdits[inspectorTabId(text)]?.dirty).toBe(true);
+
+    pageGuardAllows = true;
+    await act(async () => router.navigate(route(destination)));
+    const confirm = await screen.findByRole("dialog", { name: "Unsaved changes" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Discard changes" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe(route(destination)));
+  });
+
   it("keeps the original route, drafts, and Notebook session when Back is cancelled", async () => {
     const router = await mountWithDrafts();
     await act(async () => router.navigate(-1));
@@ -156,7 +199,7 @@ describe("workspace navigation with open inspector drafts", () => {
     expect(router.state.location.pathname).toBe(route(source));
     expect(within(confirm).getByText(notebook.path)).toBeInTheDocument();
     fireEvent.click(within(confirm).getByRole("button", { name: "Discard changes" }));
-    expect(router.state.location.pathname).toBe(route(destination));
+    await waitFor(() => expect(router.state.location.pathname).toBe(route(destination)));
     expect(writeArtifact).not.toHaveBeenCalled();
     expect(useUiStore.getState().inspectorTabs).toEqual([]);
     expect(screen.queryByRole("tab", { name: notebook.path })).not.toBeInTheDocument();
@@ -178,7 +221,7 @@ describe("workspace navigation with open inspector drafts", () => {
     const remaining = await screen.findByRole("dialog", { name: "Unsaved changes" });
     expect(within(remaining).getByText(notebook.path)).toBeInTheDocument();
     fireEvent.click(within(remaining).getByRole("button", { name: "Discard changes" }));
-    expect(router.state.location.pathname).toBe(route(destination));
+    await waitFor(() => expect(router.state.location.pathname).toBe(route(destination)));
     expect(writeArtifact).toHaveBeenCalledTimes(1);
     expect(useUiStore.getState().inspectorTabs).toEqual([]);
   });

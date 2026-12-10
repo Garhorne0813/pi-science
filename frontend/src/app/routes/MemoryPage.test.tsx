@@ -1,8 +1,9 @@
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { FeedbackProvider } from "../../components/feedback/FeedbackProvider";
+import { useGuardedNavigation } from "../../app/layout/useGuardedNavigation";
 import i18n from "../../i18n";
 import { MemoryPage } from "./MemoryPage";
 
@@ -63,16 +64,25 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+function GuardHost({ children }: { children: React.ReactNode }) {
+  useGuardedNavigation();
+  return <>{children}</>;
+}
+
 function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter([
+    { path: "/workspace/:cwd/memory", element: <GuardHost><MemoryPage /></GuardHost> },
+    { path: "/workspace/:cwd/files", element: <h1>Files page</h1> },
+  ], {
+    initialEntries: ["/workspace/proj/memory"],
+  });
   render(<QueryClientProvider client={client}>
     <FeedbackProvider>
-      <MemoryRouter initialEntries={["/workspace/proj/memory"]}>
-        <Routes><Route path="/workspace/:cwd/memory" element={<MemoryPage />} /></Routes>
-      </MemoryRouter>
+      <RouterProvider router={router} />
     </FeedbackProvider>
   </QueryClientProvider>);
-  return client;
+  return { client, router };
 }
 
 it("adopts the complete visible candidate directly, then pins and edits it inline", async () => {
@@ -125,7 +135,7 @@ it.each(["record", "proposal"])("keeps the original %s CAS while refreshing an o
     proposals = [{ id: "p1", expectedRevision: 3, contentHash: "proposal-v1", status: "pending",
       candidate: { ...record, title: "Suggested change", body: "Candidate text" }, reason: "Review" }];
   }
-  const client = mount();
+  const { client } = mount();
   const article = (await screen.findByRole("heading", { name: kind === "record" ? initial.title : "Suggested change" })).closest("article")!;
   fireEvent.click(within(article).getByRole("button", { name: "Edit" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Body" }), { target: { value: "Original draft edit" } });
@@ -161,13 +171,33 @@ it("distinguishes an empty collection from an empty scope filter", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Project memories" }));
   expect(await screen.findByText("No project memories yet")).toBeVisible();
 
-  fireEvent.change(screen.getByRole("searchbox", { name: "Search memories" }), { target: { value: "missing" } });
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search research memory" }), { target: { value: "missing" } });
   expect(await screen.findByText("No matching memories")).toBeVisible();
+});
+
+it("confirms before leaving an open memory editor", async () => {
+  const { router } = mount();
+  await screen.findByText(initial.body);
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  expect(screen.getByRole("textbox", { name: "Body" })).toBeVisible();
+
+  act(() => { void router.navigate("/workspace/proj/files"); });
+  const firstDialog = await screen.findByRole("alertdialog");
+  expect(firstDialog).toHaveTextContent("Discard unsaved memory edits?");
+  fireEvent.click(within(firstDialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+  expect(router.state.location.pathname).toBe("/workspace/proj/memory");
+  expect(screen.getByRole("textbox", { name: "Body" })).toBeVisible();
+
+  act(() => { void router.navigate("/workspace/proj/files"); });
+  const secondDialog = await screen.findByRole("alertdialog");
+  fireEvent.click(within(secondDialog).getByRole("button", { name: "Discard edits" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/workspace/proj/files"));
 });
 
 it("preserves a concurrent pin while saving a content-only draft", async () => {
   record = { ...initial, kind: "preference", status: "active", pinned: false };
-  const client = mount();
+  const { client } = mount();
   fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
   const editor = screen.getByRole("textbox", { name: "Body" });
   fireEvent.change(editor, { target: { value: "Use concise summaries" } });

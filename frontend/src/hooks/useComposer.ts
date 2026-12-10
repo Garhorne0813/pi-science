@@ -15,6 +15,21 @@ import { EMPTY_COMPOSER_DRAFT, inlineWorkspaceReferences, validComposerEntities,
 import { useActiveMessageQuote, useMessageQuoteStore } from "../lib/conversation/message-quote";
 import { composeQuotedPrompt } from "../lib/conversation/quoted-message";
 
+/** Restore a blank research draft when an auxiliary page returns to its
+ *  source. The destination is a fresh history entry, so move the saved draft
+ *  to the new blank key instead of dropping it with the old entry. */
+function adoptBlankComposerDraft(fromKey: string, toKey: string): boolean {
+  const drafts = useRuntimeStore.getState().composerDrafts;
+  const source = drafts[fromKey];
+  if (!source || fromKey === toKey) return false;
+  const target = drafts[toKey];
+  if (target && (target.value || target.files.length || target.entities.length || target.uploads?.length)) return false;
+  const next = { ...drafts, [toKey]: source };
+  delete next[fromKey];
+  useRuntimeStore.setState({ composerDrafts: next });
+  return true;
+}
+
 /** Keep both drafts reachable if the new session already has a draft. */
 function adoptComposerDraft(cwd: string, blankKey: string, sessionId: string): boolean {
   const drafts = useRuntimeStore.getState().composerDrafts;
@@ -151,6 +166,10 @@ export function useComposer(params: {
     const referenceSource = (location.state as { workspaceReferenceSource?: string } | null)?.workspaceReferenceSource;
     if (conversationKey === null && typeof referenceSource === "string" && referenceSource !== draftKey) {
       useUiStore.getState().moveWorkspaceReferences(cwd, referenceSource, draftKey);
+    }
+    const composerDraftSource = (location.state as { composerDraftSource?: string } | null)?.composerDraftSource;
+    if (conversationKey === null && typeof composerDraftSource === "string" && composerDraftSource !== draftKey) {
+      adoptBlankComposerDraft(composerDraftSource, draftKey);
     }
     // Other surfaces can supply an initial prompt, but never overwrite a draft.
     const initialDraft = (location.state as { initialDraft?: string } | null)?.initialDraft;

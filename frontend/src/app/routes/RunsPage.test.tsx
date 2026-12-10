@@ -179,9 +179,28 @@ it("starts with the opening conversation even when empty and resets browsing sta
   expect(listRequests().at(-1)?.searchParams.get("offset")).toBe("0");
   expect(useRuntimeStore.getState().activeSessionId).toBe("A");
   expect(connect).not.toHaveBeenCalled();
-  expect(screen.getByLabelText("location")).toHaveTextContent("/session/A?session_id=B&view=runs");
-  fireEvent.click(screen.getByRole("link", { name: "Back to conversation" }));
+  expect(screen.getByLabelText("location")).toHaveTextContent("/workspace/%2Fworkspace/session/A?view=runs&session_id=B");
+  fireEvent.click(screen.getByRole("link", { name: "Back to research" }));
   expect(await screen.findByRole("heading", { name: "Returned to A" })).toBeVisible();
+});
+
+it("drops an execution deep link when switching conversations", async () => {
+  const executionInA: ExecutionRecord = {
+    ...kernelExecution,
+    execution_id: "exec_in_a",
+    correlation: { session_id: "A", request_id: "request-a" },
+  };
+  records = [executionInA, toolExecution, jobInB, kernelExecution];
+  show("/workspace/%2Fworkspace/runs?execution=exec_in_a");
+  const picker = await screen.findByRole("button", { name: /^Conversation:/ });
+  await waitFor(() => expect(picker).toHaveTextContent("Conversation A"));
+
+  fireEvent.click(picker);
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: "Conversation B" }));
+  await waitFor(() => expect(screen.getByLabelText("location")).toHaveTextContent("session_id=B"));
+  expect(screen.getByLabelText("location")).not.toHaveTextContent("execution=");
+  await waitFor(() => expect(listRequests().some((url) => url.searchParams.get("session_id") === "B")).toBe(true));
+  expect(await screen.findByRole("button", { name: /node train\.js/ })).toBeVisible();
 });
 
 it("defaults workspace history to the latest conversation and makes no list request without one", async () => {
@@ -238,7 +257,7 @@ it("loads conversations beyond the first 30 without changing the opening convers
   expect(listRequests().map((url) => url.searchParams.get("session_id"))).toEqual(["A", "B"]);
   expect(connect).not.toHaveBeenCalled();
   expect(useRuntimeStore.getState().activeSessionId).toBe("A");
-  fireEvent.click(screen.getByRole("link", { name: "Back to conversation" }));
+  fireEvent.click(screen.getByRole("link", { name: "Back to research" }));
   expect(await screen.findByRole("heading", { name: "Returned to A" })).toBeVisible();
 });
 
@@ -347,7 +366,7 @@ it.each(["only errors", "search"])("drops the direct target after applying %s an
   expect(screen.queryByRole("region", { name: "Execution details" })).toBeNull();
   expect(screen.getByRole("button", { name: /^Conversation:/ })).toHaveTextContent("Conversation B");
   expect(listRequests().every((url) => url.searchParams.get("session_id") === "B")).toBe(true);
-  fireEvent.click(screen.getByRole("link", { name: "Back to conversation" }));
+  fireEvent.click(screen.getByRole("link", { name: "Back to research" }));
   expect(await screen.findByRole("heading", { name: "Returned to A" })).toBeVisible();
 });
 

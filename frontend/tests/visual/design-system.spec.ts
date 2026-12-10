@@ -110,7 +110,7 @@ test("inspector code keeps the gutter aligned and copies mixed line endings", as
     }
   });
   await page.goto(`/workspace/${encodeURIComponent(VISUAL_CWD)}/session/${VISUAL_SESSION}`);
-  await page.locator("#workspace-context-panel").getByRole("button", { name: "Files", exact: true }).click();
+  await page.getByRole("button", { name: "Show file tree", exact: true }).click();
   await page.getByRole("region", { name: "Workspace file tree" }).getByRole("button", { name: filename, exact: true }).click();
   const panel = page.getByRole("tabpanel").filter({ has: page.locator('[data-variant="file"]') });
   const code = panel.locator("pre code.hljs");
@@ -210,7 +210,7 @@ test("inspector reading surface is distinct from the tree and tab bar", async ({
   await page.goto(workspaceRoute(VISUAL_CWD, `/session/${VISUAL_SESSION}`));
   await waitForConversationSettled(page);
 
-  await page.locator("#workspace-context-panel").getByRole("button", { name: "Files", exact: true }).click();
+  await page.getByRole("button", { name: "Show file tree", exact: true }).click();
   const tree = page.getByRole("region", { name: "Workspace file tree" });
   await expect(tree).toBeVisible();
   await expect(tree).toHaveCSS("background-color", "rgb(246, 247, 249)");

@@ -25,7 +25,7 @@ export async function loadSessionsInternal(cwdOverride?: string): Promise<Sessio
   const requestedCwd = cwdOverride ?? state.cwd;
   const requestVersion = ++sessionsListVersion;
   if (cwdOverride && state.cwd !== cwdOverride) {
-    runtimeStore.setState({ cwd: cwdOverride, sessions: [], sessionsCursor: null, sessionsHasMore: false, sessionsLoading: false, activeSessionId: null });
+    runtimeStore.setState({ cwd: cwdOverride, sessions: [], sessionsCursor: null, sessionsHasMore: false, sessionsLoading: false, sessionsLoaded: false, sessionsLoadError: null, activeSessionId: null });
   }
   runtimeStore.setState({ sessionsLoading: true });
   try {
@@ -54,11 +54,16 @@ export async function loadSessionsInternal(cwdOverride?: string): Promise<Sessio
       ? [{ id: current.activeSessionId, cwd: requestedCwd, name: getSessionName(requestedCwd, current.activeSessionId) || undefined }]
       : [];
     const merged = [...activeFallback, ...optimistic, ...named];
-    runtimeStore.setState({ sessions: merged, sessionsCursor: page.next_cursor, sessionsHasMore: page.has_more, sessionsLoading: false });
+    runtimeStore.setState({ sessions: merged, sessionsCursor: page.next_cursor, sessionsHasMore: page.has_more, sessionsLoading: false, sessionsLoaded: true, sessionsLoadError: null });
     return merged;
   } catch (err) {
     console.error("Failed to load sessions:", err);
-    if (runtimeStore.getState().cwd === requestedCwd) runtimeStore.setState({ sessionsLoading: false });
+    if (runtimeStore.getState().cwd === requestedCwd) {
+      runtimeStore.setState({
+        sessionsLoading: false,
+        sessionsLoadError: err instanceof Error ? err.message : String(err),
+      });
+    }
     return [];
   }
 }
@@ -97,7 +102,9 @@ export async function loadMoreSessionsInternal(): Promise<number> {
     } catch (error) {
       console.error("Failed to load more sessions:", error);
       if (runtimeStore.getState().cwd === cwd) runtimeStore.setState({ sessionsLoading: false });
-      return 0;
+      // Callers show a retryable toast; a resolved 0 would look like a
+      // successful page with no additions.
+      throw error;
     } finally {
       loadMorePromises.delete(key);
     }

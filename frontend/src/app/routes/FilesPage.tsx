@@ -6,10 +6,10 @@ import { useEffect, useState } from "react";
 
 import { WorkspacePage, WorkspacePageHeader } from "../../components/layout/WorkspacePage";
 import { FileBrowser } from "../../components/sidebar/FileBrowser";
+import { useResearchReturnTarget } from "../../components/sidebar/workspace-navigation";
 import { useRequiredWorkspaceCwd } from "../../lib/workspace";
 import { useRuntimeStore } from "../../lib/agent-runtime";
 import { getClient, getSessionName } from "../../lib/client/pi-science-client";
-import { readLastConversation } from "../../lib/conversation/last-conversation";
 import { useUiStore } from "../../lib/ui";
 
 export function FilesPage() {
@@ -20,12 +20,15 @@ export function FilesPage() {
   const fileType = searchParams.get("type") === "notebook"
     ? "notebook"
     : "all";
-  const runtimeSessionId = useRuntimeStore((state) => state.cwd === workspaceCwd ? state.activeSessionId : null);
+  const researchReturn = useResearchReturnTarget(workspaceCwd);
   const sessions = useRuntimeStore((state) => state.sessions);
   const querySessionId = searchParams.get("session_id");
   const targetsNewConversation = searchParams.get("conversation") === "new";
-  const conversationKey = targetsNewConversation ? null : querySessionId || runtimeSessionId || readLastConversation(workspaceCwd);
-  const referenceScope = conversationKey ?? blankComposerDraftKey(workspaceCwd, location.key);
+  const conversationKey = targetsNewConversation ? null : querySessionId || researchReturn.sessionId || null;
+  const sourceBlankKey = targetsNewConversation
+    ? blankComposerDraftKey(workspaceCwd, location.key)
+    : conversationKey ? null : researchReturn.blankKey ?? blankComposerDraftKey(workspaceCwd, location.key);
+  const referenceScope = conversationKey ?? sourceBlankKey!;
   const allReferences = useUiStore((state) => state.workspaceReferences);
   const references = allReferences.filter((reference) => reference.cwd === workspaceCwd && reference.conversationKey === referenceScope);
   const clearWorkspaceReferences = useUiStore((state) => state.clearWorkspaceReferences);
@@ -45,8 +48,19 @@ export function FilesPage() {
     ? session?.name || resolvedConversationName || getSessionName(workspaceCwd, conversationKey) || conversationKey.slice(0, 8)
     : t("files.newConversationTarget");
   const workspaceRoot = `/workspace/${encodeURIComponent(workspaceCwd)}`;
-  const conversationHref = conversationKey ? `${workspaceRoot}/session/${encodeURIComponent(conversationKey)}` : `${workspaceRoot}/new`;
-  const backState = conversationKey ? undefined : { workspaceReferenceSource: referenceScope };
+  // Only rebuild a target when the Files URL explicitly overrides it. Otherwise
+  // return to the saved source research verbatim so its search (for example a
+  // focused block) survives the round trip.
+  const conversationHref = targetsNewConversation
+    ? `${workspaceRoot}/new`
+    : querySessionId
+      ? `${workspaceRoot}/session/${encodeURIComponent(querySessionId)}`
+      : researchReturn.to;
+  const backState = targetsNewConversation
+    ? { workspaceReferenceSource: referenceScope }
+    : querySessionId || researchReturn.sessionId
+      ? undefined
+      : { ...researchReturn.state, workspaceReferenceSource: referenceScope };
 
   return (
     <WorkspacePage

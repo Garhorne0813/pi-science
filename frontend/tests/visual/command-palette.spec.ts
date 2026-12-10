@@ -15,7 +15,7 @@ test("opens command palette via shortcut and button, filters and navigates @acce
 
   const dialog = page.getByRole("dialog", { name: "Command palette" });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByText("Sessions").first()).toBeVisible();
+  await expect(dialog.getByText("Research history").first()).toBeVisible();
   await expect(dialog.getByText("Files").first()).toBeVisible();
   await expect(dialog.getByText("Settings").first()).toBeVisible();
   await expect(dialog.getByText("Navigation").first()).toBeVisible();
@@ -41,8 +41,8 @@ test("opens command palette via shortcut and button, filters and navigates @acce
   ).violations.filter((v) => v.impact === "critical" || v.impact === "serious");
   expect(violations, `command palette axe (${testInfo.project.name})`).toEqual([]);
 
-  await dialog.getByRole("combobox").fill("Executions");
-  await expect(dialog.getByRole("option", { name: "Executions" })).toBeVisible();
+  await dialog.getByRole("combobox").fill("All executions");
+  await expect(dialog.getByRole("option", { name: "All executions" })).toBeVisible();
 
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);

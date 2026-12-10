@@ -15,6 +15,8 @@ export const useRuntimeStore = create<RuntimeState>((set, get) => ({
   sessionsCursor: null,
   sessionsHasMore: false,
   sessionsLoading: false,
+  sessionsLoaded: false,
+  sessionsLoadError: null,
   activeSessionId: null,
   draftModelSelection: null,
   draftApproval: null,

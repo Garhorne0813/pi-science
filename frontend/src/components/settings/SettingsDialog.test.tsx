@@ -245,7 +245,7 @@ describe("SettingsDialog", () => {
 
 it('opens the requested Memory section directly and resets ordinary Settings entry to General',async()=>{
   renderDialog();act(()=>useUiStore.getState().openSettings('project','memory'));
-  expect(await screen.findByRole('tab',{name:'Memory'})).toHaveAttribute('aria-selected','true');
+  expect(await screen.findByRole('tab',{name:'Research memory'})).toHaveAttribute('aria-selected','true');
   expect(await screen.findByRole('switch',{name:'Memory enabled'})).toBeInTheDocument();
   expect(fetchMock.mock.calls.some(([url])=>url==='/api/memory/settings')).toBe(true);
   act(()=>useUiStore.getState().closeSettings());act(()=>useUiStore.getState().openSettings('project'));

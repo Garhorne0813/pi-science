@@ -16,7 +16,7 @@ afterEach(() => {
 describe("useLocalDay", () => {
   it("moves an unchanged conversation from Today to Yesterday at local midnight", () => {
     const sessions = [{ id: "s1", cwd: "proj", name: "Study", updated_at: new Date(2026, 9, 9, 12).toISOString() }];
-    const { result } = renderHook(() => groupSessions(sessions, "", new Date(useLocalDay())));
+    const { result } = renderHook(() => groupSessions(sessions, new Date(useLocalDay())));
     expect(result.current[0].key).toBe("today");
     act(() => vi.advanceTimersByTime(1_000));
     expect(result.current[0].key).toBe("yesterday");

@@ -18,15 +18,12 @@ import { closeSidebarOnNarrow } from "./workspace-navigation";
 import { blocksRootAutoNavigation, deletedSessionLandingState } from "./blank-landing";
 import { conversationSessionId } from "../../lib/conversation/session-route";
 
-export function groupSessions(sessions: SessionInfo[], query: string, now = new Date(), newTitle = "New Session") {
-  const normalized = query.trim().toLocaleLowerCase();
+export function groupSessions(sessions: SessionInfo[], now = new Date()) {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const yesterday = new Date(today); yesterday.setDate(today.getDate() - 1);
   const week = new Date(today); week.setDate(today.getDate() - 7);
   const groups = ["today", "yesterday", "week", "earlier"].map(key => ({ key, sessions: [] as SessionInfo[] }));
   for (const session of sessions) {
-    const title = session.name === "New Session" ? newTitle : session.name || session.id.slice(0, 8);
-    if (normalized && !title.toLocaleLowerCase().includes(normalized)) continue;
     const raw = session.updated_at || session.created_at;
     const timestamp = raw ? new Date(raw).getTime() : NaN;
     const index = !Number.isFinite(timestamp) ? 3 : timestamp >= +today ? 0 : timestamp >= +yesterday ? 1 : timestamp >= +week ? 2 : 3;
@@ -35,7 +32,7 @@ export function groupSessions(sessions: SessionInfo[], query: string, now = new 
   return groups.filter(group => group.sessions.length > 0);
 }
 
-export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?: string }) {
+export function WorkspaceSessionList({ cwd }: { cwd: string }) {
   const { t } = useTranslation();
   const { toast, confirm } = useFeedback();
   const loadedSessions = useRuntimeStore((s) => s.sessions);
@@ -46,13 +43,14 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
   const loadMoreSessions = useRuntimeStore((s) => s.loadMoreSessions);
   const sessionsHasMore = useRuntimeStore((s) => s.cwd === cwd && s.sessionsHasMore);
   const sessionsLoading = useRuntimeStore((s) => s.cwd === cwd && s.sessionsLoading);
+  const sessionsLoaded = useRuntimeStore((s) => s.cwd === cwd && s.sessionsLoaded);
+  const sessionsLoadError = useRuntimeStore((s) => s.cwd === cwd ? s.sessionsLoadError : null);
   const deleteSession = useRuntimeStore((s) => s.deleteSession);
   const working = useRuntimeStore((s) => s.cwd === cwd && s.working);
   const navigate = useNavigate();
   const location = useLocation();
   const workspaceRoot = `/workspace/${encodeURIComponent(cwd)}`;
   const isWorkspaceRoot = location.pathname === workspaceRoot;
-  const isNewConversation = location.pathname === `${workspaceRoot}/new`;
   const currentSessionId = conversationSessionId(location.pathname);
   const live = useRef({ location, t, toast });
   live.current = { location, t, toast };
@@ -69,11 +67,12 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
   const renameInFlight = useRef(false);
   const settleTimer = useRef<number | null>(null);
   const [openMenu, setOpenMenu] = useState<{ sessionId: string; focusMode: "first" | "last" | "container" } | null>(null);
+  const rootLoadKey = useRef<string | null>(null);
   const triggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const activeAnchorRef = useRef<HTMLButtonElement | null>(null);
   const clickSuppression = usePointerClickSuppression();
   const localDay = useLocalDay();
-  const groups = useMemo(() => groupSessions(sessions, query, new Date(localDay), t("conversation.newSession")), [sessions, query, localDay, t]);
+  const groups = useMemo(() => groupSessions(sessions, new Date(localDay)), [sessions, localDay]);
   const visibleSessions = useMemo(() => groups.flatMap((group) => group.sessions), [groups]);
 
   useEffect(() => () => { if (settleTimer.current !== null) window.clearTimeout(settleTimer.current); }, []);
@@ -101,31 +100,62 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
     });
   }, []);
 
+  const toastLoadError = (error: unknown) => {
+    live.current.toast(error instanceof Error ? error.message : live.current.t("sidebar.loadError"), "error");
+  };
+
+  // Root entry: read the first page once per history entry, then open the
+  // first research unless the entry owns a draft/reference or a landing intent
+  // keeps the blank composer open. A concurrent authoritative load can replace
+  // this call's result, so a second effect below also watches the store.
+  const rootAutoOpenKey = useRef<string | null>(null);
   useEffect(() => {
+    if (!isWorkspaceRoot) return;
+    if (rootLoadKey.current === location.key) return;
+    rootLoadKey.current = location.key;
     let cancelled = false;
-    const isConversationRoute = isNewConversation || location.pathname.startsWith(`${workspaceRoot}/session/`);
-    const isFilesRoute = location.pathname === `${workspaceRoot}/files`;
-    if (!isWorkspaceRoot && ((!isConversationRoute && !isFilesRoute) || !sessionsEmpty)) return;
-    if (isWorkspaceRoot && blocksRootAutoNavigation(live.current.location.state, cwd)) return;
-    void loadSessions(cwd).then(merged => {
+    void loadSessions(cwd).then((merged) => {
+      if (cancelled || merged.length === 0) return;
       const current = live.current.location;
-      if (cancelled || blocksRootAutoNavigation(current.state, cwd)) return;
-      if (current.pathname === workspaceRoot && merged.length > 0) {
-        const { activeSessionId, composerDrafts } = useRuntimeStore.getState();
-        // Returning to a blank history entry should recover its unsent draft.
-        const blankKey = blankComposerDraftKey(cwd, current.key);
-        const hasReferences = useUiStore.getState().workspaceReferences.some(
-          (item) => item.cwd === cwd && item.conversationKey === blankKey,
-        );
-        if (!activeSessionId && !composerDrafts[blankKey] && !hasReferences) {
-          navigate(`${workspaceRoot}/session/${merged[0].id}`);
-        }
-      }
-    }).catch(error => {
-      if (!cancelled) live.current.toast(error instanceof Error ? error.message : live.current.t("sidebar.loadError"), "error");
-    });
+      if (rootAutoOpenKey.current === current.key) return;
+      if (blocksRootAutoNavigation(current.state, cwd)) return;
+      const blankKey = blankComposerDraftKey(cwd, current.key);
+      const { composerDrafts } = useRuntimeStore.getState();
+      const hasReferences = useUiStore.getState().workspaceReferences.some(
+        (item) => item.cwd === cwd && item.conversationKey === blankKey,
+      );
+      if (composerDrafts[blankKey] || hasReferences) return;
+      rootAutoOpenKey.current = current.key;
+      navigate(`${workspaceRoot}/session/${encodeURIComponent(merged[0]!.id)}`);
+    }).catch(toastLoadError);
     return () => { cancelled = true; };
-  }, [cwd, isNewConversation, isWorkspaceRoot, loadSessions, location.pathname, location.state, navigate, sessionsEmpty, workspaceRoot]);
+  }, [cwd, isWorkspaceRoot, loadSessions, location.key, location.state, navigate, workspaceRoot]);
+
+  // The store may receive the authoritative page from a concurrent load; open
+  // it once it is ready even if this component's own request was superseded.
+  useEffect(() => {
+    if (!isWorkspaceRoot || !sessionsLoaded || sessionsEmpty || sessionsLoading || sessionsLoadError) return;
+    if (rootAutoOpenKey.current === location.key) return;
+    if (blocksRootAutoNavigation(live.current.location.state, cwd)) return;
+    const blankKey = blankComposerDraftKey(cwd, location.key);
+    const { composerDrafts } = useRuntimeStore.getState();
+    const hasReferences = useUiStore.getState().workspaceReferences.some(
+      (item) => item.cwd === cwd && item.conversationKey === blankKey,
+    );
+    if (composerDrafts[blankKey] || hasReferences) return;
+    rootAutoOpenKey.current = location.key;
+    navigate(`${workspaceRoot}/session/${encodeURIComponent(sessions[0]!.id)}`);
+  }, [cwd, isWorkspaceRoot, location.key, location.state, navigate, sessions, sessionsEmpty, sessionsLoadError, sessionsLoaded, sessionsLoading, workspaceRoot]);
+
+  // Auxiliary pages: load the first page so a direct Memory, Runs, Files, or
+  // Tools entry still has research history and return targets.
+  useEffect(() => {
+    if (isWorkspaceRoot) return;
+    if (!sessionsEmpty || sessionsLoading || sessionsLoaded || sessionsLoadError) return;
+    let cancelled = false;
+    void loadSessions(cwd).catch((error) => { if (!cancelled) toastLoadError(error); });
+    return () => { cancelled = true; };
+  }, [cwd, isWorkspaceRoot, loadSessions, location.pathname, sessionsEmpty, sessionsLoadError, sessionsLoaded, sessionsLoading]);
 
   const handleDelete = async (e: { stopPropagation(): void }, sessionId: string) => {
     e.stopPropagation();
@@ -231,9 +261,14 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto pr-0.5" aria-label={t("sidebar.sessionList")}>
-        {groups.length === 0 && (
-          <p className="px-2.5 py-6 text-center text-ui-caption text-muted">{t(query.trim() ? "sidebar.noMatches" : "conversation.noSessions")}</p>
-        )}
+        {groups.length === 0 && (sessionsLoadError ? (
+          <div role="alert" className="px-2.5 py-6 text-center text-ui-caption text-error-text">
+            <p>{t("sidebar.loadError")}</p>
+            <button type="button" disabled={sessionsLoading} onClick={() => void loadSessions(cwd)} className="mt-2 min-h-8 rounded-input px-2 text-link transition-colors hover:bg-surface-hover disabled:opacity-60">{t("common.retry")}</button>
+          </div>
+        ) : (
+          <p className="px-2.5 py-6 text-center text-ui-caption text-muted">{t("conversation.noSessions")}</p>
+        ))}
         {groups.map(group => <section key={group.key} className="mb-3.5">
           <h2 className="px-2.5 pb-1.5 pt-1 text-[12px] font-medium leading-4 text-muted">{t(`sidebar.${group.key}`)}</h2>
           <div className="space-y-0.5">
@@ -310,7 +345,6 @@ export function WorkspaceSessionList({ cwd, query = "" }: { cwd: string; query?:
           </div>
         </section>)}
         {sessionsHasMore && <button type="button" disabled={sessionsLoading} onClick={() => void loadMoreSessions().catch(error => toast(error instanceof Error ? error.message : t("sidebar.loadError"), "error"))} className="mx-2 mb-2 rounded-input px-2 py-2 text-ui-meta text-muted hover:bg-surface-hover disabled:opacity-60">{t(sessionsLoading ? "conversation.loadingSessions" : "conversation.loadMoreSessions")}</button>}
-        {query.trim() && sessionsHasMore && <p className="px-2 pb-2 text-ui-micro text-muted">{t("sidebar.searchScope")}</p>}
       </div>
       {openMenu && (() => {
         const activeSession = visibleSessions.find((item) => item.id === openMenu.sessionId);

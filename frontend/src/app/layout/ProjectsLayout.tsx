@@ -1,5 +1,7 @@
 import { blankComposerDraftKey } from "../../lib/client/session-key";
-import { matchPath, Outlet, useBlocker, useLocation, useMatch, type BlockerFunction } from "react-router-dom";
+import { matchPath, Outlet, useLocation, useMatch } from "react-router-dom";
+import { registerNavigationGuard } from "../../lib/navigation-guard";
+import { useGuardedNavigation } from "./useGuardedNavigation";
 import { lazy, Suspense, useState, useEffect, useRef, useCallback, useLayoutEffect } from "react";
 import { useUiStore } from "../../lib/ui";
 import { RightPane } from "../../components/inspector/RightPane";
@@ -105,7 +107,8 @@ function InspectorTabsHost({
 }
 import { useTranslation } from "react-i18next";
 import { conversationSessionId } from "../../lib/conversation/session-route";
-import { rememberLastConversation } from "../../lib/conversation/last-conversation";
+import { readLastConversation, rememberLastConversation } from "../../lib/conversation/last-conversation";
+import { readResearchRoute } from "../../lib/conversation/research-return";
 
 const SIDEBAR_MIN_WIDTH = 220;
 const SIDEBAR_MAX_WIDTH = 420;
@@ -120,12 +123,6 @@ function workspaceForPath(pathname: string) {
   }
 }
 
-const blockWorkspaceExit: BlockerFunction = ({ currentLocation, nextLocation }) => {
-  const { inspectorTabs, inspectorOpen, inspectorMaximized } = useUiStore.getState();
-  return (inspectorTabs.length > 0 || inspectorOpen || inspectorMaximized)
-    && workspaceForPath(currentLocation.pathname) !== workspaceForPath(nextLocation.pathname);
-};
-
 export function ProjectsLayout() {
   const { t } = useTranslation();
   const contextPanelCollapsed = useUiStore((s) => s.contextPanelCollapsed);
@@ -138,7 +135,6 @@ export function ProjectsLayout() {
   const activeInspectorTabId = useUiStore((s) => s.activeInspectorTabId);
   const inspectorMaximized = useUiStore((s) => s.inspectorMaximized);
   const fileTreeOpen = useUiStore((s) => s.fileTreeOpen);
-  const closeInspector = useUiStore((s) => s.closeInspector);
   const setInspectorVisible = useUiStore((s) => s.setInspectorVisible);
   const setInspectorMaximized = useUiStore((s) => s.setInspectorMaximized);
   const setSidebarWidth = useUiStore((s) => s.setSidebarWidth);
@@ -179,14 +175,23 @@ export function ProjectsLayout() {
   );
   const isConversationRoute = isBlankConversationRoute
     || (isWorkspace && location.pathname.startsWith(`${workspaceRoot}/session/`));
+  const isAuxiliaryWorkspaceRoute = isWorkspace && !isConversationRoute && !isFilesPage;
+  // Keep the initial shell off the agent runtime graph: resolve the auxiliary
+  // scope from the persisted source route and last-research fallback instead of
+  // subscribing to the session store.
+  const savedAuxiliaryRoute = activeCwd && isAuxiliaryWorkspaceRoute ? readResearchRoute(activeCwd) : null;
+  const auxiliaryReferenceScope = savedAuxiliaryRoute
+    ? savedAuxiliaryRoute.sessionId ?? savedAuxiliaryRoute.blankKey
+    : activeCwd && isAuxiliaryWorkspaceRoute ? readLastConversation(activeCwd) ?? undefined : undefined;
   const fileReferenceScope = activeConversationSessionId
-    ?? (activeCwd && isBlankConversationRoute ? blankComposerDraftKey(activeCwd, location.key) : undefined);
+    ?? (activeCwd && isBlankConversationRoute ? blankComposerDraftKey(activeCwd, location.key) : undefined)
+    ?? auxiliaryReferenceScope;
   const supportsFileTree = isWorkspace && !isFilesPage;
   const previewOnLeft = isWorkspace && previewPaneSide === "left";
   const hasActivePreview = !!activeInspectorTabId && inspectorTabs.length > 0;
   const showFileTree = supportsFileTree && fileTreeOpen;
   const shouldLoadFileTree = isConversationRoute || showFileTree;
-  const showPreviewControls = supportsFileTree && (isConversationRoute || showFileTree || hasActivePreview);
+  const showPreviewControls = supportsFileTree;
   const showPreviewPane = isWorkspace && inspectorOpen && (showFileTree || hasActivePreview);
   const showFloatingPreviewControls = (showPreviewControls || (isWorkspace && hasActivePreview)) && !showPreviewPane;
   const clampSidebarWidth = (width: number) => Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width));
@@ -216,29 +221,52 @@ export function ProjectsLayout() {
     setSidebarDragging(false);
   };
 
-  const workspaceExit = useBlocker(blockWorkspaceExit);
-  const settledWorkspaceExit = useRef<typeof workspaceExit | null>(null);
-  const cancelWorkspaceExit = () => {
-    if (workspaceExit.state !== "blocked") return;
-    settledWorkspaceExit.current = workspaceExit;
-    workspaceExit.reset();
-  };
-  // Keep the current route mounted until its inspector tabs have closed. A
-  // save already in flight keeps its original targets until it settles.
-  // Store updates can render before the router publishes reset or proceed.
+  const inspectorResolution = useRef<((allowed: boolean) => void) | null>(null);
+  const { cancel: cancelNavigation } = useGuardedNavigation();
+
+  const cancelWorkspaceExit = useCallback(() => {
+    const resolve = inspectorResolution.current;
+    inspectorResolution.current = null;
+    resolve?.(false);
+    cancelNavigation();
+  }, [cancelNavigation]);
+
+  // The shell owns the only router blocker. Pages register their own exit
+  // conditions here, and the shell resolves them in order; React Router only
+  // supports one active blocker.
+  useEffect(() => registerNavigationGuard({
+    id: "inspector-workspace-exit",
+    order: 100,
+    shouldBlock: ({ current, next }) => {
+      const { inspectorTabs, inspectorOpen, inspectorMaximized } = useUiStore.getState();
+      return (inspectorTabs.length > 0 || inspectorOpen || inspectorMaximized)
+        && workspaceForPath(current.pathname) !== workspaceForPath(next.pathname);
+    },
+    resolve: () => new Promise<boolean>((resolve) => {
+      inspectorResolution.current = resolve;
+      useUiStore.getState().closeInspector();
+      const state = useUiStore.getState();
+      if (state.inspectorTabs.length === 0 && !state.inspectorCloseRequest) {
+        inspectorResolution.current = null;
+        resolve(true);
+      }
+    }),
+  }), []);
+
+  // A save already in flight keeps its original targets until it settles.
   useLayoutEffect(() => {
-    if (workspaceExit.state !== "blocked") {
-      settledWorkspaceExit.current = null;
+    if (!inspectorResolution.current) return;
+    const { inspectorTabs, inspectorCloseRequest, closeInspector } = useUiStore.getState();
+    if (inspectorTabs.length === 0 && !inspectorCloseRequest) {
+      const resolve = inspectorResolution.current;
+      inspectorResolution.current = null;
+      resolve(true);
       return;
     }
-    if (settledWorkspaceExit.current === workspaceExit || inspectorCloseRequest?.saving) return;
-    closeInspector();
-    const current = useUiStore.getState();
-    if (!current.inspectorCloseRequest && current.inspectorTabs.length === 0) {
-      settledWorkspaceExit.current = workspaceExit;
-      workspaceExit.proceed();
-    }
-  }, [workspaceExit, inspectorCloseRequest, inspectorTabs, closeInspector]);
+    // A save or discard can remove some tabs and clear the request; keep
+    // asking about the rest instead of leaving the navigation blocked forever.
+    if (inspectorTabs.length > 0 && !inspectorCloseRequest) closeInspector();
+  }, [inspectorTabs, inspectorCloseRequest]);
 
   // Start fetching the preview shell as soon as a workspace opens. File
   // clicks can then render immediately instead of paying for the whole
@@ -395,7 +423,7 @@ export function ProjectsLayout() {
               <IconButton icon={ChevronsLeft} label={t("shell.collapseContextPanel")} title={t("shell.collapseContextPanel")} aria-controls="workspace-context-panel" aria-expanded={!contextPanelCollapsed} onClick={closeContextPanel} className="hover:bg-surface-hover" />
             </header>
             <Suspense fallback={<div role="status" className="min-h-0 flex-1 p-2 text-ui-label text-muted">{t("inspector.loading")}</div>}>
-              <SidebarMainArea key={activeCwd} cwd={activeCwd} supportsFileTree={supportsFileTree} />
+              <SidebarMainArea key={activeCwd} cwd={activeCwd} />
             </Suspense>
           </div>
             <div

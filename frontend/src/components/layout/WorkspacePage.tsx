@@ -1,25 +1,19 @@
 import type { ReactNode } from "react";
 import { RefreshCw } from "lucide-react";
 import { ArrowLeft } from "lucide-react";
-import { Link, useLocation, useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 
 import { cn } from "../../lib/ui";
-import { useRuntimeStore } from "../../lib/agent-runtime";
-import { readLastConversation } from "../../lib/conversation/last-conversation";
+import { useResearchReturnTarget, type ResearchNavigationState } from "../sidebar/workspace-navigation";
 
-export function BackToConversationLink({ to: destination, state }: { to?: string; state?: { workspaceReferenceSource: string } } = {}) {
+export function BackToConversationLink({ to: destination, state }: { to?: string; state?: ResearchNavigationState } = {}) {
   const { t } = useTranslation();
   const { cwd = "" } = useParams<{ cwd: string }>();
-  const location = useLocation();
-  const runtimeSessionId = useRuntimeStore(state => state.cwd === cwd ? state.activeSessionId : null);
-  const searchParams = new URLSearchParams(location.search);
-  const querySessionId = searchParams.get("session_id");
-  const targetsNewConversation = searchParams.get("conversation") === "new";
-  const sessionId = querySessionId || runtimeSessionId || readLastConversation(cwd);
-  const root = `/workspace/${encodeURIComponent(cwd)}`;
-  const to = destination ?? (targetsNewConversation ? `${root}/new` : sessionId ? `${root}/session/${encodeURIComponent(sessionId)}` : root);
-  return <Link to={to} state={state} className="mb-1.5 inline-flex min-h-7 items-center gap-1.5 [@media(pointer:coarse)]:min-h-11 rounded-input pr-2 text-ui-label font-medium text-accent transition-colors hover:bg-surface-hover"><ArrowLeft size={14} />{t("conversation.backToConversation")}</Link>;
+  const researchReturn = useResearchReturnTarget(cwd);
+  const to = destination ?? researchReturn.to;
+  const navigationState = state ?? (destination ? undefined : researchReturn.state);
+  return <Link to={to} state={navigationState} className="mb-1.5 inline-flex min-h-7 items-center gap-1.5 [@media(pointer:coarse)]:min-h-11 rounded-input pr-2 text-ui-label font-medium text-accent transition-colors hover:bg-surface-hover"><ArrowLeft size={14} />{t("conversation.backToConversation")}</Link>;
 }
 
 const pageWidth = "mx-auto w-full max-w-[1120px] px-4 sm:px-6 lg:px-8";
@@ -68,7 +62,7 @@ export function WorkspacePageHeader({
   description?: ReactNode;
   actions?: ReactNode;
   backTo?: string;
-  backState?: { workspaceReferenceSource: string };
+  backState?: ResearchNavigationState;
   className?: string;
 }) {
   return (
