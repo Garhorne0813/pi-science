@@ -51,11 +51,10 @@ export function rememberLocationAsResearch(cwd: string, location: { pathname: st
     rememberResearchRoute(cwd, { cwd, path: sessionResearchPath(cwd, sessionId, location.search), sessionId });
     return;
   }
-  if (location.pathname === `${root}/new`) {
+  if (location.pathname === root || location.pathname === `${root}/new`) {
     rememberResearchRoute(cwd, { cwd, path: location.pathname, blankKey: blankComposerDraftKey(cwd, location.key) });
     return;
   }
-  if (location.pathname === root) rememberResearchRoute(cwd, { cwd, path: root });
 }
 
 export function useRememberResearchRoute(cwd: string) {
@@ -107,7 +106,13 @@ export function resolveResearchReturnTarget(
     } else if (saved.blankKey) {
       return {
         to: saved.path,
-        state: { workspaceReferenceSource: saved.blankKey, composerDraftSource: saved.blankKey },
+        state: {
+          workspaceReferenceSource: saved.blankKey,
+          composerDraftSource: saved.blankKey,
+          // A saved root blank must block the root auto-navigation long enough
+          // for the composer to adopt the draft and references.
+          landingIntent: { kind: "explicit-new", cwd },
+        },
         blankKey: saved.blankKey,
       };
     } else if (saved.sessionId) {

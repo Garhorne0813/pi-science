@@ -55,12 +55,31 @@ describe("resolveResearchReturnTarget", () => {
       .toEqual({ to: `${root}/session/s2?focus=block-2`, sessionId: "s2" });
   });
 
+  it("restores a saved root blank research with its draft and reference scope", () => {
+    rememberLocationAsResearch(cwd, location(root, "", "root-entry"));
+    const key = blankComposerDraftKey(cwd, "root-entry");
+    expect(readResearchRoute(cwd)).toEqual({ cwd, path: root, blankKey: key });
+    expect(resolveResearchReturnTarget(cwd)).toEqual({
+      to: root,
+      state: {
+        workspaceReferenceSource: key,
+        composerDraftSource: key,
+        landingIntent: { kind: "explicit-new", cwd },
+      },
+      blankKey: key,
+    });
+  });
+
   it("restores a saved blank research with its draft and reference scope", () => {
     rememberLocationAsResearch(cwd, location(`${root}/new`, "", "blank-entry"));
     const key = blankComposerDraftKey(cwd, "blank-entry");
     expect(resolveResearchReturnTarget(cwd)).toEqual({
       to: `${root}/new`,
-      state: { workspaceReferenceSource: key, composerDraftSource: key },
+      state: {
+        workspaceReferenceSource: key,
+        composerDraftSource: key,
+        landingIntent: { kind: "explicit-new", cwd },
+      },
       blankKey: key,
     });
   });

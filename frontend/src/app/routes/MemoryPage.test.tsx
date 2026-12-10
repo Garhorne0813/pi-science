@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { FeedbackProvider } from "../../components/feedback/FeedbackProvider";
+import { useGuardedNavigation } from "../../app/layout/useGuardedNavigation";
 import i18n from "../../i18n";
 import { MemoryPage } from "./MemoryPage";
 
@@ -63,10 +64,15 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+function GuardHost({ children }: { children: React.ReactNode }) {
+  useGuardedNavigation();
+  return <>{children}</>;
+}
+
 function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter([
-    { path: "/workspace/:cwd/memory", element: <MemoryPage /> },
+    { path: "/workspace/:cwd/memory", element: <GuardHost><MemoryPage /></GuardHost> },
     { path: "/workspace/:cwd/files", element: <h1>Files page</h1> },
   ], {
     initialEntries: ["/workspace/proj/memory"],
