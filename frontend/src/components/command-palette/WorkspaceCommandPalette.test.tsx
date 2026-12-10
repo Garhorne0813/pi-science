@@ -254,6 +254,23 @@ describe("WorkspaceCommandPalette", () => {
     expect(await within(dialog).findByRole("option", { name: /Older study/ })).toBeInTheDocument();
   });
 
+  it("keeps the palette list and reports a failed history load", async () => {
+    const loadMoreSessions = vi.fn(async () => { throw new Error("History unavailable"); });
+    useRuntimeStore.setState({
+      cwd: "/proj",
+      sessions: [{ id: "current", cwd: "/proj", name: "Current study", updated_at: "2026-01-01T00:00:00Z" }],
+      sessionsHasMore: true,
+      loadMoreSessions,
+    });
+    renderHarness();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Search older research history" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("History unavailable", "error"));
+    expect(within(dialog).getByRole("option", { name: /Current study/ })).toBeInTheDocument();
+  });
+
   it("searches every loaded session of the workspace while recommending only eight", async () => {
     useRuntimeStore.setState({
       cwd: "/proj",

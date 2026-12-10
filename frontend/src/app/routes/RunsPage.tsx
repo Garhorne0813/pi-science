@@ -99,6 +99,9 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
     setParams((previous) => {
       const next = new URLSearchParams(previous);
       next.set("session_id", id);
+      // The URL may still point at an execution from another session;
+      // keeping it would make the page prefer that execution's session.
+      next.delete("execution");
       if (sessionId) next.set("view", "runs");
       return next;
     }, { replace: true, state: location.state });
@@ -185,7 +188,9 @@ export function RunsPage({ sessionId }: { sessionId?: string } = {}) {
         className="w-0 min-w-32 flex-1"
       />
       {sessionsHasMore && (
-        <Button disabled={sessionsLoading} onClick={() => void loadMoreSessions()}>
+        <Button disabled={sessionsLoading} onClick={() => void loadMoreSessions().catch((error: unknown) => {
+          toast(error instanceof Error ? error.message : t("sidebar.loadError"), "error");
+        })}>
           {t(sessionsLoading ? "conversation.loadingSessions" : "conversation.loadMoreSessions")}
         </Button>
       )}

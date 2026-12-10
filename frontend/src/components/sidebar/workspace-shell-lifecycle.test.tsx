@@ -19,6 +19,8 @@ function mount(initial = "/workspace/proj/research") {
     { path: "/workspace/:cwd/research", element: <span>Main Research</span> },
     { path: "/workspace/:cwd/runs", element: <span>Main Runs</span> },
     { path: "/workspace/:cwd/files", element: <span>Main Files</span> },
+    { path: "/workspace/:cwd/tools", element: <span>Main Tools</span> },
+    { path: "/workspace/:cwd/memory", element: <span>Main Memory</span> },
   ] }], { initialEntries: [initial] });
   const view = render(<FeedbackContext.Provider value={feedback}><RouterProvider router={router} /></FeedbackContext.Provider>);
   return { ...view, router };
@@ -62,12 +64,34 @@ it("replaces old conversations after switching projects", async () => {
 it("loads the conversation list when opening the Files page directly", async () => {
   const loadSessions = vi.fn(async (cwd = "proj") => {
     const sessions = [{ id: "a", cwd, name: "Loaded A" }];
-    useRuntimeStore.setState({ cwd, sessions });
+    useRuntimeStore.setState({ cwd, sessions, sessionsLoaded: true });
     return sessions;
   });
-  useRuntimeStore.setState({ sessions: [], loadSessions });
+  useRuntimeStore.setState({ sessions: [], sessionsLoaded: false, sessionsLoadError: null, loadSessions });
   const { router } = mount("/workspace/proj/files");
   expect(await screen.findByRole("button", { name: "Loaded A" })).toBeInTheDocument();
   expect(loadSessions).toHaveBeenCalledWith("proj");
   expect(router.state.location.pathname).toBe("/workspace/proj/files");
+});
+
+it("loads research history when opening Memory or Tools directly", async () => {
+  const loadSessions = vi.fn(async (cwd = "proj") => {
+    const sessions = [{ id: "a", cwd, name: "Loaded A" }];
+    useRuntimeStore.setState({ cwd, sessions, sessionsLoaded: true });
+    return sessions;
+  });
+  useRuntimeStore.setState({ sessions: [], sessionsLoaded: false, sessionsLoadError: null, loadSessions });
+  mount("/workspace/proj/tools");
+  expect(await screen.findByRole("button", { name: "Loaded A" })).toBeInTheDocument();
+  expect(loadSessions).toHaveBeenCalledWith("proj");
+});
+
+it("shows a retryable history error instead of an empty list", async () => {
+  const loadSessions = vi.fn(async () => []);
+  useRuntimeStore.setState({ sessions: [], sessionsLoaded: false, sessionsLoading: false, sessionsLoadError: "offline", loadSessions });
+  mount("/workspace/proj/memory");
+  const error = await screen.findByRole("alert");
+  expect(error).toHaveTextContent("Unable to load conversations");
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(loadSessions).toHaveBeenCalledWith("proj");
 });

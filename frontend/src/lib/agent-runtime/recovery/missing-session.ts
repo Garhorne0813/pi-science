@@ -2,6 +2,8 @@ import { clearCachedMessages, clearAiTitle, clearSessionName, type PiScienceClie
 import { emptyThread, resetTurnBuffer } from "../folding/state";
 import { generations, turnState } from "../generations";
 import { runtimeStore } from "../store-access";
+import { forgetLastConversation } from "../../conversation/last-conversation";
+import { forgetResearchRoute } from "../../conversation/research-return";
 import { suppressConnectionRecovery } from "./runtime-state";
 
 /**
@@ -11,6 +13,8 @@ import { suppressConnectionRecovery } from "./runtime-state";
  * workspace on a ready blank composer so the next prompt creates a session.
  */
 export function recoverMissingSession(sessionId: string, cwd: string, client?: PiScienceClient): void {
+  forgetLastConversation(cwd, sessionId);
+  forgetResearchRoute(cwd, sessionId);
   const current = runtimeStore.getState();
   if (current.cwd !== cwd || (current.activeSessionId !== null && current.activeSessionId !== sessionId)) {
     return;

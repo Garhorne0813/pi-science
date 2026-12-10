@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import i18n from "@/i18n";
 import { useRuntimeStore } from "@/lib/agent-runtime";
 import { useUiStore } from "@/lib/ui";
+import { forgetResearchRoute, rememberResearchRoute } from "@/lib/conversation/research-return";
 import { FilesPage } from "./FilesPage";
 
 vi.mock("../../lib/workspace", () => ({
@@ -31,6 +32,7 @@ beforeAll(async () => {
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
+  forgetResearchRoute("proj");
   useRuntimeStore.setState({ cwd: "proj", activeSessionId: null, sessions: [] });
   useUiStore.setState({ workspaceReferences: [] });
 });
@@ -66,6 +68,17 @@ describe("FilesPage", () => {
     const back = screen.getByTestId("page-back");
     expect(back).toHaveAttribute("data-back-to", "/workspace/proj/new");
     expect(JSON.parse(back.getAttribute("data-back-state")!)).toMatchObject({ workspaceReferenceSource: scope });
+  });
+
+  it("returns to the saved source research with its query when the URL does not override it", () => {
+    useRuntimeStore.setState({ sessions: [{ id: "session-a", cwd: "proj", name: "Analysis notes", created_at: "", updated_at: "" }] });
+    rememberResearchRoute("proj", { cwd: "proj", path: "/workspace/proj/session/session-a?focus=block-1", sessionId: "session-a" });
+    renderPage();
+
+    expect(screen.getByTestId("file-browser")).toHaveAttribute("data-conversation-key", "session-a");
+    const back = screen.getByTestId("page-back");
+    expect(back).toHaveAttribute("data-back-to", "/workspace/proj/session/session-a?focus=block-1");
+    expect(back).not.toHaveAttribute("data-back-state");
   });
 
   it("shows pending references with their explicit target conversation", () => {

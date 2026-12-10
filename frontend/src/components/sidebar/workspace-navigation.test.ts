@@ -90,16 +90,20 @@ describe("resolveResearchReturnTarget", () => {
       .toEqual({ to: sessionPath, sessionId: "s1" });
   });
 
-  it("forgets a saved research whose session was deleted and falls back to the last research", () => {
+  it("marks a saved research whose session was deleted and falls back to the last research", () => {
     rememberLocationAsResearch(cwd, location(sessionPath));
     rememberLastConversation(cwd, "last");
     const target = resolveResearchReturnTarget(cwd, {
       sessions: [{ id: "last", cwd }],
       sessionsHasMore: false,
+      sessionsLoaded: true,
+      sessionsLoading: false,
+      sessionsLoadError: null,
       activeSessionId: null,
     });
-    expect(target).toEqual({ to: `${root}/session/last`, sessionId: "last" });
-    expect(readResearchRoute(cwd)).toBeNull();
+    expect(target).toEqual({ to: `${root}/session/last`, sessionId: "last", staleSessionId: "s1" });
+    // Cleanup belongs to the hook effect, not the render-time resolver.
+    expect(readResearchRoute(cwd)).not.toBeNull();
   });
 
   it("keeps a saved research that may still be in an unloaded page", () => {
@@ -107,7 +111,50 @@ describe("resolveResearchReturnTarget", () => {
     expect(resolveResearchReturnTarget(cwd, {
       sessions: [{ id: "last", cwd }],
       sessionsHasMore: true,
+      sessionsLoaded: true,
     })).toEqual({ to: sessionPath, sessionId: "s1" });
+  });
+
+  it("does not treat an unloaded or failed session list as a deletion", () => {
+    rememberLocationAsResearch(cwd, location(sessionPath));
+    expect(resolveResearchReturnTarget(cwd, {
+      sessions: [],
+      sessionsHasMore: false,
+      sessionsLoaded: false,
+    })).toEqual({ to: sessionPath, sessionId: "s1" });
+    expect(resolveResearchReturnTarget(cwd, {
+      sessions: [],
+      sessionsHasMore: false,
+      sessionsLoaded: true,
+      sessionsLoadError: "offline",
+    })).toEqual({ to: sessionPath, sessionId: "s1" });
+  });
+
+  it("falls back to the most recent remaining research when the last one is gone", () => {
+    rememberLocationAsResearch(cwd, location(sessionPath));
+    rememberLastConversation(cwd, "deleted-last");
+    const target = resolveResearchReturnTarget(cwd, {
+      sessions: [
+        { id: "older", cwd, updated_at: "2026-01-01T00:00:00Z" },
+        { id: "newer", cwd, updated_at: "2026-02-01T00:00:00Z" },
+      ],
+      sessionsLoaded: true,
+      sessionsHasMore: false,
+    });
+    expect(target).toEqual({ to: `${root}/session/newer`, sessionId: "newer", staleSessionId: "s1" });
+  });
+
+  it("opens a blank research when the deleted source was the only research", () => {
+    rememberLocationAsResearch(cwd, location(sessionPath));
+    expect(resolveResearchReturnTarget(cwd, {
+      sessions: [],
+      sessionsLoaded: true,
+      sessionsHasMore: false,
+    })).toEqual({
+      to: `${root}/new`,
+      state: { landingIntent: { kind: "explicit-new", cwd } },
+      staleSessionId: "s1",
+    });
   });
 
   it("opens a blank research when nothing can be restored", () => {

@@ -48,12 +48,19 @@ export function FilesPage() {
     ? session?.name || resolvedConversationName || getSessionName(workspaceCwd, conversationKey) || conversationKey.slice(0, 8)
     : t("files.newConversationTarget");
   const workspaceRoot = `/workspace/${encodeURIComponent(workspaceCwd)}`;
-  const conversationHref = conversationKey
-    ? `${workspaceRoot}/session/${encodeURIComponent(conversationKey)}`
-    : targetsNewConversation ? `${workspaceRoot}/new` : researchReturn.to;
-  const backState = conversationKey
-    ? undefined
-    : { ...(targetsNewConversation ? {} : researchReturn.state), workspaceReferenceSource: referenceScope };
+  // Only rebuild a target when the Files URL explicitly overrides it. Otherwise
+  // return to the saved source research verbatim so its search (for example a
+  // focused block) survives the round trip.
+  const conversationHref = targetsNewConversation
+    ? `${workspaceRoot}/new`
+    : querySessionId
+      ? `${workspaceRoot}/session/${encodeURIComponent(querySessionId)}`
+      : researchReturn.to;
+  const backState = targetsNewConversation
+    ? { workspaceReferenceSource: referenceScope }
+    : querySessionId || researchReturn.sessionId
+      ? undefined
+      : { ...researchReturn.state, workspaceReferenceSource: referenceScope };
 
   return (
     <WorkspacePage

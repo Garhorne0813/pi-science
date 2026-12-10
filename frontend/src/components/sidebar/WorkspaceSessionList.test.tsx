@@ -22,6 +22,9 @@ beforeEach(() => {
     cwd,
     sessions: [{ id: "session-a", cwd, name: "Alpha" }, { id: "session-b", cwd, name: "Beta" }],
     activeSessionId: null,
+    sessionsLoading: false,
+    sessionsLoaded: false,
+    sessionsLoadError: null,
     working: false,
   });
 });

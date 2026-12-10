@@ -7,6 +7,7 @@ import { ProjectsLayout } from "./ProjectsLayout";
 import { WorkspaceSessionList } from "../../components/sidebar/WorkspaceSessionList";
 import { useUiStore } from "../../lib/ui";
 import { useRuntimeStore } from "../../lib/agent-runtime";
+import { forgetResearchRoute } from "../../lib/conversation/research-return";
 import { FeedbackContext } from "../../components/feedback/feedback-context";
 import { WorkspaceProvider } from "../../lib/workspace";
 import i18n from "../../i18n";
@@ -50,6 +51,8 @@ beforeAll(async () => {
 beforeEach(() => {
   cleanup();
   sessionStorage.clear();
+  localStorage.clear();
+  forgetResearchRoute("proj");
   useUiStore.getState().closeInspector();
   pendingKnowledge.count = 0;
   useUiStore.setState({ settingsOpen: false, settingsScope: null, contextPanelCollapsed: false, sidebarWidth: 240, fileTreeOpen: false, inspectorOpen: false });
@@ -77,7 +80,7 @@ function renderWorkspaceShell(initialEntry = "/workspace/proj/runs") {
       <Route path="/" element={<span data-testid="projects-home">Projects home</span>} />
       <Route path="/workspace/:cwd" element={<WorkspaceProvider><ProjectsLayout /></WorkspaceProvider>}>
         <Route index element={<LocationProbe />} />
-        {["new", "session/:sessionId", "research", "runs", "memory", "files"].map((path) => (
+        {["new", "session/:sessionId", "research", "runs", "memory", "files", "tools"].map((path) => (
           <Route key={path} path={path} element={<LocationProbe />} />
         ))}
       </Route>
@@ -214,6 +217,16 @@ describe("single workspace sidebar", () => {
     renderWorkspaceShell(`/workspace/proj${suffix}`);
     await userEvent.click(treeToggle());
     expect(await screen.findByText("Embedded file tree")).toHaveAttribute("data-reference-scope", scope);
+  });
+
+  it.each(["/memory", "/runs", "/tools"])("scopes references on %s to the source research", async (suffix) => {
+    useRuntimeStore.setState({
+      sessions: [{ id: "s1", cwd: "proj", name: "Session A", created_at: "", updated_at: "" }],
+      activeSessionId: "s1",
+    });
+    renderWorkspaceShell(`/workspace/proj${suffix}`);
+    await userEvent.click(treeToggle());
+    expect(await screen.findByText("Embedded file tree")).toHaveAttribute("data-reference-scope", "s1");
   });
 
   it("collapses to one explicit toggle and restores the same sidebar", async () => {

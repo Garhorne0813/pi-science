@@ -184,6 +184,25 @@ it("starts with the opening conversation even when empty and resets browsing sta
   expect(await screen.findByRole("heading", { name: "Returned to A" })).toBeVisible();
 });
 
+it("drops an execution deep link when switching conversations", async () => {
+  const executionInA: ExecutionRecord = {
+    ...kernelExecution,
+    execution_id: "exec_in_a",
+    correlation: { session_id: "A", request_id: "request-a" },
+  };
+  records = [executionInA, toolExecution, jobInB, kernelExecution];
+  show("/workspace/%2Fworkspace/runs?execution=exec_in_a");
+  const picker = await screen.findByRole("button", { name: /^Conversation:/ });
+  await waitFor(() => expect(picker).toHaveTextContent("Conversation A"));
+
+  fireEvent.click(picker);
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: "Conversation B" }));
+  await waitFor(() => expect(screen.getByLabelText("location")).toHaveTextContent("session_id=B"));
+  expect(screen.getByLabelText("location")).not.toHaveTextContent("execution=");
+  await waitFor(() => expect(listRequests().some((url) => url.searchParams.get("session_id") === "B")).toBe(true));
+  expect(await screen.findByRole("button", { name: /node train\.js/ })).toBeVisible();
+});
+
 it("defaults workspace history to the latest conversation and makes no list request without one", async () => {
   const route = "/workspace/%2Fworkspace/runs";
   show(route);

@@ -2,6 +2,7 @@ import { blankComposerDraftKey } from "../../lib/client/session-key";
 import { matchPath, Outlet, useLocation, useMatch } from "react-router-dom";
 import { registerNavigationGuard } from "../../lib/navigation-guard";
 import { useGuardedNavigation } from "./useGuardedNavigation";
+import { useResearchReturnTarget } from "../../components/sidebar/workspace-navigation";
 import { lazy, Suspense, useState, useEffect, useRef, useCallback, useLayoutEffect } from "react";
 import { useUiStore } from "../../lib/ui";
 import { RightPane } from "../../components/inspector/RightPane";
@@ -174,8 +175,11 @@ export function ProjectsLayout() {
   );
   const isConversationRoute = isBlankConversationRoute
     || (isWorkspace && location.pathname.startsWith(`${workspaceRoot}/session/`));
+  const researchReturn = useResearchReturnTarget(activeCwd);
+  const isAuxiliaryWorkspaceRoute = isWorkspace && !isConversationRoute && !isFilesPage;
   const fileReferenceScope = activeConversationSessionId
-    ?? (activeCwd && isBlankConversationRoute ? blankComposerDraftKey(activeCwd, location.key) : undefined);
+    ?? (activeCwd && isBlankConversationRoute ? blankComposerDraftKey(activeCwd, location.key) : undefined)
+    ?? (isAuxiliaryWorkspaceRoute ? researchReturn.sessionId ?? researchReturn.blankKey : undefined);
   const supportsFileTree = isWorkspace && !isFilesPage;
   const previewOnLeft = isWorkspace && previewPaneSide === "left";
   const hasActivePreview = !!activeInspectorTabId && inspectorTabs.length > 0;

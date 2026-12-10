@@ -43,13 +43,14 @@ export function WorkspaceSessionList({ cwd }: { cwd: string }) {
   const loadMoreSessions = useRuntimeStore((s) => s.loadMoreSessions);
   const sessionsHasMore = useRuntimeStore((s) => s.cwd === cwd && s.sessionsHasMore);
   const sessionsLoading = useRuntimeStore((s) => s.cwd === cwd && s.sessionsLoading);
+  const sessionsLoaded = useRuntimeStore((s) => s.cwd === cwd && s.sessionsLoaded);
+  const sessionsLoadError = useRuntimeStore((s) => s.cwd === cwd ? s.sessionsLoadError : null);
   const deleteSession = useRuntimeStore((s) => s.deleteSession);
   const working = useRuntimeStore((s) => s.cwd === cwd && s.working);
   const navigate = useNavigate();
   const location = useLocation();
   const workspaceRoot = `/workspace/${encodeURIComponent(cwd)}`;
   const isWorkspaceRoot = location.pathname === workspaceRoot;
-  const isNewConversation = location.pathname === `${workspaceRoot}/new`;
   const currentSessionId = conversationSessionId(location.pathname);
   const live = useRef({ location, t, toast });
   live.current = { location, t, toast };
@@ -66,6 +67,7 @@ export function WorkspaceSessionList({ cwd }: { cwd: string }) {
   const renameInFlight = useRef(false);
   const settleTimer = useRef<number | null>(null);
   const [openMenu, setOpenMenu] = useState<{ sessionId: string; focusMode: "first" | "last" | "container" } | null>(null);
+  const rootLoadKey = useRef<string | null>(null);
   const triggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const activeAnchorRef = useRef<HTMLButtonElement | null>(null);
   const clickSuppression = usePointerClickSuppression();
@@ -100,10 +102,15 @@ export function WorkspaceSessionList({ cwd }: { cwd: string }) {
 
   useEffect(() => {
     let cancelled = false;
-    const isConversationRoute = isNewConversation || location.pathname.startsWith(`${workspaceRoot}/session/`);
-    const isFilesRoute = location.pathname === `${workspaceRoot}/files`;
-    if (!isWorkspaceRoot && ((!isConversationRoute && !isFilesRoute) || !sessionsEmpty)) return;
+    // Load the first page on any workspace route, so a direct Memory, Runs,
+    // Files, or Tools link still has research history and return targets. Each
+    // root history entry re-reads once to drive its auto-open decision.
+    if (sessionsLoading || sessionsLoadError) return;
     if (isWorkspaceRoot && blocksRootAutoNavigation(live.current.location.state, cwd)) return;
+    if (isWorkspaceRoot) {
+      if (rootLoadKey.current === location.key) return;
+      rootLoadKey.current = location.key;
+    } else if (!sessionsEmpty || sessionsLoaded) return;
     void loadSessions(cwd).then(merged => {
       const current = live.current.location;
       if (cancelled || blocksRootAutoNavigation(current.state, cwd)) return;
@@ -122,7 +129,7 @@ export function WorkspaceSessionList({ cwd }: { cwd: string }) {
       if (!cancelled) live.current.toast(error instanceof Error ? error.message : live.current.t("sidebar.loadError"), "error");
     });
     return () => { cancelled = true; };
-  }, [cwd, isNewConversation, isWorkspaceRoot, loadSessions, location.pathname, location.state, navigate, sessionsEmpty, workspaceRoot]);
+  }, [cwd, isWorkspaceRoot, loadSessions, location.key, location.pathname, location.state, navigate, sessionsEmpty, sessionsLoaded, sessionsLoading, sessionsLoadError, workspaceRoot]);
 
   const handleDelete = async (e: { stopPropagation(): void }, sessionId: string) => {
     e.stopPropagation();
@@ -228,9 +235,14 @@ export function WorkspaceSessionList({ cwd }: { cwd: string }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto pr-0.5" aria-label={t("sidebar.sessionList")}>
-        {groups.length === 0 && (
+        {groups.length === 0 && (sessionsLoadError ? (
+          <div role="alert" className="px-2.5 py-6 text-center text-ui-caption text-error-text">
+            <p>{t("sidebar.loadError")}</p>
+            <button type="button" disabled={sessionsLoading} onClick={() => void loadSessions(cwd)} className="mt-2 min-h-8 rounded-input px-2 text-link transition-colors hover:bg-surface-hover disabled:opacity-60">{t("common.retry")}</button>
+          </div>
+        ) : (
           <p className="px-2.5 py-6 text-center text-ui-caption text-muted">{t("conversation.noSessions")}</p>
-        )}
+        ))}
         {groups.map(group => <section key={group.key} className="mb-3.5">
           <h2 className="px-2.5 pb-1.5 pt-1 text-[12px] font-medium leading-4 text-muted">{t(`sidebar.${group.key}`)}</h2>
           <div className="space-y-0.5">
