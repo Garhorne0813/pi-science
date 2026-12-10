@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState, type RefObject } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useSearchParams } from "react-router-dom";
 import { Kbd } from "@astryxdesign/core/Kbd";
@@ -9,6 +9,7 @@ import { inputClass } from "../../components/ui/controls";
 import { cn, useUiStore } from "../../lib/ui";
 import { useWorkspaceCwd } from "../../lib/workspace";
 import { TOOL_SECTIONS, isToolSection, matchesToolQuery, type ToolSection, type ToolSectionDefinition } from "./tool-sections";
+import { TOOLS_OVERVIEW_VIEW, readToolsView, writeToolsView } from "./tool-view-preference";
 import { useToolSummaries, type ToolSectionSummary } from "./useToolSummaries";
 
 const SkillsTab = lazy(() => import("../../components/settings/SkillsTab").then((module) => ({ default: module.SkillsTab })));
@@ -51,14 +52,42 @@ export function ToolsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const rawSection = searchParams.get("section");
   const section = isToolSection(rawSection) ? rawSection : null;
-  const availableSections = cwd ? TOOL_SECTIONS : TOOL_SECTIONS.filter((item) => item.id !== "agents");
+  const availableSections = useMemo(
+    () => cwd ? TOOL_SECTIONS : TOOL_SECTIONS.filter((item) => item.id !== "agents"),
+    [cwd],
+  );
   const active = section ? availableSections.find((item) => item.id === section) : undefined;
   const summaries = useToolSummaries(cwd);
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const previousSection = useRef(section);
+  const restoredFor = useRef<string | null>(null);
   const openSettings = useUiStore((state) => state.openSettings);
+
+  // A bare `/tools` entry restores the category last used in this workspace.
+  // Explicit `?section=` links always win, and `?section=overview` is a real
+  // destination so "All research tools" never bounces back to the category.
+  useEffect(() => {
+    const scope = cwd ?? "global";
+    if (restoredFor.current === scope) return;
+    restoredFor.current = scope;
+    if (rawSection !== null) return;
+    const saved = readToolsView(cwd);
+    if (!saved) return;
+    if (saved !== TOOLS_OVERVIEW_VIEW && (!isToolSection(saved) || !availableSections.some((item) => item.id === saved))) return;
+    if (saved !== TOOLS_OVERVIEW_VIEW) previousSection.current = saved;
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous);
+      next.set("section", saved);
+      return next;
+    }, { replace: true });
+  }, [availableSections, cwd, rawSection, setSearchParams]);
+
+  useEffect(() => {
+    if (rawSection === TOOLS_OVERVIEW_VIEW) writeToolsView(cwd, TOOLS_OVERVIEW_VIEW);
+    else if (section && availableSections.some((item) => item.id === section)) writeToolsView(cwd, section);
+  }, [availableSections, cwd, rawSection, section]);
 
   useEffect(() => {
     if (previousSection.current === section) return;
@@ -95,7 +124,7 @@ export function ToolsPage() {
   const closeSection = () => {
     setSearchParams((previous) => {
       const next = new URLSearchParams(previous);
-      next.delete("section");
+      next.set("section", TOOLS_OVERVIEW_VIEW);
       return next;
     });
   };
@@ -108,12 +137,12 @@ export function ToolsPage() {
   const visibleSections = availableSections.filter((item) => matchesToolQuery(item, query, t));
 
   return (
-    <WorkspacePage>
-      <div className="mx-auto w-full max-w-[1120px]">
+    <WorkspacePage width="wide">
+      <div className="@container">
         <ToolsHeader cwd={cwd} />
-        <div className="mt-5 flex flex-col gap-5 xl:flex-row xl:gap-6">
-          <aside className="hidden w-[212px] shrink-0 xl:block" data-tool-rail="">
-            <div className="xl:sticky xl:top-4">
+        <div className="mt-5 flex flex-col gap-5 @4xl:flex-row @4xl:gap-6">
+          <aside className="hidden w-[212px] shrink-0 @4xl:block" data-tool-rail="">
+            <div className="@4xl:sticky @4xl:top-4">
               <ToolRail sections={availableSections} section={section} summaries={summaries} onSelect={selectSection} />
             </div>
           </aside>
@@ -230,7 +259,7 @@ function ToolChips({
 }) {
   const { t } = useTranslation();
   return (
-    <nav aria-label={t("tools.categories")} data-tool-chips="" className="flex items-center gap-1 overflow-x-auto pb-1 xl:hidden">
+    <nav aria-label={t("tools.categories")} data-tool-chips="" className="flex items-center gap-1 overflow-x-auto pb-1 @4xl:hidden">
       <button type="button" aria-current={!section ? "page" : undefined} onClick={() => onSelect(null)} className={chipClass(!section)}>
         {t("tools.overview")}
       </button>
@@ -272,7 +301,7 @@ function ToolOverview({
 }) {
   const { t } = useTranslation();
   return (
-    <div>
+    <div className="@container">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <label className="relative block w-full max-w-[420px] flex-1">
           <Search size={16} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
@@ -292,7 +321,7 @@ function ToolOverview({
         <p role="status" className="text-ui-caption text-muted">{t("tools.results", { shown: sections.length, total })}</p>
       </div>
       {sections.length > 0 ? (
-        <ul role="list" data-tool-cards="" className="mt-4 grid list-none gap-3 sm:grid-cols-2">
+        <ul role="list" data-tool-cards="" className="mt-4 grid list-none gap-3 @xl:grid-cols-2 @4xl:grid-cols-3">
           {sections.map((item) => (
             <li key={item.id} className="min-w-0">
               <ToolCard item={item} summary={summaries[item.id]} onOpen={() => onOpen(item.id)} onWebAccess={onWebAccess} />
@@ -368,7 +397,7 @@ function ToolDetail({
   const { t } = useTranslation();
   return (
     <section className="pt-1" aria-labelledby="tools-section-title">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-faint pb-3">
         <button
           type="button"
           onClick={onClose}
@@ -377,20 +406,16 @@ function ToolDetail({
           <ArrowLeft size={14} />
           {t("tools.all")}
         </button>
-        <p className="text-ui-caption text-muted">{summary.hint}</p>
-      </div>
-      <div className="mt-3 flex items-start gap-3">
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-input bg-surface-selected text-accent" aria-hidden="true">
-          <active.icon size={18} />
+        <span aria-hidden="true" className="text-ui-caption text-muted">/</span>
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-input bg-surface-selected text-accent" aria-hidden="true">
+          <active.icon size={14} />
         </span>
-        <div className="min-w-0">
-          <h2 id="tools-section-title" ref={headingRef} tabIndex={-1} className="text-[18px] font-semibold leading-6 tracking-[-0.01em] text-text outline-none">
-            {t(active.titleKey)}
-          </h2>
-          <p className="mt-1 max-w-[70ch] text-ui-label leading-5 text-muted">{t(active.descriptionKey)}</p>
-        </div>
+        <h2 id="tools-section-title" ref={headingRef} tabIndex={-1} className="text-ui-body font-semibold text-text outline-none">
+          {t(active.titleKey)}
+        </h2>
+        <p className="ml-auto text-ui-caption text-muted">{summary.hint}</p>
       </div>
-      <div className="mt-5">
+      <div className="mt-4">
         <Suspense fallback={<p role="status" className="py-4 text-ui-label text-muted">{t("common.loading")}</p>}>
           {active.id === "agents" && <SubagentSettings workspaceCwd={cwd} />}
           {active.id === "skills" && <SkillsTab workspaceCwd={cwd} />}

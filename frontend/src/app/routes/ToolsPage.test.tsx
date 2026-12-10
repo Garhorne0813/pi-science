@@ -146,8 +146,48 @@ describe("ToolsPage", () => {
     await waitFor(() => expect(screen.getByRole("heading", { name: "Skills", level: 2 })).toHaveFocus());
 
     fireEvent.click(screen.getByRole("button", { name: "All research tools" }));
-    expect(screen.getByTestId("location")).toHaveTextContent("/workspace/proj/tools");
+    expect(screen.getByTestId("location")).toHaveTextContent("/workspace/proj/tools?section=overview");
     await waitFor(() => expect(screen.getByRole("searchbox", { name: "Search tool categories" })).toHaveFocus());
+  });
+
+  it("restores the last category per workspace and keeps explicit views authoritative", async () => {
+    mount("/workspace/proj/tools?section=mcp");
+    expect(await screen.findByTestId("mcp-panel")).toHaveTextContent("mcp:proj");
+    cleanup();
+
+    mount("/workspace/proj/tools");
+    expect(await screen.findByTestId("mcp-panel")).toHaveTextContent("mcp:proj");
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/workspace/proj/tools?section=mcp"));
+
+    fireEvent.click(screen.getByRole("button", { name: "All research tools" }));
+    expect(screen.getByTestId("location")).toHaveTextContent("/workspace/proj/tools?section=overview");
+    expect(screen.queryByTestId("mcp-panel")).not.toBeInTheDocument();
+    cleanup();
+
+    mount("/workspace/proj/tools");
+    expect(await screen.findByRole("searchbox", { name: "Search tool categories" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/workspace/proj/tools?section=overview"));
+    cleanup();
+
+    mount("/workspace/proj/tools?section=skills");
+    expect(await screen.findByTestId("skills-panel")).toHaveTextContent("skills:proj");
+    expect(screen.getByTestId("location")).toHaveTextContent("/workspace/proj/tools?section=skills");
+    cleanup();
+
+    workspace.cwd = "other";
+    mount("/workspace/other/tools");
+    expect(await screen.findByRole("searchbox", { name: "Search tool categories" })).toBeInTheDocument();
+    expect(screen.queryByTestId("skills-panel")).not.toBeInTheDocument();
+    expect(screen.getByTestId("location")).toHaveTextContent("/workspace/other/tools");
+  });
+
+  it("ignores a remembered category that is unavailable in the current scope", async () => {
+    localStorage.setItem("pi-science.tools.view:global", "agents");
+    workspace.cwd = null;
+    mount("/tools");
+    expect(await screen.findByRole("searchbox", { name: "Search tool categories" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/tools"));
+    expect(screen.queryByTestId("agents-panel")).not.toBeInTheDocument();
   });
 
   it("deep-links a category and ignores unknown sections", async () => {

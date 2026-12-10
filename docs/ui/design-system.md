@@ -110,19 +110,34 @@ history stays reachable.
 `/workspace/:cwd/tools` is the first-phase capability directory. It reuses the
 existing Settings managers instead of copying their data, dialogs, or mutation
 paths: Project Subagents, Skills, MCP connectors, and Software & environment
-open inside the hub. Desktop uses a persistent category rail with real
-inventory counts and status hints; below 1280px the categories become a
-scrollable chip row. The overview search filters the categories, shows the
-result count, and uses `/` to focus; inside a category the manager keeps its
-own search and `Mod+K` stays owned by the command palette. Category cards show
-the same real count, a status hint (enabled skills, connector errors,
-environment binding), and a quick action into the manager. Counts come from
-the managers' reads, never from fixtures or guesses; loading and failed reads
-render a placeholder instead of a fabricated number.
+open inside the hub. The hub uses the wide WorkspacePage width and container
+queries rather than the conversation reading width: the category rail appears
+when the content container is at least 896px wide (not merely when the viewport
+crosses a breakpoint), so opening the context panel and file preview together
+switches to the scrollable chip row without squeezing card columns. The
+overview uses one, two, or three card columns from the same container width.
+The overview search filters the categories, shows the result count, and uses
+`/` to focus; inside a category the manager keeps its own search and `Mod+K`
+stays owned by the command palette. Category cards show the same real count, a
+status hint (enabled skills, connector errors, environment binding), and a
+quick action into the manager. Counts come from the managers' reads, never
+from fixtures or guesses; loading and failed reads render a placeholder
+instead of a fabricated number.
+
+A bare `/tools` entry restores the category last used in that workspace; the
+global hub keeps a separate preference. `?section=agents|skills|mcp|environment`
+is an explicit deep link and wins over the remembered view, while
+`?section=overview` is the shareable "All research tools" destination, so the
+back link never bounces into the remembered category. The category view keeps a
+compact breadcrumb header (back link, icon, title, status hint) and lets the
+manager own its description instead of repeating the overview card as a full
+cover page. Skills supports list and card views over the same inventory and
+handlers; cards surface the real name, description, source, scope, dependency
+count, availability state, and a disclosure with validation details and the
+existing edit/delete/source actions.
 
 The Environment category shows the built-in capability guidance and sends Web
-access to the Settings dialog, keeping MCP management inside the hub. Deep
-links use `?section=agents|skills|mcp|environment`.
+access to the Settings dialog, keeping MCP management inside the hub.
 
 `/tools` is the global scope for skills, MCP connectors, and shared
 environments; project subagents are hidden there because they need a workspace.

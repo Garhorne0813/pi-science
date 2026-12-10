@@ -32,13 +32,13 @@ it("carries the selected skill scope into the assistant's draft on the shared co
   expect(router.state.location.state).toEqual({
     initialDraft: expect.stringContaining("Project · selected workspace installation scope"),
   });
-  expect(router.state.location.state.initialDraft).toContain("Settings → Skills");
+  expect(router.state.location.state.initialDraft).toContain("Research tools → Skills");
   expect(useUiStore.getState().settingsOpen).toBe(false);
   expect(onClose).toHaveBeenCalledTimes(1);
   expect(createNewSession).not.toHaveBeenCalled();
 });
 
-it("defaults to User and offers a workspace when creating a Project skill from global Settings", async () => {
+it("defaults to User and offers a workspace when creating a Project skill from the global tools scope", async () => {
   await i18n.changeLanguage("en");
   const create = vi.spyOn(skillsMutations, "create").mockResolvedValue({ ok: true });
   const onSaved = vi.fn();
