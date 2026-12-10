@@ -2,6 +2,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
+import { createMemoryRouter, Outlet, RouterProvider } from "react-router-dom";
+import { FeedbackProvider } from "../feedback/FeedbackProvider";
+import { useGuardedNavigation } from "../../app/layout/useGuardedNavigation";
 import { queryClient } from "../../lib/client/query-client";
 import i18n from "../../i18n";
 import { mcpConnectorsKey } from "../../lib/settings";
@@ -814,4 +817,39 @@ describe("MCPTab", () => {
     releaseCreate();
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Add connector" })).not.toBeInTheDocument());
   });
+});
+
+it("confirms before leaving an unsaved connector form", async () => {
+  function GuardHost() {
+    useGuardedNavigation();
+    return <Outlet />;
+  }
+  const router = createMemoryRouter([{
+    element: <GuardHost />,
+    children: [
+      { path: "/workspace/proj/tools", element: <MCPTab workspaceCwd="proj" /> },
+      { path: "/workspace/proj/session/s1", element: <h1>Session</h1> },
+    ],
+  }], { initialEntries: ["/workspace/proj/tools"] });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <FeedbackProvider>
+        <RouterProvider router={router} />
+      </FeedbackProvider>
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: "Add connector" }));
+  fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Lab connector" } });
+  await act(async () => router.navigate("/workspace/proj/session/s1"));
+  const dialog = await screen.findByRole("alertdialog");
+  expect(dialog).toHaveTextContent("Discard unsaved connector changes?");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/workspace/proj/tools"));
+  expect(screen.getByLabelText("Name")).toHaveValue("Lab connector");
+
+  await act(async () => router.navigate("/workspace/proj/session/s1"));
+  const second = await screen.findByRole("alertdialog");
+  fireEvent.click(within(second).getByRole("button", { name: "Discard changes" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/workspace/proj/session/s1"));
 });

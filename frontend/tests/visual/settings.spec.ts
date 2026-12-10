@@ -107,7 +107,7 @@ test("native model catalog failures recover without showing an empty inventory",
   await expect(dialog.getByRole("alert")).toHaveCount(0);
 });
 
-test("Agent owns built-in capability guidance", async ({ page }, testInfo) => {
+test("Agent behavior owns built-in capability guidance and capability tabs moved", async ({ page }, testInfo) => {
   const obsoleteRequests: string[] = [];
   page.on("request", (request) => {
     if (/\/api\/(settings\/(extensions)|agent-profiles)/.test(request.url())) obsoleteRequests.push(request.url());
@@ -123,10 +123,9 @@ test("Agent owns built-in capability guidance", async ({ page }, testInfo) => {
   const violations = (await new AxeBuilder({ page }).include('dialog[open], [role="dialog"]').analyze()).violations.filter((item) => item.impact === "critical" || item.impact === "serious");
   expect(violations).toEqual([]);
   await dialog.screenshot({ path: testInfo.outputPath("agent-capabilities.png"), animations: "disabled" });
-  await openSettingsTab(dialog, "MCP connectors");
-  await expect(dialog.getByRole("tabpanel", { name: "MCP connectors", exact: true })).toBeVisible();
-  const mcpTab = dialog.getByRole("tab", { name: "MCP connectors", exact: true });
-  if (await mcpTab.isVisible()) await expect(mcpTab).toHaveAttribute("aria-selected", "true");
+  for (const name of ["Skills", "MCP connectors", "Project environment", "Agent Capabilities"]) {
+    await expect(dialog.getByRole("tab", { name, exact: true })).toHaveCount(0);
+  }
   expect(obsoleteRequests).toEqual([]);
 });
 

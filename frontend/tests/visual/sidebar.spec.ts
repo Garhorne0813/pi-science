@@ -137,7 +137,7 @@ test("research tools opens capability managers and returns to the source researc
   await expect(rail.getByRole("button", { name: /MCP connectors/ })).toContainText("1 configured");
   await expect(rail.getByRole("button", { name: /Project environment/ })).toContainText("Bound: Python 3.11");
 
-  const search = page.getByRole("searchbox", { name: "Search research tools" });
+  const search = page.getByRole("searchbox", { name: "Search tool categories" });
   const cards = page.locator("[data-tool-cards]");
   await search.fill("connector");
   await expect(page.getByText("1 of 4 tools")).toBeVisible();

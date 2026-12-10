@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Loader2, Plus, Search } from "lucide-react";
 import type { McpConnector, McpConnectorCreate, McpConnectorUpdate, McpProbeResult, McpRuntimeConfig } from "@pi-science/contracts";
@@ -6,6 +6,8 @@ import { useTranslation } from "react-i18next";
 import { mcpConnectorsKey, mcpConnectorsQuery, settingsApi } from "../../lib/settings";
 import { McpRow } from "./McpRow";
 import { McpConnectorDetails } from "./McpConnectorDetails";
+import { FeedbackContext } from "../feedback/feedback-context";
+import { registerNavigationGuard } from "../../lib/navigation-guard";
 import { orderSettingsItems } from "./settings-list-order";
 import { SettingsSelectMenu } from "./SettingsSelectMenu";
 
@@ -31,6 +33,7 @@ type ConnectorMutation = { id: string; action: () => Promise<void> };
 
 export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string | null; active?: boolean }) {
   const { t } = useTranslation();
+  const feedback = useContext(FeedbackContext);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [probes, setProbes] = useState<Record<string, ConnectionTest>>({});
   const [form, setForm] = useState<FormState>(blank);
@@ -110,6 +113,25 @@ export function MCPTab({ workspaceCwd, active = true }: { workspaceCwd: string |
     const guard = (event: BeforeUnloadEvent) => { if (!(adding || editing) || !formDirty) return; event.preventDefault(); };
     window.addEventListener("beforeunload", guard); return () => window.removeEventListener("beforeunload", guard);
   }, [adding, editing, formDirty]);
+
+  // Section changes, sidebar navigation, and browser history all leave the
+  // manager without a beforeunload event; register the same guard with the
+  // shell-owned router blocker instead of adding a second blocker here.
+  useEffect(() => registerNavigationGuard({
+    id: "mcp-connector-editor",
+    order: 0,
+    shouldBlock: ({ current, next }) => Boolean((adding || editing) && formDirty)
+      && (current.pathname !== next.pathname || current.search !== next.search),
+    resolve: async () => {
+      if (!feedback) return true;
+      return feedback.confirm({
+        title: t("settings.mcpPage.leaveTitle"),
+        message: t("settings.mcpPage.leaveMessage"),
+        confirmLabel: t("settings.mcpPage.leaveDiscard"),
+        destructive: true,
+      });
+    },
+  }), [adding, editing, feedback, formDirty, t]);
 
   const mutate = (id: string, action: ConnectorMutation["action"]) => runMutation(id, async () => {
     await action();

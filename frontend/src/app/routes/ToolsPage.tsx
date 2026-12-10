@@ -1,13 +1,13 @@
 import { Suspense, lazy, useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Kbd } from "@astryxdesign/core/Kbd";
 import { ArrowLeft, LayoutGrid, Search } from "lucide-react";
 import { WorkspacePage, WorkspacePageHeader } from "../../components/layout/WorkspacePage";
 import { SubagentSettings } from "../../components/settings/SubagentSettings";
 import { inputClass } from "../../components/ui/controls";
 import { cn, useUiStore } from "../../lib/ui";
-import { useRequiredWorkspaceCwd } from "../../lib/workspace";
+import { useWorkspaceCwd } from "../../lib/workspace";
 import { TOOL_SECTIONS, isToolSection, matchesToolQuery, type ToolSection, type ToolSectionDefinition } from "./tool-sections";
 import { useToolSummaries, type ToolSectionSummary } from "./useToolSummaries";
 
@@ -46,12 +46,13 @@ function formatCount(summary: ToolSectionSummary): string {
  *  that already exist in Settings, with real inventory in the rail and cards.
  *  The managers own their data, dialogs, and mutation paths. */
 export function ToolsPage() {
-  const cwd = useRequiredWorkspaceCwd();
+  const cwd = useWorkspaceCwd();
   const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
   const rawSection = searchParams.get("section");
   const section = isToolSection(rawSection) ? rawSection : null;
-  const active = section ? TOOL_SECTIONS.find((item) => item.id === section) : undefined;
+  const availableSections = cwd ? TOOL_SECTIONS : TOOL_SECTIONS.filter((item) => item.id !== "agents");
+  const active = section ? availableSections.find((item) => item.id === section) : undefined;
   const summaries = useToolSummaries(cwd);
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
@@ -104,20 +105,20 @@ export function ToolsPage() {
     else closeSection();
   };
 
-  const visibleSections = TOOL_SECTIONS.filter((item) => matchesToolQuery(item, query, t));
+  const visibleSections = availableSections.filter((item) => matchesToolQuery(item, query, t));
 
   return (
     <WorkspacePage>
       <div className="mx-auto w-full max-w-[1120px]">
-        <WorkspacePageHeader title={t("tools.title")} description={t("tools.description")} />
+        <ToolsHeader cwd={cwd} />
         <div className="mt-5 flex flex-col gap-5 xl:flex-row xl:gap-6">
           <aside className="hidden w-[212px] shrink-0 xl:block" data-tool-rail="">
             <div className="xl:sticky xl:top-4">
-              <ToolRail section={section} summaries={summaries} onSelect={selectSection} />
+              <ToolRail sections={availableSections} section={section} summaries={summaries} onSelect={selectSection} />
             </div>
           </aside>
           <div className="min-w-0 flex-1">
-            <ToolChips section={section} summaries={summaries} onSelect={selectSection} />
+            <ToolChips sections={availableSections} section={section} summaries={summaries} onSelect={selectSection} />
             {active ? (
               <ToolDetail
                 active={active}
@@ -130,6 +131,7 @@ export function ToolsPage() {
             ) : (
               <ToolOverview
                 sections={visibleSections}
+                total={availableSections.length}
                 summaries={summaries}
                 query={query}
                 onQueryChange={setQuery}
@@ -145,11 +147,39 @@ export function ToolsPage() {
   );
 }
 
+function ToolsHeader({ cwd }: { cwd: string | null }) {
+  const { t } = useTranslation();
+  if (cwd) {
+    return (
+      <WorkspacePageHeader
+        title={t("tools.title")}
+        description={t("tools.description")}
+        actions={<span className="inline-flex min-h-7 items-center rounded-full border border-border bg-surface-raised px-2.5 text-ui-micro font-medium text-muted">{t("tools.scope.currentProject")}</span>}
+      />
+    );
+  }
+  return (
+    <header className="flex flex-col gap-3 border-b border-faint pb-4 md:flex-row md:items-start md:justify-between">
+      <div className="min-w-0 max-md:pl-10">
+        <Link to="/" className="mb-1.5 inline-flex min-h-7 items-center gap-1.5 rounded-input pr-2 text-ui-label font-medium text-accent transition-colors hover:bg-surface-hover [@media(pointer:coarse)]:min-h-11">
+          <ArrowLeft size={14} />
+          {t("tools.backToProjects")}
+        </Link>
+        <h1 className="text-[20px] font-semibold leading-7 tracking-[-0.02em] text-text">{t("tools.title")}</h1>
+        <div className="mt-1 max-w-[65ch] text-ui-label leading-5 text-muted md:overflow-hidden md:text-ellipsis md:whitespace-nowrap">{t("tools.description")}</div>
+      </div>
+      <span className="inline-flex min-h-7 shrink-0 items-center rounded-full border border-border bg-surface-raised px-2.5 text-ui-micro font-medium text-muted">{t("tools.scope.allProjects")}</span>
+    </header>
+  );
+}
+
 function ToolRail({
+  sections,
   section,
   summaries,
   onSelect,
 }: {
+  sections: ToolSectionDefinition[];
   section: ToolSection | null;
   summaries: Record<ToolSection, ToolSectionSummary>;
   onSelect: (id: ToolSection | null) => void;
@@ -163,7 +193,7 @@ function ToolRail({
           <span className="min-w-0 flex-1 truncate text-ui-label font-medium">{t("tools.overview")}</span>
         </span>
       </button>
-      {TOOL_SECTIONS.map((item) => {
+      {sections.map((item) => {
         const summary = summaries[item.id];
         return (
           <button
@@ -188,10 +218,12 @@ function ToolRail({
 }
 
 function ToolChips({
+  sections,
   section,
   summaries,
   onSelect,
 }: {
+  sections: ToolSectionDefinition[];
   section: ToolSection | null;
   summaries: Record<ToolSection, ToolSectionSummary>;
   onSelect: (id: ToolSection | null) => void;
@@ -202,7 +234,7 @@ function ToolChips({
       <button type="button" aria-current={!section ? "page" : undefined} onClick={() => onSelect(null)} className={chipClass(!section)}>
         {t("tools.overview")}
       </button>
-      {TOOL_SECTIONS.map((item) => (
+      {sections.map((item) => (
         <button
           key={item.id}
           type="button"
@@ -221,6 +253,7 @@ function ToolChips({
 
 function ToolOverview({
   sections,
+  total,
   summaries,
   query,
   onQueryChange,
@@ -229,6 +262,7 @@ function ToolOverview({
   onWebAccess,
 }: {
   sections: ToolSectionDefinition[];
+  total: number;
   summaries: Record<ToolSection, ToolSectionSummary>;
   query: string;
   onQueryChange: (value: string) => void;
@@ -255,7 +289,7 @@ function ToolOverview({
             <Kbd keys="/" />
           </span>
         </label>
-        <p role="status" className="text-ui-caption text-muted">{t("tools.results", { shown: sections.length, total: TOOL_SECTIONS.length })}</p>
+        <p role="status" className="text-ui-caption text-muted">{t("tools.results", { shown: sections.length, total })}</p>
       </div>
       {sections.length > 0 ? (
         <ul role="list" data-tool-cards="" className="mt-4 grid list-none gap-3 sm:grid-cols-2">
@@ -326,7 +360,7 @@ function ToolDetail({
 }: {
   active: ToolSectionDefinition;
   summary: ToolSectionSummary;
-  cwd: string;
+  cwd: string | null;
   headingRef: RefObject<HTMLHeadingElement | null>;
   onClose: () => void;
   onOpenMcp: () => void;
@@ -371,7 +405,7 @@ function ToolDetail({
 /** Software and environment entry: built-in capability guidance plus the
  *  existing environment manager. Web search remains a Settings concern, so its
  *  link opens the current Settings dialog instead of duplicating that form. */
-function EnvironmentPanel({ cwd, onOpenMcp }: { cwd: string; onOpenMcp: () => void }) {
+function EnvironmentPanel({ cwd, onOpenMcp }: { cwd: string | null; onOpenMcp: () => void }) {
   const { t } = useTranslation();
   const openSettings = useUiStore((state) => state.openSettings);
   return (

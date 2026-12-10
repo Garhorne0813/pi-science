@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { apiRequest } from "../../lib/client/api";
-import { mcpConnectorsQuery, settingsSkillsQuery, subagentsQuery } from "../../lib/settings";
+import { environmentBindingQuery, environmentsQuery, mcpConnectorsQuery, settingsSkillsQuery, subagentsQuery } from "../../lib/settings";
 import type { ToolSection } from "./tool-sections";
 
 type SkillSummary = {
@@ -11,18 +10,6 @@ type SkillSummary = {
 };
 
 type SkillsResponse = { skills?: SkillSummary[] };
-
-type EnvironmentSummary = {
-  revision_id: string;
-  display_name: string;
-  status: string;
-};
-
-type EnvironmentBinding = {
-  revision_id?: string | null;
-  display_name?: string;
-  ready?: boolean;
-};
 
 export interface ToolSectionSummary {
   /** Null while loading or after a failed read. */
@@ -36,23 +23,13 @@ export interface ToolSectionSummary {
 
 /** Real inventory for the tool rail and cards. Every count comes from the same
  *  read the corresponding Settings manager uses; nothing is fabricated. */
-export function useToolSummaries(cwd: string): Record<ToolSection, ToolSectionSummary> {
+export function useToolSummaries(cwd: string | null): Record<ToolSection, ToolSectionSummary> {
   const { t } = useTranslation();
-  const agents = useQuery({ ...subagentsQuery(cwd, t("settings.subagents.loadError")), enabled: Boolean(cwd) });
-  const skills = useQuery({ ...settingsSkillsQuery<SkillsResponse>(cwd), enabled: Boolean(cwd) });
-  const mcp = useQuery({ ...mcpConnectorsQuery(t("settings.mcpPage.loadError")), enabled: Boolean(cwd) });
-  const environments = useQuery({
-    queryKey: ["tools", "environments"],
-    queryFn: () => apiRequest<{ environments: EnvironmentSummary[] }>("/api/environments"),
-    staleTime: 30_000,
-    enabled: Boolean(cwd),
-  });
-  const binding = useQuery({
-    queryKey: ["tools", "environment-binding", cwd],
-    queryFn: () => apiRequest<EnvironmentBinding>(`/api/environments/workspace?cwd=${encodeURIComponent(cwd)}`),
-    staleTime: 30_000,
-    enabled: Boolean(cwd),
-  });
+  const agents = useQuery({ ...subagentsQuery(cwd ?? "", t("settings.subagents.loadError")), enabled: Boolean(cwd) });
+  const skills = useQuery(settingsSkillsQuery<SkillsResponse>(cwd));
+  const mcp = useQuery(mcpConnectorsQuery(t("settings.mcpPage.loadError")));
+  const environments = useQuery(environmentsQuery);
+  const binding = useQuery(environmentBindingQuery(cwd));
 
   const skillList = skills.data?.skills;
   const enabledSkills = skillList?.filter((skill) => skill.enabled !== false).length ?? 0;
@@ -65,14 +42,18 @@ export function useToolSummaries(cwd: string): Record<ToolSection, ToolSectionSu
     : binding.isError
       ? t("tools.summary.bindingUnavailable")
       : binding.data?.display_name
-        ? t("tools.summary.binding", { name: binding.data.display_name })
+        ? binding.data.ready === false
+          ? t("tools.summary.bindingNotReady", { name: binding.data.display_name })
+          : t("tools.summary.binding", { name: binding.data.display_name })
         : t("tools.summary.noBinding");
   const bindingShort = binding.isPending
     ? t("common.loading")
     : binding.isError
       ? t("tools.summary.bindingUnavailable")
       : binding.data?.display_name
-        ? t("tools.summary.binding", { name: binding.data.display_name })
+        ? binding.data.ready === false
+          ? t("tools.short.bindingNotReady", { name: binding.data.display_name })
+          : t("tools.summary.binding", { name: binding.data.display_name })
         : t("tools.short.unbound");
 
   const attention = (base: string, count: number) =>
@@ -93,7 +74,7 @@ export function useToolSummaries(cwd: string): Record<ToolSection, ToolSectionSu
   };
 
   const environmentQuery = {
-    isPending: environments.isPending || binding.isPending,
+    isPending: environments.isPending || (Boolean(cwd) && binding.isPending),
     isError: environments.isError,
   };
 
@@ -101,14 +82,17 @@ export function useToolSummaries(cwd: string): Record<ToolSection, ToolSectionSu
   const skillCount = skillList?.length ?? 0;
   const connectorCount = connectorList?.length ?? 0;
   const environmentCount = environments.data?.environments?.length ?? 0;
+  const environmentAttention = environments.data?.environments?.filter((environment) => environment.status === "failed").length ?? 0;
 
   return {
-    agents: summarize(
-      agents,
-      agentCount,
-      () => t("tools.summary.agents", { count: agentCount }),
-      agentCount > 0 ? t("tools.short.defined", { count: agentCount }) : t("tools.short.none"),
-    ),
+    agents: cwd
+      ? summarize(
+        agents,
+        agentCount,
+        () => t("tools.summary.agents", { count: agentCount }),
+        agentCount > 0 ? t("tools.short.defined", { count: agentCount }) : t("tools.short.none"),
+      )
+      : { count: null, hint: t("tools.summary.workspaceOnly"), shortHint: t("tools.short.workspaceOnly"), state: "ready" },
     skills: summarize(
       skills,
       skillCount,
@@ -126,8 +110,11 @@ export function useToolSummaries(cwd: string): Record<ToolSection, ToolSectionSu
     environment: summarize(
       environmentQuery,
       environmentCount,
-      () => t("tools.summary.environment", { count: environmentCount }).concat(" · ", bindingLabel),
-      bindingShort,
+      () => cwd
+        ? t("tools.summary.environment", { count: environmentCount }).concat(" · ", bindingLabel)
+        : t("tools.summary.environment", { count: environmentCount }),
+      cwd ? shortAttention(bindingShort, environmentAttention) : t("tools.summary.environment", { count: environmentCount }),
+      environmentAttention,
     ),
   };
 }

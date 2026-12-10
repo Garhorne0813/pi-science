@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useUiStore } from "../../lib/ui";
 import { useWorkspaceCwd } from "../../lib/workspace";
-import { isSettingsSection } from "../../lib/settings/settings-sections";
+import { isSettingsSection, movedToolSection, researchToolsPath } from "../../lib/settings/settings-sections";
 
 /** Deep-link target for `/settings` and `/workspace/:cwd/settings`.
  *  The dialog itself lives in ProjectsLayout; this shell opens it on mount and
@@ -17,10 +17,17 @@ export function SettingsPage() {
   const settingsOpen = useUiStore((s) => s.settingsOpen);
   const lastOpen = useRef(false);
 
+  const section = isSettingsSection(sectionParam) ? sectionParam : "general";
+  const moved = movedToolSection(section);
   useEffect(() => {
-    openSettings(cwd, isSettingsSection(sectionParam) ? sectionParam : "general");
+    if (moved) {
+      // Old capability settings links open their Research tools destination.
+      navigate(researchToolsPath(cwd, moved), { replace: true });
+      return;
+    }
+    openSettings(cwd, section);
     return () => closeSettings();
-  }, [cwd, openSettings, closeSettings, sectionParam]);
+  }, [cwd, moved, navigate, openSettings, closeSettings, section]);
 
   // Only navigate away after the dialog was actually open (the first render
   // sees `settingsOpen === false` before the open effect above applies).

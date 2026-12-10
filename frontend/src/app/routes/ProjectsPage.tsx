@@ -1,7 +1,7 @@
 import { clearLocalPromptRequests } from "../../lib/client/prompt-request-cache";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { FolderOpen, Plus, Loader2, MessageSquare, FolderInput, Pin, PinOff, Pencil, Trash2, Activity, Search, Grid2X2, LayoutList, ArrowRight, Clock3, X, Settings, MoreHorizontal } from "lucide-react";
+import { FolderOpen, Plus, Loader2, MessageSquare, FolderInput, Pin, PinOff, Pencil, Trash2, Activity, Search, Grid2X2, LayoutList, ArrowRight, Clock3, X, Settings, MoreHorizontal, FlaskConical } from "lucide-react";
 import { DropdownMenuDivider, DropdownMenuItem } from "@astryxdesign/core/DropdownMenu";
 import { ToggleButton, ToggleButtonGroup } from "@astryxdesign/core/ToggleButton";
 import { cn, useUiStore } from "../../lib/ui";
@@ -342,6 +342,10 @@ export function ProjectsPage() {
               <h1 className="sr-only">{t("nav.projects")}</h1>
             </div>
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              <Link to="/tools" aria-label={t("nav.tools")} className="inline-flex h-control w-control items-center justify-center gap-2 whitespace-nowrap rounded-input border border-border bg-surface-raised text-ui-label font-medium text-text transition-colors hover:border-strong hover:bg-surface-hover sm:w-auto sm:px-3.5">
+                <FlaskConical size={15} className="shrink-0 text-muted" />
+                <span className="hidden sm:inline">{t("nav.tools")}</span>
+              </Link>
               <button type="button" aria-expanded={settingsOpen}
                 aria-label={t("nav.settings")}
                 onClick={() => { preloadSettingsContent(); openSettings(null); }}

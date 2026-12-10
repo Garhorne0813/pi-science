@@ -239,9 +239,7 @@ export function WorkspaceCommandPalette({
       { id: "models", label: t("settings.models.title"), keywords: ["model", "provider", "api key", "models"] },
       { id: "agent", label: t("settings.agent.title"), keywords: ["agent", "compaction", "behavior"] },
       { id: "memory", label: t("nav.knowledge"), keywords: ["memory", "knowledge", "recall", "research memory", "研究记忆"] },
-      { id: "skills", label: t("nav.skills"), keywords: ["skills", "tools"] },
       { id: "web-search", label: t("settings.webSearch.title"), keywords: ["web", "search", "fetch"] },
-      { id: "mcp", label: t("settings.mcp"), keywords: ["mcp", "connector", "tools"] },
     ] as const;
 
     for (const target of settingsTargets) {
@@ -344,6 +342,50 @@ export function WorkspaceCommandPalette({
               navigate(`${root}/tools`);
               closeSidebarOnNarrow();
             },
+          },
+        },
+        {
+          id: "tool:agents",
+          label: t("settings.subagents.title"),
+          auxiliaryData: {
+            group: groups.navigation,
+            subtitle: t("nav.tools"),
+            keywords: ["tools", "research tools", "agents", "subagents", "agent", "智能体", "子智能体"],
+            icon: "tools",
+            run: () => { navigate(`${root}/tools?section=agents`); closeSidebarOnNarrow(); },
+          },
+        },
+        {
+          id: "tool:skills",
+          label: t("skills.title"),
+          auxiliaryData: {
+            group: groups.navigation,
+            subtitle: t("nav.tools"),
+            keywords: ["tools", "research tools", "skills", "技能", "能力"],
+            icon: "tools",
+            run: () => { navigate(`${root}/tools?section=skills`); closeSidebarOnNarrow(); },
+          },
+        },
+        {
+          id: "tool:mcp",
+          label: t("settings.mcp"),
+          auxiliaryData: {
+            group: groups.navigation,
+            subtitle: t("nav.tools"),
+            keywords: ["tools", "research tools", "mcp", "connector", "connectors", "连接器"],
+            icon: "tools",
+            run: () => { navigate(`${root}/tools?section=mcp`); closeSidebarOnNarrow(); },
+          },
+        },
+        {
+          id: "tool:environment",
+          label: t("settings.environments"),
+          auxiliaryData: {
+            group: groups.navigation,
+            subtitle: t("nav.tools"),
+            keywords: ["tools", "research tools", "environment", "environments", "compute", "环境", "计算"],
+            icon: "tools",
+            run: () => { navigate(`${root}/tools?section=environment`); closeSidebarOnNarrow(); },
           },
         },
         {

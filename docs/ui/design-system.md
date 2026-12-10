@@ -124,6 +124,21 @@ The Environment category shows the built-in capability guidance and sends Web
 access to the Settings dialog, keeping MCP management inside the hub. Deep
 links use `?section=agents|skills|mcp|environment`.
 
+`/tools` is the global scope for skills, MCP connectors, and shared
+environments; project subagents are hidden there because they need a workspace.
+The Projects masthead links to it. Settings no longer lists the four capability
+tabs: old `?section=skills|mcp|capabilities|environments` links and
+`openSettings` callers redirect to the matching tools route, and Settings keeps
+eight sections (General, Models, Agent behavior, Research memory, Progress, Web
+access, Network, Compute).
+
+Environment inventory and `EnvironmentSettings` share the
+`environmentsQuery`/`environmentBindingQuery` cache. Create, delete, and bind
+invalidate or update those entries, so the rail and cards update immediately;
+the summary distinguishes a bound-but-not-ready environment and failed
+revisions. Managers with unsaved state register a navigation guard: MCP
+confirms before leaving an edited connector form.
+
 The Sidebar entry uses the FlaskConical icon and the same flat navigation row
 as New research and Research memory. It is marked current while open and
 returns to the source research on a second activation. Research tools is an

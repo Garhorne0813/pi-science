@@ -36,21 +36,22 @@ vi.mock("../../lib/client/api", () => ({
   }),
 }));
 
+const workspace = vi.hoisted(() => ({ cwd: "proj" as string | null }));
 vi.mock("../../lib/workspace", () => ({
-  useRequiredWorkspaceCwd: () => "proj",
+  useWorkspaceCwd: () => workspace.cwd,
 }));
 
 vi.mock("../../components/settings/SubagentSettings", () => ({
-  SubagentSettings: ({ workspaceCwd }: { workspaceCwd: string }) => <div data-testid="agents-panel">agents:{workspaceCwd}</div>,
+  SubagentSettings: ({ workspaceCwd }: { workspaceCwd: string }) => <div data-testid="agents-panel">agents:{workspaceCwd ?? "global"}</div>,
 }));
 vi.mock("../../components/settings/SkillsTab", () => ({
-  SkillsTab: ({ workspaceCwd }: { workspaceCwd: string }) => <div data-testid="skills-panel">skills:{workspaceCwd}</div>,
+  SkillsTab: ({ workspaceCwd }: { workspaceCwd: string }) => <div data-testid="skills-panel">skills:{workspaceCwd ?? "global"}</div>,
 }));
 vi.mock("../../components/settings/MCPTab", () => ({
-  MCPTab: ({ workspaceCwd }: { workspaceCwd: string }) => <div data-testid="mcp-panel">mcp:{workspaceCwd}</div>,
+  MCPTab: ({ workspaceCwd }: { workspaceCwd: string }) => <div data-testid="mcp-panel">mcp:{workspaceCwd ?? "global"}</div>,
 }));
 vi.mock("../../components/settings/EnvironmentSettings", () => ({
-  EnvironmentSettings: ({ workspaceCwd }: { workspaceCwd: string }) => <div data-testid="environment-panel">environment:{workspaceCwd}</div>,
+  EnvironmentSettings: ({ workspaceCwd }: { workspaceCwd: string }) => <div data-testid="environment-panel">environment:{workspaceCwd ?? "global"}</div>,
 }));
 
 const clients: QueryClient[] = [];
@@ -69,6 +70,7 @@ function mount(entry = "/workspace/proj/tools") {
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
           <Route path="/workspace/:cwd/tools" element={<><ToolsPage /><LocationProbe /></>} />
+          <Route path="/tools" element={<><ToolsPage /><LocationProbe /></>} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -84,6 +86,7 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   cleanup();
+  workspace.cwd = "proj";
   sessionStorage.clear();
   localStorage.clear();
   useRuntimeStore.setState({ cwd: "proj", sessions: [], activeSessionId: null });
@@ -104,7 +107,7 @@ describe("ToolsPage", () => {
     expect(cards().getByText("Environments: 1 · Bound: Python 3.11")).toBeInTheDocument();
     expect(screen.getByText("4 of 4 tools")).toBeInTheDocument();
 
-    const search = screen.getByRole("searchbox", { name: "Search research tools" });
+    const search = screen.getByRole("searchbox", { name: "Search tool categories" });
     fireEvent.change(search, { target: { value: "connector" } });
     expect(cards().getByRole("button", { name: /MCP connectors/ })).toBeInTheDocument();
     expect(cards().queryByRole("button", { name: /Project Subagents/ })).not.toBeInTheDocument();
@@ -117,21 +120,34 @@ describe("ToolsPage", () => {
     expect(screen.getByText("4 of 4 tools")).toBeInTheDocument();
   });
 
+  it("offers a global scope with only the capabilities that support it", async () => {
+    workspace.cwd = null;
+    mount("/tools");
+    expect(screen.getByText("All projects")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to projects" })).toHaveAttribute("href", "/");
+    expect(await cards().findByText("Environments: 1")).toBeInTheDocument();
+    expect(cards().queryByRole("button", { name: /Project Subagents/ })).not.toBeInTheDocument();
+    expect(screen.getByText("3 of 3 tools")).toBeInTheDocument();
+
+    fireEvent.click(cards().getByRole("button", { name: "Manage skills" }));
+    expect(await screen.findByTestId("skills-panel")).toHaveTextContent("skills:global");
+  });
+
   it("focuses the search with slash and opens a category from its quick action", async () => {
     mount();
     await cards().findByText("Subagents: 1");
-    const search = screen.getByRole("searchbox", { name: "Search research tools" });
+    const search = screen.getByRole("searchbox", { name: "Search tool categories" });
     fireEvent.keyDown(window, { key: "/" });
     expect(search).toHaveFocus();
 
     fireEvent.click(cards().getByRole("button", { name: "Manage skills" }));
     expect(screen.getByTestId("location")).toHaveTextContent("/workspace/proj/tools?section=skills");
     expect(await screen.findByTestId("skills-panel")).toHaveTextContent("skills:proj");
-    expect(screen.getByRole("heading", { name: "Skills", level: 2 })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Skills", level: 2 })).toHaveFocus());
 
     fireEvent.click(screen.getByRole("button", { name: "All research tools" }));
     expect(screen.getByTestId("location")).toHaveTextContent("/workspace/proj/tools");
-    await waitFor(() => expect(screen.getByRole("searchbox", { name: "Search research tools" })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole("searchbox", { name: "Search tool categories" })).toHaveFocus());
   });
 
   it("deep-links a category and ignores unknown sections", async () => {
@@ -141,7 +157,7 @@ describe("ToolsPage", () => {
     cleanup();
 
     mount("/workspace/proj/tools?section=unknown");
-    expect(screen.getByRole("searchbox", { name: "Search research tools" })).toBeInTheDocument();
+    expect(screen.getByRole("searchbox", { name: "Search tool categories" })).toBeInTheDocument();
     expect(screen.queryByTestId("mcp-panel")).not.toBeInTheDocument();
   });
 

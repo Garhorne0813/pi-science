@@ -1,57 +1,41 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Loader2, Plus, Trash2 } from "lucide-react";
-import { apiRequest } from "../../lib/client/api";
 import { useTranslation } from "react-i18next";
-
-interface EnvironmentRevision {
-  environment_id: string;
-  revision_id: string;
-  display_name: string;
-  language: "python" | "r";
-  status: "creating" | "ready" | "failed" | "archived";
-  packages: string[];
-  failure?: { message: string };
-}
-
-interface Binding { revision_id?: string; display_name?: string; ready: boolean }
+import {
+  environmentBindingKey,
+  environmentBindingQuery,
+  environmentsKey,
+  environmentsQuery,
+  environmentMutations,
+} from "../../lib/settings/environment-queries";
 
 export function EnvironmentSettings({ workspaceCwd }: { workspaceCwd: string | null }) {
   const { t } = useTranslation();
-  const [environments, setEnvironments] = useState<EnvironmentRevision[]>([]);
-  const [binding, setBinding] = useState<Binding | null>(null);
+  const queryClient = useQueryClient();
+  const environmentsRead = useQuery(environmentsQuery);
+  const bindingRead = useQuery(environmentBindingQuery(workspaceCwd));
+  const environments = environmentsRead.data?.environments ?? [];
+  const binding = bindingRead.data ?? null;
+  const loadError = environmentsRead.error ?? bindingRead.error;
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const loadTokenRef = useRef(0);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
-    const token = ++loadTokenRef.current;
-    const [list, nextBinding] = await Promise.all([
-      apiRequest<{ environments: EnvironmentRevision[] }>("/api/environments", { signal }),
-      workspaceCwd
-        ? apiRequest<Binding>(`/api/environments/workspace?cwd=${encodeURIComponent(workspaceCwd)}`, { signal })
-        : Promise.resolve(null),
-    ]);
-    if (signal?.aborted || token !== loadTokenRef.current) return;
-    setEnvironments(list.environments);
-    setBinding(nextBinding);
-  }, [workspaceCwd]);
+  const refresh = () => {
+    void environmentsRead.refetch();
+    if (workspaceCwd) void bindingRead.refetch();
+  };
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal).catch((cause) => {
-      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
-    });
-    return () => {
-      controller.abort();
-      loadTokenRef.current += 1;
-    };
-  }, [load]);
+  const invalidate = async () => {
+    await queryClient.invalidateQueries({ queryKey: environmentsKey });
+    await queryClient.invalidateQueries({ queryKey: environmentBindingKey(workspaceCwd) });
+  };
 
   const create = async () => {
     setBusy("create"); setError(null);
     try {
-      await apiRequest("/api/environments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: `analysis-${Date.now()}`, display_name: "Analysis", language: "python" }) });
-      await load();
+      await environmentMutations.create();
+      await invalidate();
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(null); }
   };
@@ -59,8 +43,8 @@ export function EnvironmentSettings({ workspaceCwd }: { workspaceCwd: string | n
   const remove = async (revisionId: string) => {
     setBusy(revisionId); setError(null);
     try {
-      await apiRequest(`/api/environments/${encodeURIComponent(revisionId)}`, { method: "DELETE" });
-      await load();
+      await environmentMutations.remove(revisionId);
+      await invalidate();
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(null); }
   };
@@ -69,7 +53,8 @@ export function EnvironmentSettings({ workspaceCwd }: { workspaceCwd: string | n
     if (!workspaceCwd) return;
     setBusy(revisionId); setError(null);
     try {
-      setBinding(await apiRequest<Binding>(`/api/environments/workspace?cwd=${encodeURIComponent(workspaceCwd)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ revision_id: revisionId }) }));
+      const next = await environmentMutations.bind(workspaceCwd, revisionId);
+      queryClient.setQueryData(environmentBindingKey(workspaceCwd), next);
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(null); }
   };
@@ -80,9 +65,10 @@ export function EnvironmentSettings({ workspaceCwd }: { workspaceCwd: string | n
         <div><h2 className="text-ui-body font-semibold tracking-[-0.015em] text-text">{t("settings.environments.title")}</h2><p className="mt-1 text-ui-caption text-muted">{t("settings.environments.description")}</p></div>
         <button type="button" onClick={() => void create()} disabled={busy !== null} className="flex h-10 items-center gap-1.5 rounded-input bg-accent-fill px-3.5 text-ui-caption font-medium text-accent-fg shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50">{busy === "create" ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />} {t("settings.environments.new")}</button>
       </div>
-      {error && <p role="alert" className="rounded-input bg-error/10 px-3 py-2 text-ui-caption text-error-text">{error}</p>}
+      {(error || loadError) && <p role="alert" className="rounded-input bg-error/10 px-3 py-2 text-ui-caption text-error-text">{error ?? loadError?.message}</p>}
+      {loadError && <button type="button" onClick={refresh} className="min-h-9 rounded-input px-3 text-ui-caption font-medium text-link hover:bg-surface-hover">{t("common.retry")}</button>}
       <div className="settings-studio-card overflow-hidden rounded-card">
-        {environments.length === 0 ? <p className="p-5 text-ui-caption text-muted">{t("settings.environments.empty")}</p> : environments.map((environment) => {
+        {environmentsRead.isPending ? <p role="status" className="p-5 text-ui-caption text-muted">{t("common.loading")}</p> : environments.length === 0 ? <p className="p-5 text-ui-caption text-muted">{t("settings.environments.empty")}</p> : environments.map((environment) => {
           const active = binding?.revision_id === environment.revision_id;
           return <div key={environment.revision_id} className="flex items-center gap-3 border-b border-faint px-5 py-3.5 last:border-b-0">
             <div className="min-w-0 flex-1"><div className="flex items-baseline gap-2 text-ui-body font-medium text-text">{environment.display_name}<span className="font-mono text-ui-caption font-normal text-muted">· {environment.language}</span></div><p className="mt-1 truncate font-mono text-ui-meta text-muted">{environment.revision_id} · {environment.packages.join(" ")}</p>{environment.failure && <p className="mt-1 text-ui-caption text-error-text">{environment.failure.message}</p>}</div>

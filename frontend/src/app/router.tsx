@@ -26,6 +26,7 @@ export const router = createBrowserRouter([
     element: <RoutedErrorBoundary><WorkspaceProvider><ProjectsLayout /></WorkspaceProvider></RoutedErrorBoundary>,
     children: [
       { index: true, element: wrap(<ProjectsPage />) },
+      { path: "tools", element: wrap(<ToolsPage />) },
       { path: "settings", element: wrap(<SettingsPage />) },
       { path: "workspace/:cwd", element: wrap(<LiveSessionPage />) },
       { path: "workspace/:cwd/new", element: wrap(<LiveSessionPage />) },
