@@ -74,6 +74,16 @@ describe("ToolsPage environment inventory", () => {
     expect(await screen.findByText("Active")).toBeInTheDocument();
   });
 
+  it("surfaces failed environment revisions in the inventory", async () => {
+    environment.status = "failed";
+    try {
+      mount();
+      expect(await screen.findByText("Environments: 1 · No workspace binding · 1 needs attention")).toBeInTheDocument();
+    } finally {
+      environment.status = "ready";
+    }
+  });
+
   it("labels a bound environment that is not ready", async () => {
     binding = { revision_id: "rev-1", display_name: "Python 3.11", ready: false };
     mount();
