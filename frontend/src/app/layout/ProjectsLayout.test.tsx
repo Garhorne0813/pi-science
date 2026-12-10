@@ -7,7 +7,7 @@ import { ProjectsLayout } from "./ProjectsLayout";
 import { WorkspaceSessionList } from "../../components/sidebar/WorkspaceSessionList";
 import { useUiStore } from "../../lib/ui";
 import { useRuntimeStore } from "../../lib/agent-runtime";
-import { forgetResearchRoute } from "../../lib/conversation/research-return";
+import { forgetResearchRoute, rememberResearchRoute } from "../../lib/conversation/research-return";
 import { FeedbackContext } from "../../components/feedback/feedback-context";
 import { WorkspaceProvider } from "../../lib/workspace";
 import i18n from "../../i18n";
@@ -220,10 +220,7 @@ describe("single workspace sidebar", () => {
   });
 
   it.each(["/memory", "/runs", "/tools"])("scopes references on %s to the source research", async (suffix) => {
-    useRuntimeStore.setState({
-      sessions: [{ id: "s1", cwd: "proj", name: "Session A", created_at: "", updated_at: "" }],
-      activeSessionId: "s1",
-    });
+    rememberResearchRoute("proj", { cwd: "proj", path: "/workspace/proj/session/s1", sessionId: "s1" });
     renderWorkspaceShell(`/workspace/proj${suffix}`);
     await userEvent.click(treeToggle());
     expect(await screen.findByText("Embedded file tree")).toHaveAttribute("data-reference-scope", "s1");

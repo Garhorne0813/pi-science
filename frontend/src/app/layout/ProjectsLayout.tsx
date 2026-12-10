@@ -2,7 +2,6 @@ import { blankComposerDraftKey } from "../../lib/client/session-key";
 import { matchPath, Outlet, useLocation, useMatch } from "react-router-dom";
 import { registerNavigationGuard } from "../../lib/navigation-guard";
 import { useGuardedNavigation } from "./useGuardedNavigation";
-import { useResearchReturnTarget } from "../../components/sidebar/workspace-navigation";
 import { lazy, Suspense, useState, useEffect, useRef, useCallback, useLayoutEffect } from "react";
 import { useUiStore } from "../../lib/ui";
 import { RightPane } from "../../components/inspector/RightPane";
@@ -108,7 +107,8 @@ function InspectorTabsHost({
 }
 import { useTranslation } from "react-i18next";
 import { conversationSessionId } from "../../lib/conversation/session-route";
-import { rememberLastConversation } from "../../lib/conversation/last-conversation";
+import { readLastConversation, rememberLastConversation } from "../../lib/conversation/last-conversation";
+import { readResearchRoute } from "../../lib/conversation/research-return";
 
 const SIDEBAR_MIN_WIDTH = 220;
 const SIDEBAR_MAX_WIDTH = 420;
@@ -175,11 +175,17 @@ export function ProjectsLayout() {
   );
   const isConversationRoute = isBlankConversationRoute
     || (isWorkspace && location.pathname.startsWith(`${workspaceRoot}/session/`));
-  const researchReturn = useResearchReturnTarget(activeCwd);
   const isAuxiliaryWorkspaceRoute = isWorkspace && !isConversationRoute && !isFilesPage;
+  // Keep the initial shell off the agent runtime graph: resolve the auxiliary
+  // scope from the persisted source route and last-research fallback instead of
+  // subscribing to the session store.
+  const savedAuxiliaryRoute = activeCwd && isAuxiliaryWorkspaceRoute ? readResearchRoute(activeCwd) : null;
+  const auxiliaryReferenceScope = savedAuxiliaryRoute
+    ? savedAuxiliaryRoute.sessionId ?? savedAuxiliaryRoute.blankKey
+    : activeCwd && isAuxiliaryWorkspaceRoute ? readLastConversation(activeCwd) ?? undefined : undefined;
   const fileReferenceScope = activeConversationSessionId
     ?? (activeCwd && isBlankConversationRoute ? blankComposerDraftKey(activeCwd, location.key) : undefined)
-    ?? (isAuxiliaryWorkspaceRoute ? researchReturn.sessionId ?? researchReturn.blankKey : undefined);
+    ?? auxiliaryReferenceScope;
   const supportsFileTree = isWorkspace && !isFilesPage;
   const previewOnLeft = isWorkspace && previewPaneSide === "left";
   const hasActivePreview = !!activeInspectorTabId && inspectorTabs.length > 0;
