@@ -402,7 +402,7 @@ describe("WorkspaceSessionList", () => {
     expect(screen.getByTestId("location-state").textContent).toBe('{"landingIntent":{"kind":"active-session-deleted","cwd":"proj"}}');
     const createNewSession = useRuntimeStore.getState().createNewSession as ReturnType<typeof vi.fn>;
     expect(createNewSession).not.toHaveBeenCalled();
-    expect(loadSessions).not.toHaveBeenCalled();
+    expect(loadSessions).toHaveBeenCalled();
     // Other sessions still exist, but the suppression keeps the landing blank
     // (no auto-nav pull-back into the most recent session).
     await new Promise((resolve) => setTimeout(resolve, 50));

@@ -49,7 +49,8 @@ it("keeps a returned root blank in place instead of auto-opening history", async
   });
   await act(async () => {});
   expect(router.state.location.pathname).toBe("/workspace/proj");
-  expect(useRuntimeStore.getState().loadSessions).not.toHaveBeenCalled();
+  // The list still loads so the Sidebar history is usable on a blank return.
+  expect(useRuntimeStore.getState().loadSessions).toHaveBeenCalled();
 });
 
 it("auto-opens the most recent conversation on a normal project entry", async () => {

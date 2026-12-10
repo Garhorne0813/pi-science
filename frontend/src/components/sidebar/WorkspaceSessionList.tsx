@@ -100,36 +100,62 @@ export function WorkspaceSessionList({ cwd }: { cwd: string }) {
     });
   }, []);
 
+  const toastLoadError = (error: unknown) => {
+    live.current.toast(error instanceof Error ? error.message : live.current.t("sidebar.loadError"), "error");
+  };
+
+  // Root entry: read the first page once per history entry, then open the
+  // first research unless the entry owns a draft/reference or a landing intent
+  // keeps the blank composer open. A concurrent authoritative load can replace
+  // this call's result, so a second effect below also watches the store.
+  const rootAutoOpenKey = useRef<string | null>(null);
   useEffect(() => {
+    if (!isWorkspaceRoot) return;
+    if (rootLoadKey.current === location.key) return;
+    rootLoadKey.current = location.key;
     let cancelled = false;
-    // Load the first page on any workspace route, so a direct Memory, Runs,
-    // Files, or Tools link still has research history and return targets. Each
-    // root history entry re-reads once to drive its auto-open decision.
-    if (sessionsLoading || sessionsLoadError) return;
-    if (isWorkspaceRoot && blocksRootAutoNavigation(live.current.location.state, cwd)) return;
-    if (isWorkspaceRoot) {
-      if (rootLoadKey.current === location.key) return;
-      rootLoadKey.current = location.key;
-    } else if (!sessionsEmpty || sessionsLoaded) return;
-    void loadSessions(cwd).then(merged => {
+    void loadSessions(cwd).then((merged) => {
+      if (cancelled || merged.length === 0) return;
       const current = live.current.location;
-      if (cancelled || blocksRootAutoNavigation(current.state, cwd)) return;
-      if (current.pathname === workspaceRoot && merged.length > 0) {
-        const { activeSessionId, composerDrafts } = useRuntimeStore.getState();
-        // Returning to a blank history entry should recover its unsent draft.
-        const blankKey = blankComposerDraftKey(cwd, current.key);
-        const hasReferences = useUiStore.getState().workspaceReferences.some(
-          (item) => item.cwd === cwd && item.conversationKey === blankKey,
-        );
-        if (!activeSessionId && !composerDrafts[blankKey] && !hasReferences) {
-          navigate(`${workspaceRoot}/session/${merged[0].id}`);
-        }
-      }
-    }).catch(error => {
-      if (!cancelled) live.current.toast(error instanceof Error ? error.message : live.current.t("sidebar.loadError"), "error");
-    });
+      if (rootAutoOpenKey.current === current.key) return;
+      if (blocksRootAutoNavigation(current.state, cwd)) return;
+      const blankKey = blankComposerDraftKey(cwd, current.key);
+      const { composerDrafts } = useRuntimeStore.getState();
+      const hasReferences = useUiStore.getState().workspaceReferences.some(
+        (item) => item.cwd === cwd && item.conversationKey === blankKey,
+      );
+      if (composerDrafts[blankKey] || hasReferences) return;
+      rootAutoOpenKey.current = current.key;
+      navigate(`${workspaceRoot}/session/${encodeURIComponent(merged[0]!.id)}`);
+    }).catch(toastLoadError);
     return () => { cancelled = true; };
-  }, [cwd, isWorkspaceRoot, loadSessions, location.key, location.pathname, location.state, navigate, sessionsEmpty, sessionsLoaded, sessionsLoading, sessionsLoadError, workspaceRoot]);
+  }, [cwd, isWorkspaceRoot, loadSessions, location.key, location.state, navigate, workspaceRoot]);
+
+  // The store may receive the authoritative page from a concurrent load; open
+  // it once it is ready even if this component's own request was superseded.
+  useEffect(() => {
+    if (!isWorkspaceRoot || !sessionsLoaded || sessionsEmpty || sessionsLoading || sessionsLoadError) return;
+    if (rootAutoOpenKey.current === location.key) return;
+    if (blocksRootAutoNavigation(live.current.location.state, cwd)) return;
+    const blankKey = blankComposerDraftKey(cwd, location.key);
+    const { composerDrafts } = useRuntimeStore.getState();
+    const hasReferences = useUiStore.getState().workspaceReferences.some(
+      (item) => item.cwd === cwd && item.conversationKey === blankKey,
+    );
+    if (composerDrafts[blankKey] || hasReferences) return;
+    rootAutoOpenKey.current = location.key;
+    navigate(`${workspaceRoot}/session/${encodeURIComponent(sessions[0]!.id)}`);
+  }, [cwd, isWorkspaceRoot, location.key, location.state, navigate, sessions, sessionsEmpty, sessionsLoadError, sessionsLoaded, sessionsLoading, workspaceRoot]);
+
+  // Auxiliary pages: load the first page so a direct Memory, Runs, Files, or
+  // Tools entry still has research history and return targets.
+  useEffect(() => {
+    if (isWorkspaceRoot) return;
+    if (!sessionsEmpty || sessionsLoading || sessionsLoaded || sessionsLoadError) return;
+    let cancelled = false;
+    void loadSessions(cwd).catch((error) => { if (!cancelled) toastLoadError(error); });
+    return () => { cancelled = true; };
+  }, [cwd, isWorkspaceRoot, loadSessions, location.pathname, sessionsEmpty, sessionsLoadError, sessionsLoaded, sessionsLoading]);
 
   const handleDelete = async (e: { stopPropagation(): void }, sessionId: string) => {
     e.stopPropagation();
