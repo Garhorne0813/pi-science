@@ -135,6 +135,17 @@ const PLURAL_INVARIANT_KEYS = new Set([
   "memory.schedulerDiagnostic",
   "memory.unchangedFields",
   "memory.elapsedSeconds",
+  // Research tool inventory labels and ratios: the count is a fixed label or a
+  // numerator/denominator ("Subagents: 2", "1/2 enabled", "2 configured"), so
+  // no noun inflects.
+  "tools.summary.agents",
+  "tools.summary.skills",
+  "tools.summary.mcp",
+  "tools.summary.environment",
+  "tools.short.defined",
+  "tools.short.enabled",
+  "tools.short.attention",
+  "tools.short.configured",
 ]);
 
 

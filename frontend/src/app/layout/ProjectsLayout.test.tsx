@@ -99,6 +99,7 @@ describe("single workspace sidebar", () => {
     expect(await screen.findByRole("button", { name: "New research" })).toHaveClass("h-nav");
     expect(screen.queryByRole("button", { name: "Files" })).toBeNull();
     expect(screen.getByRole("button", { name: "Research memory" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Research tools" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Executions" })).toBeNull();
     expect(screen.getAllByRole("button", { name: "Settings" })).toHaveLength(1);
     const settings = screen.getByRole("button", { name: "Settings" });
@@ -115,6 +116,18 @@ describe("single workspace sidebar", () => {
     await userEvent.click(screen.getByRole("button", { name: "Research memory" }));
     expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/memory");
     await userEvent.click(screen.getByRole("button", { name: "Research memory" }));
+    await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/session/s1"));
+  });
+
+  it("returns from research tools to the source research on a second click", async () => {
+    useRuntimeStore.setState({ sessions: [session("s1", "Session A")], activeSessionId: "s1" });
+    renderWorkspaceShell("/workspace/proj/session/s1");
+    await screen.findByRole("button", { name: "Session A" });
+
+    await userEvent.click(screen.getByRole("button", { name: "Research tools" }));
+    expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/tools");
+    expect(screen.getByRole("button", { name: "Research tools" })).toHaveAttribute("aria-current", "page");
+    await userEvent.click(screen.getByRole("button", { name: "Research tools" }));
     await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent("/workspace/proj/session/s1"));
   });
 

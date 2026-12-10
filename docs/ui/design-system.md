@@ -77,9 +77,10 @@ semantic status. It is not the default fill for large areas.
 ## Research workspace navigation (issue #340)
 
 Research is the workspace's organizing unit, so the Sidebar is one flat
-navigation column plus the research history list. New research and Research
-memory are its only destinations; Files, Executions, and search are not Sidebar
-entries. New research uses the Compass icon and the shared 38px navigation row.
+navigation column plus the research history list. New research, Research
+memory, and Research tools are its destinations; Files, Executions, and search
+are not Sidebar entries. New research uses the Compass icon and the shared 38px
+navigation row.
 Research memory uses the Brain icon, shows a pending badge, marks itself with
 the accent indicator while open, and returns to the source research when
 activated again. The project switcher exposes All executions so the execution
@@ -101,8 +102,65 @@ history stays reachable.
   research was deleted, return falls back to the active or last research, then
   to a fresh blank entry.
 - **Terminology.** User-facing copy says Research, Research history, Research
-  memory, and Executions. The shell keeps one 240px context panel and its drag
-  and collapse behavior.
+  memory, Research tools, and Executions. The shell keeps one 240px context
+  panel and its drag and collapse behavior.
+
+## Research tools hub
+
+`/workspace/:cwd/tools` is the first-phase capability directory. It reuses the
+existing Settings managers instead of copying their data, dialogs, or mutation
+paths: Project Subagents, Skills, MCP connectors, and Software & environment
+open inside the hub. The hub uses the wide WorkspacePage width and container
+queries rather than the conversation reading width: the category rail appears
+when the content container is at least 896px wide (not merely when the viewport
+crosses a breakpoint), so opening the context panel and file preview together
+switches to the scrollable chip row without squeezing card columns. The
+overview uses one, two, or three card columns from the same container width.
+The overview search filters the categories, shows the result count, and uses
+`/` to focus; inside a category the manager keeps its own search and `Mod+K`
+stays owned by the command palette. Category cards show the same real count, a
+status hint (enabled skills, connector errors, environment binding), and a
+quick action into the manager. Counts come from the managers' reads, never
+from fixtures or guesses; loading and failed reads render a placeholder
+instead of a fabricated number.
+
+A bare `/tools` entry restores the category last used in that workspace; the
+global hub keeps a separate preference. `?section=agents|skills|mcp|environment`
+is an explicit deep link and wins over the remembered view, while
+`?section=overview` is the shareable "All research tools" destination, so the
+back link never bounces into the remembered category. The category view keeps a
+compact breadcrumb header (back link, icon, title, status hint) and lets the
+manager own its description instead of repeating the overview card as a full
+cover page. Skills supports list and card views over the same inventory and
+handlers; cards surface the real name, description, source, scope, dependency
+count, availability state, and a disclosure with validation details and the
+existing edit/delete/source actions.
+
+The Environment category shows the built-in capability guidance and sends Web
+access to the Settings dialog, keeping MCP management inside the hub.
+
+`/tools` is the global scope for skills, MCP connectors, and shared
+environments; project subagents are hidden there because they need a workspace.
+The Projects masthead links to it. Settings no longer lists the four capability
+tabs: old `?section=skills|mcp|capabilities|environments` links and
+`openSettings` callers redirect to the matching tools route, and Settings keeps
+eight sections (General, Models, Agent behavior, Research memory, Progress, Web
+access, Network, Compute).
+
+Environment inventory and `EnvironmentSettings` share the
+`environmentsQuery`/`environmentBindingQuery` cache. Create, delete, and bind
+invalidate or update those entries, so the rail and cards update immediately;
+the summary distinguishes a bound-but-not-ready environment and failed
+revisions. Managers with unsaved state register a navigation guard: MCP
+confirms before leaving an edited connector form.
+
+The Sidebar entry uses the FlaskConical icon and the same flat navigation row
+as New research and Research memory. It is marked current while open and
+returns to the source research on a second activation. Research tools is an
+auxiliary route, so the source research, drafts, and references are preserved.
+Do not add empty categories or placeholder resources; a category appears only
+when an existing manager backs it. Web search, network policy, models, and
+execution permissions stay in Settings.
 
 ## Choosing controls
 

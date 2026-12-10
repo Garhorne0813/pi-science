@@ -154,6 +154,7 @@ describe("WorkspaceCommandPalette", () => {
       expect(within(dialog).getAllByText("Navigation").length).toBeGreaterThan(0);
       expect(within(dialog).getByRole("option", { name: /RNA-seq pipeline/ })).toBeInTheDocument();
       expect(within(dialog).getByRole("option", { name: /notes\.md/ })).toBeInTheDocument();
+      expect(within(dialog).getByRole("option", { name: "Research tools" })).toBeInTheDocument();
     });
 
     fireEvent.keyDown(document.activeElement ?? dialog, { key: "Escape" });
@@ -205,6 +206,12 @@ describe("WorkspaceCommandPalette", () => {
     fireEvent.change(secondInput, { target: { value: "All executions" } });
     fireEvent.click(await within(secondDialog).findByRole("option", { name: "All executions" }));
     expect(screen.getByTestId("palette-location")).toHaveTextContent("/workspace/%2Fproj/runs");
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const toolsDialog = await screen.findByRole("dialog", { name: "Command palette" });
+    fireEvent.change(within(toolsDialog).getByRole("combobox"), { target: { value: "Research tools" } });
+    fireEvent.click(await within(toolsDialog).findByRole("option", { name: "Research tools" }));
+    expect(screen.getByTestId("palette-location")).toHaveTextContent("/workspace/%2Fproj/tools");
   });
 
   it("refreshes cached file commands when the workspace directory cache changes", async () => {

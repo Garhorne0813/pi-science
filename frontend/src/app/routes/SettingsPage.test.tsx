@@ -28,6 +28,8 @@ function renderShell(initial = "/settings") {
         <Route path="/workspace/:cwd" element={<div>workspace-home</div>} />
         <Route path="/settings" element={<WorkspaceProvider><SettingsPage /></WorkspaceProvider>} />
         <Route path="/workspace/:cwd/settings" element={<WorkspaceProvider><SettingsPage /></WorkspaceProvider>} />
+        <Route path="/tools" element={<div>global-tools</div>} />
+        <Route path="/workspace/:cwd/tools" element={<div>workspace-tools</div>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -66,6 +68,18 @@ describe("SettingsPage legacy route shell", () => {
     });
     act(() => useUiStore.getState().closeSettings());
     await screen.findByText("workspace-home");
+  });
+
+  it("redirects a global capability deep link to the global research tools hub", async () => {
+    renderShell("/settings?section=skills");
+    expect(await screen.findByText("global-tools")).toBeInTheDocument();
+    expect(useUiStore.getState().settingsOpen).toBe(false);
+  });
+
+  it("redirects a workspace capability deep link to its research tools category", async () => {
+    renderShell("/workspace/proj/settings?section=environments");
+    expect(await screen.findByText("workspace-tools")).toBeInTheDocument();
+    expect(useUiStore.getState().settingsOpen).toBe(false);
   });
 
   it("restores a linked settings section", async () => {

@@ -107,7 +107,7 @@ test("native model catalog failures recover without showing an empty inventory",
   await expect(dialog.getByRole("alert")).toHaveCount(0);
 });
 
-test("Agent owns built-in capability guidance", async ({ page }, testInfo) => {
+test("capability guidance moved from Agent behavior to Research tools", async ({ page }, testInfo) => {
   const obsoleteRequests: string[] = [];
   page.on("request", (request) => {
     if (/\/api\/(settings\/(extensions)|agent-profiles)/.test(request.url())) obsoleteRequests.push(request.url());
@@ -115,18 +115,19 @@ test("Agent owns built-in capability guidance", async ({ page }, testInfo) => {
   await page.goto("/settings");
   const dialog = page.getByRole("dialog", { name: "Settings" });
   await dialog.getByRole("tab", { name: "Agent behavior", exact: true }).click();
-  await dialog.locator("summary").filter({ hasText: "Built-in tools" }).click();
-  await expect(dialog.getByText(/no Pi extension installation is required/)).toBeVisible();
+  await expect(dialog.locator("summary").filter({ hasText: "Built-in tools" })).toHaveCount(0);
   await expect(dialog.getByRole("tab", { name: "Extensions", exact: true })).toHaveCount(0);
   await expect(dialog.getByText("Installed Extensions", { exact: true })).toHaveCount(0);
   expect(await dialog.getByRole("tabpanel").evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
   const violations = (await new AxeBuilder({ page }).include('dialog[open], [role="dialog"]').analyze()).violations.filter((item) => item.impact === "critical" || item.impact === "serious");
   expect(violations).toEqual([]);
-  await dialog.screenshot({ path: testInfo.outputPath("agent-capabilities.png"), animations: "disabled" });
-  await openSettingsTab(dialog, "MCP connectors");
-  await expect(dialog.getByRole("tabpanel", { name: "MCP connectors", exact: true })).toBeVisible();
-  const mcpTab = dialog.getByRole("tab", { name: "MCP connectors", exact: true });
-  if (await mcpTab.isVisible()) await expect(mcpTab).toHaveAttribute("aria-selected", "true");
+  await dialog.screenshot({ path: testInfo.outputPath("agent-behavior.png"), animations: "disabled" });
+  for (const name of ["Skills", "MCP connectors", "Project environment", "Agent Capabilities"]) {
+    await expect(dialog.getByRole("tab", { name, exact: true })).toHaveCount(0);
+  }
+  await page.goto("/tools?section=environment");
+  await expect(page.getByRole("heading", { name: "Built-in tools", exact: true })).toBeVisible();
+  await expect(page.getByText(/no Pi extension installation is required/)).toBeVisible();
   expect(obsoleteRequests).toEqual([]);
 });
 

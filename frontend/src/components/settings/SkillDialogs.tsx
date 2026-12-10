@@ -1,8 +1,9 @@
 import { inputClass } from "../ui/controls";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { useNewWorkspaceConversation } from "../sidebar/workspace-navigation";
 import { Loader2, MessageSquarePlus, Upload } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { FeedbackContext } from "../feedback/feedback-context";
 import { useUiStore } from "../../lib/ui";
 import { skillsMutations, type SkillUploadCandidate, type GithubSkillCandidate, type SkillScope } from "../../lib/skills/skills-mutations";
 import { Modal } from "../ui/Modal";
@@ -89,6 +90,7 @@ export function SkillEditorDialog({
   initial?: { id: string; scope: SkillScope; name: string; description: string; body?: string } | null;
 }) {
   const { t } = useTranslation();
+  const feedback = useContext(FeedbackContext);
   const target = useInstallTarget(open, cwd, workspaces, initial?.scope);
   const [name, setName] = useState(initial?.name ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
@@ -105,6 +107,18 @@ export function SkillEditorDialog({
   }, [open, initial]);
 
   if (!open) return null;
+
+  const dirty = name !== (initial?.name ?? "") || description !== (initial?.description ?? "") || body !== (initial?.body ?? "");
+  const requestClose = async () => {
+    if (!dirty || !feedback) { onClose(); return; }
+    const discard = await feedback.confirm({
+      title: t("skills.leaveTitle"),
+      message: t("skills.leaveMessage"),
+      confirmLabel: t("skills.leaveDiscard"),
+      destructive: true,
+    });
+    if (discard) onClose();
+  };
 
   const submit = async () => {
     setSaving(true);
@@ -124,7 +138,7 @@ export function SkillEditorDialog({
   };
 
   return (
-    <DialogShell title={initial?.name ? t("skills.editTitle") : t("skills.createTitle")} onClose={onClose}>
+    <DialogShell title={initial?.name ? t("skills.editTitle") : t("skills.createTitle")} onClose={() => void requestClose()}>
       <div className="space-y-3">
         <ScopeSelect target={target} fixedCwd={cwd} workspaces={workspaces} disabled={saving || Boolean(initial)} />
         <label className="block text-ui-label text-muted">
@@ -141,7 +155,7 @@ export function SkillEditorDialog({
         </label>
         <ErrorNote message={error} />
         <div className="flex justify-end gap-2">
-          <button type="button" className="min-h-10 rounded-input border border-border px-3 text-ui-caption text-muted hover:bg-surface-2" onClick={onClose}>{t("common.cancel")}</button>
+          <button type="button" className="min-h-10 rounded-input border border-border px-3 text-ui-caption text-muted hover:bg-surface-2" onClick={() => void requestClose()}>{t("common.cancel")}</button>
           <button type="button" disabled={saving || !name || !description} onClick={() => void submit()} className="flex min-h-10 items-center gap-1.5 rounded-input bg-accent px-3 text-ui-caption text-white disabled:opacity-50">
             {saving && <Loader2 size={12} className="animate-spin" />}
             {t("common.save")}

@@ -12,6 +12,7 @@ const SettingsPage = lazy(() => import("./routes/SettingsPage").then((m) => ({ d
 const FilesPage = lazy(() => import("./routes/FilesPage").then((m) => ({ default: m.FilesPage })));
 const RunsPage = lazy(() => import("./routes/RunsPage").then((m) => ({ default: m.RunsPage })));
 const MemoryPage = lazy(() => import("./routes/MemoryPage").then((m) => ({ default: m.MemoryPage })));
+const ToolsPage = lazy(() => import("./routes/ToolsPage").then((m) => ({ default: m.ToolsPage })));
 
 function LoadingFallback() {
   const { t } = useTranslation();
@@ -25,6 +26,7 @@ export const router = createBrowserRouter([
     element: <RoutedErrorBoundary><WorkspaceProvider><ProjectsLayout /></WorkspaceProvider></RoutedErrorBoundary>,
     children: [
       { index: true, element: wrap(<ProjectsPage />) },
+      { path: "tools", element: wrap(<ToolsPage />) },
       { path: "settings", element: wrap(<SettingsPage />) },
       { path: "workspace/:cwd", element: wrap(<LiveSessionPage />) },
       { path: "workspace/:cwd/new", element: wrap(<LiveSessionPage />) },
@@ -32,6 +34,7 @@ export const router = createBrowserRouter([
       { path: "workspace/:cwd/files", element: wrap(<FilesPage />) },
       { path: "workspace/:cwd/runs", element: wrap(<RunsPage />) },
       { path: "workspace/:cwd/memory", element: wrap(<MemoryPage />) },
+      { path: "workspace/:cwd/tools", element: wrap(<ToolsPage />) },
       { path: "workspace/:cwd/settings", element: wrap(<SettingsPage />) },
     ],
   },

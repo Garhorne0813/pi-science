@@ -1,4 +1,3 @@
-import { SubagentSettings } from "../SubagentSettings";
 import { ApprovalPreferences } from "./ApprovalPreferences";
 import { CitationAutoVerifySettings } from "./CitationAutoVerifySettings";
 import { CitationInlineStyleSettings } from "./CitationInlineStyleSettings";
@@ -23,7 +22,5 @@ export function AgentTab({ config, loading, error, scope, saving, onSave, onRefr
       {error && <p role="alert" className="text-ui-caption text-error-text">{t("settings.selection.contextError", { error })}<button type="button" onClick={() => void onRefreshContext().catch(() => undefined)} className="ml-2 min-h-9 px-2 text-link">{t("settings.redesign.retryLoad")}</button></p>}
       {config && <ContextManagementSection config={config} saving={saving} onSave={onSave} />}
     </section>
-    <details className="settings-studio-card rounded-card px-5 py-4"><summary className="cursor-pointer text-ui-label font-medium text-text">{t("settings.capabilities.builtinTitle")}</summary><p className="mt-3 text-ui-caption leading-relaxed text-muted">{t("settings.capabilities.builtinDescription")}</p></details>
-    <SubagentSettings workspaceCwd={scope} />
   </div>;
 }

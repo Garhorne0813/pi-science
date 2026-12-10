@@ -2,6 +2,7 @@ import { blankComposerDraftKey } from "../../lib/client/session-key";
 import { matchPath, Outlet, useLocation, useMatch } from "react-router-dom";
 import { registerNavigationGuard } from "../../lib/navigation-guard";
 import { useGuardedNavigation } from "./useGuardedNavigation";
+import { SettingsMovedSectionRedirect } from "../../components/settings/SettingsMovedSectionRedirect";
 import { lazy, Suspense, useState, useEffect, useRef, useCallback, useLayoutEffect } from "react";
 import { useUiStore } from "../../lib/ui";
 import { RightPane } from "../../components/inspector/RightPane";
@@ -544,6 +545,7 @@ export function ProjectsLayout() {
       {/* Settings dialog — floats above every page, one instance only */}
       {settingsOpen && (
         <Suspense fallback={null}>
+          <SettingsMovedSectionRedirect />
           <SettingsDialog />
         </Suspense>
       )}

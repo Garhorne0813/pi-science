@@ -114,6 +114,59 @@ describe("SkillsTab", () => {
     expect(within(builtin).queryByRole("button", { name: "Edit alpha" })).not.toBeInTheDocument();
   });
 
+  it("offers a card view with real source, scope, dependency and availability metadata", async () => {
+    const skills = [
+      {
+        skill_id: "project-1",
+        name: "beta",
+        description: "Project beta",
+        source: "project",
+        workspace: "/tmp/ws",
+        enabled: true,
+        writable: true,
+        effective: true,
+        validation: { valid: true },
+        requirements: [{ name: "python" }, { name: "pandas", optional: true }],
+      },
+    ];
+    fetchMock.mockImplementation(async (input, init = {}) => {
+      const url = String(input);
+      if (url.startsWith("/api/settings/skills?cwd=") && (init.method ?? "GET") === "GET") {
+        return jsonResponse({ configured: false, workspaces: ["/tmp/ws"], skills });
+      }
+      if (url.startsWith("/api/skills/project-1/readiness")) {
+        return jsonResponse({
+          skill_id: "project-1",
+          ready: true,
+          requirements: [
+            { name: "python", kind: "binary", optional: false, status: "ready" },
+            { name: "pandas", kind: "package", optional: true, status: "ready" },
+          ],
+        });
+      }
+      return defaultFetch(url, init);
+    });
+    renderTab("/tmp/ws");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Card view" }));
+    const project = screen.getByRole("region", { name: "Project Skills" });
+    expect(within(project).getByRole("heading", { name: "beta" })).toBeVisible();
+    expect(within(project).getByText("Project beta")).toBeVisible();
+    expect(within(project).getByText("Project")).toBeVisible();
+    expect(within(project).getByText("/tmp/ws")).toBeVisible();
+    expect(within(project).getByText("2 dependencies")).toBeVisible();
+    expect(within(project).getByText("Effective")).toBeVisible();
+    expect(within(project).getByRole("switch", { name: "Enable beta" })).toBeChecked();
+
+    fireEvent.click(within(project).getByRole("button", { name: "Show details for beta" }));
+    expect(within(project).getByRole("button", { name: "Edit beta" })).toBeEnabled();
+    expect(await within(project).findByText("All required dependencies satisfied")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "List view" }));
+    expect(screen.getByRole("button", { name: "Show details for beta" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Skill view" })).toBeInTheDocument();
+  });
+
   it("keeps the focused skill and its details together during optimistic reorder, rollback and reset", async () => {
     const user = userEvent.setup();
     const skills = [

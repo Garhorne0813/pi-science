@@ -1,6 +1,6 @@
 import type { SettingsSection } from "../../lib/settings/settings-sections";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { Activity, Blocks, BookOpen, Boxes, BrainCircuit, ChevronLeft, ChevronRight, ServerCog, Settings2, ShieldCheck, FolderOpen, Globe2, Laptop, Unplug, UserRound, WandSparkles, X, type LucideIcon } from "lucide-react";
+import { Activity, BookOpen, BrainCircuit, ChevronLeft, ChevronRight, ServerCog, Settings2, ShieldCheck, FolderOpen, Globe2, Laptop, UserRound, X, type LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn, useUiStore } from "../../lib/ui";
 import { useSettingsDraft } from "./settings-draft";
@@ -10,12 +10,8 @@ import { GeneralTab } from "./GeneralTab";
 import { Icon, IconButton } from "../ui/Icon";
 
 const ComputeSettings = lazy(() => import("./ComputeSettings").then((module) => ({ default: module.ComputeSettings })));
-const CapabilitiesTab = lazy(() => import("./CapabilitiesTab").then((module) => ({ default: module.CapabilitiesTab })));
 const AIModelsTab = lazy(() => import("./models/AIModelsTab").then((module) => ({ default: module.AIModelsTab })));
 const AgentTab = lazy(() => import("./agent/AgentTab").then((module) => ({ default: module.AgentTab })));
-const MCPTab = lazy(() => import("./MCPTab").then((module) => ({ default: module.MCPTab })));
-const SkillsTab = lazy(() => import("./SkillsTab").then((module) => ({ default: module.SkillsTab })));
-const EnvironmentSettings = lazy(() => import("./EnvironmentSettings").then((module) => ({ default: module.EnvironmentSettings })));
 const NetworkTab = lazy(() => import("./NetworkTab").then((module) => ({ default: module.NetworkTab })));
 const MemoryTab = lazy(() => import("./MemoryTab").then(module=>({default:module.MemoryTab})));
 const ProgressTab = lazy(() => import("./ProgressTab").then((module) => ({ default: module.ProgressTab })));
@@ -24,7 +20,7 @@ const WebSearchTab = lazy(() => import("./WebSearchTab").then((module) => ({ def
 
 type Tab = SettingsSection;
 
-const GROUP_STARTS: Partial<Record<Tab, string>> = { general: "settings.redesign.workbench", skills: "settings.redesign.capabilities", environments: "settings.redesign.computeGroup" };
+const GROUP_STARTS: Partial<Record<Tab, string>> = { general: "settings.redesign.workbench", "web-search": "settings.redesign.connections", compute: "settings.redesign.computeGroup" };
 
 type SettingsScope = "device" | "global" | "workspace" | "mixed";
 
@@ -34,12 +30,8 @@ const TABS: { id: Tab; labelKey: string; titleKey: string; icon: LucideIcon; sco
   { id: "agent", labelKey: "settings.agent.title", titleKey: "settings.agent.title", icon: UserRound, scope: "global" },
   { id: "memory", labelKey: "memory.title", titleKey: "memory.title", icon: BookOpen, scope: "global" },
   { id: "progress", labelKey: "settings.progress.nav", titleKey: "settings.progress.nav", icon: Activity, scope: "device" },
-  { id: "skills", labelKey: "skills.title", titleKey: "skills.title", icon: WandSparkles, scope: "mixed" },
-  { id: "capabilities", labelKey: "settings.capabilities.title", titleKey: "settings.capabilities.title", icon: Blocks, scope: "mixed" },
   { id: "web-search", labelKey: "settings.webSearch.title", titleKey: "settings.webSearch.title", icon: Globe2, scope: "global" },
   { id: "network", labelKey: "settings.network.title", titleKey: "settings.network.title", icon: ShieldCheck, scope: "global" },
-  { id: "mcp", labelKey: "settings.mcp", titleKey: "settings.mcpPage.title", icon: Unplug, scope: "mixed" },
-  { id: "environments", labelKey: "settings.environments", titleKey: "settings.environments", icon: Boxes, scope: "mixed" },
   { id: "compute", labelKey: "settings.compute", titleKey: "settings.computePage.title", icon: ServerCog, scope: "workspace" },
 ];
 
@@ -228,11 +220,7 @@ export function SettingsContent({ scope, onClose }: { scope: string | null; onCl
                 {tab === "agent" && <AgentTab config={config} saving={saving === "compaction"} onSave={saveCompaction} scope={scope} loading={loading} error={error} onRefreshContext={loadConfig} onOpenModels={() => { changeTab("models"); focusTab("models"); }} />}
                 {tab === "memory" && <MemoryTab />}
                 {tab === "progress" && <ProgressTab />}
-                {tab === "skills" && <SkillsTab workspaceCwd={scope} />}
-                {tab === "capabilities" && <CapabilitiesTab workspaceCwd={scope} onOpenWeb={() => { changeTab("web-search"); focusTab("web-search"); }} onOpenMcp={() => { changeTab("mcp"); focusTab("mcp"); }} />}
-                {tab === "mcp" && <MCPTab workspaceCwd={scope} active={!mobileMenuOpen} />}
                 {tab === "compute" && <ComputeSettings workspaceCwd={scope} />}
-                {tab === "environments" && <EnvironmentSettings workspaceCwd={scope} />}
             </Suspense>
           </div>
         </div>

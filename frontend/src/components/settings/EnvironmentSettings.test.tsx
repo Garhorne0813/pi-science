@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { EnvironmentSettings } from "./EnvironmentSettings";
 import i18n from "../../i18n";
 
@@ -43,9 +44,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function renderSettings(workspaceCwd: string | null, client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+  const view = render(
+    <QueryClientProvider client={client}>
+      <EnvironmentSettings workspaceCwd={workspaceCwd} />
+    </QueryClientProvider>,
+  );
+  return { ...view, client };
+}
+
 describe("EnvironmentSettings", () => {
   it("deletes a failed environment revision", async () => {
-    render(<EnvironmentSettings workspaceCwd={null} />);
+    renderSettings(null);
     expect(await screen.findByText("Failed environment")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
@@ -66,8 +76,13 @@ describe("EnvironmentSettings", () => {
       return jsonResponse({ error: `unhandled ${init?.method ?? "GET"} ${url}` }, 404);
     });
 
-    const { rerender } = render(<EnvironmentSettings workspaceCwd="workspace-a" />);
-    rerender(<EnvironmentSettings workspaceCwd="workspace-b" />);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = renderSettings("workspace-a", client);
+    rerender(
+      <QueryClientProvider client={client}>
+        <EnvironmentSettings workspaceCwd="workspace-b" />
+      </QueryClientProvider>,
+    );
     resolveFirst(jsonResponse({ revision_id: "rev_failed", ready: true }));
 
     expect(await screen.findByText("Use for this project")).toBeInTheDocument();
