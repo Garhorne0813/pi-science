@@ -24,6 +24,30 @@ pnpm --filter frontend check:sse-budget         # build + browser SSE lifecycle 
 pnpm --filter frontend test:sse-budget          # same gate against an existing dist/ (what CI runs)
 ```
 
+### Faster iteration with `ui-verify`
+
+`pnpm verify:ui` runs one registered scenario from
+`frontend/scripts/ui-verify/scenarios.mjs` through the same production build
+and visual configuration, so iteration can target only the affected projects:
+
+```bash
+pnpm verify:ui --list
+pnpm verify:ui --scenario conversation-baseline --project desktop-light --project mobile
+pnpm --filter frontend build
+node frontend/scripts/ui-verify.mjs --scenario settings-navigation --project desktop-light --project desktop-dark --no-build
+```
+
+- `--list` prints each scenario's description, spec file and exact grep, plus
+  the valid project names, without building or launching Playwright.
+- `--project <name>` is repeatable (`desktop-light`, `desktop-dark`,
+  `desktop-lg`, `mobile`, `tablet`, `wide`); omit it to run all six projects,
+  which is the default. Unknown names fail with the valid list.
+- `--no-build` skips `pnpm --filter frontend build` and reuses an existing
+  `frontend/dist`; it fails with a readable error when that build is missing.
+- Running `playwright test` directly after a build is the fastest path once
+  the build is current; keep `pnpm --filter frontend test:visual` for the final
+  full-matrix gate.
+
 The Linux quality job also runs `sidebar.spec.ts` for desktop-light, mobile
 and tablet, plus the collapsed-rail screenshot across all five desktop/tablet
 projects. The screenshot gate uses `--update-snapshots=none`: a missing or changed
