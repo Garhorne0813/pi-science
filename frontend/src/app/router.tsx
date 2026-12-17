@@ -12,6 +12,8 @@ const SettingsPage = lazy(() => import("./routes/SettingsPage").then((m) => ({ d
 const FilesPage = lazy(() => import("./routes/FilesPage").then((m) => ({ default: m.FilesPage })));
 const RunsPage = lazy(() => import("./routes/RunsPage").then((m) => ({ default: m.RunsPage })));
 const MemoryPage = lazy(() => import("./routes/MemoryPage").then((m) => ({ default: m.MemoryPage })));
+const WorkbenchListPage = lazy(() => import("./routes/WorkbenchPage").then((m) => ({ default: m.WorkbenchListPage })));
+const WorkbenchBoardPage = lazy(() => import("./routes/WorkbenchPage").then((m) => ({ default: m.WorkbenchBoardPage })));
 const ToolsPage = lazy(() => import("./routes/ToolsPage").then((m) => ({ default: m.ToolsPage })));
 
 function LoadingFallback() {
@@ -36,6 +38,8 @@ export const router = createBrowserRouter([
       { path: "workspace/:cwd/memory", element: wrap(<MemoryPage />) },
       { path: "workspace/:cwd/tools", element: wrap(<ToolsPage />) },
       { path: "workspace/:cwd/settings", element: wrap(<SettingsPage />) },
+      { path: "workspace/:cwd/workbench", element: wrap(<WorkbenchListPage />) },
+      { path: "workspace/:cwd/workbench/:boardId", element: wrap(<WorkbenchBoardPage />) },
     ],
   },
 ]);

@@ -1,4 +1,13 @@
 import { useCallback, useEffectEvent, useEffect, useRef, useState, type ReactNode } from "react";
+import { EyeOff, Maximize2, Minimize2, SlidersHorizontal, X } from "lucide-react";
+import { Button as AstryxButton } from "@astryxdesign/core/Button";
+import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
+import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
+import { IconButton } from "@astryxdesign/core/IconButton";
+import { TextInput } from "@astryxdesign/core/TextInput";
+import { ToggleButton } from "@astryxdesign/core/ToggleButton";
+import { Layout, LayoutContent } from "@/components/ui/Dialog";
+import { SettingsSelectMenu } from "@/components/settings/SettingsSelectMenu";
 import { useTranslation } from "react-i18next";
 import { scienceKind, type ScienceKind } from "@pi-science/contracts/viewers";
 import {
@@ -11,7 +20,8 @@ import {
 import type { Inspector } from "@/types/thread";
 import { ApiError, apiRequest } from "@/lib/client/api";
 import { ViewerHost } from "./ViewerHost";
-import { CoordinateHub, type Status } from "./hub";
+import { CoordinateHub, type LinkState, type Reason, type Status } from "./hub";
+import { LinkControls } from "./LinkControls";
 import { useInspectorEdit } from "@/lib/ui/use-inspector-edit";
 import { sourceUrl, probe } from "./data";
 
@@ -24,6 +34,47 @@ function makePanel(path: string, sha256?: string) {
     viewerId: "science." + (scienceKind(path) ?? "msa"),
     settingsVersion: 1,
   });
+}
+
+function CommitTextInput({
+  label,
+  value,
+  placeholder,
+  disabled,
+  onDirty,
+  onCommit,
+}: {
+  label: string;
+  value: string;
+  placeholder?: string;
+  disabled?: boolean;
+  onDirty?: () => void;
+  onCommit: (value: string) => boolean;
+}) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const commit = () => {
+    const next = draft.trim();
+    if (next === value) return;
+    if (!onCommit(next)) setDraft(value);
+  };
+  return (
+    <TextInput
+      label={label}
+      isLabelHidden
+      size="sm"
+      value={draft}
+      placeholder={placeholder}
+      isDisabled={disabled}
+      containerClassName="min-w-0 flex-1"
+      onChange={(next) => {
+        setDraft(next);
+        if (next !== value) onDirty?.();
+      }}
+      onBlur={commit}
+      onEnter={commit}
+    />
+  );
 }
 
 type Seen = Map<string, { hash: string; etag: string | null }>;
@@ -147,14 +198,15 @@ function PanelView({
   if (!visited) return null;
   if (stale)
     return (
-      <button
+      <AstryxButton
+        size="sm"
+        variant="secondary"
+        label={t("science.stale") + " · " + t("science.reload")}
         onClick={() => {
           for (const u of [url, densityUrl, mappingUrl]) if (u) seen.delete(panel.id + u);
           setReload((n) => n + 1);
         }}
-      >
-        {t("science.stale")} · {t("science.reload")}
-      </button>
+      />
     );
   return (
     <ViewerHost
@@ -229,10 +281,21 @@ export default function ScientificWorkbench({
   const busy = running || saving;
   const [active, setActive] = useState("");
   const [narrow, setNarrow] = useState(true);
-  const [statuses, setStatuses] = useState<Record<string, Status>>({});
+  const [wideToolbar, setWideToolbar] = useState(false);
+  const [statuses, setStatuses] = useState<Record<string, { status: Status; reason?: Reason }>>({});
   const [hub] = useState(
-    () => new CoordinateHub((key, status) => setStatuses((prev) => ({ ...prev, [key]: status }))),
+    () =>
+      new CoordinateHub((key, status, reason) =>
+        setStatuses((prev) => {
+          const next = { ...prev };
+          if (status === undefined) delete next[key];
+          else next[key] = { status, reason };
+          return next;
+        }),
+      ),
   );
+  const [linkState, setLinkState] = useState<LinkState>(() => hub.linkState());
+  useEffect(() => hub.subscribeLinkState(() => setLinkState(hub.linkState())), [hub]);
   const root = useRef<HTMLDivElement>(null);
   const [conflict, setConflict] = useState(false);
   const sync = useEffectEvent((event: Event) => {
@@ -279,7 +342,10 @@ export default function ScientificWorkbench({
   }, [cwd, inspectorVisible, pageHidden]);
   useEffect(() => {
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(([entry]) => setNarrow(entry!.contentRect.width < 760));
+    const observer = new ResizeObserver(([entry]) => {
+      setNarrow(entry!.contentRect.width < 760);
+      setWideToolbar(entry!.contentRect.width >= 960);
+    });
     observer.observe(root.current!);
     return () => observer.disconnect();
   }, []);
@@ -388,11 +454,21 @@ export default function ScientificWorkbench({
     });
   }
   const [maximized, setMaximized] = useState("");
+  const [hiddenPanels, setHiddenPanels] = useState<Set<string>>(() => new Set());
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const togglePanel = (panelId: string) =>
+    setHiddenPanels((prev) => {
+      const next = new Set(prev);
+      if (next.has(panelId)) next.delete(panelId);
+      else next.add(panelId);
+      return next;
+    });
+  const shownPanels = panels.filter((p) => !hiddenPanels.has(p.id));
   const tabs =
-    (narrow && panels.length > 2) ||
+    (narrow && shownPanels.length > 2) ||
     template === "single" ||
-    panels.some((p) => p.id === maximized);
-  const selected = panels.some((p) => p.id === active) ? active : panels[0]?.id;
+    shownPanels.some((p) => p.id === maximized);
+  const selected = shownPanels.some((p) => p.id === active) ? active : shownPanels[0]?.id;
   const capacity =
     template === "rows-2" || template === "cols-2" ? 2 : template.startsWith("main-") ? 3 : 4;
   const start = tabs
@@ -400,170 +476,340 @@ export default function ScientificWorkbench({
     : Math.floor(
         Math.max(
           0,
-          panels.findIndex((p) => p.id === selected),
+          shownPanels.findIndex((p) => p.id === selected),
         ) / capacity,
       ) * capacity;
-  const visible = Math.min(capacity, panels.length - start);
+  const visible = Math.max(0, Math.min(capacity, shownPanels.length - start));
   const rows = narrow || template === "rows-2";
-  const cols = visible < 2 || tabs ? 1 : visible >= 3 ? 2 : rows ? 1 : 2;
+  const cols = visible < 2 || tabs || visible === 0 ? 1 : visible >= 3 ? 2 : rows ? 1 : 2;
   const count = tabs ? 1 : visible >= 3 ? 2 : Math.max(1, visible / cols);
   const tracks = (n: number, r = 0.5) =>
     n === 1 ? "minmax(0,1fr)" : "minmax(0," + r + "fr) minmax(0," + (1 - r) + "fr)";
-  const input = "rounded border border-border bg-surface px-2 py-1";
-  return (
-    <div ref={root} className="flex h-full flex-col gap-2 p-2 text-xs text-text">
-      <fieldset disabled={busy} className="flex min-w-0 flex-wrap items-center gap-2">
-        <input
-          aria-label={t("science.title")}
-          className={input + " w-32 grow"}
-          maxLength={120}
-          value={spec.title}
-          onChange={(e) => edit({ title: e.target.value })}
+  function updatePanel(p: Panel, patch: Partial<Panel>): boolean {
+    const result = panelSchema.safeParse({ ...p, ...patch });
+    if (!result.success) {
+      setError(t("science.invalid"));
+      return false;
+    }
+    hub.invalidate();
+    setStatuses((prev) => {
+      const next = { ...prev };
+      delete next[p.id];
+      return next;
+    });
+    edit({ panels: panels.map((item) => (item === p ? result.data : item)) });
+    return true;
+  }
+  const renderFields = (p: Panel) => (
+    <>
+      {p.viewerId === "science.molecule" && (
+        <CommitTextInput
+          key={"density" + (p.density?.path ?? "")}
+          disabled={busy}
+          label={t("science.density")}
+          placeholder={t("science.density")}
+          value={p.density?.path ?? ""}
+          onDirty={() => setDirty(true)}
+          onCommit={(value) =>
+            value === (p.density?.path ?? "")
+              ? true
+              : updatePanel(p, {
+                  density: value ? { path: value, binding: "live" } : undefined,
+                })
+          }
         />
-        <span>
-          {revision ? "v" + revision : ""}
-          {dirty ? " *" : ""}
-        </span>
-        <button
-          className={input}
-          disabled={!dirty || !panels.length}
-          onClick={() => void saveDraft()}
-        >
-          {t("science.save")}
-        </button>
-        <select
-          className={input + " max-w-40"}
-          aria-label={t("science.open")}
-          value=""
-          onChange={(e) => {
-            const key = e.target.value;
-            if (dirty && !window.confirm(t("science.discard"))) return;
-            if (key === "new") reset();
-            else void run(() => open(key));
+      )}
+      {(p.viewerId === "science.table" || p.viewerId === "science.molecule") && (
+        <CommitTextInput
+          key={(p.mapping?.path ?? p.column ?? "") + ":map"}
+          disabled={busy}
+          label={t(p.viewerId === "science.table" ? "science.column" : "science.map")}
+          placeholder={t(p.viewerId === "science.table" ? "science.column" : "science.map")}
+          value={p.mapping?.path ?? p.column ?? ""}
+          onDirty={() => setDirty(true)}
+          onCommit={(value) =>
+            value === (p.mapping?.path ?? p.column ?? "")
+              ? true
+              : updatePanel(
+                  p,
+                  p.viewerId === "science.table"
+                    ? { column: value || undefined, anchorSha256: undefined, tableSha256: undefined }
+                    : { mapping: value ? { path: value, binding: "live" } : undefined },
+                )
+          }
+        />
+      )}
+      {p.viewerId === "science.table" && p.column && (
+        <CommitTextInput
+          key={p.anchorSha256 ?? "anchor"}
+          disabled={busy}
+          label={t("science.anchor")}
+          placeholder={t("science.anchor")}
+          value={p.anchorSha256 ?? ""}
+          onDirty={() => setDirty(true)}
+          onCommit={(value) => {
+            const hash = value.trim().toLowerCase();
+            if (hash === (p.anchorSha256 ?? "")) return true;
+            const tableSha256 = seen.get(
+              p.id +
+                sourceUrl(
+                  cwd,
+                  copyFrom?.id ?? id,
+                  p.source,
+                  copyFrom?.revision ?? revision,
+                ),
+            )?.hash;
+            if (hash && !tableSha256) {
+              setError(t("science.pending", { path: p.source.path }));
+              return false;
+            }
+            return updatePanel(p, {
+              anchorSha256: hash || undefined,
+              tableSha256: hash ? tableSha256 : undefined,
+            });
           }}
-        >
-          <option value="" disabled>
-            {t("science.open")}
-          </option>
-          <option value="new">{t("science.new")}</option>
-          {list.map((s) => (
-            <option value={s.id} key={s.id}>
-              {s.title} · v{s.revision}
-            </option>
-          ))}
-        </select>
-        {!!revision && (
-          <button
-            onClick={() => {
-              if (window.confirm(t("science.delete")))
-                void run(async () => {
-                  await apiRequest(api("/" + id) + "&revision=" + revision, { method: "DELETE" });
-                  reset();
-                  await refresh();
-                });
-            }}
-          >
-            {t("science.remove")}
-          </button>
-        )}
-        {controls}
-        <form
-          className="flex w-full gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            add(path.trim());
-          }}
-        >
-          <input
-            className={input + " min-w-0 flex-1"}
-            aria-label={t("science.path")}
-            placeholder={t("science.path")}
-            value={path}
-            onChange={(e) => setPath(e.target.value)}
+        />
+      )}
+    </>
+  );
+  const hasMolecule = panels.some((item) => item.viewerId === "science.molecule");
+  const placement = wideToolbar ? "toolbar" : "settings";
+  const settingsForm = (
+    <fieldset disabled={busy} className="flex min-w-0 flex-col gap-3">
+      <form
+        className="flex items-start gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          add(path.trim());
+        }}
+      >
+        <TextInput
+          label={t("science.path")}
+          isLabelHidden
+          size="sm"
+          value={path}
+          placeholder={t("science.path")}
+          containerClassName="min-w-0 flex-1"
+          onChange={(value) => setPath(value)}
+        />
+        <AstryxButton
+          type="submit"
+          size="sm"
+          variant="secondary"
+          label={t("science.append")}
+          isDisabled={!path || panels.length >= 8}
+        />
+      </form>
+      {placement === "settings" && hasMolecule && <LinkControls hub={hub} state={linkState} />}
+      {panels.map((p) => (
+        <div key={p.id} className="flex flex-col gap-1.5 rounded border border-border p-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <CheckboxInput
+              size="sm"
+              isLabelHidden
+              label={p.source.path}
+              value={!hiddenPanels.has(p.id)}
+              onChange={() => togglePanel(p.id)}
+            />
+            <span className="truncate" title={p.source.path}>
+              {p.source.path}
+            </span>
+          </div>
+          {renderFields(p)}
+        </div>
+      ))}
+    </fieldset>
+  );
+  return (
+    <div ref={root} className="relative flex h-full flex-col gap-2 p-2 text-ui-caption text-text">
+      <h1 className="sr-only">{spec.title}</h1>
+        <fieldset disabled={busy} className="flex min-w-0 flex-wrap items-center gap-2">
+          <TextInput
+            label={t("science.title")}
+            isLabelHidden
+            size="sm"
+            value={spec.title}
+            containerClassName="w-40 max-w-56 grow"
+            onChange={(value) => edit({ title: value })}
           />
-          <button disabled={!path || panels.length >= 8}>{t("science.append")}</button>
-          <select
-            className={input}
-            aria-label={t("science.layout")}
+          <span className="text-ui-caption text-muted">
+            {revision ? "v" + revision : ""}
+            {dirty ? " *" : ""}
+          </span>
+          <AstryxButton
+            size="sm"
+            variant="primary"
+            label={t("science.save")}
+            isDisabled={!dirty || !panels.length}
+            onClick={() => void saveDraft()}
+          />
+          <SettingsSelectMenu
+            value=""
+            placeholder={t("science.open")}
+            ariaLabel={t("science.open")}
+            variant="compact"
+            className="h-7 max-w-40 min-w-0 px-2 text-xs"
+            options={[
+              { value: "new", label: t("science.new") },
+              ...list.map((item) => ({
+                value: item.id,
+                label: item.title + " · v" + item.revision,
+              })),
+            ]}
+            onSelect={(key) => {
+              if (dirty && !window.confirm(t("science.discard"))) return;
+              if (key === "new") reset();
+              else void run(() => open(key));
+            }}
+          />
+          {!!revision && (
+            <AstryxButton
+              size="sm"
+              variant="destructive"
+              label={t("science.remove")}
+              onClick={() => {
+                if (window.confirm(t("science.delete")))
+                  void run(async () => {
+                    await apiRequest(api("/" + id) + "&revision=" + revision, { method: "DELETE" });
+                    reset();
+                    await refresh();
+                  });
+              }}
+            />
+          )}
+          <SettingsSelectMenu
             value={template}
-            onChange={(e) => edit({ template: e.target.value as Workbench["template"] })}
-          >
-            {(
-              [
-                "auto",
-                "single",
-                "cols-2",
-                "rows-2",
-                "main-left-2",
-                "main-top-2",
-                "grid-2x2",
-              ] as const
-            ).map((k) => (
-              <option key={k} value={k}>
-                {t(`science.${k}`)}
-              </option>
+            ariaLabel={t("science.layout")}
+            variant="compact"
+            className="h-7 min-w-0 px-2 text-xs"
+            options={[
+              { value: "auto", label: t("science.auto") },
+              { value: "single", label: t("science.single") },
+              { value: "cols-2", label: t("science.cols-2") },
+              { value: "rows-2", label: t("science.rows-2") },
+              { value: "main-left-2", label: t("science.main-left-2") },
+              { value: "main-top-2", label: t("science.main-top-2") },
+              { value: "grid-2x2", label: t("science.grid-2x2") },
+            ]}
+            onSelect={(next) => edit({ template: next as Workbench["template"] })}
+          />
+          {placement === "toolbar" && hasMolecule && (
+            <LinkControls hub={hub} state={linkState} />
+          )}
+          <AstryxButton
+            size="sm"
+            variant="secondary"
+            label={t("science.settings")}
+            icon={<SlidersHorizontal size={14} />}
+            aria-expanded={settingsOpen}
+            onClick={() => setSettingsOpen((value) => !value)}
+          />
+          {controls}
+        </fieldset>
+      {hiddenPanels.size > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {panels
+            .filter((p) => hiddenPanels.has(p.id))
+            .map((p) => (
+              <AstryxButton
+                key={p.id}
+                size="sm"
+                variant="secondary"
+                label={t("science.showPanel", { path: p.source.path })}
+                onClick={() => togglePanel(p.id)}
+              />
             ))}
-          </select>
-        </form>
-      </fieldset>
+        </div>
+      )}
+      <Drawer
+        isOpen={settingsOpen}
+        onOpenChange={(open) => {
+          if (!open) setSettingsOpen(false);
+        }}
+        width={368}
+        hasScrim={false}
+        purpose="info"
+        label={t("science.settings")}
+      >
+        <Layout
+          header={
+            <DrawerHeader
+              title={t("science.settings")}
+              hasDivider
+              onOpenChange={(open) => {
+                if (!open) setSettingsOpen(false);
+              }}
+            />
+          }
+          content={<LayoutContent className="p-3">{settingsForm}</LayoutContent>}
+        />
+      </Drawer>
       {changed && (
-        <div role="alert">
-          {t("science.changed")}
-          <button
-            className={input}
-            disabled={busy}
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-input bg-error/10 px-3 py-2 text-error-text">
+          <span className="min-w-0 flex-1">{t("science.changed")}</span>
+          <AstryxButton
+            size="sm"
+            variant="secondary"
+            label={t("science.reload")}
+            isDisabled={busy}
             onClick={() => {
               hub.invalidate();
               seen.clear();
               setRefreshKey((n) => n + 1);
               setChanged(false);
             }}
-          >
-            {t("science.reload")}
-          </button>
+          />
         </div>
       )}
       {conflict && (
-        <fieldset disabled={busy} role="alert">
-          {t("science.conflict")}
-          <button className={input} onClick={() => setConflict(false)}>
-            {t("science.keep")}
-          </button>
-          <button className={input} onClick={() => void run(() => open(id))}>
-            {t("science.reload")}
-          </button>
-          <button
-            className={input}
+        <fieldset disabled={busy} role="alert" className="flex flex-wrap items-center gap-2 rounded-input bg-error/10 px-3 py-2 text-error-text">
+          <span className="min-w-0 flex-1">{t("science.conflict")}</span>
+          <AstryxButton
+            size="sm"
+            variant="secondary"
+            label={t("science.keep")}
+            onClick={() => setConflict(false)}
+          />
+          <AstryxButton
+            size="sm"
+            variant="secondary"
+            label={t("science.reload")}
+            onClick={() => void run(() => open(id))}
+          />
+          <AstryxButton
+            size="sm"
+            variant="secondary"
+            label={t("science.copy")}
             onClick={() => {
               setCopyFrom({ id, revision });
               setBoard({ ...board, id: crypto.randomUUID(), revision: 0 });
               setConflict(false);
               setDirty(true);
             }}
-          >
-            {t("science.copy")}
-          </button>
+          />
         </fieldset>
       )}
       {error && (
-        <div role="alert" className="text-error-text">
+        <p role="alert" className="m-0 rounded-input bg-error/10 px-3 py-2 text-error-text">
           {error}
-        </div>
+        </p>
       )}
-      {(tabs || panels.length > capacity) && (
-        <div className="flex gap-2">
-          {panels.map((p) => (
-            <button
-              className="truncate aria-pressed:font-bold"
-              aria-pressed={selected === p.id}
+      {(tabs || shownPanels.length > capacity) && (
+        <div className="flex min-w-0 gap-2">
+          {shownPanels.map((p) => (
+            <ToggleButton
               key={p.id}
-              onClick={() => {
+              size="sm"
+              label={p.source.path}
+              isPressed={selected === p.id}
+              onPressedChange={() => {
                 setActive(p.id);
                 setMaximized("");
               }}
+              className="max-w-56 min-w-0 truncate"
             >
               {p.source.path}
-            </button>
+            </ToggleButton>
           ))}
         </div>
       )}
@@ -574,24 +820,26 @@ export default function ScientificWorkbench({
           gridTemplateRows: tracks(count, spec.splitY),
         }}
       >
-        {panels.map((p, index) => {
-          const main = visible === 3 && template !== "grid-2x2" && !tabs && index === start;
-          const hidden = tabs ? selected !== p.id : index < start || index >= start + capacity;
-          const update = (patch: Partial<Panel>, field: HTMLInputElement) => {
-            const result = panelSchema.safeParse({ ...p, ...patch });
-            if (!result.success) {
-              field.value = field.defaultValue;
-              setError(t("science.invalid"));
-              return;
-            }
-            hub.invalidate();
-            setStatuses((prev) => {
-              const next = { ...prev };
-              delete next[p.id];
-              return next;
-            });
-            edit({ panels: panels.map((item) => (item === p ? result.data : item)) });
-          };
+        {shownPanels.length === 0 && (
+          <div className="flex flex-col items-start gap-2 p-3 text-muted">
+            <span>{t("science.allHidden")}</span>
+            {panels
+              .filter((p) => hiddenPanels.has(p.id))
+              .map((p) => (
+                <AstryxButton
+                  key={p.id}
+                  size="sm"
+                  variant="secondary"
+                  label={t("science.showPanel", { path: p.source.path })}
+                  onClick={() => togglePanel(p.id)}
+                />
+              ))}
+          </div>
+        )}
+        {shownPanels.map((p, shownIndex) => {
+          const index = panels.indexOf(p);
+          const main = visible === 3 && template !== "grid-2x2" && !tabs && shownIndex === start;
+          const hidden = tabs ? selected !== p.id : shownIndex < start || shownIndex >= start + capacity;
           return (
             <section
               key={p.id}
@@ -610,7 +858,7 @@ export default function ScientificWorkbench({
             >
               <fieldset
                 disabled={busy}
-                className="flex min-w-0 items-center gap-2 bg-surface-2 px-2 py-1"
+                className="flex min-w-0 items-center gap-2 bg-surface-2 px-2 py-0.5 text-ui-caption"
               >
                 <span title={p.source.path} className="flex-1 truncate">
                   {p.source.path}
@@ -622,21 +870,41 @@ export default function ScientificWorkbench({
                       ? t("science.locked")
                       : t("science.live")}
                 </span>
-                <span role="status">{statuses[p.id] ? t(`science.${statuses[p.id]}`) : null}</span>
+                <span role="status">{statuses[p.id] ? t(`science.${statuses[p.id]!.status}`) : null}</span>
+                {statuses[p.id]?.reason && (
+                  <span className="max-w-[45%] shrink-0 truncate text-muted" title={t(statuses[p.id]!.reason!.key, statuses[p.id]!.reason!.params)}>
+                    {t(statuses[p.id]!.reason!.key, statuses[p.id]!.reason!.params)}
+                  </span>
+                )}
                 {panels.length > 1 && (
-                  <button
-                    aria-label={t("science.maximize")}
+                  <IconButton
+                    size="sm"
+                    variant="ghost"
+                    icon={<EyeOff size={14} />}
+                    label={t("science.hidePanel")}
+                    onClick={() => togglePanel(p.id)}
+                  />
+                )}
+                {panels.length > 1 && (
+                  <IconButton
+                    size="sm"
+                    variant="ghost"
+                    icon={
+                      maximized === p.id ? <Minimize2 size={14} /> : <Maximize2 size={14} />
+                    }
+                    label={t("science.maximize")}
                     aria-pressed={maximized === p.id}
                     onClick={() => {
                       setActive(p.id);
                       setMaximized(maximized === p.id ? "" : p.id);
                     }}
-                  >
-                    ⤢
-                  </button>
+                  />
                 )}
                 {panels.length > 1 && (
-                  <button
+                  <AstryxButton
+                    size="sm"
+                    variant="ghost"
+                    label={t("science.swap")}
                     onClick={() => {
                       const copy = panels.slice();
                       const target = (index + 1) % copy.length;
@@ -644,107 +912,16 @@ export default function ScientificWorkbench({
                       copy[target] = p;
                       edit({ panels: copy });
                     }}
-                  >
-                    {t("science.swap")}
-                  </button>
+                  />
                 )}
-                <button
-                  aria-label={t("science.close")}
+                <IconButton
+                  size="sm"
+                  variant="ghost"
+                  icon={<X size={14} />}
+                  label={t("science.close")}
                   onClick={() => edit({ panels: panels.filter((item) => item !== p) })}
-                >
-                  ×
-                </button>
+                />
               </fieldset>
-              {p.viewerId === "science.molecule" && (
-                <input
-                  disabled={busy}
-                  className={input}
-                  key={"density" + p.density?.path}
-                  defaultValue={p.density?.path}
-                  placeholder={t("science.density")}
-                  aria-label={t("science.density")}
-                  onChange={() => setDirty(true)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") e.currentTarget.blur();
-                  }}
-                  onBlur={(e) => {
-                    const path = e.target.value.trim();
-                    if (path === (p.density?.path ?? "")) return;
-                    update(
-                      { density: path ? { path, binding: "live" } : undefined },
-                      e.currentTarget,
-                    );
-                  }}
-                />
-              )}
-              {(p.viewerId === "science.table" || p.viewerId === "science.molecule") && (
-                <input
-                  disabled={busy}
-                  className={input}
-                  key={p.mapping?.path ?? p.column ?? ""}
-                  onChange={() => setDirty(true)}
-                  defaultValue={p.mapping?.path ?? p.column}
-                  placeholder={t(p.viewerId === "science.table" ? "science.column" : "science.map")}
-                  aria-label={t(p.viewerId === "science.table" ? "science.column" : "science.map")}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") e.currentTarget.blur();
-                  }}
-                  onBlur={(e) => {
-                    const value = e.target.value.trim();
-                    if (value === (p.mapping?.path ?? p.column ?? "")) return;
-                    update(
-                      p.viewerId === "science.table"
-                        ? {
-                            column: value || undefined,
-                            anchorSha256: undefined,
-                            tableSha256: undefined,
-                          }
-                        : { mapping: value ? { path: value, binding: "live" } : undefined },
-                      e.currentTarget,
-                    );
-                  }}
-                />
-              )}
-              {p.viewerId === "science.table" && p.column && (
-                <input
-                  key={p.anchorSha256 ?? "anchor"}
-                  disabled={busy}
-                  className={input}
-                  defaultValue={p.anchorSha256}
-                  title={t("science.manual")}
-                  placeholder={t("science.anchor")}
-                  aria-label={t("science.anchor")}
-                  onChange={() => setDirty(true)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") e.currentTarget.blur();
-                  }}
-                  onBlur={(e) => {
-                    const hash = e.target.value.trim().toLowerCase();
-                    if (hash === (p.anchorSha256 ?? "")) return;
-                    const tableSha256 = seen.get(
-                      p.id +
-                        sourceUrl(
-                          cwd,
-                          copyFrom?.id ?? id,
-                          p.source,
-                          copyFrom?.revision ?? revision,
-                        ),
-                    )?.hash;
-                    if (hash && !tableSha256) {
-                      e.currentTarget.value = e.currentTarget.defaultValue;
-                      setError(t("science.pending", { path: p.source.path }));
-                      return;
-                    }
-                    update(
-                      {
-                        anchorSha256: hash || undefined,
-                        tableSha256: hash ? tableSha256 : undefined,
-                      },
-                      e.currentTarget,
-                    );
-                  }}
-                />
-              )}
               <div className="min-h-0 flex-1 overflow-auto">
                 <PanelView
                   key={refreshKey}
@@ -811,7 +988,7 @@ function Divider({
       aria-valuenow={Math.round(ratio * 100)}
       aria-valuemin={20}
       aria-valuemax={80}
-      className="absolute z-10 touch-none hover:bg-blue-500/20 focus-visible:bg-blue-500/30"
+      className="absolute z-10 touch-none hover:bg-accent/20 focus-visible:bg-accent/30"
       style={
         x
           ? { cursor: "col-resize", left: pos, top: half * 100 + "%", bottom: 0, width: 8 }

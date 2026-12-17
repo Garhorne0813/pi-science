@@ -102,6 +102,8 @@ export async function createMolstarViewer(target: HTMLElement, compact = false):
     });
     viewer = new Viewer(plugin);
     viewer.plugin.canvas3d?.setProps({ renderer: { backgroundColor: Color(0xffffff) } });
+    if (import.meta.env.DEV)
+      (target as HTMLElement & { __molstarPlugin?: unknown }).__molstarPlugin = viewer.plugin;
   } catch (error) {
     unmountUi();
     release();
@@ -181,7 +183,14 @@ async function loadMolecule(viewer: Viewer, filename: string, sourceText: string
 
   await viewer.plugin.clear();
   if (format === "cube") await loadCube(viewer.plugin, filename, text);
-  else await viewer.loadStructureFromData(text, format, { dataLabel: filename });
+  else {
+    const data = await viewer.plugin.builders.data.rawData({ data: text, label: filename });
+    const trajectory = await viewer.plugin.builders.structure.parseTrajectory(data, format);
+    // Load the model/asymmetric unit so every mapped chain copy is rendered (assembly presets can omit copies).
+    await viewer.plugin.builders.structure.hierarchy.applyPreset(trajectory, "default", {
+      structure: { name: "model", params: {} },
+    });
+  }
   viewer.handleResize();
 
   const structures = viewer.plugin.managers.structure.hierarchy.current.structures;

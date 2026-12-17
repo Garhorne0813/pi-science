@@ -84,7 +84,12 @@ export const residueMapSchema = z.object({
   entries: z.array(
     z.object({
       ref: z.int().positive(),
-      local: z.object({ chain: z.string(), authSeq: z.int(), insCode: z.string().default("") }),
+      local: z.object({
+        chain: z.string(),
+        authSeq: z.int(),
+        insCode: z.string().default(""),
+        labelSeqId: z.int().positive().optional(),
+      }),
     }),
   ),
 });

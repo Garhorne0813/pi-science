@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Brain, Compass, FlaskConical, Settings } from "lucide-react";
+import { Brain, Compass, FlaskConical, PanelsTopLeft, Settings } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useUiStore } from "../../lib/ui";
@@ -70,6 +70,15 @@ export function SidebarMainArea({ cwd, renderSessions }: {
       >
         <FlaskConical size={15} />
         <span className="min-w-0 flex-1 truncate">{t("nav.tools")}</span>
+      </button>
+      <button
+        type="button"
+        aria-current={location.pathname === `${root}/workbench` || location.pathname.startsWith(`${root}/workbench/`) ? "page" : undefined}
+        onClick={() => { navigate(`${root}/workbench`); closeSidebarOnNarrow(); }}
+        className={`${linkClass} relative w-full text-left ${location.pathname === `${root}/workbench` || location.pathname.startsWith(`${root}/workbench/`) ? selectedClass : ""}`}
+      >
+        <PanelsTopLeft size={15} />
+        <span className="min-w-0 flex-1 truncate">{t("nav.workbenches")}</span>
       </button>
     </nav>
     <div className="mb-1.5 px-1.5"><span className="text-[12px] font-medium leading-4 text-muted">{t("sidebar.conversations")}</span></div>

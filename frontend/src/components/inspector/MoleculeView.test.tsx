@@ -73,6 +73,27 @@ describe("MoleculeView", () => {
     expect(viewerMocks.dispose).toHaveBeenCalledOnce();
   });
 
+  it("reports an unverified link when no reference mapping is supplied", async () => {
+    const report = vi.fn();
+    const { unmount } = render(
+      <MoleculeView
+        filename="protein.pdb"
+        text="ATOM"
+        hub={{ report } as never}
+        id="panel-1"
+      />,
+    );
+    await screen.findByText("42 atoms");
+    await waitFor(() =>
+      expect(report).toHaveBeenCalledWith("panel-1", "unverified", {
+        key: "science.reason.noMapping",
+      }),
+    );
+    report.mockClear();
+    unmount();
+    expect(report).toHaveBeenCalledWith("panel-1", undefined);
+  });
+
   it("offers common styles without requiring the Mol* side panel", async () => {
     render(<MoleculeView filename="protein.pdb" text="ATOM" />);
     await screen.findByText("42 atoms");

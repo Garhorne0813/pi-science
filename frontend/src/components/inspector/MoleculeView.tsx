@@ -1,10 +1,12 @@
 import { Color } from "molstar/lib/mol-util/color";
+import { Button as AstryxButton } from "@astryxdesign/core/Button";
+import { ToggleButton } from "@astryxdesign/core/ToggleButton";
 import { linkStructure } from "./science/structure";
 import { checkDensity, readBytes, SizeLimit } from "./science/data";
 import { LeaseContext } from "./science/WebGLSlot";
 import type { ViewerProps } from "./science/ViewerHost";
 import { ViewerStatusBar } from "./PreviewFrame";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Atom } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { moleculeFormatFor } from "@/lib/viewers/molecule";
@@ -53,6 +55,7 @@ export function MoleculeView({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<MolstarViewerHandle | null>(null);
   const generationRef = useRef(0);
+  const linkRef = useRef<{ config: unknown[]; controller: AbortController } | null>(null);
   const [summary, setSummary] = useState<MolecularSummary | null>(null);
   const [rendering, setRendering] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -60,6 +63,40 @@ export function MoleculeView({
   const [styleBusy, setStyleBusy] = useState(false);
   const [retry, setRetry] = useState(0);
   const format = moleculeFormatFor(filename, text);
+
+  const startLink = useEffectEvent((handle: MolstarViewerHandle) => {
+    const config = [hub, id, mappingUrl, text, observe];
+    const active = linkRef.current;
+    if (active && active.config.every((value, index) => value === config[index])) return;
+    active?.controller.abort();
+    linkRef.current = null;
+    if (!hub || !id) return;
+    if (!mappingUrl) {
+      hub.report(id, "unverified", { key: "science.reason.noMapping" });
+      return;
+    }
+    hub.report(id, "verifying");
+    const controller = new AbortController();
+    linkRef.current = { config, controller };
+    void linkStructure(handle, hub, id, mappingUrl, text, controller.signal, observe).catch(() => {
+      if (!controller.signal.aborted)
+        hub.report(id, "stale", { key: "science.reason.mappingMismatch" });
+    });
+  });
+  const stopLink = useEffectEvent(() => {
+    linkRef.current?.controller.abort();
+    linkRef.current = null;
+    if (hub && id) hub.report(id, undefined);
+  });
+
+  useEffect(() => {
+    if (!hub || !id) return;
+    if (!mappingUrl) {
+      hub.report(id, "unverified", { key: "science.reason.noMapping" });
+      return;
+    }
+    hub.report(id, "verifying");
+  }, [hub, id, mappingUrl]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -130,6 +167,7 @@ export function MoleculeView({
           if (lease.camera) handle.viewer.plugin.canvas3d?.camera.setState(lease.camera, 0);
         }
         setSummary(next);
+        startLink(handle);
       } catch (cause) {
         console.error("Failed to load molecular structure", cause);
         if (!disposed && !timedOut && generation === generationRef.current)
@@ -147,6 +185,7 @@ export function MoleculeView({
       generationRef.current += 1;
       const handle = viewerRef.current;
       viewerRef.current = null;
+      stopLink();
       if (lease) lease.handle = undefined;
       handle?.dispose();
     };
@@ -154,16 +193,10 @@ export function MoleculeView({
 
   useEffect(() => {
     const handle = viewerRef.current;
-    if (!handle || !summary || !hub || !id || !mappingUrl) return;
-    const controller = new AbortController();
-    void linkStructure(handle, hub, id, mappingUrl, text, controller.signal, observe).catch(() => {
-      if (!controller.signal.aborted) hub.report(id, "stale");
-    });
-    return () => {
-      controller.abort();
-      hub.report(id, undefined);
-    };
+    if (handle && summary) startLink(handle);
   }, [summary, hub, id, mappingUrl, text, observe]);
+
+  useEffect(() => () => stopLink(), []);
 
   // The canvas is created asynchronously by Mol*; re-label it whenever the
   // viewer is rebuilt or the render state changes.
@@ -221,20 +254,14 @@ export function MoleculeView({
     >
       <div className="preview-toolbar" role="toolbar" aria-label={t("molecule.styleToolbar")}>
         {STYLE_PRESETS.map(({ id, labelKey }) => (
-          <button
+          <ToggleButton
             key={id}
-            type="button"
-            aria-pressed={stylePreset === id}
-            disabled={rendering || styleBusy || !summary}
-            onClick={() => void changeStyle(id)}
-            className={`preview-control shrink-0 disabled:cursor-not-allowed disabled:opacity-50 ${
-              stylePreset === id
-                ? "bg-surface-selected text-accent"
-                : "text-muted hover:bg-surface-2 hover:text-text"
-            }`}
-          >
-            {t(labelKey)}
-          </button>
+            size="sm"
+            label={t(labelKey)}
+            isPressed={stylePreset === id}
+            isDisabled={rendering || styleBusy || !summary}
+            onPressedChange={() => void changeStyle(id)}
+          />
         ))}
       </div>
       <div className="relative min-h-0 flex-1">
@@ -248,13 +275,13 @@ export function MoleculeView({
             ) : (
               <>
                 {error}{" "}
-                <button
-                  type="button"
-                  className="ml-2 text-link underline"
+                <AstryxButton
+                  size="sm"
+                  variant="secondary"
+                  label={t("molecule.retry")}
+                  className="ml-2"
                   onClick={() => setRetry((value) => value + 1)}
-                >
-                  {t("molecule.retry")}
-                </button>
+                />
               </>
             )}
           </div>

@@ -86,7 +86,29 @@ test("SeqLoom worker, linked table and Mol* survive layout changes", async ({ pa
   await page.getByRole("button", { name: "Preview layout", exact: true }).click();
   await page.getByRole("menuitem", { name: "Focus file", exact: true }).click();
   const board = page.locator('[data-variant="workbench"]');
+  await expect(board.getByRole("heading", { level: 1 })).toHaveText("Workbench");
+  const toolbarMetrics = await board
+    .locator("fieldset")
+    .filter({ hasText: "Save & pin" })
+    .first()
+    .evaluate((el) => ({
+      height: Math.round(el.getBoundingClientRect().height),
+      overflow: el.scrollWidth > el.clientWidth + 1,
+    }));
+  expect(toolbarMetrics.height).toBeLessThanOrEqual(32);
+  expect(toolbarMetrics.overflow).toBe(false);
+  await expect(board.getByRole("button", { name: "Save & pin" })).toHaveAttribute(
+    "data-astryx-pressable",
+    "",
+  );
+  const settings = board.getByRole("button", { name: "Settings", exact: true });
   const input = board.getByPlaceholder("Project file path");
+  await settings.click();
+  await expect(input).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(input).not.toBeVisible();
+  await settings.click();
+  await expect(input).toBeVisible();
   for (const file of ["sample.pdb", "positions.csv"]) {
     await input.fill(file);
     await input.press("Enter");
@@ -112,9 +134,17 @@ test("SeqLoom worker, linked table and Mol* survive layout changes", async ({ pa
   await anchor.fill(hash("KKV"));
   await anchor.press("Enter");
   await expect(board.getByText(/\d+ atoms/)).toBeVisible();
+  await expect(board.getByRole("button", { name: "Single chain", exact: true })).toBeVisible();
+  await expect(board.getByRole("button", { name: "Multi-chain", exact: true })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  await expect(board.getByText("Needs at least 2 mapped chains")).toBeVisible();
+  await board.locator('dialog').getByRole("button", { name: "Close", exact: true }).click();
   await expect.poll(() => page.workers().length).toBeGreaterThanOrEqual(2);
   const canvas = await board.locator(".msp-plugin canvas").first().elementHandle();
-  await board.getByRole("combobox", { name: "Layout", exact: true }).selectOption("main-top-2");
+  await board.getByRole("button", { name: "Layout: Auto", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: "Main top", exact: true }).click();
   expect(await canvas!.evaluate((e) => e.isConnected)).toBe(true);
   const first = board.getByRole("button", { name: /first/ });
   await first.click();
@@ -207,14 +237,17 @@ test("SeqLoom worker, linked table and Mol* survive layout changes", async ({ pa
   files["positions.csv"] = "pos,label\n1,replaced\n";
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await board.getByRole("button", { name: /Stale.*Reload/ }).click();
+  await settings.click();
   await expect(anchor).toHaveValue("");
   await expect(board.getByText("Unverified", { exact: true })).toBeVisible();
+  await board.locator('dialog').getByRole("button", { name: "Close", exact: true }).click();
   await board.getByRole("button", { name: /replaced/ }).click();
   await expect(board.getByText("Linked", { exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
   expect(await canvas!.evaluate((e) => e.isConnected)).toBe(true);
   // Open five more structures. The original remains in the flat pool, and
   // activating a suspended view must yield another lease.
+  await settings.click();
   for (let i = 0; i < 5; i++) {
     await input.fill("sample.pdb");
     await input.press("Enter");
@@ -225,6 +258,7 @@ test("SeqLoom worker, linked table and Mol* survive layout changes", async ({ pa
         .getByText(/\d+ atoms/),
     ).toBeVisible();
   }
+  await board.locator('dialog').getByRole("button", { name: "Close", exact: true }).click();
   await expect(board.locator(".msp-plugin")).toHaveCount(3);
   const paused = board.locator("section").filter({ hasText: "Resume interaction" });
   await expect(paused).toHaveCount(3);

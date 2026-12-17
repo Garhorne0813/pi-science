@@ -17,7 +17,9 @@ it("routes one-based positions without echoes and refuses mismatched anchors", (
   const off = hub.bind("mol", mol, "b");
   hub.select("table", 2);
   expect(msa).not.toHaveBeenCalled();
-  expect(status).toHaveBeenCalledWith("mol", "stale");
+  expect(status).toHaveBeenCalledWith("mol", "stale", {
+    key: "science.reason.anchorMismatch",
+  });
   off();
   hub.bind("mol", mol, "a");
   hub.select("table", 2);
@@ -50,7 +52,9 @@ it("pauses a changed reference and clears status when a panel leaves", () => {
   hub.bind("table", table, "b");
   hub.select("msa", 1);
   hub.report("msa", "mapped");
-  expect(status).toHaveBeenLastCalledWith("msa", "stale");
+  expect(status).toHaveBeenLastCalledWith("msa", "stale", {
+    key: "science.reason.anchorMismatch",
+  });
   expect(table).toHaveBeenCalledTimes(2);
   expect(table).toHaveBeenLastCalledWith(expect.objectContaining({ intent: "clear", keys: [] }));
 });
@@ -119,3 +123,152 @@ it.each(["mapped", "unmapped", "ambiguous"] as const)(
     expect(other).toHaveBeenCalledWith(expect.objectContaining({ keys: [42] }));
   },
 );
+
+it("carries a reason for unmapped picks and clears it on the next mapped selection", () => {
+  const results = new Map<string, { status: unknown; reason?: unknown }>();
+  const hub = new CoordinateHub((id, status, reason) => results.set(id, { status, reason }));
+  hub.bind("source", vi.fn(), "a");
+  hub.bind("target", vi.fn(), "a");
+  hub.select("source", 2);
+  hub.rejectSource("source", "unmapped", {
+    key: "science.reason.unmappedResidue",
+    params: { residue: "E:234" },
+  });
+  expect(results.get("source")).toEqual({
+    status: "unmapped",
+    reason: { key: "science.reason.unmappedResidue", params: { residue: "E:234" } },
+  });
+  expect(results.get("target")).toEqual({ status: undefined, reason: undefined });
+  hub.select("source", 2);
+  expect(results.get("target")).toEqual({ status: undefined, reason: undefined });
+  expect(results.get("source")).toEqual({ status: "mapped", reason: undefined });
+});
+
+it("keeps a target miss reason without clearing the other panels", () => {
+  const results = new Map<string, { status: unknown; reason?: unknown }>();
+  const source = vi.fn();
+  const hub = new CoordinateHub((id, status, reason) => results.set(id, { status, reason }));
+  hub.bind("source", source, "a");
+  hub.bind(
+    "target",
+    (event) => {
+      source(event);
+      hub.report("target", "unmapped", {
+        key: "science.reason.tableMissing",
+        params: { residue: "70" },
+      });
+    },
+    "a",
+  );
+  hub.select("source", 70);
+  expect(source).toHaveBeenCalledWith(expect.objectContaining({ keys: [70], intent: "focus" }));
+  expect(results.get("source")).toEqual({ status: "mapped", reason: undefined });
+  expect(results.get("target")).toEqual({
+    status: "unmapped",
+    reason: { key: "science.reason.tableMissing", params: { residue: "70" } },
+  });
+});
+
+it("broadcasts an explicit clear even when no shared selection is current", () => {
+  const status = vi.fn();
+  const target = vi.fn();
+  const hub = new CoordinateHub(status);
+  hub.bind("source", vi.fn(), "a");
+  hub.bind("target", target, "a");
+  hub.emit("source", { anchorSpace: "bio.seq.ref@1", keys: [], intent: "clear" });
+  expect(target).toHaveBeenCalledExactlyOnceWith({
+    anchorSpace: "bio.seq.ref@1",
+    keys: [],
+    intent: "clear",
+  });
+  expect(status).toHaveBeenCalledWith("source", undefined);
+  expect(status).toHaveBeenCalledWith("target", undefined);
+});
+
+it("aggregates and deduplicates site copies from described providers", () => {
+  const hub = new CoordinateHub(() => {});
+  const onSites = vi.fn();
+  const off = hub.subscribeSites(onSites);
+  const copyA = {
+    chain: "A",
+    authSeq: 219,
+    insCode: "",
+    labelSeqId: 227,
+    residueName: "ASP",
+    neighbors: [],
+  };
+  hub.describe("molecule", (ref) => (ref === 219 ? [copyA, { ...copyA, chain: "B" }] : []));
+  expect(hub.sites(219)).toHaveLength(2);
+  expect(onSites).toHaveBeenCalledTimes(1);
+  hub.describe("table", (ref) => (ref === 219 ? [copyA] : []));
+  expect(hub.sites(219).map((copy) => copy.chain)).toEqual(["A", "B"]);
+  hub.describe("molecule", undefined);
+  hub.describe("table", undefined);
+  expect(hub.sites(219)).toEqual([]);
+  off();
+  hub.describe("other", (ref) => (ref === 219 ? [copyA] : []));
+  expect(onSites).toHaveBeenCalledTimes(4);
+});
+
+it("derives multi-chain availability from structure metadata and filters sites by mode and chain", () => {
+  const hub = new CoordinateHub(() => {});
+  const copy = (chain: string) => ({
+    chain,
+    authSeq: 219,
+    insCode: "",
+    labelSeqId: 227,
+    residueName: "ASP",
+    neighbors: [],
+  });
+  hub.describe("mol", (ref) => (ref === 219 ? [copy("A"), copy("B")] : []));
+  hub.describeStructure("mol", { mappedChains: ["B", "A"], homomer: true });
+  expect(hub.linkState()).toEqual({
+    mode: "multi",
+    activeChain: "A",
+    mappedChains: ["A", "B"],
+    homomerEligible: true,
+    homomerReason: undefined,
+  });
+  expect(hub.sites(219).map((site) => site.chain)).toEqual(["A", "B"]);
+  const changes = vi.fn();
+  const off = hub.subscribeLinkState(changes);
+  hub.setMode("single");
+  expect(hub.linkState().mode).toBe("single");
+  expect(hub.sites(219).map((site) => site.chain)).toEqual(["A"]);
+  hub.setActiveChain("B");
+  expect(hub.linkState().activeChain).toBe("B");
+  expect(hub.sites(219).map((site) => site.chain)).toEqual(["B"]);
+  hub.setMode("multi");
+  expect(hub.sites(219).map((site) => site.chain)).toEqual(["A", "B"]);
+  expect(changes).toHaveBeenCalled();
+  off();
+  hub.describeStructure("mol", undefined);
+  expect(hub.linkState().mappedChains).toEqual([]);
+});
+
+it("disables multi-chain mode with a reason for non-homomers and single mapped chains", () => {
+  const hub = new CoordinateHub(() => {});
+  hub.describeStructure("hetero", {
+    mappedChains: ["A", "B"],
+    homomer: false,
+    reason: "notHomomer",
+  });
+  expect(hub.linkState()).toMatchObject({
+    mode: "single",
+    activeChain: "A",
+    homomerEligible: false,
+    homomerReason: { key: "science.reason.notHomomer" },
+  });
+  hub.setMode("multi");
+  expect(hub.linkState().mode).toBe("single");
+  hub.describeStructure("hetero", {
+    mappedChains: ["A"],
+    homomer: false,
+    reason: "multiNeedsCopies",
+  });
+  expect(hub.linkState()).toMatchObject({
+    mode: "single",
+    homomerEligible: false,
+    homomerReason: { key: "science.reason.multiNeedsCopies" },
+  });
+});
