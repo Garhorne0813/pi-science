@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { changeNetworkGrant, revokeNetworkGrant, networkGrantsPath } from "./network-grants.js";
 import type { SandboxProfile } from "./profiles.js";
+import { changeHostGrant } from "./host-grants.js";
 import { workspacePolicy } from "./policy.js";
 import { killSandboxGroup, launcherPath, prepareSandbox } from "./process.js";
 import { NodeKernelManager } from "../kernel/node-kernel-manager.js";
@@ -133,6 +134,107 @@ describe.skipIf(
     expect(result, result.stderr).toMatchObject({ code: 0, stdout: "isolated\n" });
     expect(await readFile(join(cwd, "result.txt"), "utf8")).toBe("success");
   }, 30_000);
+  it("scopes analysis directory grants to the selected workspace", async () => {
+    const cwd = await fixture(),
+      control = await fixture(),
+      readOnly = await fixture(),
+      writable = await fixture(),
+      ungranted = await fixture();
+    const config = join(control, "profiles.json");
+    vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
+    vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", config);
+    await writeFile(
+      config,
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaceGrants: { [cwd]: { readPaths: [readOnly], writePaths: [writable] } },
+      }),
+      { mode: 0o600 },
+    );
+    await writeFile(join(readOnly, "input.txt"), "reference");
+    await writeFile(join(writable, "input.txt"), "existing output");
+    await writeFile(join(writable, ".netrc"), "fixture credential");
+    await writeFile(join(ungranted, "input.txt"), "outside grant");
+    await symlink(join(ungranted, "input.txt"), join(writable, "outside-link.txt"));
+
+    const result = await execute(cwd, [
+      "/bin/bash",
+      "-c",
+      `set -eu
+      test "$(cat "$1/input.txt")" = reference
+      test "$(cat "$2/input.txt")" = "existing output"
+      printf output > "$2/result.txt"
+      test -z "$(cat "$2/.netrc" 2>/dev/null || true)"
+      test -z "$(cat "$3/input.txt" 2>/dev/null || true)"
+      test -z "$(cat "$2/outside-link.txt" 2>/dev/null || true)"
+      if (printf overwritten > "$1/input.txt") 2>/dev/null; then exit 71; fi
+      if (printf overwritten > "$2/.netrc") 2>/dev/null; then exit 72; fi
+      if (printf overwritten > "$2/outside-link.txt") 2>/dev/null; then exit 73; fi
+      echo narrow-grants`,
+      "grant-probe",
+      readOnly,
+      writable,
+      ungranted,
+    ]);
+    expect(result, result.stderr).toMatchObject({ code: 0, stdout: "narrow-grants\n" });
+    expect(await readFile(join(readOnly, "input.txt"), "utf8")).toBe("reference");
+    expect(await readFile(join(writable, "result.txt"), "utf8")).toBe("output");
+    expect(await readFile(join(writable, ".netrc"), "utf8")).toBe("fixture credential");
+    expect(await readFile(join(ungranted, "input.txt"), "utf8")).toBe("outside grant");
+
+    const other = await execute(await fixture(), [
+      "/bin/bash",
+      "-c",
+      `set -eu
+      test -z "$(cat "$1/input.txt" 2>/dev/null || true)"
+      if (printf overwritten > "$2/result.txt") 2>/dev/null; then exit 74; fi
+      echo workspace-isolated`,
+      "grant-probe",
+      readOnly,
+      writable,
+    ]);
+    expect(other, other.stderr).toMatchObject({ code: 0, stdout: "workspace-isolated\n" });
+    expect(await readFile(join(writable, "result.txt"), "utf8")).toBe("output");
+  }, 30_000);
+  it("revokes a live directory grant from an already running workload", async () => {
+    const cwd = await fixture(),
+      service = await fixture(),
+      external = await fixture();
+    vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
+    vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", "");
+    vi.stubEnv("PI_SCIENCE_HOME", service);
+    await writeFile(join(external, "input.txt"), "external data");
+    const revision = await changeHostGrant(cwd, external, "rw", 0);
+    const stopped = await execute(
+      cwd,
+      [
+        "/bin/bash",
+        "-c",
+        'set -e; test "$(cat "$1/input.txt")" = "external data"; touch ready; sleep 5; echo still-running',
+        "grant-probe",
+        external,
+      ],
+      [],
+      15,
+      "analysis",
+      async () => {
+        await vi.waitFor(async () => expect(await readFile(join(cwd, "ready"), "utf8")).toBe(""), {
+          timeout: 6_000,
+        });
+        await changeHostGrant(cwd, external, null, revision);
+      },
+    );
+    expect(stopped.code).not.toBe(0);
+    expect(stopped.stdout).not.toContain("still-running");
+    const next = await execute(cwd, [
+      "/bin/bash",
+      "-c",
+      'test -z "$(cat "$1/input.txt" 2>/dev/null || true)"',
+      "grant-probe",
+      external,
+    ]);
+    expect(next, next.stderr).toMatchObject({ code: 0 });
+  }, 20_000);
   it("keeps new files inside an OS-protected directory private after launch", async () => {
     const cwd = await fixture();
     vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
@@ -350,6 +452,45 @@ describe.skipIf(
     expect(denied.code).not.toBe(0);
     expect(denied.stderr).toContain("403");
   }, 40_000);
+  it("enforces shared analysis preset hard denials while keeping explicit private exceptions role-local", async () => {
+    const cwd = await fixture(),
+      control = await fixture();
+    const upstream = await httpsUpstream(control, cwd);
+    upstreams.push(upstream);
+    const config = join(control, "profiles.json");
+    vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
+    vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", config);
+    await writeFile(
+      config,
+      JSON.stringify({
+        schemaVersion: 1,
+        networkPreset: "shared-analysis",
+        profiles: {
+          analysis: { allowedDomains: [upstream.endpoint, "s3.us-east-1.amazonaws.com"] },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const curl = (url: string) => [
+      "curl",
+      "--noproxy",
+      "",
+      "-fsS",
+      "--max-time",
+      "4",
+      "--cacert",
+      upstream.ca,
+      url,
+    ];
+    const allowed = await execute(cwd, curl(upstream.url));
+    expect(allowed, allowed.stderr).toMatchObject({ code: 0, stdout: "sandbox-fixture-ok\n" });
+    const otherRole = await execute(cwd, curl(upstream.url), [], 10, "mcp");
+    expect(otherRole.code).not.toBe(0);
+    expect(otherRole.stderr).toContain("403");
+    const denied = await execute(cwd, curl("https://s3.us-east-1.amazonaws.com/"));
+    expect(denied.code).not.toBe(0);
+    expect(denied.stderr).toContain("403");
+  }, 35_000);
   it.skipIf(!process.env.PI_SCIENCE_SANDBOX_PYTHON_ROOT)(
     "runs persistent Python cells and isolates the installed environment",
     async () => {
@@ -384,6 +525,75 @@ describe.skipIf(
           code: `import os\ntry:\n open(${JSON.stringify(join(prefix, "forbidden-by-sandbox"))},'w'); raise AssertionError('environment writable')\nexcept OSError: pass\nprint('readonly')`,
         }),
       ).toMatchObject({ ok: true, stdout: "readonly\n" });
+    },
+    30_000,
+  );
+  it.skipIf(!process.env.PI_SCIENCE_SANDBOX_PYTHON_ROOT)(
+    "starts a fresh Python kernel when its filesystem grant is removed",
+    async () => {
+      const cwd = await fixture(),
+        control = await fixture(),
+        external = await fixture();
+      const config = join(control, "profiles.json");
+      const input = join(external, "input.txt");
+      vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
+      vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", config);
+      await writeFile(input, "granted input");
+      await writeFile(
+        config,
+        JSON.stringify({
+          schemaVersion: 1,
+          workspaceGrants: { [cwd]: { readPaths: [external] } },
+        }),
+        { mode: 0o600 },
+      );
+
+      const prefix = process.env.PI_SCIENCE_SANDBOX_PYTHON_ROOT!;
+      const manager = new NodeKernelManager();
+      managers.push(manager);
+      const options = {
+        cwd,
+        language: "python" as const,
+        environment: {
+          ready: true,
+          workspace: cwd,
+          prefix,
+          python: join(prefix, "bin/python3"),
+          pip: join(prefix, "bin/pip"),
+          npm: { local_prefix: cwd, global_prefix: cwd, cache: cwd },
+        },
+        timeoutMs: 10_000,
+      };
+      const granted = await manager.execute({
+        ...options,
+        code: `from pathlib import Path
+prior_state = True
+print(Path(${JSON.stringify(input)}).read_text())
+Path("result.txt").write_text("workspace output")`,
+      });
+      expect(granted, JSON.stringify(granted)).toMatchObject({
+        ok: true,
+        stdout: "granted input\n",
+      });
+      expect(await readFile(join(cwd, "result.txt"), "utf8")).toBe("workspace output");
+
+      await writeFile(config, JSON.stringify({ schemaVersion: 1 }));
+      const revoked = await manager.execute({
+        ...options,
+        code: `from pathlib import Path
+assert "prior_state" not in globals()
+try:
+    value = Path(${JSON.stringify(input)}).read_text()
+except OSError:
+    value = ""
+assert value == ""
+print("grant revoked")`,
+      });
+      expect(revoked, JSON.stringify(revoked)).toMatchObject({
+        ok: true,
+        stdout: "grant revoked\n",
+      });
+      expect(manager.activeCount).toBe(1);
     },
     30_000,
   );
@@ -701,13 +911,39 @@ describe.skipIf(
     60_000,
   );
   it("confines a real MCP server while passing only its own explicitly bound credential", async () => {
-    const cwd = await fixture();
+    const cwd = await fixture(),
+      control = await fixture(),
+      artifacts = await fixture();
+    const config = join(control, "profiles.json");
+    vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", config);
+    await writeFile(
+      config,
+      JSON.stringify({ schemaVersion: 1, workspaceGrants: { [cwd]: { writePaths: [artifacts] } } }),
+      { mode: 0o600 },
+    );
     vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
     vi.stubEnv("OPENAI_API_KEY", "host-model-key");
+    await writeFile(join(cwd, "input.txt"), "workspace input");
     const script = join(cwd, "server.mjs");
     await writeFile(
       script,
-      `import {McpServer} from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/sdk/server/mcp.js"))};\nimport {StdioServerTransport} from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/sdk/server/stdio.js"))};\nimport fs from 'node:fs';\nconst readOrDenied = (path) => { try { return fs.readFileSync(path, 'utf8'); } catch { return ''; } };\nconst server=new McpServer({name:'isolated',version:'1'});server.registerTool('inspect',{},async()=>({content:[{type:'text',text:JSON.stringify({token:process.env.TOKEN,hostKey:!!process.env.OPENAI_API_KEY,passwd:readOrDenied('/etc/passwd')})}]}));await server.connect(new StdioServerTransport());`,
+      `import {McpServer} from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/sdk/server/mcp.js"))};
+import {StdioServerTransport} from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/sdk/server/stdio.js"))};
+import fs from 'node:fs';
+const readOrDenied = (path) => { try { return fs.readFileSync(path, 'utf8'); } catch { return ''; } };
+const server = new McpServer({name: 'isolated', version: '1'});
+server.registerTool('inspect', {}, async () => {
+  const input = fs.readFileSync('input.txt', 'utf8');
+  fs.writeFileSync('result.txt', input);
+  fs.writeFileSync(${JSON.stringify(join(artifacts, "connector-output.txt"))}, input);
+  return {content: [{type: 'text', text: JSON.stringify({
+    token: process.env.TOKEN,
+    hostKey: !!process.env.OPENAI_API_KEY,
+    passwd: readOrDenied('/etc/passwd'),
+    input,
+  })}]};
+});
+await server.connect(new StdioServerTransport());`,
     );
     const transport = await localMcpTransport(cwd, process.execPath, [script], cwd, {
       TOKEN: "connector-only",
@@ -719,9 +955,18 @@ describe.skipIf(
       expect(result.content).toEqual([
         {
           type: "text",
-          text: JSON.stringify({ token: "connector-only", hostKey: false, passwd: "" }),
+          text: JSON.stringify({
+            token: "connector-only",
+            hostKey: false,
+            passwd: "",
+            input: "workspace input",
+          }),
         },
       ]);
+      expect(await readFile(join(cwd, "result.txt"), "utf8")).toBe("workspace input");
+      expect(await readFile(join(artifacts, "connector-output.txt"), "utf8")).toBe(
+        "workspace input",
+      );
     } finally {
       await client.close();
     }
@@ -791,7 +1036,18 @@ describe.skipIf(
     }
   }, 20_000);
   it("denies builtin workspace reads/writes while allowing private scratch writes", async () => {
-    const cwd = await fixture();
+    const cwd = await fixture(),
+      control = await fixture(),
+      artifacts = await fixture();
+    const config = join(control, "profiles.json");
+    vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", config);
+    await writeFile(
+      config,
+      JSON.stringify({ schemaVersion: 1, workspaceGrants: { [cwd]: { writePaths: [artifacts] } } }),
+      { mode: 0o600 },
+    );
+    const external = join(artifacts, "protected.txt");
+    await writeFile(external, "artifact contents");
     vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
     await writeFile(join(cwd, "private.txt"), "workspace-private");
     const code = `import fs from 'node:fs';
@@ -800,12 +1056,14 @@ describe.skipIf(
       const workspace = ${JSON.stringify(cwd)};
       const server = new McpServer({name:'builtin-boundary',version:'1'});
       server.registerTool('inspect',{},async()=>{
-        let read=false,write=false,codeWrite=false;
+        let read=false,write=false,codeWrite=false,externalRead=false,externalWrite=false;
         try { read=fs.readFileSync(workspace+'/private.txt','utf8')==='workspace-private'; } catch {}
         try { fs.writeFileSync(workspace+'/escaped','bad'); write=true; } catch {}
         try { fs.writeFileSync('escaped','bad'); codeWrite=true; } catch {}
+        try { externalRead=fs.readFileSync(${JSON.stringify(external)},'utf8')==='artifact contents'; } catch {}
+        try { fs.writeFileSync(${JSON.stringify(external)},'bad'); externalWrite=true; } catch {}
         fs.writeFileSync(process.env.HOME+'/scratch-test','ok');
-        return {content:[{type:'text',text:JSON.stringify({read,write,codeWrite,scratch:true})}]};
+        return {content:[{type:'text',text:JSON.stringify({read,write,codeWrite,externalRead,externalWrite,scratch:true})}]};
       }); await server.connect(new StdioServerTransport());`;
     const client = new Client({ name: "builtin-boundary", version: "1" });
     try {
@@ -822,13 +1080,21 @@ describe.skipIf(
       expect((await client.callTool({ name: "inspect" })).content).toEqual([
         {
           type: "text",
-          text: JSON.stringify({ read: false, write: false, codeWrite: false, scratch: true }),
+          text: JSON.stringify({
+            read: false,
+            write: false,
+            codeWrite: false,
+            externalRead: false,
+            externalWrite: false,
+            scratch: true,
+          }),
         },
       ]);
     } finally {
       await client.close();
     }
     expect(await readFile(join(cwd, "private.txt"), "utf8")).toBe("workspace-private");
+    expect(await readFile(external, "utf8")).toBe("artifact contents");
   }, 20_000);
   it.skipIf(process.platform !== "linux")(
     "calls arXiv and OpenAlex through HTTPS without DNS in the real MCP sandbox",

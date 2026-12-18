@@ -24,6 +24,7 @@ beforeEach(async () => {
   await mkdir(workspace);
   await mkdir(granted);
   vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
+  vi.stubEnv("PI_SCIENCE_HOME", join(root, "service"));
   vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", config);
   await save();
 });
@@ -58,6 +59,51 @@ it("keeps host grants and network allowlists separate for analysis, MCP and cont
     expect(policy.writePaths).not.toContain(granted);
   }
 });
+it("offers workspace grants to analysis and user MCP while keeping global grants additive", async () => {
+  const other = join(root, "another-workspace");
+  const output = join(root, "output");
+  await Promise.all([mkdir(other), mkdir(output)]);
+  await writeFile(
+    config,
+    JSON.stringify({
+      schemaVersion: 1,
+      userReadPaths: [granted],
+      workspaceGrants: { [workspace]: { writePaths: [output] } },
+    }),
+  );
+  for (const role of ["analysis", "mcp"] as const) {
+    const selected = await workspacePolicy(workspace, undefined, role);
+    expect(selected.readPaths).toEqual([workspace, granted, output]);
+    expect(selected.writePaths).toEqual([workspace, output]);
+    const unselected = await workspacePolicy(other, undefined, role);
+    expect(unselected.readPaths).toEqual([other, granted]);
+    expect(unselected.writePaths).toEqual([other]);
+  }
+  for (const role of ["install", "control", "byoc"] as const) {
+    const isolated = await workspacePolicy(workspace, undefined, role);
+    expect(isolated.readPaths).toEqual([workspace]);
+    expect(isolated.writePaths).toEqual([workspace]);
+  }
+});
+
+it("rejects workspace grants within protected paths and leaves other workspaces usable", async () => {
+  const control = join(root, "service");
+  const credentials = join(workspace, ".pi-science", "nested");
+  const other = join(root, "another-workspace");
+  await Promise.all([mkdir(control), mkdir(credentials, { recursive: true }), mkdir(other)]);
+  for (const path of [control, credentials]) {
+    await writeFile(
+      config,
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaceGrants: { [workspace]: { readPaths: [path] } },
+      }),
+    );
+    await expect(workspacePolicy(workspace)).rejects.toThrow("overlaps a protected path");
+    expect((await workspacePolicy(other)).readPaths).toEqual([other]);
+  }
+});
+
 it("applies versioned science defaults to analysis and local MCP over HTTPS", async () => {
   vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", "");
   expect(SCIENCE_NETWORK_DEFAULTS_VERSION).toBe(1);
@@ -183,4 +229,44 @@ it("accepts exact private IPv4 endpoints in operator profiles", async () => {
     allowedDomains: ["192.168.1.10:8080", "10.0.0.1:443"],
     deniedDomains: expect.arrayContaining(["172.16.1.1:8443"]),
   });
+});
+
+it("uses the opt-in Shared analysis defaults and preserves isolated roles", async () => {
+  await writeFile(config, JSON.stringify({ schemaVersion: 1, networkPreset: "shared-analysis" }));
+  for (const role of ["analysis", "mcp"] as const) {
+    const { network } = await workspacePolicy(workspace, undefined, role);
+    expect(domainAllowed("api.openalex.org", 443, network)).toBe(true);
+    expect(domainAllowed("api.openalex.org", 8443, network)).toBe(true);
+    expect(domainAllowed("api.openalex.org", 8080, network)).toBe(false);
+    expect(domainAllowed("api.openalex.org", 8080, network, "http")).toBe(true);
+    expect(domainAllowed("api.openalex.org", 9000, network, "http")).toBe(false);
+    expect(domainAllowed("arxiv.org", 443, network)).toBe(true);
+    expect(domainAllowed("example.com", 443, network)).toBe(false);
+  }
+  for (const role of ["install", "control", "byoc"] as const) {
+    expect(
+      domainAllowed(
+        "api.openalex.org",
+        443,
+        (await workspacePolicy(workspace, undefined, role)).network,
+      ),
+    ).toBe(false);
+  }
+  await writeFile(
+    config,
+    JSON.stringify({
+      schemaVersion: 1,
+      networkPreset: "shared-analysis",
+      profiles: {
+        analysis: { deniedDomains: ["api.openalex.org"] },
+        mcp: {
+          allowedDomains: ["s3.us-east-1.amazonaws.com", "my-bucket.s3.us-east-1.amazonaws.com"],
+        },
+      },
+    }),
+  );
+  const { network } = await workspacePolicy(workspace, undefined, "mcp");
+  expect(domainAllowed("api.openalex.org", 443, network)).toBe(false);
+  expect(domainAllowed("s3.us-east-1.amazonaws.com", 443, network)).toBe(false);
+  expect(domainAllowed("my-bucket.s3.us-east-1.amazonaws.com", 443, network)).toBe(true);
 });

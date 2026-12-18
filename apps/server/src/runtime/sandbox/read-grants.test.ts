@@ -1,3 +1,4 @@
+import { bindRuntimeReadPolicy } from "./policy.js";
 import {
   chmod,
   link,
@@ -15,12 +16,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { identifyPolicy } from "./policy.js";
-import {
-  bindRuntimeReadPolicy,
-  runtimeDependencyGrants,
-  runtimeReadPolicy,
-  runtimeReadPolicyId,
-} from "./read-grants.js";
+import { runtimeDependencyGrants, runtimeReadPolicy, runtimeReadPolicyId } from "./read-grants.js";
 import { processSettings } from "./settings.js";
 import { workerEnvironment } from "../agent/agent-runtime-client.js";
 

@@ -1,17 +1,32 @@
-import { BUILTIN_DENIED_DOMAINS, privateNetworkTarget } from "./network-grant-state.js";
+import {
+  BUILTIN_DENIED_DOMAINS,
+  SHARED_HTTP_PORTS,
+  SHARED_TLS_PORTS,
+  privateNetworkTarget,
+} from "./network-grant-state.js";
 export { BUILTIN_DENIED_DOMAINS } from "./network-grant-state.js";
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
+import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
+import { isAbsolute, resolve, sep } from "node:path";
 import { z } from "zod";
 import {
   canonicalDirectory,
   identifyPolicy,
+  isSensitiveWorkspaceName,
   isWithin,
   protectedPaths,
   type SandboxPolicy,
 } from "./policy.js";
+import { canonicalHostGrant, readHostGrants } from "./host-grants.js";
 import { readOperatorConfig } from "./operator-config.js";
+import {
+  SHARED_ALLOWED_DOMAINS,
+  SHARED_DENIED_DOMAINS,
+  SHARED_NETWORK_PRESET,
+} from "./shared-network-preset.js";
+import { configRoot } from "../../storage/persistence.js";
 
 export const SANDBOX_PROFILES = [
   "analysis",
@@ -44,11 +59,21 @@ const role = z
     deniedDomains: z.array(host).max(256).default([]),
   })
   .strict();
+const directoryList = z.array(z.string().min(1)).max(128).default([]);
+const workspaceKey = z
+  .string()
+  .refine(
+    (path) => isAbsolute(path) && resolve(path) === path,
+    "Expected a canonical workspace path",
+  );
+const directoryGrants = z.object({ readPaths: directoryList, writePaths: directoryList }).strict();
 const schema = z
   .object({
     schemaVersion: z.literal(1),
-    userReadPaths: z.array(z.string().min(1)).max(128).default([]),
-    userWritePaths: z.array(z.string().min(1)).max(128).default([]),
+    networkPreset: z.literal(SHARED_NETWORK_PRESET).optional(),
+    userReadPaths: directoryList,
+    userWritePaths: directoryList,
+    workspaceGrants: z.record(workspaceKey, directoryGrants).optional(),
     profiles: z
       .object({
         analysis: role.optional(),
@@ -101,9 +126,63 @@ export async function profileConfiguration() {
           file,
           scienceDefaultsVersion: SCIENCE_NETWORK_DEFAULTS_VERSION,
           scienceDefaults: DEFAULT_SCIENCE_DOMAINS,
+          ...(config.networkPreset
+            ? {
+                sharedDefaults: [
+                  SHARED_ALLOWED_DOMAINS,
+                  SHARED_DENIED_DOMAINS,
+                  SHARED_HTTP_PORTS,
+                  SHARED_TLS_PORTS,
+                ],
+              }
+            : {}),
         }),
       )
       .digest("hex"),
+  };
+}
+export async function configuredHostGrants(workspace: string) {
+  const config = await profileConfiguration();
+  const scoped = config.workspaceGrants?.[workspace];
+  const reads = new Set([...config.userReadPaths, ...(scoped?.readPaths ?? [])]);
+  const writes = new Set([...config.userWritePaths, ...(scoped?.writePaths ?? [])]);
+  return [
+    ...Array.from(reads)
+      .filter((path) => !writes.has(path))
+      .map((path) => ({ path, mode: "ro" as const })),
+    ...Array.from(writes, (path) => ({ path, mode: "rw" as const })),
+  ];
+}
+export function analysisNetworkPolicy(
+  config: Awaited<ReturnType<typeof profileConfiguration>>,
+  profile: "analysis" | "mcp",
+): Extract<SandboxPolicy["network"], { mode: "allowlist" }> {
+  const role = config.profiles[profile];
+  const shared = config.networkPreset === SHARED_NETWORK_PRESET;
+  const defaults = shared ? SHARED_ALLOWED_DOMAINS : DEFAULT_SCIENCE_DOMAINS[profile];
+  const other = profile === "analysis" ? "mcp" : "analysis";
+  return {
+    mode: "allowlist",
+    allowedDomains: role?.allowedDomains.map(defaultPort) ?? [],
+    httpsOnlyDomains: shared
+      ? defaults.flatMap((domain) => SHARED_TLS_PORTS.map((port) => `${domain}:${port}`))
+      : defaults.map(defaultPort),
+    ...(shared
+      ? {
+          preset: SHARED_NETWORK_PRESET,
+          httpOnlyDomains: defaults.flatMap((domain) =>
+            SHARED_HTTP_PORTS.map((port) => `${domain}:${port}`),
+          ),
+        }
+      : {}),
+    deniedDomains: [
+      ...new Set([
+        ...BUILTIN_DENIED_DOMAINS,
+        ...(shared ? SHARED_DENIED_DOMAINS : []),
+        ...(role?.deniedDomains ?? []),
+        ...(shared ? (config.profiles[other]?.deniedDomains ?? []) : []),
+      ]),
+    ],
   };
 }
 const defaultPort = (domain: string) => (domain.includes(":") ? domain : `${domain}:443`);
@@ -131,8 +210,37 @@ export async function applySandboxProfile(
   const writes = inheritsGrants
     ? await Promise.all(config.userWritePaths.map(canonicalDirectory))
     : [];
+  const live = inheritsGrants ? await readHostGrants(policy.cwd) : undefined;
+  for (const entry of live?.grants ?? []) {
+    const target = await canonicalHostGrant(entry.path);
+    if (target.device !== entry.device || target.inode !== entry.inode)
+      throw new Error("A granted host folder changed. Remove and re-add the grant.");
+    if (policy.denyPaths.some((denied) => isWithin(denied, target.path)))
+      throw new Error("Host folder grant overlaps a protected workspace path");
+    (entry.mode === "rw" ? writes : reads).push(target.path);
+  }
+  const scoped = inheritsGrants ? config.workspaceGrants?.[policy.cwd] : undefined;
+  if (scoped) {
+    const scopedReads = await Promise.all(scoped.readPaths.map(canonicalDirectory));
+    const scopedWrites = await Promise.all(scoped.writePaths.map(canonicalDirectory));
+    const serviceRoot = await realpath(configRoot());
+    for (const path of new Set([...scopedReads, ...scopedWrites])) {
+      // Starting a grant inside an already protected subtree would skip the
+      // directory entry that a workspace scan normally uses to deny that subtree.
+      if (
+        isWithin(path, serviceRoot) ||
+        isWithin(serviceRoot, path) ||
+        policy.denyPaths.some((denied) => isWithin(denied, path)) ||
+        path.split(sep).some((part) => part && isSensitiveWorkspaceName(part))
+      )
+        throw new Error("Workspace sandbox grant overlaps a protected path");
+    }
+    reads.push(...scopedReads);
+    writes.push(...scopedWrites);
+  }
+
   const denied = [...policy.denyPaths];
-  for (const path of [...new Set([...reads, ...writes])]) {
+  for (const path of new Set([...reads, ...writes])) {
     if (
       [
         homedir(),
@@ -158,26 +266,25 @@ export async function applySandboxProfile(
     (profile === "install"
       ? { allowedDomains: DEFAULT_PACKAGE_DOMAINS, deniedDomains: [] }
       : undefined);
-  const scienceDomains =
-    profile === "analysis" || profile === "mcp"
-      ? DEFAULT_SCIENCE_DOMAINS[profile].map(defaultPort)
-      : [];
   return identifyPolicy({
     ...policy,
     profile,
     profilePolicyId: config.id,
+    ...(live?.grants.length
+      ? { hostGrantRevision: { file: live.file, revision: live.revision } }
+      : {}),
     readPaths: [...new Set([...policy.readPaths, ...reads, ...writes])],
     writePaths: [...new Set([...policy.writePaths, ...writes])],
     denyPaths: [...new Set(denied)].sort(),
     network:
-      scienceDomains.length ||
-      (network && (network.allowedDomains.length || network.deniedDomains.length))
-        ? {
-            mode: "allowlist",
-            allowedDomains: network?.allowedDomains.map(defaultPort) ?? [],
-            httpsOnlyDomains: scienceDomains,
-            deniedDomains: [...BUILTIN_DENIED_DOMAINS, ...(network?.deniedDomains ?? [])],
-          }
-        : { mode: "none" },
+      profile === "analysis" || profile === "mcp"
+        ? analysisNetworkPolicy(config, profile)
+        : network && (network.allowedDomains.length || network.deniedDomains.length)
+          ? {
+              mode: "allowlist",
+              allowedDomains: network?.allowedDomains.map(defaultPort) ?? [],
+              deniedDomains: [...BUILTIN_DENIED_DOMAINS, ...(network?.deniedDomains ?? [])],
+            }
+          : { mode: "none" },
   });
 }

@@ -19,9 +19,12 @@ import {
 } from "../../sandbox/session-approval.js";
 import { unlink } from "node:fs/promises";
 import { assertExecutionGrantTool } from "../../sandbox/execution-grants.js";
-import { isWithin } from "../../sandbox/policy.js";
+import { isWithin, operatorExecutionMode } from "../../sandbox/policy.js";
+import { readHostGrants } from "../../sandbox/host-grants.js";
 import { workspaceSkillResources } from "../../sandbox/workspace-read-authorization.js";
 import { childToolAllowance } from "../agent-definitions.js";
+import { hostAccessTools } from "./host-access-tools.js";
+import { networkAccessTool } from "./network-access-tool.js";
 import { requestNetworkAccess } from "./network-approval.js";
 import { startNetworkApprovalChannel } from "../../sandbox/network-approval-channel.js";
 import { discoveryToolsVersion, migrateDiscoveryTools } from "./discovery-tool-migration.js";
@@ -133,6 +136,8 @@ function applySkillPolicy(skills: Skill[], policy: RuntimeSkillPolicy): Skill[] 
 export class SessionRuntime {
   readonly sessionId: string;
   private initializeMcp?: (signal: AbortSignal) => Promise<void>;
+  private workspaceGrantRevision?: () => Promise<number>;
+  private mcpGrantRevision?: number;
   private mcpStartup?: Promise<void>;
   private mcpController?: AbortController;
   private networkApproval?: Awaited<ReturnType<typeof startNetworkApprovalChannel>>;
@@ -330,6 +335,8 @@ export class SessionRuntime {
         delegatedAgent: options.delegatedAgent,
         executionScope: options.executionScope ?? (candidateScoped ? "confined" : "workspace"),
       };
+      const sandboxHostAccess =
+        operatorExecutionMode() === "required" && ["linux", "darwin"].includes(process.platform);
       const mcpClock = new McpExecutionClock();
       if (
         !candidateScoped &&
@@ -496,6 +503,13 @@ export class SessionRuntime {
               interactions,
             ).map(budgets.wrap),
             questionnaireHarnessTool(interactions),
+            ...(interactive &&
+            sandboxHostAccess &&
+            !candidateScoped &&
+            !options.delegatedAgent &&
+            !options.parentSessionId
+              ? [...hostAccessTools(options.cwd, interactions), networkAccessTool(interactions)]
+              : []),
             ...(!candidateScoped && !options.delegatedAgent
               ? [
                   citationVerifyTool(options.cwd),
@@ -609,6 +623,9 @@ export class SessionRuntime {
       for (const name of [
         "web_search",
         "web_fetch",
+        "list_host_grants",
+        "request_host_access",
+        "request_network_access",
         "search_memory",
         "read_memory",
         "write_memory",
@@ -623,6 +640,8 @@ export class SessionRuntime {
         activeTools.push("subagent_control");
       if (JSON.stringify(activeTools) !== JSON.stringify(snapshot.configuration.activeToolNames))
         await lane.setActiveTools(activeTools, context);
+      if (mcpEligible && sandboxHostAccess)
+        runtime.workspaceGrantRevision = async () => (await readHostGrants(options.cwd)).revision;
       if (mcpEligible)
         runtime.initializeMcp = async (signal) => {
           const discoveredMcp = await AgentMcpTools.open(
@@ -1356,10 +1375,21 @@ export class SessionRuntime {
   }
 
   private async ensureMcp(): Promise<void> {
-    if (!this.initializeMcp || this.mcp) return;
+    if (!this.initializeMcp) return;
     if (!this.mcpStartup) {
       this.mcpController = new AbortController();
-      this.mcpStartup = this.initializeMcp(this.mcpController.signal).finally(() => {
+      const { signal } = this.mcpController;
+      const initialize = this.initializeMcp;
+      this.mcpStartup = (async () => {
+        const revision = await this.workspaceGrantRevision?.();
+        if (this.mcp && revision === this.mcpGrantRevision) return;
+        const previous = this.mcp;
+        this.mcp = undefined;
+        await previous?.close();
+        signal.throwIfAborted();
+        await initialize(signal);
+        this.mcpGrantRevision = revision;
+      })().finally(() => {
         this.mcpStartup = undefined;
       });
     }

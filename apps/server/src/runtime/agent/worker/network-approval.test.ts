@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -8,9 +8,13 @@ import { saveSessionApproval } from "../../sandbox/session-approval.js";
 import { requestNetworkAccess } from "./network-approval.js";
 import {
   changeNetworkGrant,
+  grantedNetwork,
   readNetworkGrants,
   revokeNetworkGrant,
 } from "../../sandbox/network-grants.js";
+import { analysisNetworkPolicy, profileConfiguration } from "../../sandbox/profiles.js";
+import { domainAllowed } from "../../sandbox/network.js";
+import { networkAccessTool } from "./network-access-tool.js";
 let root: string;
 beforeEach(async () => {
   root = await realpath(await mkdtemp(join(tmpdir(), "network-approval-")));
@@ -237,4 +241,57 @@ it("honors a matching HTTPS URL denial before opening a hostname approval", asyn
   const { run, events } = request();
   expect(await run()).toMatchObject({ details: { status: "denied" } });
   expect(events).toHaveLength(0);
+});
+
+it("shares a proactive hostname approval across analysis and MCP and enforces cross-role denials", async () => {
+  const configFile = join(root, "profiles.json");
+  await writeFile(
+    configFile,
+    JSON.stringify({ schemaVersion: 1, networkPreset: "shared-analysis" }),
+    { mode: 0o600 },
+  );
+  vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", configFile);
+  const { events, bridge } = request();
+  const tool = networkAccessTool(bridge);
+  const ask = (domain: string) =>
+    tool.execute(
+      "request",
+      { domain },
+      () => {},
+      {} as Parameters<typeof tool.execute>[3],
+      {} as Parameters<typeof tool.execute>[4],
+      {} as Parameters<typeof tool.execute>[5],
+    );
+
+  await expect(ask("192.168.1.3")).rejects.toThrow("public hostname");
+  expect(await ask("api.openalex.org")).toMatchObject({ details: { status: "already_allowed" } });
+  expect(events).toHaveLength(0);
+  const approved = ask("science.example.org");
+  await vi.waitFor(() => expect(events).toHaveLength(1));
+  expect(events[0]).toMatchObject({
+    presentation: { messageKey: "interaction.networkApproval.shared" },
+  });
+  bridge.notify("extension_ui_response", { id: events[0]!.id, value: "allow" });
+  expect(await approved).toMatchObject({ details: { status: "granted" } });
+
+  const read = async () =>
+    grantedNetwork(
+      analysisNetworkPolicy(await profileConfiguration(), "mcp"),
+      await readNetworkGrants(),
+      "mcp",
+    );
+  expect(domainAllowed("science.example.org", 8443, await read())).toBe(true);
+  expect(domainAllowed("science.example.org", 8080, await read(), "http")).toBe(true);
+  const already = request("science.example.org", "mcp");
+  expect(await already.run()).toMatchObject({ details: { status: "already_allowed" } });
+  expect(already.events).toHaveLength(0);
+
+  await revokeNetworkGrant("analysis", "science.example.org");
+  expect(domainAllowed("science.example.org", 443, await read())).toBe(false);
+  await changeNetworkGrant(
+    { profile: "mcp", domain: "science.example.org", decision: "deny" },
+    "settings",
+  );
+  expect(await ask("science.example.org")).toMatchObject({ details: { status: "denied" } });
+  expect(events).toHaveLength(1);
 });

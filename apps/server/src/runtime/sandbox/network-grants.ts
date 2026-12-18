@@ -2,9 +2,8 @@ import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { configRoot, withFileWriteLock, writeJsonAtomic } from "../../storage/persistence.js";
-import { profileConfiguration } from "./profiles.js";
+import { analysisNetworkPolicy, profileConfiguration } from "./profiles.js";
 import {
-  BUILTIN_DENIED_DOMAINS,
   networkGrantTargetKey,
   networkDomain,
   networkGrantsSchema,
@@ -16,6 +15,7 @@ import {
   type NetworkGrantProfile,
 } from "./network-grant-state.js";
 export * from "./network-grant-state.js";
+import { matchesNetworkDomain } from "./network.js";
 
 export function networkGrantsPath() {
   const directory = join(realpathSync(configRoot()), "network-permissions");
@@ -37,19 +37,14 @@ export function domainMatches(domain: string, pattern: string, port = 443): bool
     domain = target.host;
     port = target.port;
   }
-  const [name, rawPort] = pattern.split(":");
-  if (rawPort && Number(rawPort) !== port) return false;
-  const host = name!.toLowerCase();
-  return (
-    host === "*" || host === domain || (host.startsWith("*.") && domain.endsWith(host.slice(1)))
-  );
+  return matchesNetworkDomain(domain.toLowerCase(), port, pattern);
 }
 export async function assertGrantable(profile: NetworkGrantProfile, domain: string) {
   domain = networkSettingsTarget.parse(domain);
   const config = await profileConfiguration();
   if (
-    [...BUILTIN_DENIED_DOMAINS, ...(config.profiles[profile]?.deniedDomains ?? [])].some(
-      (pattern) => domainMatches(domain, pattern, 443),
+    analysisNetworkPolicy(config, profile).deniedDomains.some((pattern) =>
+      domainMatches(domain, pattern),
     )
   )
     throw new Error("Domain is blocked by the operator network policy");

@@ -1,7 +1,20 @@
 import type { SettingsSection } from "../../lib/settings/settings-sections";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { Activity, BookOpen, BrainCircuit, ChevronRight, ServerCog, Settings2, ShieldCheck, FolderOpen, Globe2, Laptop, UserRound, type LucideIcon } from "lucide-react";
+import {
+  Activity,
+  BookOpen,
+  BrainCircuit,
+  ChevronRight,
+  ServerCog,
+  Settings2,
+  ShieldCheck,
+  FolderOpen,
+  Globe2,
+  Laptop,
+  UserRound,
+  type LucideIcon,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn, useUiStore } from "../../lib/ui";
 import { useSettingsDraft } from "./settings-draft";
@@ -11,14 +24,31 @@ import { GeneralTab } from "./GeneralTab";
 import { Icon } from "../ui/Icon";
 import { SettingsFrame, SettingsLoading } from "./SettingsFrame";
 
-const ComputeSettings = lazy(() => import("./ComputeSettings").then((module) => ({ default: module.ComputeSettings })));
-const AIModelsTab = lazy(() => import("./models/AIModelsTab").then((module) => ({ default: module.AIModelsTab })));
-const AgentTab = lazy(() => import("./agent/AgentTab").then((module) => ({ default: module.AgentTab })));
-const NetworkTab = lazy(() => import("./NetworkTab").then((module) => ({ default: module.NetworkTab })));
-const MemoryTab = lazy(() => import("./MemoryTab").then(module=>({default:module.MemoryTab})));
-const ProgressTab = lazy(() => import("./ProgressTab").then((module) => ({ default: module.ProgressTab })));
+const ComputeSettings = lazy(() =>
+  import("./ComputeSettings").then((module) => ({ default: module.ComputeSettings })),
+);
+const AIModelsTab = lazy(() =>
+  import("./models/AIModelsTab").then((module) => ({ default: module.AIModelsTab })),
+);
+const AgentTab = lazy(() =>
+  import("./agent/AgentTab").then((module) => ({ default: module.AgentTab })),
+);
+const HostGrantsTab = lazy(() =>
+  import("./HostGrantsTab").then((module) => ({ default: module.HostGrantsTab })),
+);
+const NetworkTab = lazy(() =>
+  import("./NetworkTab").then((module) => ({ default: module.NetworkTab })),
+);
+const MemoryTab = lazy(() =>
+  import("./MemoryTab").then((module) => ({ default: module.MemoryTab })),
+);
+const ProgressTab = lazy(() =>
+  import("./ProgressTab").then((module) => ({ default: module.ProgressTab })),
+);
 
-const WebSearchTab = lazy(() => import("./WebSearchTab").then((module) => ({ default: module.WebSearchTab })));
+const WebSearchTab = lazy(() =>
+  import("./WebSearchTab").then((module) => ({ default: module.WebSearchTab })),
+);
 
 type Tab = SettingsSection;
 
@@ -39,21 +69,88 @@ const SCOPES = {
 
 type SettingsScope = keyof typeof SCOPES;
 
-const TABS: { id: Tab; labelKey: string; titleKey: string; icon: LucideIcon; scope: SettingsScope }[] = [
-  { id: "general", labelKey: "settings.general", titleKey: "settings.general", icon: Settings2, scope: "device" },
-  { id: "progress", labelKey: "settings.progress.nav", titleKey: "settings.progress.nav", icon: Activity, scope: "global" },
-  { id: "models", labelKey: "settings.models.title", titleKey: "settings.models.title", icon: BrainCircuit, scope: "global" },
-  { id: "agent", labelKey: "settings.agent.title", titleKey: "settings.agent.title", icon: UserRound, scope: "mixed" },
-  { id: "memory", labelKey: "memory.title", titleKey: "memory.title", icon: BookOpen, scope: "global" },
-  { id: "web-search", labelKey: "settings.webSearch.title", titleKey: "settings.webSearch.title", icon: Globe2, scope: "global" },
-  { id: "network", labelKey: "settings.network.title", titleKey: "settings.network.title", icon: ShieldCheck, scope: "global" },
-  { id: "compute", labelKey: "settings.compute", titleKey: "settings.computePage.title", icon: ServerCog, scope: "workspace" },
+const TABS: {
+  id: Tab;
+  labelKey: string;
+  titleKey: string;
+  icon: LucideIcon;
+  scope: SettingsScope;
+}[] = [
+  {
+    id: "general",
+    labelKey: "settings.general",
+    titleKey: "settings.general",
+    icon: Settings2,
+    scope: "device",
+  },
+  {
+    id: "progress",
+    labelKey: "settings.progress.nav",
+    titleKey: "settings.progress.nav",
+    icon: Activity,
+    scope: "global",
+  },
+  {
+    id: "models",
+    labelKey: "settings.models.title",
+    titleKey: "settings.models.title",
+    icon: BrainCircuit,
+    scope: "global",
+  },
+  {
+    id: "agent",
+    labelKey: "settings.agent.title",
+    titleKey: "settings.agent.title",
+    icon: UserRound,
+    scope: "mixed",
+  },
+  {
+    id: "memory",
+    labelKey: "memory.title",
+    titleKey: "memory.title",
+    icon: BookOpen,
+    scope: "global",
+  },
+  {
+    id: "web-search",
+    labelKey: "settings.webSearch.title",
+    titleKey: "settings.webSearch.title",
+    icon: Globe2,
+    scope: "global",
+  },
+  {
+    id: "network",
+    labelKey: "settings.network.title",
+    titleKey: "settings.network.title",
+    icon: ShieldCheck,
+    scope: "global",
+  },
+  {
+    id: "host-grants",
+    labelKey: "settings.hostGrants.title",
+    titleKey: "settings.hostGrants.title",
+    icon: FolderOpen,
+    scope: "workspace",
+  },
+  {
+    id: "compute",
+    labelKey: "settings.compute",
+    titleKey: "settings.computePage.title",
+    icon: ServerCog,
+    scope: "workspace",
+  },
 ];
 
 /** Settings page content: vertical navigation on the left, active tab on the
  *  right. `scope` is the workspace cwd snapshot taken when the dialog opened
  *  (`null` = global settings); it must never read the live route context. */
-export function SettingsContent({ scope, onClose }: { scope: string | null; onClose?: () => void }) {
+export function SettingsContent({
+  scope,
+  onClose,
+}: {
+  scope: string | null;
+  onClose?: () => void;
+}) {
   const { t } = useTranslation();
   const tab = useUiStore((state) => state.settingsSection);
   const changeTab = useUiStore((state) => state.setSettingsSection);
@@ -68,12 +165,20 @@ export function SettingsContent({ scope, onClose }: { scope: string | null; onCl
   const scrollRef = useRef<HTMLDivElement>(null);
   const needsModelConfig = tab === "agent";
   const requestId = useRef(0);
-  useEffect(() => () => { requestId.current++; }, [scope]);
+  useEffect(
+    () => () => {
+      requestId.current++;
+    },
+    [scope],
+  );
   const activeTab = TABS.find((item) => item.id === tab) ?? TABS[0];
-  const effectiveScope = scope ? activeTab.scope
-    : activeTab.scope === "workspace" ? "serverDirectory"
-    : activeTab.scope === "mixed" ? "global"
-    : activeTab.scope;
+  const effectiveScope = scope
+    ? activeTab.scope
+    : activeTab.scope === "workspace"
+      ? "serverDirectory"
+      : activeTab.scope === "mixed"
+        ? "global"
+        : activeTab.scope;
   const { icon: scopeIcon, label: scopeLabel } = SCOPES[effectiveScope];
 
   useEffect(() => {
@@ -167,15 +272,23 @@ export function SettingsContent({ scope, onClose }: { scope: string | null; onCl
     }
   };
 
-
   const navigation = (
-    <nav role="tablist" aria-orientation="vertical" aria-label={t("nav.settings")} onKeyDown={handleNavKeyDown}>
+    <nav
+      role="tablist"
+      aria-orientation="vertical"
+      aria-label={t("nav.settings")}
+      onKeyDown={handleNavKeyDown}
+    >
       {TABS.map((item) => {
         const group = GROUP_STARTS[item.id];
         const selected = tab === item.id;
         return (
           <div key={item.id} className={cn(group && "settings-nav-group")}>
-            {group && <p role="presentation" className="settings-nav-label">{t(group)}</p>}
+            {group && (
+              <p role="presentation" className="settings-nav-label">
+                {t(group)}
+              </p>
+            )}
             <button
               type="button"
               role="tab"
@@ -199,11 +312,19 @@ export function SettingsContent({ scope, onClose }: { scope: string | null; onCl
   return (
     <SettingsFrame
       title={t(activeTab.titleKey)}
-      scope={<><Icon icon={scopeIcon} size={13} className="shrink-0" />{t(scopeLabel)}</>}
+      scope={
+        <>
+          <Icon icon={scopeIcon} size={13} className="shrink-0" />
+          {t(scopeLabel)}
+        </>
+      }
       navigation={navigation}
       isNarrow={isNarrow}
       mobileMenuOpen={mobileMenuOpen}
-      onBack={() => { setMobileMenuOpen(true); focusTab(tab); }}
+      onBack={() => {
+        setMobileMenuOpen(true);
+        focusTab(tab);
+      }}
       onClose={onClose}
       activeTabId={`settings-tab-${tab}`}
       scrollRef={scrollRef}
@@ -213,9 +334,40 @@ export function SettingsContent({ scope, onClose }: { scope: string | null; onCl
             discards unsubmitted form values; queued autosaves still flush. */}
         {tab === "web-search" && <WebSearchTab />}
         {tab === "network" && <NetworkTab />}
+        {tab === "host-grants" &&
+          (scope ? (
+            <HostGrantsTab key={scope} cwd={scope} />
+          ) : (
+            <p role="status">{t("settings.hostGrants.chooseWorkspace")}</p>
+          ))}
         {tab === "general" && <GeneralTab />}
-        {tab === "models" && <AIModelsTab scope={scope} apiKeyInput={apiKeyInput} setApiKeyInput={setApiKeyInput} showKey={showKey} setShowKey={setShowKey} saving={saving} saveKey={saveKey} deleteKey={deleteKey} />}
-        {tab === "agent" && <AgentTab config={config} saving={saving === "compaction"} onSave={saveCompaction} scope={scope} loading={loading} error={error} onRefreshContext={loadConfig} onOpenModels={() => { selectTab("models"); if (!isNarrow) focusTab("models"); }} />}
+        {tab === "models" && (
+          <AIModelsTab
+            scope={scope}
+            apiKeyInput={apiKeyInput}
+            setApiKeyInput={setApiKeyInput}
+            showKey={showKey}
+            setShowKey={setShowKey}
+            saving={saving}
+            saveKey={saveKey}
+            deleteKey={deleteKey}
+          />
+        )}
+        {tab === "agent" && (
+          <AgentTab
+            config={config}
+            saving={saving === "compaction"}
+            onSave={saveCompaction}
+            scope={scope}
+            loading={loading}
+            error={error}
+            onRefreshContext={loadConfig}
+            onOpenModels={() => {
+              selectTab("models");
+              if (!isNarrow) focusTab("models");
+            }}
+          />
+        )}
         {tab === "memory" && <MemoryTab />}
         {tab === "progress" && <ProgressTab />}
         {tab === "compute" && <ComputeSettings workspaceCwd={scope} />}
