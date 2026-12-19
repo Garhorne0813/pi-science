@@ -10,6 +10,7 @@ import {
   networkGrantTargetKey,
   privateNetworkTarget,
   readNetworkGrants,
+  sharedHostnameRevision,
 } from "../../sandbox/network-grants.js";
 import { analysisNetworkPolicy, profileConfiguration } from "../../sandbox/profiles.js";
 import { domainAllowed } from "../../sandbox/network.js";
@@ -136,7 +137,7 @@ export async function requestNetworkAccess(
         { domain, profile: shared ? "analysis" : profile, decision: answer },
         "approval",
         shared
-          ? before.revision
+          ? { sharedHostnameRevision: sharedHostnameRevision(before, domain) }
           : { targetRevision: before.targetRevisions[networkGrantTargetKey(profile, domain)] ?? 0 },
         reason,
       );

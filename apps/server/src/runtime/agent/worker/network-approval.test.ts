@@ -177,25 +177,58 @@ it("cancels a pending approval without saving a decision", async () => {
   expect((await readNetworkGrants()).rules).toHaveLength(0);
 });
 
-it("accepts all parallel approvals for different domains and profiles without reprompting", async () => {
-  const requests = [
-    request("a.example.org"),
-    request("b.example.org"),
-    request("a.example.org", "mcp"),
-  ];
-  const results = requests.map((item) => item.run());
-  await vi.waitFor(() => {
-    for (const item of requests) expect(item.events).toHaveLength(1);
-  });
-  for (let i = 0; i < requests.length; i++) {
-    requests[i]!.bridge.notify("extension_ui_response", {
-      id: requests[i]!.events[0]!.id,
-      value: "allow",
+it.each(["default", "shared-analysis"] as const)(
+  "accepts parallel independent approvals without reprompting under %s",
+  async (preset) => {
+    if (preset === "shared-analysis") await useSharedPreset();
+    const requests = [
+      request("a.example.org"),
+      request("b.example.org"),
+      request(preset === "shared-analysis" ? "c.example.org" : "a.example.org", "mcp"),
+    ];
+    const results = requests.map((item) => item.run());
+    await vi.waitFor(() => {
+      for (const item of requests) expect(item.events).toHaveLength(1);
     });
-    expect(await results[i]).toMatchObject({ details: { status: "granted" } });
-  }
-  expect((await readNetworkGrants()).rules).toHaveLength(3);
-});
+    for (let i = 0; i < requests.length; i++) {
+      requests[i]!.bridge.notify("extension_ui_response", {
+        id: requests[i]!.events[0]!.id,
+        value: "allow",
+      });
+      expect(await results[i]).toMatchObject({ details: { status: "granted" } });
+    }
+    expect((await readNetworkGrants()).rules).toHaveLength(3);
+  },
+);
+
+async function useSharedPreset() {
+  const config = join(root, "profiles.json");
+  await writeFile(config, JSON.stringify({ schemaVersion: 1, networkPreset: "shared-analysis" }), {
+    mode: 0o600,
+  });
+  vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", config);
+}
+
+it.each([
+  ["mcp", "api.example.org", false],
+  ["analysis", "https://api.example.org:8443", false],
+  ["mcp", "http://api.example.org:8080", true],
+] as const)(
+  "fences a pending shared approval after a %s change to %s (then revoke: %s)",
+  async (profile, domain, revoke) => {
+    await useSharedPreset();
+    const { events, bridge, run } = request();
+    const result = run();
+    const failure = expect(result).rejects.toThrow("changed while approval");
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    await changeNetworkGrant({ profile, domain, decision: "deny" }, "settings");
+    if (revoke) await revokeNetworkGrant(profile, domain);
+    bridge.notify("extension_ui_response", { id: events[0]!.id, value: "allow" });
+    await failure;
+    expect((await readNetworkGrants()).rules).toHaveLength(revoke ? 0 : 1);
+  },
+);
+
 it("rejects an old approval even if the same target was allowed then revoked", async () => {
   const { events, bridge, run } = request();
   const result = run();

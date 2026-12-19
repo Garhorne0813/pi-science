@@ -7,7 +7,7 @@ import { requestNetworkApproval } from "../../sandbox/network-approval-client.js
 import { AgentMemoryClient } from "./memory-tools.js";
 import { loadPrompt, PROMPT_VERSION } from "../prompts/compose.js";
 import * as mcpPolicy from "../../../mcp/runtime-policy.js";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -2000,6 +2000,56 @@ it.each(["allow", "deny_once"])(
         AbortSignal.timeout(1000),
       ),
     ).toBe(false);
+  },
+);
+
+it.skipIf(!sandboxPlatform.sandboxPlatformSupported())(
+  "reconnects MCP when a replacement workspace has the same grant revision",
+  async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "mcp-grant-version-")));
+    roots.push(root);
+    const cwd = join(root, "workspace");
+    const original = join(root, "original-data");
+    const replacement = join(root, "replacement-data");
+    await Promise.all([mkdir(cwd), mkdir(original), mkdir(replacement)]);
+    vi.stubEnv("PI_SCIENCE_HOME", join(root, "service"));
+    vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
+    vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", "");
+    const { readHostGrants, changeHostGrant } = await import("../../sandbox/host-grants.js");
+    const { workspacePolicy } = await import("../../sandbox/policy.js");
+    await changeHostGrant(cwd, original, "ro", await readHostGrants(cwd));
+    const before = await readHostGrants(cwd);
+    const first = new AgentMcpTools();
+    const close = vi.spyOn(first, "close");
+    const reads: string[][] = [];
+    const discover = vi.spyOn(AgentMcpTools, "open").mockImplementation(async () => {
+      reads.push((await workspacePolicy(cwd, undefined, "mcp")).readPaths);
+      return reads.length === 1 ? first : new AgentMcpTools();
+    });
+    const { workspaceStateRoot } = await import("../../../storage/persistence.js");
+    const stateRoot = workspaceStateRoot(cwd);
+    await mkdir(stateRoot, { recursive: true });
+    const { instance } = await runtime(undefined, {
+      cwd,
+      sessionsRoot: join(stateRoot, "agent-sessions"),
+    });
+    await ensureMcp(instance);
+    await ensureMcp(instance);
+    expect(discover).toHaveBeenCalledTimes(1);
+
+    await rename(cwd, join(root, "original-workspace"));
+    await mkdir(cwd);
+    await changeHostGrant(cwd, replacement, "ro", await readHostGrants(cwd));
+    const after = await readHostGrants(cwd);
+    expect(after.revision).toBe(before.revision);
+    expect(after.workspaceKey).not.toBe(before.workspaceKey);
+    await ensureMcp(instance);
+    expect(close).toHaveBeenCalledOnce();
+    expect(discover).toHaveBeenCalledTimes(2);
+    expect(reads).toEqual([
+      [cwd, original],
+      [cwd, replacement],
+    ]);
   },
 );
 

@@ -137,8 +137,8 @@ function applySkillPolicy(skills: Skill[], policy: RuntimeSkillPolicy): Skill[] 
 export class SessionRuntime {
   readonly sessionId: string;
   private initializeMcp?: (signal: AbortSignal) => Promise<void>;
-  private workspaceGrantRevision?: () => Promise<number>;
-  private mcpGrantRevision?: number;
+  private workspaceGrantVersion?: () => Promise<string>;
+  private mcpGrantVersion?: string;
   private mcpStartup?: Promise<void>;
   private mcpController?: AbortController;
   private networkApproval?: Awaited<ReturnType<typeof startNetworkApprovalChannel>>;
@@ -642,7 +642,10 @@ export class SessionRuntime {
       if (JSON.stringify(activeTools) !== JSON.stringify(snapshot.configuration.activeToolNames))
         await lane.setActiveTools(activeTools, context);
       if (mcpEligible && sandboxHostAccess)
-        runtime.workspaceGrantRevision = async () => (await readHostGrants(options.cwd)).revision;
+        runtime.workspaceGrantVersion = async () => {
+          const { workspaceKey, revision } = await readHostGrants(options.cwd);
+          return JSON.stringify([workspaceKey, revision]);
+        };
       if (mcpEligible)
         runtime.initializeMcp = async (signal) => {
           const discoveredMcp = await AgentMcpTools.open(
@@ -1382,14 +1385,14 @@ export class SessionRuntime {
       const { signal } = this.mcpController;
       const initialize = this.initializeMcp;
       this.mcpStartup = (async () => {
-        const revision = await this.workspaceGrantRevision?.();
-        if (this.mcp && revision === this.mcpGrantRevision) return;
+        const version = await this.workspaceGrantVersion?.();
+        if (this.mcp && version === this.mcpGrantVersion) return;
         const previous = this.mcp;
         this.mcp = undefined;
         await previous?.close();
         signal.throwIfAborted();
         await initialize(signal);
-        this.mcpGrantRevision = revision;
+        this.mcpGrantVersion = version;
       })().finally(() => {
         this.mcpStartup = undefined;
       });

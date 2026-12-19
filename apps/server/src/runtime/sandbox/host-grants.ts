@@ -104,6 +104,13 @@ function checkHostGrantPath(canonical: string, protectedPaths: (string | undefin
     throw new Error("Host folder overlaps protected service data");
 }
 
+export function sameHostGrantDirectory(
+  left: Pick<z.infer<typeof grant>, "path" | "device" | "inode">,
+  right: Pick<z.infer<typeof grant>, "path" | "device" | "inode">,
+): boolean {
+  return left.path === right.path && left.device === right.device && left.inode === right.inode;
+}
+
 export async function changeHostGrant(
   workspace: string,
   path: string,
@@ -121,20 +128,10 @@ export async function changeHostGrant(
     )
       throw new Error("Folder access changed. Reload and retry.");
     const target = mode ? await canonicalHostGrant(path) : undefined;
-    if (
-      target &&
-      approvedTarget &&
-      (target.path !== approvedTarget.path ||
-        target.device !== approvedTarget.device ||
-        target.inode !== approvedTarget.inode)
-    )
+    if (target && approvedTarget && !sameHostGrantDirectory(target, approvedTarget))
       throw new Error("The folder changed after approval");
     const existing = current.grants.find((entry) => entry.path === (target?.path ?? path));
-    if (
-      existing?.mode === mode &&
-      existing.device === target?.device &&
-      existing.inode === target?.inode
-    )
+    if (existing?.mode === mode && target && sameHostGrantDirectory(existing, target))
       return current.revision;
     if (!existing && !target) return current.revision;
     const grants = current.grants.filter((entry) => entry !== existing);

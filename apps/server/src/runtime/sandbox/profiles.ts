@@ -19,7 +19,7 @@ import {
   protectedPaths,
   type SandboxPolicy,
 } from "./policy.js";
-import { canonicalHostGrant, readHostGrants } from "./host-grants.js";
+import { canonicalHostGrant, readHostGrants, sameHostGrantDirectory } from "./host-grants.js";
 import { readOperatorConfig } from "./operator-config.js";
 import {
   SHARED_ALLOWED_DOMAINS,
@@ -215,7 +215,7 @@ export async function applySandboxProfile(
     inheritsGrants && sandboxPlatformSupported() ? await readHostGrants(policy.cwd) : undefined;
   for (const entry of live?.grants ?? []) {
     const target = await canonicalHostGrant(entry.path);
-    if (target.device !== entry.device || target.inode !== entry.inode)
+    if (!sameHostGrantDirectory(target, entry))
       throw new Error("A granted host folder changed. Remove and re-add the grant.");
     if (policy.denyPaths.some((denied) => isWithin(denied, target.path)))
       throw new Error("Host folder grant overlaps a protected workspace path");

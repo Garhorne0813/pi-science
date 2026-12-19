@@ -8,7 +8,9 @@ import {
   hostGrantMode,
   hostGrantPathInput,
   readHostGrants,
+  sameHostGrantDirectory,
 } from "../../sandbox/host-grants.js";
+import { isWithin } from "../../sandbox/path-policy.js";
 import { configuredHostGrants } from "../../sandbox/profiles.js";
 import type { InteractionBridge } from "./interaction-bridge.js";
 
@@ -72,8 +74,26 @@ export function hostAccessTools(
               readHostGrants(cwd),
               configuredHostGrants(cwd),
             ]);
-            const existing = coveringHostGrant([...configured, ...state.grants], target.path, mode);
-            if (existing)
+            const covering = state.grants.filter(({ path }) => isWithin(path, target.path));
+            let renewExact = false;
+            for (const grant of covering) {
+              const current =
+                grant.path === target.path
+                  ? target
+                  : await canonicalHostGrant(grant.path).catch(() => undefined);
+              if (current && sameHostGrantDirectory(grant, current)) continue;
+              if (grant.path !== target.path)
+                return result({
+                  status: "stale_grant",
+                  path: target.path,
+                  grantPath: grant.path,
+                  message:
+                    "A covering folder grant changed. Renew it by requesting that folder directly or remove and re-add it in Settings → Folder access.",
+                });
+              renewExact = true;
+            }
+            const existing = coveringHostGrant([...configured, ...covering], target.path, mode);
+            if (existing && !renewExact)
               return result({ status: "already_allowed", path: target.path, mode: existing.mode });
             const answer = await bridge.request(`Folder access: ${target.path}`, "", signal, {
               method: "select",

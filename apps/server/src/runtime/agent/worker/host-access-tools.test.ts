@@ -67,3 +67,51 @@ it
     }
   },
 );
+
+it.skipIf(!["linux", "darwin"].includes(process.platform))(
+  "reports a replaced covering directory and prompts to renew its exact grant",
+  async () => {
+    const root = await mkdtemp(join(await realpath(tmpdir()), "host-tool-renew-"));
+    const cwd = join(root, "project");
+    const data = join(root, "data");
+    const nested = join(data, "nested");
+    const events: Array<Record<string, unknown>> = [];
+    const bridge = new InteractionBridge((event) => events.push(event));
+    try {
+      await Promise.all([mkdir(cwd), mkdir(nested, { recursive: true })]);
+      vi.stubEnv("PI_SCIENCE_HOME", join(root, "service"));
+      vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", "");
+      vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
+      await changeHostGrant(cwd, data, "ro", await readHostGrants(cwd));
+      const before = (await readHostGrants(cwd)).grants[0]!;
+      const tool = hostAccessTools(cwd, bridge).find(({ name }) => name === "request_host_access")!;
+      const run = (path: string) =>
+        tool.execute(
+          "renew",
+          { host_path: path, mode: "ro" },
+          () => {},
+          {} as Parameters<typeof tool.execute>[3],
+          {} as Parameters<typeof tool.execute>[4],
+          {} as Parameters<typeof tool.execute>[5],
+        );
+      expect(await run(nested)).toMatchObject({ details: { status: "already_allowed" } });
+      await rename(data, join(root, "old-data"));
+      await mkdir(nested, { recursive: true });
+      expect(await run(nested)).toMatchObject({
+        details: { status: "stale_grant", grantPath: data },
+      });
+      expect(events).toHaveLength(0);
+
+      const renewed = run(data);
+      await vi.waitFor(() => expect(events).toHaveLength(1));
+      bridge.notify("extension_ui_response", { id: events[0]!.id, value: "ro" });
+      expect(await renewed).toMatchObject({ details: { status: "granted", path: data } });
+      expect((await readHostGrants(cwd)).grants[0]?.inode).not.toBe(before.inode);
+      const { workspacePolicy } = await import("../../sandbox/policy.js");
+      expect((await workspacePolicy(cwd)).readPaths).toContain(data);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
