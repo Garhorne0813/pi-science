@@ -1,3 +1,4 @@
+import * as sandboxPlatform from "../../sandbox/platform.js";
 import { createHash } from "node:crypto";
 import { connect } from "node:net";
 import { startSandboxNetwork } from "../../sandbox/network.js";
@@ -763,10 +764,17 @@ describe("agent-core worker mutations", () => {
     const home = await realpath(await mkdtemp(join(tmpdir(), "runtime-network-home-")));
     roots.push(home);
     vi.stubEnv("PI_SCIENCE_HOME", home);
+    vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
     const { instance, parts, events } = await runtime();
     const mainTools = await parts.harness.getTools(context);
     expect(mainTools.some((tool) => tool.name === "ask_user_question")).toBe(true);
-    expect(mainTools.map((tool) => tool.name)).not.toContain("request_network_access");
+    expect(mainTools.some(({ name }) => name === "request_network_access")).toBe(
+      sandboxPlatform.sandboxPlatformSupported(),
+    );
+    if (sandboxPlatform.sandboxPlatformSupported())
+      expect(await instance.command("get_state", {})).toMatchObject({
+        data: { activeTools: expect.arrayContaining(["request_network_access"]) },
+      });
     expect(mainTools.map((tool) => tool.name)).not.toContain("execution_budget");
     const endpoint = await networkApprovalEndpoint(parts.executionEnv.cwd, instance.sessionId);
     expect(endpoint).toBeDefined();
@@ -806,29 +814,50 @@ describe("agent-core worker mutations", () => {
     expect(networkGrantsPath()).toContain(home);
   });
 
-  it.each([{ sandboxCandidateId: "candidate-test" }, { delegatedAgent: "worker" }])(
-    "withholds direct network approvals from confined/delegated workers: %j",
-    async (binding) => {
-      const cwd = resolve(await mkdtemp(join(tmpdir(), "runtime-network-confined-")));
-      roots.push(cwd);
-      const instance = await SessionRuntime.open(
-        {
-          cwd,
-          sessionsRoot: join(cwd, ".pi-science", "agent-sessions"),
-          allowedTools: ["read", "request_network_access"],
-          ...binding,
-          model: { provider: "openai", modelId: "gpt-4.1-mini" },
-        },
-        () => {},
-        (error) => {
-          throw error;
-        },
-      );
-      runtimes.push(instance);
-      expect(await instance.command("get_state", {})).toMatchObject({
-        data: { activeTools: ["read"] },
-      });
-      expect(await networkApprovalEndpoint(cwd, instance.sessionId)).toBeUndefined();
+  it.each([
+    { executionScope: "confined" as const },
+    { executionScope: "candidate" as const },
+    { sandboxCandidateId: "candidate-test" },
+    { delegatedAgent: "worker" },
+  ])("withholds direct network approvals from confined/delegated workers: %j", async (binding) => {
+    const cwd = resolve(await mkdtemp(join(tmpdir(), "runtime-network-confined-")));
+    roots.push(cwd);
+    const instance = await SessionRuntime.open(
+      {
+        cwd,
+        sessionsRoot: join(cwd, ".pi-science", "agent-sessions"),
+        allowedTools: ["read", "request_network_access"],
+        ...binding,
+        model: { provider: "openai", modelId: "gpt-4.1-mini" },
+      },
+      () => {},
+      (error) => {
+        throw error;
+      },
+    );
+    runtimes.push(instance);
+    expect(await instance.command("get_state", {})).toMatchObject({
+      data: { activeTools: ["read"] },
+    });
+    expect(await networkApprovalEndpoint(cwd, instance.sessionId)).toBeUndefined();
+  });
+
+  it.each(["trusted-host", "unsupported platform"])(
+    "withholds direct sandbox permission tools in %s mode",
+    async (mode) => {
+      vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", mode === "trusted-host" ? mode : "required");
+      const platform =
+        mode === "unsupported platform"
+          ? vi.spyOn(sandboxPlatform, "sandboxPlatformSupported").mockReturnValue(false)
+          : undefined;
+      try {
+        const { parts } = await runtime();
+        const names = (await parts.harness.getTools(context)).map(({ name }) => name);
+        for (const tool of ["request_network_access", "request_host_access", "list_host_grants"])
+          expect(names).not.toContain(tool);
+      } finally {
+        platform?.mockRestore();
+      }
     },
   );
 
@@ -1170,6 +1199,7 @@ describe("agent-core worker mutations", () => {
       }
       const { instance, parts } = await runtime(
         async (cwd) => {
+          vi.stubEnv("HOME", cwd);
           vi.stubEnv("PI_SCIENCE_SKILLS_DIR", join(cwd, "packaged-test-fixture"));
           skillRoot = join(cwd, ".pi", "skills");
           await writeSkill("review", "Review evidence");

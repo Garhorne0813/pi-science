@@ -295,3 +295,61 @@ it("shares a proactive hostname approval across analysis and MCP and enforces cr
   expect(await ask("science.example.org")).toMatchObject({ details: { status: "denied" } });
   expect(events).toHaveLength(1);
 });
+
+it.each(["allow", "deny"] as const)(
+  "still prompts for private HTTP when the corresponding HTTPS URL has an explicit %s",
+  async (decision) => {
+    const domain = "192.168.1.10:8080";
+    await changeNetworkGrant(
+      { profile: "analysis", domain: `https://${domain}`, decision },
+      "settings",
+    );
+    const { events, bridge, run } = request(domain);
+    const pending = run();
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    bridge.notify("extension_ui_response", { id: events[0]!.id, value: "allow" });
+    expect(await pending).toMatchObject({ details: { status: "granted" } });
+    const network = grantedNetwork({ mode: "none" }, await readNetworkGrants(), "analysis");
+    expect(domainAllowed("192.168.1.10", 8080, network, "http")).toBe(true);
+    expect(domainAllowed("192.168.1.10", 8080, network, "https")).toBe(decision === "allow");
+  },
+);
+
+it.each(["approval", "settings"] as const)(
+  "allows the remaining shared hostname ports through %s when port 443 is denied",
+  async (source) => {
+    const domain = "science.example.org";
+    const config = join(root, "profiles.json");
+    vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", config);
+    await writeFile(
+      config,
+      JSON.stringify({
+        schemaVersion: 1,
+        networkPreset: "shared-analysis",
+        profiles: { mcp: { deniedDomains: [`${domain}:443`] } },
+      }),
+      { mode: 0o600 },
+    );
+    if (source === "settings") {
+      await changeNetworkGrant({ profile: "analysis", domain, decision: "allow" }, "settings");
+    } else {
+      const { events, bridge, run } = request(domain, "mcp");
+      const approval = run();
+      await vi.waitFor(() => expect(events).toHaveLength(1));
+      expect(events[0]?.message).toEqual(
+        expect.stringContaining("does not verify the TLS handshake"),
+      );
+      bridge.notify("extension_ui_response", { id: events[0]!.id, value: "allow" });
+      expect(await approval).toMatchObject({ details: { status: "granted" } });
+    }
+    const state = await readNetworkGrants();
+    const profiles = await profileConfiguration();
+    for (const role of ["analysis", "mcp"] as const) {
+      const network = grantedNetwork(analysisNetworkPolicy(profiles, role), state, role);
+      expect(domainAllowed(domain, 443, network)).toBe(false);
+      expect(domainAllowed(domain, 443, network, "http")).toBe(false);
+      expect(domainAllowed(domain, 8443, network)).toBe(true);
+      expect(domainAllowed(domain, 8080, network, "http")).toBe(true);
+    }
+  },
+);

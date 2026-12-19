@@ -1,5 +1,5 @@
 import { lstat, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, parse, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { isArtifactSurfaceablePath } from "../artifacts/artifact-surface-policy.js";
 
 export const isWithin = (root: string, path: string) => {
@@ -9,33 +9,52 @@ export const isWithin = (root: string, path: string) => {
 // macOS ships two system aliases: /var and /tmp resolve under /private. They are
 // platform spelling, not attacker-controlled links, so `/var/folders/...` from
 // os.tmpdir() must stay usable. Every other divergence remains rejected.
-const systemAlias = (path: string, canonical: string): boolean =>
-  process.platform === "darwin" &&
-  (path === "/var" || path.startsWith("/var/") || path === "/tmp" || path.startsWith("/tmp/")) &&
-  canonical === `/private${path}`;
-export async function canonicalDirectory(path: string): Promise<string> {
-  const normalized =
-    process.platform === "win32"
-      ? resolve(path).toLowerCase() === path.replaceAll("/", "\\").toLowerCase()
-      : resolve(path) === path;
-  if (!isAbsolute(path) || !normalized)
+function systemDirectoryPath(path: string): string {
+  if (
+    process.platform === "darwin" &&
+    (path === "/var" || path.startsWith("/var/") || path === "/tmp" || path.startsWith("/tmp/"))
+  )
+    return `/private${path}`;
+  return path;
+}
+
+export async function canonicalDirectoryIdentity(path: string) {
+  const normalized = resolve(path);
+  const windows = process.platform === "win32";
+  if (
+    !isAbsolute(path) ||
+    (windows
+      ? normalized.toLowerCase() !== path.replaceAll("/", "\\").toLowerCase()
+      : normalized !== path)
+  )
     throw new Error("Sandbox directory aliases and symlinks are forbidden");
-  const canonical = await realpath(path);
-  // Keep the caller's spelling unless a platform alias was accepted; Windows
-  // realpath may change drive case and the path normalizer must preserve it.
-  const aliased = relative(path, canonical) !== "";
-  if (aliased && process.platform === "win32") return checkedWindowsDirectoryAlias(path, canonical);
-  if (aliased && !systemAlias(path, canonical))
+  const candidate = systemDirectoryPath(normalized);
+  const volume = parse(candidate).root;
+  let current = volume;
+  let info = await lstat(volume, { bigint: true });
+  const member = relative(volume, candidate);
+  if (member === ".." || member.startsWith(`..${sep}`) || isAbsolute(member))
     throw new Error("Sandbox directory aliases and symlinks are forbidden");
-  const resolved = aliased ? canonical : path;
-  const volume = parse(resolved).root;
-  for (let current = resolved; dirname(current) !== current; current = dirname(current)) {
-    const member = relative(volume, current);
-    if (member === ".." || member.startsWith(".." + sep) || isAbsolute(member))
+  for (const component of member ? member.split(sep) : []) {
+    current = join(current, component);
+    info = await lstat(current, { bigint: true });
+    if (info.isSymbolicLink() || !info.isDirectory())
       throw new Error("Sandbox directory aliases and symlinks are forbidden");
-    if (!(await lstat(current)).isDirectory()) throw new Error("Sandbox requires real directories");
   }
-  return resolved;
+  if (!info.isDirectory()) throw new Error("Sandbox requires real directories");
+
+  // Compare the filesystem's spelling after checking every ancestor. This
+  // preserves case/short-name handling without traversing unchecked links.
+  const canonical = await realpath(current);
+  if (relative(candidate, canonical) !== "") {
+    if (!windows) throw new Error("Sandbox directory aliases and symlinks are forbidden");
+    return { path: await checkedWindowsDirectoryAlias(path, canonical), info };
+  }
+  return { path: windows ? path : candidate, info };
+}
+
+export async function canonicalDirectory(path: string): Promise<string> {
+  return (await canonicalDirectoryIdentity(path)).path;
 }
 /** Windows can expand DOS short names in realpath. Accept a different
  * spelling only when both paths have the same real directory at every level. */

@@ -20,6 +20,7 @@ import {
 import { unlink } from "node:fs/promises";
 import { assertExecutionGrantTool } from "../../sandbox/execution-grants.js";
 import { isWithin, operatorExecutionMode } from "../../sandbox/policy.js";
+import { sandboxPlatformSupported } from "../../sandbox/platform.js";
 import { readHostGrants } from "../../sandbox/host-grants.js";
 import { workspaceSkillResources } from "../../sandbox/workspace-read-authorization.js";
 import { childToolAllowance } from "../agent-definitions.js";
@@ -336,7 +337,7 @@ export class SessionRuntime {
         executionScope: options.executionScope ?? (candidateScoped ? "confined" : "workspace"),
       };
       const sandboxHostAccess =
-        operatorExecutionMode() === "required" && ["linux", "darwin"].includes(process.platform);
+        operatorExecutionMode() === "required" && sandboxPlatformSupported();
       const mcpClock = new McpExecutionClock();
       if (
         !candidateScoped &&

@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { changeNetworkGrant, revokeNetworkGrant, networkGrantsPath } from "./network-grants.js";
 import type { SandboxProfile } from "./profiles.js";
-import { changeHostGrant } from "./host-grants.js";
+import { changeHostGrant, readHostGrants } from "./host-grants.js";
 import { workspacePolicy } from "./policy.js";
 import { killSandboxGroup, launcherPath, prepareSandbox } from "./process.js";
 import { NodeKernelManager } from "../kernel/node-kernel-manager.js";
@@ -204,7 +204,8 @@ describe.skipIf(
     vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", "");
     vi.stubEnv("PI_SCIENCE_HOME", service);
     await writeFile(join(external, "input.txt"), "external data");
-    const revision = await changeHostGrant(cwd, external, "rw", 0);
+    const before = await readHostGrants(cwd);
+    const revision = await changeHostGrant(cwd, external, "rw", before);
     const stopped = await execute(
       cwd,
       [
@@ -221,7 +222,7 @@ describe.skipIf(
         await vi.waitFor(async () => expect(await readFile(join(cwd, "ready"), "utf8")).toBe(""), {
           timeout: 6_000,
         });
-        await changeHostGrant(cwd, external, null, revision);
+        await changeHostGrant(cwd, external, null, { ...before, revision });
       },
     );
     expect(stopped.code).not.toBe(0);

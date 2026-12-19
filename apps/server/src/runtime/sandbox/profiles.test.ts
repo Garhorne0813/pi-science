@@ -1,3 +1,4 @@
+import * as sandboxPlatform from "./platform.js";
 import { chmod, link, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -269,4 +270,20 @@ it("uses the opt-in Shared analysis defaults and preserves isolated roles", asyn
   expect(domainAllowed("api.openalex.org", 443, network)).toBe(false);
   expect(domainAllowed("s3.us-east-1.amazonaws.com", 443, network)).toBe(false);
   expect(domainAllowed("my-bucket.s3.us-east-1.amazonaws.com", 443, network)).toBe(true);
+});
+
+it("resolves workspace policy without consulting the user ledger on unsupported platforms", async () => {
+  const platform = vi.spyOn(sandboxPlatform, "sandboxPlatformSupported").mockReturnValue(false);
+  try {
+    const service = join(root, "service");
+    await mkdir(service);
+    await writeFile(join(service, "host-permissions"), "must not be consulted");
+    for (const role of ["analysis", "mcp"] as const) {
+      const policy = await workspacePolicy(workspace, undefined, role);
+      expect(policy.readPaths).toContain(granted);
+      expect(policy.hostGrantRevision).toBeUndefined();
+    }
+  } finally {
+    platform.mockRestore();
+  }
 });

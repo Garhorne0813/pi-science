@@ -6,6 +6,7 @@ import { Section } from "./Section";
 type Mode = "ro" | "rw";
 type Grant = { path: string; mode: Mode };
 type Snapshot = {
+  workspaceKey: string;
   revision: number;
   grants: Grant[];
   configured: Grant[];
@@ -44,7 +45,13 @@ export function HostGrantsTab({ cwd }: { cwd: string }) {
       await apiRequest(resource, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd, path: selected, mode: value, revision: snapshot.revision }),
+        body: JSON.stringify({
+          cwd,
+          path: selected,
+          mode: value,
+          revision: snapshot.revision,
+          workspaceKey: snapshot.workspaceKey,
+        }),
       });
       saved = true;
       if (selected === path.trim()) setPath("");

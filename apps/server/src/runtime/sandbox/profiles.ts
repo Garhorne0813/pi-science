@@ -26,6 +26,7 @@ import {
   SHARED_DENIED_DOMAINS,
   SHARED_NETWORK_PRESET,
 } from "./shared-network-preset.js";
+import { sandboxPlatformSupported } from "./platform.js";
 import { configRoot } from "../../storage/persistence.js";
 
 export const SANDBOX_PROFILES = [
@@ -210,7 +211,8 @@ export async function applySandboxProfile(
   const writes = inheritsGrants
     ? await Promise.all(config.userWritePaths.map(canonicalDirectory))
     : [];
-  const live = inheritsGrants ? await readHostGrants(policy.cwd) : undefined;
+  const live =
+    inheritsGrants && sandboxPlatformSupported() ? await readHostGrants(policy.cwd) : undefined;
   for (const entry of live?.grants ?? []) {
     const target = await canonicalHostGrant(entry.path);
     if (target.device !== entry.device || target.inode !== entry.inode)

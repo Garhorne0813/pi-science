@@ -5,6 +5,8 @@ import { configRoot, withFileWriteLock, writeJsonAtomic } from "../../storage/pe
 import { analysisNetworkPolicy, profileConfiguration } from "./profiles.js";
 import {
   networkGrantTargetKey,
+  isPublicHostnameGrant,
+  SHARED_HTTP_PORTS,
   networkDomain,
   networkGrantsSchema,
   networkRuleInput,
@@ -42,9 +44,14 @@ export function domainMatches(domain: string, pattern: string, port = 443): bool
 export async function assertGrantable(profile: NetworkGrantProfile, domain: string) {
   domain = networkSettingsTarget.parse(domain);
   const config = await profileConfiguration();
+  const policy = analysisNetworkPolicy(config, profile);
+  const ports =
+    policy.preset === "shared-analysis" && isPublicHostnameGrant(domain)
+      ? SHARED_HTTP_PORTS
+      : [443];
   if (
-    analysisNetworkPolicy(config, profile).deniedDomains.some((pattern) =>
-      domainMatches(domain, pattern),
+    ports.every((port) =>
+      policy.deniedDomains.some((pattern) => domainMatches(domain, pattern, port)),
     )
   )
     throw new Error("Domain is blocked by the operator network policy");

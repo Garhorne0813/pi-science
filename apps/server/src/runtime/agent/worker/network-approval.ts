@@ -33,7 +33,7 @@ export async function requestNetworkAccess(
   const config = await profileConfiguration();
   const shared = config.networkPreset === "shared-analysis";
   const access = shared
-    ? "HTTP on ports 80, 443, 8080 and 8443 and TLS-inspected tunnels on ports 443 and 8443"
+    ? "HTTP on ports 80, 443, 8080 and 8443 and raw TCP forwarding on ports 443 and 8443 after TLS ClientHello inspection (the proxy does not verify the TLS handshake)"
     : target
       ? `HTTP and a TCP tunnel on port ${target.port} after TLS ClientHello inspection (the TLS handshake is not verified)`
       : "a TCP tunnel on port 443 after TLS ClientHello inspection (the TLS handshake is not verified)";
@@ -58,7 +58,10 @@ export async function requestNetworkAccess(
           ...SHARED_TLS_PORTS.map((port) => ({ port, transport: "https" as const })),
           ...SHARED_HTTP_PORTS.map((port) => ({ port, transport: "http" as const })),
         ]
-      : [{ port, transport: "https" as const }];
+      : [
+          { port, transport: "https" as const },
+          ...(target ? [{ port, transport: "http" as const }] : []),
+        ];
     const eligible = endpoints.filter(({ port, transport }) =>
       domainAllowed(host, port, { ...effective, allowedDomains: [`${host}:${port}`] }, transport),
     );

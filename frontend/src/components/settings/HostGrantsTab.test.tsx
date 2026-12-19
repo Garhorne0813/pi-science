@@ -13,6 +13,7 @@ it("adds, changes and removes a folder grant for the open workspace", async () =
   const cwd = "/workspaces/project";
   const path = "/research/data";
   const configured = [{ path: "/research/reference", mode: "ro" }];
+  const workspaceKey = "workspace-key";
   let revision = 0;
   let grants: typeof configured = [];
   const mutations: unknown[] = [];
@@ -25,7 +26,7 @@ it("adds, changes and removes a folder grant for the open workspace", async () =
         revision++;
         grants = input.mode ? [{ path: input.path, mode: input.mode }] : [];
       }
-      return Response.json({ revision, grants, configured });
+      return Response.json({ workspaceKey, revision, grants, configured });
     }),
   );
   render(<HostGrantsTab cwd={cwd} />);
@@ -39,8 +40,8 @@ it("adds, changes and removes a folder grant for the open workspace", async () =
   fireEvent.click(screen.getByRole("button", { name: `Remove access ${path}` }));
   await screen.findByText("No workspace folders have been added.");
   expect(mutations).toEqual([
-    { cwd, path, mode: "ro", revision: 0 },
-    { cwd, path, mode: "rw", revision: 1 },
-    { cwd, path, mode: null, revision: 2 },
+    { cwd, path, mode: "ro", workspaceKey, revision: 0 },
+    { cwd, path, mode: "rw", workspaceKey, revision: 1 },
+    { cwd, path, mode: null, workspaceKey, revision: 2 },
   ]);
 });

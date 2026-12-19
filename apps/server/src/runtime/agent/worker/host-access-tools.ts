@@ -101,7 +101,7 @@ export function hostAccessTools(
             signal?.throwIfAborted();
             if (answer !== "ro" && !(answer === "rw" && mode === "rw"))
               return result({ status: "denied" });
-            await changeHostGrant(cwd, target.path, answer, state.revision, target);
+            await changeHostGrant(cwd, target.path, answer, state, target);
             return result({ status: "granted", path: target.path, mode: answer });
           },
           signal,
