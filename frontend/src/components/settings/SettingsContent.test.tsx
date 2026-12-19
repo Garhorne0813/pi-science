@@ -96,13 +96,13 @@ describe("SettingsContent", () => {
     expect(panel).toHaveAttribute("tabindex", "0");
   });
 
-  it("groups the eight settings pages in navigation order and keeps capability managers out", async () => {
+  it("groups the nine settings pages in navigation order and keeps capability managers out", async () => {
     renderContent(null);
     const nav = await screen.findByRole("tablist", { name: "Settings" });
     const tabs = within(nav).getAllByRole("tab");
     expect(tabs.map((tab) => tab.textContent?.trim())).toEqual([
       "General & appearance", "Status display", "Model connections", "Agent behavior",
-      "Research memory", "Web access", "Network access rules", "Compute resources",
+      "Research memory", "Web access", "Network access rules", "Folder access", "Compute resources",
     ]);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
     for (const tab of tabs.slice(1)) expect(tab).toHaveAttribute("aria-selected", "false");
@@ -175,6 +175,8 @@ describe("SettingsContent", () => {
     await waitFor(() => expect(screen.getByRole("tab", { name: "Status display" })).toHaveFocus());
     fireEvent.keyDown(nav, { key: "End" });
     await waitFor(() => expect(screen.getByRole("tab", { name: "Compute resources" })).toHaveAttribute("aria-selected", "true"));
+    fireEvent.keyDown(nav, { key: "ArrowUp" });
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Folder access" })).toHaveAttribute("aria-selected", "true"));
     fireEvent.keyDown(nav, { key: "ArrowUp" });
     await waitFor(() => expect(screen.getByRole("tab", { name: "Network access rules" })).toHaveAttribute("aria-selected", "true"));
     fireEvent.keyDown(nav, { key: "Home" });

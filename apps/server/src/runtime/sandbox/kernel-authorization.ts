@@ -4,8 +4,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { executionGrantPolicy } from "./execution-grants.js";
 import { type SandboxIdentity } from "../agent/worker/confined-read-tool.js";
-import { identifyPolicy, workspacePolicy } from "./policy.js";
-import { bindRuntimeReadPolicy } from "./read-grants.js";
+import { bindRuntimeReadPolicy, identifyPolicy, workspacePolicy } from "./policy.js";
 
 export const SANDBOX_GRANT_HEADER = "x-pi-science-sandbox-grant";
 const bindingSchema = z

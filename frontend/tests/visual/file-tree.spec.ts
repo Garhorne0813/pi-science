@@ -544,6 +544,7 @@ test.describe("touch file tree", () => {
       await page.getByRole("button", { name: "Show file tree", exact: true }).tap();
       const tree = page.getByRole("tree", { name: "Drop files here to upload to the workspace root" });
       for (const path of ["p", "p/q", "p/q/r"]) await row(tree, path).tap();
+      await expect(row(tree, "p/q/r/sample-0000.txt")).toBeVisible();
       const scroller = tree.locator('[data-virtuoso-scroller="true"]');
       await scrollTree(scroller, 44 * 30);
       await expect(sticky(tree)).toHaveCount(2);

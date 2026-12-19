@@ -8,6 +8,7 @@ export type SettingsSection =
   | "capabilities"
   | "web-search"
   | "network"
+  | "host-grants"
   | "mcp"
   | "environments"
   | "compute";
@@ -22,6 +23,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   "capabilities",
   "web-search",
   "network",
+  "host-grants",
   "mcp",
   "environments",
   "compute",
@@ -36,7 +38,9 @@ export function isSettingsSection(value: string | null): value is SettingsSectio
  *  redirected without breaking their input contract. */
 export type MovedToolSection = "overview" | "skills" | "mcp" | "environment";
 
-export function movedToolSection(section: SettingsSection | null | undefined): MovedToolSection | null {
+export function movedToolSection(
+  section: SettingsSection | null | undefined,
+): MovedToolSection | null {
   if (section === "skills") return "skills";
   if (section === "mcp") return "mcp";
   if (section === "environments") return "environment";

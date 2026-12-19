@@ -1,3 +1,4 @@
+import * as sandboxPlatform from "../../sandbox/platform.js";
 import { createHash } from "node:crypto";
 import { connect } from "node:net";
 import { startSandboxNetwork } from "../../sandbox/network.js";
@@ -6,7 +7,7 @@ import { requestNetworkApproval } from "../../sandbox/network-approval-client.js
 import { AgentMemoryClient } from "./memory-tools.js";
 import { loadPrompt, PROMPT_VERSION } from "../prompts/compose.js";
 import * as mcpPolicy from "../../../mcp/runtime-policy.js";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -763,10 +764,17 @@ describe("agent-core worker mutations", () => {
     const home = await realpath(await mkdtemp(join(tmpdir(), "runtime-network-home-")));
     roots.push(home);
     vi.stubEnv("PI_SCIENCE_HOME", home);
+    vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
     const { instance, parts, events } = await runtime();
     const mainTools = await parts.harness.getTools(context);
     expect(mainTools.some((tool) => tool.name === "ask_user_question")).toBe(true);
-    expect(mainTools.map((tool) => tool.name)).not.toContain("request_network_access");
+    expect(mainTools.some(({ name }) => name === "request_network_access")).toBe(
+      sandboxPlatform.sandboxPlatformSupported(),
+    );
+    if (sandboxPlatform.sandboxPlatformSupported())
+      expect(await instance.command("get_state", {})).toMatchObject({
+        data: { activeTools: expect.arrayContaining(["request_network_access"]) },
+      });
     expect(mainTools.map((tool) => tool.name)).not.toContain("execution_budget");
     const endpoint = await networkApprovalEndpoint(parts.executionEnv.cwd, instance.sessionId);
     expect(endpoint).toBeDefined();
@@ -806,29 +814,50 @@ describe("agent-core worker mutations", () => {
     expect(networkGrantsPath()).toContain(home);
   });
 
-  it.each([{ sandboxCandidateId: "candidate-test" }, { delegatedAgent: "worker" }])(
-    "withholds direct network approvals from confined/delegated workers: %j",
-    async (binding) => {
-      const cwd = resolve(await mkdtemp(join(tmpdir(), "runtime-network-confined-")));
-      roots.push(cwd);
-      const instance = await SessionRuntime.open(
-        {
-          cwd,
-          sessionsRoot: join(cwd, ".pi-science", "agent-sessions"),
-          allowedTools: ["read", "request_network_access"],
-          ...binding,
-          model: { provider: "openai", modelId: "gpt-4.1-mini" },
-        },
-        () => {},
-        (error) => {
-          throw error;
-        },
-      );
-      runtimes.push(instance);
-      expect(await instance.command("get_state", {})).toMatchObject({
-        data: { activeTools: ["read"] },
-      });
-      expect(await networkApprovalEndpoint(cwd, instance.sessionId)).toBeUndefined();
+  it.each([
+    { executionScope: "confined" as const },
+    { executionScope: "candidate" as const },
+    { sandboxCandidateId: "candidate-test" },
+    { delegatedAgent: "worker" },
+  ])("withholds direct network approvals from confined/delegated workers: %j", async (binding) => {
+    const cwd = resolve(await mkdtemp(join(tmpdir(), "runtime-network-confined-")));
+    roots.push(cwd);
+    const instance = await SessionRuntime.open(
+      {
+        cwd,
+        sessionsRoot: join(cwd, ".pi-science", "agent-sessions"),
+        allowedTools: ["read", "request_network_access"],
+        ...binding,
+        model: { provider: "openai", modelId: "gpt-4.1-mini" },
+      },
+      () => {},
+      (error) => {
+        throw error;
+      },
+    );
+    runtimes.push(instance);
+    expect(await instance.command("get_state", {})).toMatchObject({
+      data: { activeTools: ["read"] },
+    });
+    expect(await networkApprovalEndpoint(cwd, instance.sessionId)).toBeUndefined();
+  });
+
+  it.each(["trusted-host", "unsupported platform"])(
+    "withholds direct sandbox permission tools in %s mode",
+    async (mode) => {
+      vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", mode === "trusted-host" ? mode : "required");
+      const platform =
+        mode === "unsupported platform"
+          ? vi.spyOn(sandboxPlatform, "sandboxPlatformSupported").mockReturnValue(false)
+          : undefined;
+      try {
+        const { parts } = await runtime();
+        const names = (await parts.harness.getTools(context)).map(({ name }) => name);
+        for (const tool of ["request_network_access", "request_host_access", "list_host_grants"])
+          expect(names).not.toContain(tool);
+      } finally {
+        platform?.mockRestore();
+      }
     },
   );
 
@@ -1170,6 +1199,7 @@ describe("agent-core worker mutations", () => {
       }
       const { instance, parts } = await runtime(
         async (cwd) => {
+          vi.stubEnv("HOME", cwd);
           vi.stubEnv("PI_SCIENCE_SKILLS_DIR", join(cwd, "packaged-test-fixture"));
           skillRoot = join(cwd, ".pi", "skills");
           await writeSkill("review", "Review evidence");
@@ -1970,6 +2000,56 @@ it.each(["allow", "deny_once"])(
         AbortSignal.timeout(1000),
       ),
     ).toBe(false);
+  },
+);
+
+it.skipIf(!sandboxPlatform.sandboxPlatformSupported())(
+  "reconnects MCP when a replacement workspace has the same grant revision",
+  async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "mcp-grant-version-")));
+    roots.push(root);
+    const cwd = join(root, "workspace");
+    const original = join(root, "original-data");
+    const replacement = join(root, "replacement-data");
+    await Promise.all([mkdir(cwd), mkdir(original), mkdir(replacement)]);
+    vi.stubEnv("PI_SCIENCE_HOME", join(root, "service"));
+    vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
+    vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", "");
+    const { readHostGrants, changeHostGrant } = await import("../../sandbox/host-grants.js");
+    const { workspacePolicy } = await import("../../sandbox/policy.js");
+    await changeHostGrant(cwd, original, "ro", await readHostGrants(cwd));
+    const before = await readHostGrants(cwd);
+    const first = new AgentMcpTools();
+    const close = vi.spyOn(first, "close");
+    const reads: string[][] = [];
+    const discover = vi.spyOn(AgentMcpTools, "open").mockImplementation(async () => {
+      reads.push((await workspacePolicy(cwd, undefined, "mcp")).readPaths);
+      return reads.length === 1 ? first : new AgentMcpTools();
+    });
+    const { workspaceStateRoot } = await import("../../../storage/persistence.js");
+    const stateRoot = workspaceStateRoot(cwd);
+    await mkdir(stateRoot, { recursive: true });
+    const { instance } = await runtime(undefined, {
+      cwd,
+      sessionsRoot: join(stateRoot, "agent-sessions"),
+    });
+    await ensureMcp(instance);
+    await ensureMcp(instance);
+    expect(discover).toHaveBeenCalledTimes(1);
+
+    await rename(cwd, join(root, "original-workspace"));
+    await mkdir(cwd);
+    await changeHostGrant(cwd, replacement, "ro", await readHostGrants(cwd));
+    const after = await readHostGrants(cwd);
+    expect(after.revision).toBe(before.revision);
+    expect(after.workspaceKey).not.toBe(before.workspaceKey);
+    await ensureMcp(instance);
+    expect(close).toHaveBeenCalledOnce();
+    expect(discover).toHaveBeenCalledTimes(2);
+    expect(reads).toEqual([
+      [cwd, original],
+      [cwd, replacement],
+    ]);
   },
 );
 
