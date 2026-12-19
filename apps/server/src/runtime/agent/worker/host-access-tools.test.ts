@@ -115,3 +115,67 @@ it.skipIf(!["linux", "darwin"].includes(process.platform))(
     }
   },
 );
+
+it.skipIf(!["linux", "darwin"].includes(process.platform))(
+  "rejects a replaced exact grant after waiting for the approval lease",
+  async () => {
+    const root = await mkdtemp(join(await realpath(tmpdir()), "host-tool-queued-"));
+    const cwd = join(root, "project");
+    const data = join(root, "data");
+    const events: Array<Record<string, unknown>> = [];
+    const bridge = new InteractionBridge((event) => events.push(event));
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let enter!: () => void;
+    const acquired = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    const blocker = bridge.withPermission("unrelated-approval", async () => {
+      enter();
+      await held;
+    });
+    try {
+      await Promise.all([mkdir(cwd), mkdir(data), acquired]);
+      vi.stubEnv("PI_SCIENCE_HOME", join(root, "service"));
+      vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", "");
+      const state = await readHostGrants(cwd);
+      await changeHostGrant(cwd, data, "ro", state);
+      const before = await readHostGrants(cwd);
+      const withPermission = vi.spyOn(bridge, "withPermission");
+      const tool = hostAccessTools(cwd, bridge).find(({ name }) => name === "request_host_access")!;
+      const run = () =>
+        tool.execute(
+          "queued",
+          { host_path: data, mode: "ro" },
+          () => {},
+          {} as Parameters<typeof tool.execute>[3],
+          {} as Parameters<typeof tool.execute>[4],
+          {} as Parameters<typeof tool.execute>[5],
+        );
+
+      const pending = run();
+      await vi.waitFor(() => expect(withPermission).toHaveBeenCalledOnce());
+      await rename(data, join(root, "old-data"));
+      await mkdir(data);
+      release();
+
+      await expect(pending).rejects.toThrow("The folder changed while the request was queued");
+      expect(events).toHaveLength(0);
+      expect(await readHostGrants(cwd)).toEqual(before);
+
+      const retry = run();
+      await vi.waitFor(() => expect(events).toHaveLength(1));
+      bridge.notify("extension_ui_response", { id: events[0]!.id, value: "ro" });
+      expect(await retry).toMatchObject({ details: { status: "granted", path: data } });
+      expect(await run()).toMatchObject({ details: { status: "already_allowed" } });
+      expect(events).toHaveLength(1);
+    } finally {
+      release();
+      await blocker;
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);

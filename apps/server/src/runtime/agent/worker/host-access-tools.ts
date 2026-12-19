@@ -65,15 +65,20 @@ export function hostAccessTools(
       }),
       async execute(_id, params, _update, _ctx, _invocation, context) {
         const { host_path, mode, reason } = request.parse(params);
-        const target = await canonicalHostGrant(host_path);
+        const queuedTarget = await canonicalHostGrant(host_path);
         const signal = context.abortSignal;
         return bridge.withPermission(
-          JSON.stringify(["host-folder", cwd, target.path]),
+          JSON.stringify(["host-folder", cwd, queuedTarget.path]),
           async () => {
             const [state, configured] = await Promise.all([
               readHostGrants(cwd),
               configuredHostGrants(cwd),
             ]);
+            const target = await canonicalHostGrant(host_path);
+            if (!sameHostGrantDirectory(queuedTarget, target))
+              throw new Error(
+                "The folder changed while the request was queued. Request access again.",
+              );
             const covering = state.grants.filter(({ path }) => isWithin(path, target.path));
             let renewExact = false;
             for (const grant of covering) {
