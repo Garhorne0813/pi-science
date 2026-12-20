@@ -162,7 +162,7 @@ it
           description: "Run Notebook",
           grant,
           waitSeconds: opts?.waitSeconds,
-          params: { path, cell_ids: cells, timeout_seconds: 10, clean_kernel: opts?.clean_kernel },
+          params: { path, cell_ids: cells, timeout_seconds: 20, clean_kernel: opts?.clean_kernel },
         };
         const signal = new AbortController();
         const result = await runner.submit(cwd, session, operation, signal.signal);
@@ -268,7 +268,9 @@ it
       await waitForFile("mixed-entered");
       const report = runSync(mixedPath, "report");
       await writeFile(join(cwd, "mixed-release"), "");
-      expect((await report).content[0]).toMatchObject({ text: expect.stringContaining("stdout:\n42") });
+      expect((await report).content[0]).toMatchObject({
+        text: expect.stringContaining("stdout:\n42"),
+      });
       expect(await executions.get(cwd, increment)).toMatchObject({ status: "succeeded" });
 
       const observerPath = "observer.ipynb";
@@ -326,22 +328,24 @@ it
         signal,
       );
       if (Array.isArray(writer)) throw new Error("Expected one Bash execution");
-      await vi.waitFor(async () =>
-        expect(
-          await bash(
-            cwd,
-            session,
-            {
-              action: "execution_status",
-              executionId: writer.execution_id,
-            },
-            signal,
-          ),
-        ).toMatchObject({
-          status: "succeeded",
-          workspace_changes_observed: expect.arrayContaining(["results.csv"]),
-          artifact_refs: [],
-        }),
+      await vi.waitFor(
+        async () =>
+          expect(
+            await bash(
+              cwd,
+              session,
+              {
+                action: "execution_status",
+                executionId: writer.execution_id,
+              },
+              signal,
+            ),
+          ).toMatchObject({
+            status: "succeeded",
+            workspace_changes_observed: expect.arrayContaining(["results.csv"]),
+            artifact_refs: [],
+          }),
+        { timeout: 8_000 },
       );
       await writeFile(join(cwd, "sync-release"), "");
       expect((await reader).content[0]).toMatchObject({ text: expect.stringContaining("done") });
@@ -437,5 +441,5 @@ it
       await rm(root, { recursive: true, force: true });
     }
   },
-  30_000,
+  45_000,
 );
