@@ -325,9 +325,13 @@ describe.skipIf(process.env.PI_SCIENCE_SANDBOX_TEST !== "1" || process.platform 
           (entry) => entry.correlation?.tool_call_id === id,
         );
         expect(record).toMatchObject({ status: "failed", result: { exit_code: code } });
-        expect(failure.message).toContain(
-          JSON.stringify({ execution_id: record!.execution_id, artifact_refs: record!.artifacts }),
-        );
+        expect(JSON.parse(failure.message.split("\n").at(-1)!)).toMatchObject({
+          execution_id: record!.execution_id,
+          artifact_refs: record!.artifacts,
+          workspace_changes_observed: [],
+          workspace_changes_total: 0,
+          workspace_changes_truncated: false,
+        });
       }
       await expect(bash(cwd, "sleep 30", "timeout", undefined, 0.5)).rejects.toThrow(/timed out/);
       expect(
@@ -574,7 +578,7 @@ describe.skipIf(process.env.PI_SCIENCE_SANDBOX_TEST !== "1" || process.platform 
           sandbox_policy_id: expect.any(String),
           environment_revision_id: "test-rev",
         });
-        expect(execution?.result.workspace_changes_observed).toContain(
+        expect(execution?.files.written.map(({ path }) => path)).toContain(
           "research/study/candidates/one/work/result.txt",
         );
         const notebookPath = "research/study/candidates/one/work/run.ipynb";

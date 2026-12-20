@@ -1,7 +1,10 @@
 import { previewWorkspaceChanges } from "../executions/workspace-change-preview.js";
 import { createHash } from "node:crypto";
 import type { HandleBackgroundExecution } from "./agent-runtime-client.js";
-import type { BackgroundExecutionResult } from "./worker/background-bash-contract.js";
+import {
+  backgroundExecutionProgressSchema,
+  type BackgroundExecutionResult,
+} from "./worker/background-bash-contract.js";
 import type { ConversationEventHub } from "../events/conversation-event-hub.js";
 import { ExecutionBudgetLedger } from "../executions/execution-budget.js";
 import type { ExecutionRepository } from "../executions/execution-repository.js";
@@ -80,7 +83,6 @@ export function backgroundBashHandler(
 
     const view = (
       record: Awaited<ReturnType<ExecutionRepository["get"]>>,
-      includeObservations = true,
     ): BackgroundExecutionResult | null => {
       if (
         !record ||
@@ -113,9 +115,7 @@ export function backgroundBashHandler(
                 .cell_execution_ids as BackgroundExecutionResult["cell_execution_ids"],
             }
           : {}),
-        ...(includeObservations
-          ? previewWorkspaceChanges(record.result.workspace_changes_observed)
-          : {}),
+        ...previewWorkspaceChanges(record.result.workspace_changes_observed),
         artifact_refs: record.artifacts
           .filter((artifact) => artifact.relation === "output")
           .map((artifact) => ({ ...artifact, relation: "output" as const })),
@@ -127,7 +127,28 @@ export function backgroundBashHandler(
         limit: 100,
         background: true,
       });
-      return records.map((record) => view(record, false)).filter((record) => record !== null);
+      const summaries: BackgroundExecutionResult[] = [];
+      let bytes = 2;
+      for (const record of records) {
+        const { execution_id, status, request, result, artifacts } = record;
+        const progress = backgroundExecutionProgressSchema.safeParse(result.progress);
+        const summary: BackgroundExecutionResult = {
+          execution_id,
+          status,
+          description:
+            typeof request.description === "string" ? request.description.slice(0, 80) : undefined,
+          progress: progress.success ? progress.data : undefined,
+          artifact_count: artifacts.filter(({ relation }) => relation === "output").length,
+          workspace_changes_total: Array.isArray(result.workspace_changes_observed)
+            ? result.workspace_changes_observed.length
+            : undefined,
+        };
+        const size = Buffer.byteLength(JSON.stringify(summary)) + (summaries.length ? 1 : 0);
+        if (bytes + size > 8 * 1024) break;
+        bytes += size;
+        summaries.push(summary);
+      }
+      return summaries;
     }
 
     if (operation.action === "execution_wait_for_run") {

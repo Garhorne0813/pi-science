@@ -1,5 +1,5 @@
 import {
-  observeKernelWorkspaceChanges,
+  captureKernelWorkspaceChanges,
   executeCellRequestSchema,
   preview,
   startKernelExecution,
@@ -146,7 +146,7 @@ export function registerKernelExecutionRoutes(
       config.upstreamTimeoutMs,
       (body.timeout_seconds ?? 120) * 1_000 + 5_000,
     );
-    const { before, execution } = await startKernelExecution(
+    const { before, execution, activity } = await startKernelExecution(
       executions,
       cwd,
       body,
@@ -195,7 +195,14 @@ export function registerKernelExecutionRoutes(
             }
           : {}),
       });
-      const observedPaths = await observeKernelWorkspaceChanges(cwd, before, policy);
+      const { observedPaths, files, artifacts, failures } = await captureKernelWorkspaceChanges(
+        cwd,
+        before,
+        policy,
+        activity,
+        body,
+        execution.execution_id,
+      );
       const error = result.error;
       await executions.finish(cwd, execution.execution_id, {
         status: result.interrupted ? "interrupted" : result.ok ? "succeeded" : "failed",
@@ -210,14 +217,21 @@ export function registerKernelExecutionRoutes(
           outputs: result.outputs ?? [],
           ...(error ? { error } : {}),
           workspace_changes_observed: observedPaths,
+          ...(failures.length ? { artifact_publish_errors: failures } : {}),
         },
+        files,
+        artifacts,
       });
-      if (!stream) return reply.send(withExecutionId(result, execution.execution_id));
+      await activity.close();
+      const warnings = failures.length ? { artifact_publish_errors: failures } : {};
+      if (!stream)
+        return reply.send(withExecutionId({ ...result, ...warnings }, execution.execution_id));
       if (!reply.raw.destroyed) {
         reply.raw.write(
           JSON.stringify({
             type: "result",
             ...result,
+            ...warnings,
             execution_id: execution.execution_id,
           }) + "\n",
         );
@@ -231,7 +245,14 @@ export function registerKernelExecutionRoutes(
         : error instanceof Error
           ? error.message
           : "kernel unavailable";
-      const observedPaths = await observeKernelWorkspaceChanges(cwd, before, policy);
+      const { observedPaths, files, artifacts, failures } = await captureKernelWorkspaceChanges(
+        cwd,
+        before,
+        policy,
+        activity,
+        body,
+        execution.execution_id,
+      );
       await executions.finish(cwd, execution.execution_id, {
         status: timedOut ? "timed_out" : "failed",
         producer: "node-kernel-gateway",
@@ -239,8 +260,12 @@ export function registerKernelExecutionRoutes(
           ok: false,
           error: message,
           workspace_changes_observed: observedPaths,
+          ...(failures.length ? { artifact_publish_errors: failures } : {}),
         },
+        files,
+        artifacts,
       });
+      await activity.close();
       if (!stream)
         return reply
           .code(timedOut ? 504 : 500)
@@ -259,6 +284,7 @@ export function registerKernelExecutionRoutes(
       return reply;
     } finally {
       reply.raw.removeListener("close", disconnect);
+      await activity.close();
     }
   }
   app.post("/api/kernels/execute", (request, reply) => execute(request, reply, false));

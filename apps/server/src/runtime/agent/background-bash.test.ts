@@ -1,3 +1,4 @@
+import { workspaceFile } from "../../storage/persistence.js";
 import { BACKGROUND_CONTEXT, NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
 import { sandboxBashTool } from "./worker/sandbox-bash.js";
 import type { InteractionBridge } from "./worker/interaction-bridge.js";
@@ -294,6 +295,68 @@ it.skipIf(process.platform === "win32").each(modes)(
         expect(await request(attachedStatus)).toMatchObject({ status: "cancelled" }),
       );
       await vi.waitFor(() => expect(jobs.hasConversationBash(cwd, sessionId)).toBe(false));
+
+      const saved = await bash.execute(
+        "standalone",
+        { command: "printf 'original' > scientific.csv", description: "Save scientific result" },
+        () => undefined,
+        { env },
+        {
+          operationId: "standalone",
+          invocationId: "standalone",
+          turnId: "turn",
+          getMemo: async () => undefined,
+          setMemo: async () => {},
+        },
+        BACKGROUND_CONTEXT,
+      );
+      const savedId = (saved.details as { execution_id: string }).execution_id;
+      const savedRecord = await executions.get(cwd, savedId);
+      expect(savedRecord?.artifacts).toHaveLength(1);
+      const [evidence] = savedRecord!.files.written;
+      expect(evidence).toMatchObject({
+        path: "scientific.csv",
+        artifact_id: savedRecord!.artifacts[0]!.artifact_id,
+      });
+      await writeFile(join(cwd, "scientific.csv"), "overwritten");
+      expect(
+        await readFile(workspaceFile(cwd, `artifact-content/${evidence!.sha256}`), "utf8"),
+      ).toBe("original");
+
+      const verbose = "verbose notebook output ".repeat(1500);
+      await Promise.all(
+        Array.from({ length: 48 }, async (_, index) => {
+          const execution = await executions.start(cwd, {
+            kind: "tool",
+            surface: "pi",
+            producer: "background-notebook",
+            correlation: { session_id: sessionId },
+            request: { tool: "notebook_run", background: true, description: "测".repeat(80) },
+          });
+          await executions.finish(cwd, execution.execution_id, {
+            producer: "background-notebook",
+            status: "succeeded",
+            result: {
+              progress: { current: index + 1, total: index + 1 },
+              stdout_preview: verbose,
+              stderr_preview: verbose,
+              output_preview: verbose,
+            },
+          });
+        }),
+      );
+      const summaries = await request({ action: "execution_list" });
+      if (!Array.isArray(summaries)) throw new Error("Expected an execution list");
+      expect(summaries.length).toBeGreaterThan(1);
+      expect(summaries.length).toBeLessThan(48);
+      expect(Buffer.byteLength(JSON.stringify(summaries))).toBeLessThanOrEqual(8192);
+      expect(summaries[0]).toMatchObject({ status: "succeeded", artifact_count: 0 });
+      expect(summaries[0]).not.toHaveProperty("stdout");
+      expect(summaries[0]).not.toHaveProperty("stderr");
+      expect(summaries[0]).not.toHaveProperty("output");
+      expect(
+        await request({ action: "execution_status", executionId: summaries[0]!.execution_id }),
+      ).toMatchObject({ stdout: verbose });
     } finally {
       await env.cleanup(BACKGROUND_CONTEXT);
       await jobs.shutdown();

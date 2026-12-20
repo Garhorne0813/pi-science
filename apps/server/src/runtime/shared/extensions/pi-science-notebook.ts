@@ -662,6 +662,7 @@ export async function runNotebookCells(
     sessionId?: string;
     sandboxGrant?: string;
     kernelInstanceId?: string;
+    observeWorkspaceChanges?: boolean;
     onCell?: (
       result: Record<string, unknown>,
       progress: { current: number; total: number },
@@ -750,6 +751,7 @@ export async function runNotebookCells(
               code: sourceText(cell.source),
               notebook_id: notebookId,
               kernel_instance_id: ctx.kernelInstanceId,
+              observe_workspace_changes: ctx.observeWorkspaceChanges,
               source: "agent",
               notebook_path: notebook.path,
               cell_id: cellId,

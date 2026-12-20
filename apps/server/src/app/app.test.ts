@@ -483,9 +483,44 @@ describe("Node control plane", () => {
       status: "succeeded",
       request: { notebook_id: "analysis", code: "write-output" },
       correlation: { session_id: "session-notebook" },
-      result: { workspace_changes_observed: ["cell-output.csv"] },
-      files: { written: [] },
-      artifacts: [],
+      result: { workspace_changes_observed: [] },
+      files: {
+        written: [expect.objectContaining({ path: "cell-output.csv", detection: "snapshot" })],
+      },
+      artifacts: [expect.objectContaining({ relation: "output" })],
+    });
+    await rm(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }, 30_000);
+
+  it("exposes artifact publication failures without hiding a successful kernel result", async () => {
+    const workspace = join(
+      tmpdir(),
+      `pi-science-kernel-artifact-warning-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    );
+    await mkdir(join(workspace, ".pi-science", "artifacts.jsonl"), { recursive: true });
+    const app = buildApp(config("http://127.0.0.1:1"), kernelModules());
+    openApps.push(app);
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/kernels/execute?cwd=${encodeURIComponent(workspace)}`,
+      payload: { language: "python", code: "write-output" },
+    });
+    const execution = await app.inject({
+      method: "GET",
+      url: `/api/executions/${response.json().execution_id}?cwd=${encodeURIComponent(workspace)}`,
+    });
+
+    expect(response.statusCode).toBe(200);
+    const code =
+      process.platform === "win32" ? expect.stringMatching(/^(EISDIR|EPERM|EACCES)$/) : "EISDIR";
+    expect(response.json()).toMatchObject({
+      ok: true,
+      artifact_publish_errors: [{ path: "cell-output.csv", code }],
+    });
+    expect(execution.json()).toMatchObject({
+      status: "succeeded",
+      result: { artifact_publish_errors: response.json().artifact_publish_errors },
     });
     await rm(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }, 30_000);

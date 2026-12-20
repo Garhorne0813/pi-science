@@ -49,6 +49,7 @@ import {
 import { prepareSandbox, launcherPath, type PreparedSandbox } from "../sandbox/process.js";
 import { skillResourcePolicy } from "../sandbox/skill-resources.js";
 import { snapshotSandboxOutputs } from "../sandbox/artifacts.js";
+import { beginWorkspaceExecution } from "../artifacts/workspace-execution-capture.js";
 import { diffWorkspaceSnapshots } from "../artifacts/workspace-artifact-snapshot.js";
 import { bashDependencies, SANDBOX_RUNTIME } from "../sandbox/settings.js";
 
@@ -772,6 +773,7 @@ export class JobCoordinator {
     let sandbox: PreparedSandbox | undefined;
     let before: Awaited<ReturnType<typeof snapshotSandboxOutputs>> | undefined;
     let observedPaths: string[] = [];
+    let activity: Awaited<ReturnType<typeof beginWorkspaceExecution>> | undefined;
     let stopBudgetWatch: (() => Promise<void>) | undefined;
     let budgetFailure: Error | undefined;
     let budgetDeadline = conversation?.deadline ?? Infinity;
@@ -823,6 +825,7 @@ export class JobCoordinator {
           throw new Error("Job execution mode changed after admission; resubmit the job");
       };
       validateExecutionMode();
+      activity = await beginWorkspaceExecution(record.cwd);
       if (conversation && admittedPolicy) {
         const revision =
           typeof record.environment.revision === "string" ? record.environment.revision : undefined;
@@ -1106,7 +1109,11 @@ export class JobCoordinator {
       } finally {
         this.leases.release(record.ownership);
         this.cancelled.delete(record.job_id);
-        await sandbox?.cleanup();
+        try {
+          await sandbox?.cleanup();
+        } finally {
+          await activity?.close();
+        }
       }
       await this.finishExecution(record);
       if (conversation) await conversation.onComplete(record, observedPaths);

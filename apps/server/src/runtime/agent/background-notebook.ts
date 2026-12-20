@@ -245,6 +245,7 @@ export class BackgroundNotebookRuns {
           cwd,
           sessionId,
           sandboxGrant: operation.grant,
+          observeWorkspaceChanges: true,
           onCell: async (cell, measurement) => {
             const execution = executionRecordSchema.safeParse(cell.execution);
             progress = measurement;

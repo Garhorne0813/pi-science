@@ -271,7 +271,7 @@ export function LiveSessionPage() {
           <SessionRunsPage sessionId={sessionId} />
         </Suspense>
       ) : (
-      <BackgroundExecutionsProvider cwd={workspaceCwd} sessionId={activeSessionId} onOpen={openExecution}>
+      <BackgroundExecutionsProvider cwd={workspaceCwd} sessionId={activeSessionId} working={working} onOpen={openExecution}>
       {/* In an empty conversation the regions above and below the composer
           grow equally. The greeting sits at the bottom of the upper region. */}
       <div className={cn("relative flex min-h-0 flex-1 flex-col", showWelcome && "welcome-aura")}>

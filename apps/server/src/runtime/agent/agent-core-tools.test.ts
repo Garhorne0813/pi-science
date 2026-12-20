@@ -825,12 +825,7 @@ describe("agent-core product tools", () => {
       expect(evaluated).toMatchObject({
         status: "succeeded",
         runtime: { execution_mode: "required" },
-        result: {
-          workspace_changes_observed: expect.arrayContaining([
-            "research/universal-study/result.json",
-          ]),
-        },
-        artifacts: [],
+        artifacts: [expect.objectContaining({ relation: "output" })],
       });
       const version = JSON.parse(
         await readFile(join(fixture.cwd, "research/universal-study/result.json"), "utf8"),
