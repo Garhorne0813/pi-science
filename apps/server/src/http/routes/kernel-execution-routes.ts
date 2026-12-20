@@ -216,6 +216,9 @@ export function registerKernelExecutionRoutes(
           mime: result.mime,
           outputs: result.outputs ?? [],
           ...(error ? { error } : {}),
+          ...(outputEvidence.observedPaths
+            ? { workspace_changes_observed: outputEvidence.observedPaths }
+            : {}),
           ...(outputEvidence.failures.length > 0
             ? { artifact_publish_errors: outputEvidence.failures }
             : {}),
@@ -270,6 +273,9 @@ export function registerKernelExecutionRoutes(
         result: {
           ok: false,
           error: message,
+          ...(outputEvidence.observedPaths
+            ? { workspace_changes_observed: outputEvidence.observedPaths }
+            : {}),
           ...(outputEvidence.failures.length > 0
             ? { artifact_publish_errors: outputEvidence.failures }
             : {}),

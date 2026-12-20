@@ -223,37 +223,30 @@ export class ExecutionRepository {
     );
   }
 
+  async isForegroundWaiting(cwd: string, id: string): Promise<boolean> {
+    const until = (await this.get(cwd, id))?.request.foreground_wait_until;
+    return typeof until === "number" && until > Date.now();
+  }
+
   async publishBackgroundJobUpdate(
     cwd: string,
     id: string,
-    written?: ExecutionFileEvidence[],
+    observedPaths?: string[],
   ): Promise<void> {
     await this.withStore((store) =>
       store.serialized(`execution:${id}`, async () => {
         const record = await this.readRecord(store, cwd, id);
         if (!record || record.kind !== "job" || record.request.tool !== "bash") return;
-        if (written?.length) {
-          const artifacts = written.flatMap((file) =>
-            file.artifact_id && file.artifact_version
-              ? [
-                  {
-                    artifact_id: file.artifact_id,
-                    version: file.artifact_version,
-                    relation: "output" as const,
-                  },
-                ]
-              : [],
-          );
+        if (observedPaths?.length) {
           await store.run(
-            "UPDATE execution_records SET record_json = json_set(record_json, '$.files.written', json(?), '$.artifacts', json(?)) WHERE execution_id = ? AND workspace_path = ?",
-            [JSON.stringify(written), JSON.stringify(artifacts), id, record.workspace_id],
+            "UPDATE execution_records SET record_json = json_set(record_json, '$.result.workspace_changes_observed', json(?)) WHERE execution_id = ? AND workspace_path = ?",
+            [JSON.stringify(observedPaths), id, record.workspace_id],
           );
-          record.files.written = written;
-          record.artifacts = artifacts;
+          record.result.workspace_changes_observed = observedPaths;
         }
         emitExecutionEvent(
           cwd,
-          written
+          observedPaths
             ? eventFromRecord(record, "execution.reconciled")
             : eventFromRecord(record, "execution.started"),
         );

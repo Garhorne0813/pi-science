@@ -7,14 +7,19 @@ import { expect, it, vi } from "vitest";
 import { registerExecutionRoutes } from "../../http/routes/execution-routes.js";
 import { registerKernelExecutionRoutes } from "../../http/routes/kernel-execution-routes.js";
 import { registerNotebookRoutes } from "../../http/routes/notebook-routes.js";
+import { JobRepository } from "../../storage/sqlite/repositories/job-repository.js";
 import { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { ConversationEventHub } from "../events/conversation-event-hub.js";
 import { ExecutionBudgetLedger } from "../executions/execution-budget.js";
 import { ExecutionRepository } from "../executions/execution-repository.js";
+import { JobCoordinator } from "../jobs/job-coordinator.js";
 import { NodeKernelManager } from "../kernel/node-kernel-manager.js";
 import { NotebookService } from "../notebooks/notebook-service.js";
+import { workspacePolicy } from "../sandbox/policy.js";
+import { skillResourcePolicy } from "../sandbox/skill-resources.js";
 import { workerKernelGrant } from "../sandbox/kernel-authorization.js";
 import type { WorkspaceEnvironmentService } from "../workspace/workspace-environment.js";
+import { backgroundBashHandler } from "./background-bash.js";
 import { BackgroundNotebookRuns } from "./background-notebook.js";
 import type { BackgroundExecutionOperation } from "./worker/background-bash-contract.js";
 
@@ -39,7 +44,21 @@ it
     const events = new ConversationEventHub();
     const publish = vi.spyOn(events, "publish").mockResolvedValue();
     let backendUrl: string;
-    const runner = new BackgroundNotebookRuns(executions, events, () => backendUrl, token);
+    let workerPresent = true;
+    const runner = new BackgroundNotebookRuns(
+      executions,
+      events,
+      () => backendUrl,
+      token,
+      (cwd, owner) => kernels.shutdownOwner(cwd, owner),
+      () => workerPresent,
+    );
+    const jobs = new JobCoordinator(
+      { environment: async () => ({ PATH: "/usr/bin:/bin" }) },
+      {},
+      executions,
+      new JobRepository(store),
+    );
     try {
       const [python, prefix] = execFileSync(
         process.env.PI_SCIENCE_SANDBOX_PYTHON ?? "python3",
@@ -102,7 +121,12 @@ it
           cells,
         });
       const session = "notebook-owner";
-      const submit = async (path: string, id: string, cells: string[]) => {
+      const submit = async (
+        path: string,
+        id: string,
+        cells: string[],
+        opts?: { clean_kernel?: boolean; waitSeconds?: number },
+      ) => {
         const operationId = `operation-${id}`;
         const budget = new ExecutionBudgetLedger(cwd, operationId);
         await budget.reserve("notebook", operationId, id);
@@ -114,7 +138,8 @@ it
           turnId: id,
           description: "Run Notebook",
           grant,
-          params: { path, cell_ids: cells, timeout_seconds: 10 },
+          waitSeconds: opts?.waitSeconds,
+          params: { path, cell_ids: cells, timeout_seconds: 10, clean_kernel: opts?.clean_kernel },
         };
         const signal = new AbortController();
         const result = await runner.submit(cwd, session, operation, signal.signal);
@@ -160,6 +185,17 @@ it
         throw new Error(JSON.stringify(await executions.get(cwd, id)), { cause: error });
       }
       expect((await executions.get(cwd, id))?.status).toBe("running");
+      // B must finish while A is blocked, even with clean_kernel enabled.
+      await writeFile(join(cwd, "other.ipynb"), notebook([cell("other", "value = 99")]));
+      const other = await submit("other.ipynb", "other", ["other"], { clean_kernel: true });
+      await vi.waitFor(
+        async () => expect(await executions.get(cwd, other)).toMatchObject({ status: "succeeded" }),
+        { timeout: 5000 },
+      );
+      workerPresent = false;
+      await runner.retireIdleOwner(cwd, session);
+      expect(runner.hasOwner(cwd, session)).toBe(true);
+      expect(kernels.hasOwner(cwd, session)).toBe(true);
       await writeFile(join(cwd, "release"), "");
       await vi.waitFor(
         async () =>
@@ -168,12 +204,11 @@ it
             result: {
               progress: { current: 2, total: 2 },
               stdout_preview: "42\n",
+              workspace_changes_observed: expect.arrayContaining(["proof.csv"]),
               cell_execution_ids: [expect.any(String), expect.any(String)],
             },
-            files: {
-              written: expect.arrayContaining([expect.objectContaining({ path: "proof.csv" })]),
-            },
-            artifacts: expect.arrayContaining([expect.objectContaining({ relation: "output" })]),
+            files: { written: [] },
+            artifacts: [],
           }),
         { timeout: 5000 },
       );
@@ -187,6 +222,75 @@ it
         session,
         expect.objectContaining({ executionId: id }),
       );
+
+      await vi.waitFor(() => expect(kernels.hasOwner(cwd, session)).toBe(false));
+      workerPresent = true;
+
+      const observerPath = "observer.ipynb";
+      await writeFile(
+        join(cwd, observerPath),
+        notebook([cell("first", waitCell("observer-entered", "observer-release"))]),
+      );
+      const observer = await submit(observerPath, "observe-bash", ["first"]);
+      await waitForFile("observer-entered");
+      workerPresent = false;
+      await runner.retireIdleOwner(cwd, session);
+      // A replacement worker opens the conversation before its run settles.
+      workerPresent = true;
+      const bashOperation = "bash-writer";
+      await new ExecutionBudgetLedger(cwd, bashOperation).configure({});
+      const policy = await skillResourcePolicy(
+        await workspacePolicy(cwd, undefined, "analysis", session),
+        [],
+      );
+      const bash = backgroundBashHandler(jobs, executions, events, runner);
+      const signal = new AbortController().signal;
+      const writer = await bash(
+        cwd,
+        session,
+        {
+          action: "bash_submit",
+          command: "printf 'result\\n' > results.csv",
+          description: "Write CSV",
+          operationId: bashOperation,
+          invocationId: "writer",
+          turnId: "writer",
+          policyId: policy.id,
+          skillDirectories: [],
+          timeout: 10,
+        },
+        signal,
+      );
+      if (Array.isArray(writer)) throw new Error("Expected one Bash execution");
+      await vi.waitFor(async () =>
+        expect(
+          await bash(
+            cwd,
+            session,
+            {
+              action: "execution_status",
+              executionId: writer.execution_id,
+            },
+            signal,
+          ),
+        ).toMatchObject({
+          status: "succeeded",
+          workspace_changes_observed: expect.arrayContaining(["results.csv"]),
+          artifact_refs: [],
+        }),
+      );
+      await writeFile(join(cwd, "observer-release"), "");
+      await vi.waitFor(
+        async () =>
+          expect(await executions.get(cwd, observer)).toMatchObject({
+            status: "succeeded",
+            result: { workspace_changes_observed: expect.arrayContaining(["results.csv"]) },
+            files: { written: [] },
+            artifacts: [],
+          }),
+        { timeout: 5000 },
+      );
+      expect(kernels.hasOwner(cwd, session)).toBe(true);
 
       const conflictPath = "conflict.ipynb";
       await writeFile(
@@ -229,6 +333,14 @@ it
       expect(cancel.json()).toMatchObject({ execution_id: cancelId, status: "cancelled" });
       await runner.cancelOwner(cwd, session);
 
+      await rm(join(cwd, "cancel-entered"));
+      const attached = await submit(cancelPath, "attached", ["first"], { waitSeconds: 8 });
+      await waitForFile("cancel-entered");
+      await new ExecutionBudgetLedger(cwd, "operation-attached").cancelOperation();
+      await vi.waitFor(async () =>
+        expect(await executions.get(cwd, attached)).toMatchObject({ status: "cancelled" }),
+      );
+
       const stale = await executions.start(cwd, {
         kind: "tool",
         surface: "pi",
@@ -242,6 +354,7 @@ it
       });
     } finally {
       await runner.shutdown();
+      await jobs.shutdown();
       await kernels.shutdownAll();
       await app.close();
       await notebookService.shutdown();

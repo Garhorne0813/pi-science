@@ -132,6 +132,19 @@ it.skipIf(process.platform === "win32").each(modes)(
       expect(
         await request({ action: "execution_wait_for_run", operationId: "other-run", seen: [] }),
       ).toEqual([]);
+      await new ExecutionBudgetLedger(cwd, "observer-operation").configure({});
+      const observer = await request({
+        ...submit,
+        operationId: "observer-operation",
+        invocationId: "observer",
+        command: "printf 'observing\\n'; while [[ ! -e observer-release ]]; do sleep .05; done",
+      });
+      if (Array.isArray(observer)) throw new Error("Expected one Bash execution");
+      const observerStatus = { ...status, executionId: observer.execution_id };
+      await vi.waitFor(async () =>
+        expect(await request(observerStatus)).toMatchObject({ stdout: "observing\n" }),
+      );
+      await new ExecutionBudgetLedger(cwd, "observer-operation").cancelOperation();
       const continuation = request({ action: "execution_wait_for_run", operationId, seen: [] });
       await writeFile(join(cwd, "ready"), "");
       expect(await continuation).toEqual([
@@ -139,7 +152,8 @@ it.skipIf(process.platform === "win32").each(modes)(
           execution_id: job.execution_id,
           status: "succeeded",
           stdout: "started\n",
-          artifact_refs: expect.arrayContaining([expect.objectContaining({ version: 1 })]),
+          workspace_changes_observed: expect.arrayContaining(["result.txt"]),
+          artifact_refs: [],
         }),
       ]);
       expect(
@@ -153,20 +167,31 @@ it.skipIf(process.platform === "win32").each(modes)(
       expect(completed).toMatchObject({
         status: "succeeded",
         exit_code: 0,
-        artifact_refs: expect.arrayContaining([expect.objectContaining({ version: 1 })]),
+        workspace_changes_observed: expect.arrayContaining(["result.txt"]),
+        artifact_refs: [],
       });
       expect(await readFile(join(cwd, "result.txt"), "utf8")).toBe("once\n");
-      expect((await executions.get(cwd, job.execution_id))?.files.written).toEqual(
-        expect.arrayContaining([expect.objectContaining({ path: "result.txt" })]),
+      expect((await executions.get(cwd, job.execution_id))?.files.written).toEqual([]);
+      await writeFile(join(cwd, "observer-release"), "");
+      await vi.waitFor(async () =>
+        expect(await request(observerStatus)).toMatchObject({
+          status: "succeeded",
+          workspace_changes_observed: expect.arrayContaining(["result.txt"]),
+          artifact_refs: [],
+        }),
       );
+      expect((await executions.get(cwd, observer.execution_id))?.files.written).toEqual([]);
       expect(publish).toHaveBeenCalledWith(
         cwd,
         sessionId,
         expect.objectContaining({ executionId: job.execution_id, status: job.execution_id }),
       );
 
+      const nextOperation = "cancel-operation";
+      await new ExecutionBudgetLedger(cwd, nextOperation).configure({});
       const next = await request({
         ...submit,
+        operationId: nextOperation,
         invocationId: "cancel",
         toolCallId: "cancel-call",
         command: "printf 'started\\n'; sleep 10",
@@ -182,6 +207,23 @@ it.skipIf(process.platform === "win32").each(modes)(
       expect(
         await request({ action: "execution_cancel", executionId: next.execution_id }),
       ).toMatchObject({ status: "cancelled" });
+      const attached = await request({
+        ...submit,
+        operationId: nextOperation,
+        invocationId: "attached",
+        command: "printf 'waiting\\n'; sleep 10",
+        waitSeconds: 8,
+      });
+      if (Array.isArray(attached)) throw new Error("Expected one Bash execution");
+      const attachedStatus = { ...status, executionId: attached.execution_id };
+      await vi.waitFor(async () =>
+        expect(await request(attachedStatus)).toMatchObject({ stdout: "waiting\n" }),
+      );
+      // SessionRuntime.abort cancels the operation ledger.
+      await new ExecutionBudgetLedger(cwd, nextOperation).cancelOperation();
+      await vi.waitFor(async () =>
+        expect(await request(attachedStatus)).toMatchObject({ status: "cancelled" }),
+      );
       expect(jobs.hasConversationBash(cwd, sessionId)).toBe(false);
     } finally {
       await env.cleanup(BACKGROUND_CONTEXT);

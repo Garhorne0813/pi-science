@@ -1,6 +1,9 @@
 import { AgentCoreSessionService } from "../runtime/agent/agent-core-session-service.js";
 import { withWorkspaceAdmission } from "../runtime/workspace/workspace-lifecycle.js";
-import { AgentRuntimeManager } from "../runtime/agent/agent-runtime-manager.js";
+import {
+  AgentRuntimeManager,
+  hasAgentWorkerOwner,
+} from "../runtime/agent/agent-runtime-manager.js";
 import { AgentSessionRegistry } from "../runtime/agent/agent-session-registry.js";
 import { DurableTurnLifecycle } from "../runtime/artifacts/turn-lifecycle.js";
 import { DurableEventStore } from "../runtime/events/event-store.js";
@@ -108,6 +111,8 @@ export function createServerModules(
           events,
           () => sessionServer.backendUrl!,
           config.internalToken,
+          (cwd, owner) => kernels.shutdownOwner(cwd, owner),
+          hasAgentWorkerOwner,
         )
       : undefined;
   const sessionServer: SessionServerOptions &
@@ -120,7 +125,8 @@ export function createServerModules(
     backendUrl: config ? `http://127.0.0.1:${config.port}` : undefined,
     internalToken: config?.internalToken,
     onWorkerExit: async (cwd: string, owner: string) => {
-      if (!backgroundNotebooks?.hasOwner(cwd, owner)) await kernels.shutdownOwner(cwd, owner);
+      if (backgroundNotebooks) await backgroundNotebooks.retireIdleOwner(cwd, owner);
+      else if (!hasAgentWorkerOwner(cwd, owner)) await kernels.shutdownOwner(cwd, owner);
     },
     cancelSessionJobs: async (cwd, owner) => {
       await Promise.all([

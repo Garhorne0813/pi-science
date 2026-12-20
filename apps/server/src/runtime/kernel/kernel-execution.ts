@@ -21,6 +21,7 @@ export const executeCellRequestSchema = z.object({
   session_id: z.string().min(1).optional().nullable(),
   environment_revision_id: z.string().min(1).optional().nullable(),
   kernel_instance_id: z.string().min(1).optional().nullable(),
+  observe_workspace_changes: z.boolean().optional(),
   source: z.enum(["agent", "session_notebook", "file_notebook", "terminal", "chat"]).optional(),
   notebook_path: z.string().optional().nullable(),
   cell_id: z.string().optional().nullable(),
@@ -86,7 +87,19 @@ export async function captureKernelOutputs(
 ) {
   const after = await snapshotSandboxOutputs(cwd, policy);
   const diff = after ? diffWorkspaceSnapshots(before, after) : { created: [], modified: [] };
-  return publishKernelOutputs(cwd, diff, executionId, body, logger, policy);
+  // Workspace snapshots include changes from any concurrent writer.
+  if (body.observe_workspace_changes) {
+    return {
+      written: [],
+      artifacts: [],
+      failures: [],
+      observedPaths: [...diff.created, ...diff.modified].map(({ path }) => path),
+    };
+  }
+  return {
+    ...(await publishKernelOutputs(cwd, diff, executionId, body, logger, policy)),
+    observedPaths: undefined,
+  };
 }
 
 async function publishKernelOutputs(

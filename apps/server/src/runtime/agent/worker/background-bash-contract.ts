@@ -71,6 +71,7 @@ export const backgroundExecutionResultSchema = z.object({
   stdout: z.string().optional(),
   stderr: z.string().optional(),
   output: z.string().optional(),
+  workspace_changes_observed: z.array(z.string()).optional(),
   artifact_refs: z
     .array(
       z.object({

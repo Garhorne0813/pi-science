@@ -51,24 +51,16 @@ export function backgroundBashHandler(
           undefined,
           {
             sessionId,
+            operationId,
             policyId: operation.policyId,
             skillDirectories: operation.skillDirectories,
             deadline: budget.deadline,
             waitSeconds: operation.waitSeconds,
             signal,
-            async onComplete(record, published) {
+            isForegroundWaiting: (id) => executions.isForegroundWaiting(cwd, id),
+            async onComplete(record, observedPaths) {
               const executionId = record.execution_id!;
-              await executions.publishBackgroundJobUpdate(
-                cwd,
-                executionId,
-                published.map((artifact) => ({
-                  artifact_id: artifact.artifact_id,
-                  artifact_version: artifact.version,
-                  detection: "snapshot",
-                  path: artifact.path,
-                  sha256: artifact.sha256,
-                })),
-              );
+              await executions.publishBackgroundJobUpdate(cwd, executionId, observedPaths);
               await events.publish(cwd, sessionId, {
                 type: "status.updated",
                 status: executionId,
@@ -76,11 +68,6 @@ export function backgroundBashHandler(
                 executionId,
                 exitCode: record.return_code,
                 message: `${description} · ${record.status} (${executionId})`,
-                artifacts: published.map(({ artifact_id, version, path }) => ({
-                  artifact_id,
-                  version,
-                  path,
-                })),
               });
             },
           },
@@ -124,6 +111,9 @@ export function backgroundBashHandler(
                 .cell_execution_ids as BackgroundExecutionResult["cell_execution_ids"],
             }
           : {}),
+        workspace_changes_observed: record.result.workspace_changes_observed as
+          | string[]
+          | undefined,
         artifact_refs: record.artifacts
           .filter((artifact) => artifact.relation === "output")
           .map((artifact) => ({ ...artifact, relation: "output" as const })),

@@ -618,6 +618,8 @@ export async function runNotebookCells(
     cwd?: string;
     sessionId?: string;
     sandboxGrant?: string;
+    kernelInstanceId?: string;
+    observeWorkspaceChanges?: boolean;
     onCell?: (
       result: Record<string, unknown>,
       progress: { current: number; total: number },
@@ -656,7 +658,7 @@ export async function runNotebookCells(
     const notebookId = stableNotebookId(notebook.path);
     if (params.clean_kernel === true) {
       await request(
-        `/api/kernels/${encodeURIComponent(notebookId)}/shutdown?cwd=${encodeURIComponent(cwd)}&language=${language}`,
+        `/api/kernels/${encodeURIComponent(ctx.kernelInstanceId ?? notebookId)}/shutdown?cwd=${encodeURIComponent(cwd)}&language=${language}`,
         { method: "POST" },
         signal,
       );
@@ -705,6 +707,8 @@ export async function runNotebookCells(
               language,
               code: sourceText(cell.source),
               notebook_id: notebookId,
+              kernel_instance_id: ctx.kernelInstanceId,
+              observe_workspace_changes: ctx.observeWorkspaceChanges,
               source: "agent",
               notebook_path: notebook.path,
               cell_id: cellId,

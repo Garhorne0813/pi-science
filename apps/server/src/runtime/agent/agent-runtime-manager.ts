@@ -29,6 +29,10 @@ function sessionKey(cwd: string, sessionId: string): string {
   return `${resolve(cwd)}\0${sessionId}`;
 }
 
+export function hasAgentWorkerOwner(cwd: string, sessionId: string): boolean {
+  return processOwners.has(sessionKey(workspaceIdentity(cwd), sessionId));
+}
+
 function idleTimeoutMs(): number {
   const raw = process.env.PI_SCIENCE_IDLE_RUNTIME_MS;
   if (raw === undefined || raw === "") return 30 * 60_000;
