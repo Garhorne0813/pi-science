@@ -78,13 +78,15 @@ describe("buildScienceEvidence", () => {
       "s1",
       executionRepository,
     );
-    expect(evidence).toContain("doi:10.1038/verified [verified] Verified Paper (2024), Nature");
+    expect(evidence.text).toContain(
+      "doi:10.1038/verified [verified] Verified Paper (2024), Nature",
+    );
     // The reviewer needs the source's own words, and the limits of them.
-    expect(evidence).toContain("A measured summary of the recorded result.");
-    expect(evidence).toContain("never that the source supports the sentence citing it");
+    expect(evidence.text).toContain("A measured summary of the recorded result.");
+    expect(evidence.text).toContain("never that the source supports the sentence citing it");
     // A cached snapshot must never let the other citations disappear from the report.
-    expect(evidence).toContain("doi:10.9999/unchecked-one [NOT CHECKED]");
-    expect(evidence).toContain("arxiv:2401.99999v1 [NOT CHECKED]");
+    expect(evidence.text).toContain("doi:10.9999/unchecked-one [NOT CHECKED]");
+    expect(evidence.text).toContain("arxiv:2401.99999v1 [NOT CHECKED]");
   });
 
   it("reports unverified citations and missing executions honestly", async () => {
@@ -95,8 +97,8 @@ describe("buildScienceEvidence", () => {
       "s1",
       executionRepository,
     );
-    expect(evidence).toContain("have NOT been verified");
-    expect(evidence).toContain("no executions were recorded");
+    expect(evidence.text).toContain("have NOT been verified");
+    expect(evidence.text).toContain("no executions were recorded");
   });
 
   it("includes execution records when present", async () => {
@@ -109,16 +111,29 @@ describe("buildScienceEvidence", () => {
         kind: "kernel_cell",
         surface: "python",
         producer: "test",
-        correlation: { session_id: "s1" },
+        correlation: { session_id: "s1", operation_id: "this-turn" },
       });
       await executions.finish(cwd, started.execution_id, {
         status: "succeeded",
         producer: "test",
         result: { stdout_preview: "accuracy=0.91" },
       });
-      const evidence = await buildScienceEvidence(cwd, "plain text", "s1", executions);
-      expect(evidence).toContain("kernel_cell/python succeeded");
-      expect(evidence).toContain("accuracy=0.91");
+      const unrelated = await executions.start(cwd, {
+        kind: "kernel_cell",
+        surface: "python",
+        producer: "test",
+        correlation: { session_id: "s1", operation_id: "later-turn" },
+      });
+      await executions.finish(cwd, unrelated.execution_id, {
+        status: "succeeded",
+        producer: "test",
+        result: { stdout_preview: "accuracy=0.55" },
+      });
+      const evidence = await buildScienceEvidence(cwd, "plain text", "s1", executions, "this-turn");
+      expect(evidence.text).toContain("kernel_cell/python succeeded");
+      expect(evidence.text).toContain("accuracy=0.91");
+      expect(evidence.text).not.toContain("accuracy=0.55");
+      expect(evidence.executionIds).toEqual([started.execution_id]);
     } finally {
       await store.close();
     }

@@ -9,6 +9,7 @@ import { MarkdownViewer, type CodeRunner } from "../markdown-viewer/MarkdownView
 import { normalizeArtifactPath, pinnedFileInspector, pinnedReferenceMap } from "../../lib/artifacts";
 import type { PublishedReference } from "../../lib/artifacts/artifact-versions";
 import { TurnFooter } from "./TurnFooter";
+import { TurnScienceReview } from "./TurnScienceReview";
 import { previewUrl, referencesFromMessage, visibleUserMessage } from "../../lib/files";
 import { agentActionTextByTurns, parseSuggestions } from "../../lib/conversation";
 import { numberCitations, referenceSections, splitReferenceSections } from "../../lib/citations";
@@ -62,6 +63,9 @@ const ConversationTurn = memo(function ConversationTurn({ turn, codeRunner, acti
     || turn.lifecycle === "aborted" || turn.lifecycle === "failed"
     || turn.activityBlocks.length > 0
     || (turn.lifecycle === "settled" && Boolean(turn.user && turn.finalAgent));
+  const reviewable = turn.lifecycle === "settled" && turn.finalAgent && !turn.finalAgent.partial
+    && (text.length >= 1200 || numbering.sources.length > 0 || artifacts.length > 0);
+  const reviewTurnId = turn.finalAgent?.runId ?? turn.finalAgent?.turnId;
   return (
     <div data-thread-block-ids={turnBlockIds(turn).join(" ")} className="flex flex-col gap-0 scroll-mt-4">
       {turn.user && <UserMessage block={turn.user} scope={scope} />}
@@ -75,6 +79,9 @@ const ConversationTurn = memo(function ConversationTurn({ turn, codeRunner, acti
         probeText={turn.finalAgent ? text : ""} actionText={visibleAgent?.partial ? undefined : actionText}
         timestamp={visibleAgent?.timestamp}
         quote={visibleAgent && text ? { blockId: visibleAgent.id, role: "agent", ...scope, messageText: text } : undefined} />
+      {reviewable && codeRunner.cwd && codeRunner.sessionId && turn.finalAgent && <TurnScienceReview
+        key={turn.finalAgent.id} cwd={codeRunner.cwd} sessionId={codeRunner.sessionId}
+        {...(reviewTurnId ? { turnId: reviewTurnId } : { messageId: turn.finalAgent.id })} />}
       {turn.activityBlocks.map(block=>block.kind==="tool"&&block.status==="done"&&(block.tool==="workbench_create"||block.tool==="workbench_patch")&&codeRunner.cwd
         ?<WorkbenchCard key={block.id} cwd={codeRunner.cwd} input={block.input} output={block.output}/>:null)}
 

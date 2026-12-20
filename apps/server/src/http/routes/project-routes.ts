@@ -5,41 +5,67 @@ import { legacyArchives, exportLegacyArchive } from "../../project-review/legacy
 import type { FastifyInstance } from "fastify";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
 import type { MemoryService } from "../../memory/service.js";
-import { queueScienceReview, scienceReviewEnabled } from "../../project-review/science-review.js";
+import {
+  queueScienceReview,
+  readScienceReview,
+  scienceReviewEnabled,
+  scienceReviewView,
+} from "../../project-review/science-review.js";
 import type { MemoryBackground } from "../../memory/background.js";
 export function registerProjectRoutes(
   app: FastifyInstance,
   memory: MemoryService,
   background: MemoryBackground,
 ): void {
-  app.post("/api/project-knowledge/science-review", async (req, reply) => {
-    const body = (req.body ?? {}) as {
-      cwd?: unknown;
-      session_id?: unknown;
-      trigger?: unknown;
-      turn_id?: unknown;
-    };
-    if (typeof body.cwd !== "string" || typeof body.session_id !== "string" || !body.session_id)
-      return reply.code(400).send({ error: "cwd and session_id are required" });
-    if (body.trigger === "auto" && (typeof body.turn_id !== "string" || !body.turn_id))
-      return reply.code(400).send({ error: "turn_id is required for automatic review" });
-    try {
-      if (body.trigger === "auto" && !scienceReviewEnabled())
-        return { status: "skipped", reason: "science_review_disabled" };
-      return await queueScienceReview(
-        memory,
-        background,
-        body.cwd,
-        body.session_id,
-        body.trigger === "auto" ? String(body.turn_id) : undefined,
-      );
-    } catch (error) {
-      if (error instanceof ApplicationError)
-        return reply.code(applicationErrorStatus(error)).send({ error: error.message });
-      const status = (error as { statusCode?: number }).statusCode;
-      if (status) return reply.code(status).send({ error: (error as Error).message });
-      throw error;
-    }
+  app.route({
+    method: ["GET", "POST"],
+    url: "/api/project-knowledge/science-review",
+    handler: async (req, reply) => {
+      const params = (req.method === "GET" ? req.query : (req.body ?? {})) as {
+        cwd?: unknown;
+        session_id?: unknown;
+        trigger?: unknown;
+        turn_id?: unknown;
+        message_id?: unknown;
+      };
+      if (
+        typeof params.cwd !== "string" ||
+        typeof params.session_id !== "string" ||
+        !params.session_id
+      )
+        return reply.code(400).send({ error: "cwd and session_id are required" });
+      const turnId =
+        typeof params.turn_id === "string" && params.turn_id ? params.turn_id : undefined;
+      const messageId =
+        typeof params.message_id === "string" && params.message_id ? params.message_id : undefined;
+      if (req.method === "GET" && !turnId && !messageId)
+        return reply.code(400).send({ error: "turn_id or message_id is required" });
+      if (params.trigger === "auto" && !turnId)
+        return reply.code(400).send({ error: "turn_id is required for automatic review" });
+      try {
+        if (req.method === "GET") {
+          return {
+            review: scienceReviewView(
+              await readScienceReview(memory, params.cwd, params.session_id, { turnId, messageId }),
+            ),
+          };
+        }
+        if (params.trigger === "auto" && !scienceReviewEnabled())
+          return { status: "skipped", reason: "science_review_disabled" };
+        const run = await queueScienceReview(memory, background, params.cwd, params.session_id, {
+          turnId,
+          messageId,
+          manual: params.trigger !== "auto" && Boolean(turnId || messageId),
+        });
+        return scienceReviewView(run);
+      } catch (error) {
+        if (error instanceof ApplicationError)
+          return reply.code(applicationErrorStatus(error)).send({ error: error.message });
+        const status = (error as { statusCode?: number }).statusCode;
+        if (status) return reply.code(status).send({ error: (error as Error).message });
+        throw error;
+      }
+    },
   });
   app.get("/api/project/archives", async (req) => {
     const cwd = await projectWorkspace((req.query as { cwd?: string }).cwd ?? ".");

@@ -36,6 +36,20 @@ it("validates a completed report and queues independent Science Review", async (
       ]),
     },
     executions: { list: vi.fn(async () => []) },
+    command: vi.fn(async () => ({
+      id: "run",
+      status: "completed",
+      executionIds: ["execution"],
+      results: [
+        {
+          record: {
+            id: "finding",
+            title: "Check the comparison",
+            body: "The reported value differs.",
+          },
+        },
+      ],
+    })),
   };
   const background = { enqueueScienceReview: vi.fn(async () => ({ id: "run", status: "queued" })) };
   registerProjectRoutes(
@@ -66,7 +80,47 @@ it("validates a completed report and queues independent Science Review", async (
       "/workspace",
       { id: "report", role: "assistant", text: report.trim() },
       expect.stringContaining("no executions"),
+      [],
     );
+    expect((await request({ session_id: "session", turn_id: "turn" })).json().status).toBe(
+      "queued",
+    );
+    expect(background.enqueueScienceReview).toHaveBeenLastCalledWith(
+      context,
+      "/workspace",
+      { id: "report", role: "assistant", text: report.trim() },
+      expect.any(String),
+      [],
+    );
+    expect(memory.executions.list).toHaveBeenLastCalledWith("/workspace", {
+      session_id: "session",
+      operation_id: "turn",
+      limit: 20,
+    });
+    const previous = await app.inject({
+      method: "GET",
+      url: "/api/project-knowledge/science-review",
+      query: { cwd: "/workspace", session_id: "session", turn_id: "turn" },
+    });
+    expect(previous.json()).toEqual({
+      review: {
+        id: "run",
+        status: "completed",
+        executionIds: ["execution"],
+        findings: [
+          { id: "finding", title: "Check the comparison", body: "The reported value differs." },
+        ],
+      },
+    });
+    expect(memory.command).toHaveBeenLastCalledWith(context, "run.scienceReview", {
+      messageId: "report",
+    });
+    const missing = await app.inject({
+      method: "GET",
+      url: "/api/project-knowledge/science-review",
+      query: { cwd: "/workspace", session_id: "session", turn_id: "missing" },
+    });
+    expect(missing.json()).toEqual({ review: null });
   } finally {
     await app.close();
   }

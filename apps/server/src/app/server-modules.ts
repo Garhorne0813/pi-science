@@ -214,7 +214,7 @@ export function createServerModules(
   const memoryBackground = new MemoryBackground(memory, sessions, jobs);
   sessions.configureScienceReview(async (cwd, sessionId, turnId, status) => {
     if (status === "completed" && scienceReviewEnabled())
-      await queueScienceReview(memory, memoryBackground, cwd, sessionId, turnId);
+      await queueScienceReview(memory, memoryBackground, cwd, sessionId, { turnId });
   });
   return {
     promptSubmissions,

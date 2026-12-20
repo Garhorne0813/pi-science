@@ -17,6 +17,7 @@ export type { MemoryCommand } from "../modules/memory/commands.js";
 import {
   MEMORY_APPEND_CANDIDATE_LIMIT,
   parseMemoryCommand,
+  scienceReviewKey,
   type MemoryAppendConflict,
   type MemoryCandidateVersion,
   type MemoryCommand,
@@ -1007,6 +1008,16 @@ class Transaction {
         r.endedAt = Date.now();
         this.updateRun(r);
         return this.runRecord(r.id);
+      }
+      case "run.scienceReview": {
+        if (!this.ctx.sessionId) return null;
+        const row = this.one<{ data: string }>(
+          "SELECT data FROM memory_background_runs WHERE owner_id=? AND project_id=? AND kind='science_review' AND logical_key=?",
+          this.ctx.ownerId,
+          this.ctx.projectId,
+          scienceReviewKey(this.ctx.projectId, this.ctx.sessionId, String(i.messageId)),
+        );
+        return row ? JSON.parse(row.data) : null;
       }
       case "run.get":
         return this.withUsage(this.runRecord(i.id));
