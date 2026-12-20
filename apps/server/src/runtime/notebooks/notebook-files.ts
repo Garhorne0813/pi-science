@@ -4,6 +4,7 @@ import { chmod, rename, unlink, writeFile, open } from "node:fs/promises";
 import { relative, sep, dirname } from "node:path";
 import { resolveWorkspaceFile } from "../../security/workspace-security.js";
 import { withFileWriteLock } from "../../storage/persistence.js";
+import { beginWorkspaceExecution } from "../artifacts/workspace-execution-capture.js";
 import type { SandboxPolicy } from "../sandbox/policy.js";
 import {
   applyNotebookEdits,
@@ -225,7 +226,14 @@ async function updateNotebook<T extends { document: NotebookDocument }>(
     const path = relativeNotebookPath(root, target);
     const applied = apply(normalizeNotebookDocument(parseNotebookDocument(raw), path));
     const serialized = serializeNotebookDocument(applied.document);
-    await writeNotebookAtomically(target, serialized, metadata.mode & 0o7777);
+    // Output persistence is a separate HTTP call after kernel execution.
+    // Register the document write so overlapping Bash cannot claim it.
+    const activity = await beginWorkspaceExecution(root);
+    try {
+      await writeNotebookAtomically(target, serialized, metadata.mode & 0o7777);
+    } finally {
+      await activity.close();
+    }
     return { ...applied, path, sha256: notebookSha256(serialized), serialized };
   });
 }
