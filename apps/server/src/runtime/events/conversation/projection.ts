@@ -301,7 +301,7 @@ export class ConversationProjection {
             ? {}
             : {
                 details:
-                  tool === "todo" ? boundedToolDetails(event.details) : safeValue(event.details),
+                  tool === "todo" || tool === "propose_plan" ? boundedToolDetails(event.details) : safeValue(event.details),
               }),
           endedAt: new Date().toISOString(),
         });

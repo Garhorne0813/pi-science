@@ -80,7 +80,9 @@ import { promptOperationId, userPrompt } from "../agent-message.js";
 import { notebookHarnessTools } from "./notebook-tools.js";
 import { citationVerifyTool } from "./citation-tool.js";
 import { citeEvidenceTool, readSourceEvidenceTool } from "./citation-evidence-tool.js";
-import { todoHarnessTool } from "./todo-tool.js";
+import { todoHarnessTool, todoStateAddress } from "./todo-tool.js";
+import { researchPlanTool } from "./research-plan-tool.js";
+import { REQUEST_RESEARCH_PLAN, researchPlanAddress } from "./research-plan-state.js";
 import { SubagentBridge, subagentHarnessTool, subagentControlTool } from "./subagent-tool.js";
 import { InteractionBridge } from "./interaction-bridge.js";
 import type { RequestEnvironment } from "./environment-bridge.js";
@@ -505,6 +507,7 @@ export class SessionRuntime {
               !candidateScoped && !options.delegatedAgent ? session.metadata.id : undefined,
             ),
             todoHarnessTool(session),
+            ...(interactive && !candidateScoped && !options.delegatedAgent ? [researchPlanTool(session, interactions)] : []),
             subagentControlTool(subagents),
             budgets.wrap(subagentHarnessTool(subagents)),
             ...notebookHarnessTools(
@@ -568,8 +571,15 @@ export class SessionRuntime {
         },
         context,
       );
+      if (interactive && !candidateScoped && !options.delegatedAgent) {
+        harness.hooks.on("before_tool", async ({ runId, toolName }, requestContext) => {
+          const plan = (await session.getValue(researchPlanAddress(runId), requestContext))?.value;
+          if (!plan || toolName === "propose_plan") return;
+          if (plan.status !== "approved") return { block: { reason: "This turn requires user approval of a research plan. Use propose_plan before executing." } };
+        });
+      }
       if (interactive) {
-        harness.hooks.on("transform_context", async ({ messages }, requestContext) => {
+        harness.hooks.on("transform_context", async ({ messages, runId, systemPrompt }, requestContext) => {
           let references = memoryClient ? await memoryClient.references(messages) : messages;
           const configuration = (await session.getValue(laneConfig("main"), requestContext))?.value;
           // Context loading is a read capability too. Never use the control plane
@@ -588,6 +598,13 @@ export class SessionRuntime {
               : { success: true };
             if (permission.success)
               references = [await workspaceInstructions(options.cwd), ...references];
+          }
+          const plan = (await session.getValue(researchPlanAddress(runId), requestContext))?.value;
+          if (plan?.status === "approved") {
+            const state = (await session.getValue(todoStateAddress("main"), requestContext))?.value?.state;
+            const open = state?.tasks.filter((task) => task.planId === plan.planId
+              && ["pending", "in_progress"].includes(task.status));
+            if (open?.length) return { messages: references, systemPrompt: `${systemPrompt}\n\nBefore the final reply, use todo.update to account for these open research steps: ${open.map((task) => `#${task.id}`).join(", ")}. Mark each completed, blocked, or skipped according to the results.` };
           }
           return { messages: references };
         });
@@ -654,6 +671,7 @@ export class SessionRuntime {
         "read_memory",
         "write_memory",
         ...workbenchNames,
+        "propose_plan",
       ])
         if (available.has(name) && !activeTools.includes(name)) activeTools.push(name);
       if (
@@ -1031,11 +1049,16 @@ export class SessionRuntime {
           const rawMessage = params.message;
           if (typeof rawMessage !== "string" || !rawMessage.trim())
             return { success: false, code: "invalid_message", error: "prompt message is required" };
+          const planRequested = REQUEST_RESEARCH_PLAN.test(rawMessage);
+          const body = planRequested ? rawMessage.replace(REQUEST_RESEARCH_PLAN, "").trimStart() : rawMessage;
+          if (!body.trim()) return { success: false, code: "invalid_message", error: "Research plan needs a task" };
+          if (planRequested && !(await this.lane.getActiveTools(context)).includes("propose_plan"))
+            return { success: false, code: "invalid_request", error: "Research plan review is unavailable in this session" };
           const clientMessageId =
             typeof params.client_message_id === "string" ? params.client_message_id : undefined;
           const operationId = clientMessageId
             ? promptOperationId(this.sessionId, clientMessageId)
-            : undefined;
+            : planRequested ? randomUUID() : undefined;
           const contentHash = clientMessageId
             ? createHash("sha256").update(rawMessage).digest("hex")
             : undefined;
@@ -1043,9 +1066,11 @@ export class SessionRuntime {
             const prior = await this.findUserDelivery(clientMessageId);
             if (prior) return { ...this.duplicateDelivery(prior, contentHash), operationId };
           }
-          const prepared = this.prepareMessage(rawMessage);
+          const prepared = this.prepareMessage(body);
           if (!prepared.ok) return { success: false, code: prepared.code, error: prepared.error };
-          const message = prepared.message;
+          const message = planRequested ? `/plan\n${prepared.message}` : prepared.message;
+          const plan = planRequested && operationId ? researchPlanAddress(operationId) : undefined;
+          if (plan) await this.session.setValue(plan, { status: "required", revision: 0 }, context);
           const admitted = await this.lane.accept(
             {
               kind: "prompt",
@@ -1057,7 +1082,10 @@ export class SessionRuntime {
             },
             context,
           );
-          if (!admitted.ok) return resultValue(admitted);
+          if (!admitted.ok) {
+            if (plan) await this.session.deleteValue(plan, context);
+            return resultValue(admitted);
+          }
           const acceptedId = admitted.value.operationId;
           await this.guardBudget(acceptedId);
           void this.driveWhenReady(acceptedId).catch(this.fatal); // A fresh worker resumes the durable operation.
@@ -1092,6 +1120,8 @@ export class SessionRuntime {
           const message = params.message;
           if (typeof message !== "string" || !message.trim())
             return { success: false, code: "invalid_message", error: "message is required" };
+          if (REQUEST_RESEARCH_PLAN.test(message))
+            return { success: false, code: "session_busy", error: "Start plan review after the current turn ends" };
           if (type === "follow_up") {
             const queued = await this.lane.followUp(message, undefined, context);
             if (queued.ok) this.backgroundContinuation?.interrupt();

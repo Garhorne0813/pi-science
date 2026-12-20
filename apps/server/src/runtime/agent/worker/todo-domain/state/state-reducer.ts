@@ -81,6 +81,7 @@ function taskChanged(before: Task, after: Task): boolean {
 		before.status !== after.status ||
 		before.description !== after.description ||
 		before.activeForm !== after.activeForm ||
+		before.note !== after.note ||
 		before.owner !== after.owner ||
 		!sameNumberList(before.blockedBy, after.blockedBy) ||
 		!sameRecord(before.metadata, after.metadata)
@@ -137,6 +138,7 @@ export function applyTaskMutation(state: TaskState, action: TaskAction, params: 
 				params.subject !== undefined ||
 				params.description !== undefined ||
 				params.activeForm !== undefined ||
+				params.note !== undefined ||
 				params.status !== undefined ||
 				params.owner !== undefined ||
 				params.metadata !== undefined ||
@@ -145,7 +147,7 @@ export function applyTaskMutation(state: TaskState, action: TaskAction, params: 
 			if (!hasMutation)
 				return errorResult(
 					state,
-					"update requires at least one mutable field: subject, description, activeForm, status, owner, metadata, addBlockedBy, or removeBlockedBy",
+					"update requires at least one mutable field",
 				);
 
 			let newStatus = current.status;
@@ -188,6 +190,7 @@ export function applyTaskMutation(state: TaskState, action: TaskAction, params: 
 			if (params.subject !== undefined) updated.subject = params.subject;
 			if (params.description !== undefined) updated.description = params.description;
 			if (params.activeForm !== undefined) updated.activeForm = params.activeForm;
+			if (params.note !== undefined) updated.note = params.note;
 			if (params.owner !== undefined) updated.owner = params.owner;
 			if (newBlockedBy.length) updated.blockedBy = newBlockedBy;
 			else delete updated.blockedBy;

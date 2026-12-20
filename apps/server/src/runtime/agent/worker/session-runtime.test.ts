@@ -102,18 +102,20 @@ async function approveBashOnce(
   });
 }
 
-function captureRequests(parts: Awaited<ReturnType<typeof runtime>>["parts"]) {
+function captureRequests(parts: Awaited<ReturnType<typeof runtime>>["parts"], script: AssistantMessage["content"][] = []) {
   const requests: ReturnType<typeof normalizeContext>[] = [];
   vi.spyOn(parts.models, "streamSimple").mockImplementation((model, request) => {
     requests.push(normalizeContext(request));
     const stream = createAssistantMessageEventStream();
+    const content = script[requests.length - 1] ?? [{ type: "text", text: "OK" }];
+    const reason = content.some((item) => item.type === "toolCall") ? "toolUse" : "stop";
     const message: AssistantMessage = {
       role: "assistant",
-      content: [{ type: "text", text: "OK" }],
+      content,
       api: model.api,
       provider: model.provider,
       model: model.id,
-      stopReason: "stop",
+      stopReason: reason,
       timestamp: Date.now(),
       usage: {
         input: 1,
@@ -125,11 +127,44 @@ function captureRequests(parts: Awaited<ReturnType<typeof runtime>>["parts"]) {
       },
     };
     stream.push({ type: "start", partial: { ...message, content: [] } });
-    stream.push({ type: "done", reason: "stop", message });
+    stream.push({ type: "done", reason, message });
     return stream;
   });
   return requests;
 }
+
+it("gates research work until the current plan is approved and imports its steps once", async () => {
+  const { instance, events, parts } = await runtime(undefined, { allowedTools: ["todo", "propose_plan"] });
+  const plan = { goal: "Compare two groups", steps: [{ subject: "Check the samples" }], deliverables: ["Comparison table"] };
+  const requests = captureRequests(parts, [
+    [{ type: "toolCall", id: "early", name: "todo", arguments: { action: "create", subject: "Too early" } }],
+    [{ type: "toolCall", id: "first-plan", name: "propose_plan", arguments: plan }],
+    [{ type: "toolCall", id: "revised-plan", name: "propose_plan", arguments: { ...plan, steps: [{ subject: "Check matched samples" }] } }],
+    [{ type: "toolCall", id: "accounted", name: "todo", arguments: { action: "update", id: 1, status: "blocked", note: "No matched samples" } }],
+  ]);
+  expect(await instance.command("prompt", { message: "/plan\nCompare two groups" })).toMatchObject({ success: true });
+  const decision = (callId: string) => vi.waitFor(() => {
+    const event = events.find((event) => event.type === "interaction.requested" && event.toolCallId === callId);
+    expect(event).toBeDefined();
+    return event!;
+  }, { timeout: 10000 });
+  const first = await decision("first-plan");
+  expect(JSON.stringify(requests[1]?.messages)).toContain("requires user approval");
+  expect(instance.notify("extension_ui_response", { id: first.id, value: "revise:Use matched samples" })).toMatchObject({ success: true });
+
+  const revised = await decision("revised-plan");
+  expect(revised).toMatchObject({ presentation: { titleParams: { revision: 2 } } });
+  expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: true, pendingInteraction: true } });
+  expect(instance.notify("extension_ui_response", { id: first.id, confirmed: true })).toMatchObject({ success: false });
+  expect(instance.notify("extension_ui_response", { id: revised.id, confirmed: true })).toMatchObject({ success: true });
+  expect(instance.notify("extension_ui_response", { id: revised.id, confirmed: true })).toMatchObject({ success: false });
+  await vi.waitFor(async () => {
+    expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
+  }, { timeout: 10000 });
+  const entries = await parts.lane.findEntries({ order: "newestFirst" }, context);
+  const finalTodo = entries.find((entry) => entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolCallId === "accounted");
+  expect(finalTodo).toMatchObject({ message: { details: { nextId: 2, tasks: [{ id: 1, subject: "Check matched samples", status: "blocked", note: "No matched samples" }] } } });
+});
 
 async function generate(
   instance: SessionRuntime,

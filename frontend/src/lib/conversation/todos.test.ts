@@ -90,6 +90,20 @@ describe("visibleTasks", () => {
 });
 
 describe("extractLatestTodoBatchSnapshot", () => {
+  it("shows the latest approved plan rather than the older imported steps", () => {
+    const older = { id: 1, subject: "Original step", status: "pending", planId: "first" };
+    const revised = { id: 2, subject: "Revised step", status: "pending", planId: "second" };
+    const blocks = [
+      todoBlock({ action: "create", tasks: [older], nextId: 2, planId: "first" }, { tool: "propose_plan", callId: "first" }),
+      todoBlock({ action: "create", tasks: [older, revised], nextId: 3, planId: "second" }, { tool: "propose_plan", callId: "second" }),
+      todoBlock({ action: "update", tasks: [older, { ...revised, status: "blocked", note: "No matched samples" }], nextId: 3 }, { callId: "update" }),
+    ];
+    expect(todoViewModel(blocks)).toMatchObject({
+      researchPlan: true,
+      allCompleted: true,
+      tasks: [{ id: 2, status: "blocked", note: "No matched samples" }],
+    });
+  });
   it("keeps consecutive creates in one plan but starts a new batch after the next user turn", () => {
     const firstTask = { id: 1, subject: "Old A", status: "completed" };
     const secondTask = { id: 2, subject: "Old B", status: "completed" };

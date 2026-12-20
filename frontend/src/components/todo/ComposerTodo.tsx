@@ -46,6 +46,7 @@ export function ComposerTodo() {
   if (!vm || vm.allCompleted || !vm.activeTask || vm.activeIndex === null) return null;
 
   const activeLabel = vm.activeTask.activeForm || vm.activeTask.subject;
+  const listLabel = t(vm.researchPlan ? "researchPlan.review" : "todo.title");
 
   return (
     <div className="relative z-40 mx-auto flex max-w-[var(--conversation-composer-width)] justify-center pb-2">
@@ -71,7 +72,7 @@ export function ComposerTodo() {
           <div
             id="composer-todo-preview"
             role="region"
-            aria-label={t("todo.title")}
+            aria-label={listLabel}
             className="absolute bottom-full left-1/2 w-max min-w-[240px] max-w-[min(380px,calc(100vw-48px))] -translate-x-1/2 pb-2"
           >
             <div className="ui-popover max-h-[min(42vh,360px)] overflow-y-auto rounded-card p-2 shadow-lg">
@@ -84,7 +85,7 @@ export function ComposerTodo() {
           type="button"
           aria-expanded={previewOpen}
           aria-controls="composer-todo-preview"
-          aria-label={`${t("todo.title")}: ${activeLabel}`}
+          aria-label={`${listLabel}: ${activeLabel}`}
           onPointerDown={(event) => { lastPointerTypeRef.current = event.pointerType; }}
           onClick={() => {
             // Mouse interaction is hover-only. Click remains a fallback for

@@ -100,6 +100,8 @@ export function useComposer(params: {
     composerRevisionRef.current += 1;
     updateComposerDraft(draftKey, () => EMPTY_COMPOSER_DRAFT);
   };
+  const [reviewPlan, updateReviewPlan] = useState(false);
+  const setReviewPlan = useCallback((value: boolean) => { composerRevisionRef.current += 1; updateReviewPlan(value); }, []);
   const validEntities = useMemo(() => validComposerEntities(input, entities), [input, entities]);
   const mentions = useMemo(() => validEntities.flatMap((entity) => entity.kind === "mention"
     ? [{ id: entity.id, name: entity.name, start: entity.start, end: entity.end }] : []), [validEntities]);
@@ -142,6 +144,7 @@ export function useComposer(params: {
     if (previousContext && previousContext.draftKey !== draftKey) {
       setCommandNotice(null);
       setDragOver(false);
+      setReviewPlan(false);
     }
 
     const adoptedRegionQuestionSession = Boolean((location.state as { preserveRegionQuestionDraft?: boolean } | null)?.preserveRegionQuestionDraft)
@@ -156,7 +159,7 @@ export function useComposer(params: {
       initializedDrafts.add(draftKey);
       if (!useRuntimeStore.getState().composerDrafts[draftKey]) setInput(initialDraft);
     }
-  }, [activeSessionId, conversationKey, cwd, draftKey, location.state, setInput]);
+  }, [activeSessionId, conversationKey, cwd, draftKey, location.state, setInput, setReviewPlan]);
 
   const uploadFiles = useCallback(async (fileList: FileList | File[]) => {
     const upload = Symbol();
@@ -220,7 +223,10 @@ export function useComposer(params: {
 
   const handleSend = async (options: { immediate?: boolean; steerRecoveryId?: string } = {}) => {
     const originalDraft = input;
-    const text = input.trim();
+    const draftText = input.trim();
+    const planCommand = /^\/plan(?:\s|$)/;
+    const planRequested = reviewPlan || planCommand.test(draftText);
+    const text = draftText.replace(planCommand, "").trimStart();
     const references = [...inlineReferences, ...workspaceReferences].filter((reference, index, all) =>
       all.findIndex((other) => other.cwd === reference.cwd && other.path === reference.path) === index);
     if (!selectedModel || (!text && files.length === 0 && references.length === 0 && !quote) || configuringModel) return;
@@ -239,11 +245,13 @@ export function useComposer(params: {
       // the first thing the server reads.
       if (quote) message = composeQuotedPrompt(quote, message);
       const mode = research.mode;
-      return mode ? `/skill:auto-research [Workflow: ${mode}]\n${message}` : message;
+      if (mode) message = `/skill:auto-research [Workflow: ${mode}]\n${message}`;
+      return planRequested ? `/plan\n${message}` : message;
     };
 
     const recoveryId = options.steerRecoveryId;
     if (working || recoveryId) {
+      if (planRequested) { toast(t("researchPlan.waitForIdle"), "error"); return; }
       // The queue is the default while a turn runs: ordinary Enter (or the send
       // button) appends to the queue so an accidental keystroke never reshapes
       // the running turn. Cmd/Ctrl+Enter is the explicit immediate delivery.
@@ -281,7 +289,7 @@ export function useComposer(params: {
 
     // A quote turns the message into a real prompt, so a slash command cannot
     // swallow it. The quote would otherwise be dropped without a trace.
-    if (!quote && text.startsWith("/") && mentions.length === 0 && files.length === 0 && references.length === 0) {
+    if (!planRequested && !quote && text.startsWith("/") && mentions.length === 0 && files.length === 0 && references.length === 0) {
       const commandRevision = composerRevisionRef.current;
       const slashResult = await runSlashCommand(text);
       if (slashResult === "requires-session") return;
@@ -302,6 +310,7 @@ export function useComposer(params: {
     const sentQuote = quote;
     clearDraft();
     research.setMode(null);
+    setReviewPlan(false);
     clearWorkspaceReferences(cwd, referenceScope);
     if (sentQuote) useMessageQuoteStore.getState().clearQuote(sentQuote.source);
     const sentRevision = composerRevisionRef.current;
@@ -328,6 +337,7 @@ export function useComposer(params: {
         if (composer?.draftKey !== draftKey || composerRevisionRef.current !== sentRevision || state.composerDrafts[draftKey]) return;
         updateComposerDraft(draftKey, () => ({ value: originalDraft, files: sentFiles, entities: sentEntities }));
         research.setMode(sentResearchMode);
+        setReviewPlan(reviewPlan);
         sentReferences.forEach((reference) => useUiStore.getState().addWorkspaceReference(reference));
         // The quote is restored with the draft it was sent with, and only then:
         // a user who already typed something new owns the composer again.
@@ -374,7 +384,7 @@ export function useComposer(params: {
 
   return {
     input, setInput, entities, setEntities, mentions, files, setFiles, dragOver, setDragOver,
-    fileInputRef, inputRef, composingRef, workspaceReferences, quote, commandNotice,
+    fileInputRef, inputRef, composingRef, workspaceReferences, quote, commandNotice, reviewPlan, setReviewPlan,
     handleSend, handleKeyDown, handleDrop, handleDragOver, handleFilePick,
   };
 }

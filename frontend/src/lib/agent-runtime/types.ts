@@ -158,7 +158,7 @@ export interface RuntimeState {
   retryQueuedMessage: (entryId: string) => Promise<void>;
   abort: () => Promise<void>;
   setModel: (model: string, thinking?: string) => Promise<string | null>;
-  respondToInteraction: (response: { value?: string; confirmed?: boolean; cancelled?: boolean; alwaysAllow?: boolean }) => Promise<void>;
+  respondToInteraction: (response: { value?: string; confirmed?: boolean; cancelled?: boolean; alwaysAllow?: boolean }, expectedRequestId?: string) => Promise<void>;
   loadSessions: (cwd?: string) => Promise<SessionInfo[]>;
   loadMoreSessions: () => Promise<number>;
   loadSession: (sessionId: string) => Promise<void>;

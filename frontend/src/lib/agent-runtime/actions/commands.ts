@@ -99,8 +99,10 @@ export function createCommandActions(set: SetState, get: GetState): Pick<Runtime
         throw error;
       }
     },
-    respondToInteraction: (response: { value?: string; confirmed?: boolean; cancelled?: boolean; alwaysAllow?: boolean }) => {
+    respondToInteraction: (response: { value?: string; confirmed?: boolean; cancelled?: boolean; alwaysAllow?: boolean }, expectedRequestId?: string) => {
       const { activeSessionId, cwd, pendingInteraction } = get();
+      if (expectedRequestId && pendingInteraction?.requestId !== expectedRequestId)
+        return Promise.reject(new Error("This interaction is no longer pending"));
       if (!activeSessionId || !pendingInteraction) return Promise.resolve();
       const requestId = pendingInteraction.requestId;
       const key = interactionResponseKey(cwd, activeSessionId, requestId);

@@ -8,12 +8,14 @@
 
 import type { ThreadBlock } from "../../types/thread";
 
-export type TodoStatus = "pending" | "in_progress" | "completed" | "deleted";
+export type TodoStatus = "pending" | "in_progress" | "completed" | "blocked" | "skipped" | "deleted";
 
 export interface TodoTask {
   id: number;
   subject: string;
   description?: string;
+  note?: string;
+  planId?: string;
   status: TodoStatus;
   /** Ids of tasks this task depends on (from the rpiv-todo dependency graph). */
   blockedBy?: number[];
@@ -34,6 +36,7 @@ interface TodoToolDetails {
   tasks?: unknown;
   nextId?: unknown;
   error?: unknown;
+  planId?: unknown;
 }
 
 function snapshotFromDetails(details: TodoToolDetails): TodoSnapshot {
@@ -49,7 +52,7 @@ function snapshotFromDetails(details: TodoToolDetails): TodoSnapshot {
 export function extractTodoSnapshot(blocks: ThreadBlock[]): TodoSnapshot | null {
   let snapshot: TodoSnapshot | null = null;
   for (const block of blocks) {
-    if (block.kind !== "tool" || block.tool !== "todo") continue;
+    if (block.kind !== "tool" || (block.tool !== "todo" && block.tool !== "propose_plan")) continue;
     const details = block.details as TodoToolDetails | undefined;
     if (!details || !Array.isArray(details.tasks)) continue;
     snapshot = snapshotFromDetails(details);
@@ -75,13 +78,19 @@ export function extractLatestTodoBatchSnapshot(blocks: ThreadBlock[]): TodoSnaps
       createdInCurrentTurn = false;
       continue;
     }
-    if (block.kind !== "tool" || block.tool !== "todo") continue;
+    if (block.kind !== "tool" || (block.tool !== "todo" && block.tool !== "propose_plan")) continue;
     const details = block.details as TodoToolDetails | undefined;
     if (!details || !Array.isArray(details.tasks)) continue;
 
     const current = snapshotFromDetails(details);
     const previous = latest;
     latest = current;
+
+    if (typeof details.planId === "string") {
+      batchIds = new Set(current.tasks.filter((task) => task.planId === details.planId).map((task) => task.id));
+      createdInCurrentTurn = true;
+      continue;
+    }
 
     if (details.action === "clear" || current.tasks.length === 0) {
       batchIds = new Set();
@@ -135,6 +144,7 @@ export interface TodoViewModel {
   /** Number of visible tasks whose dependencies are still unfinished. */
   blockedCount: number;
   allCompleted: boolean;
+  researchPlan: boolean;
 }
 
 /** Build the widget view model from thread blocks; null when the thread has
@@ -145,6 +155,7 @@ export function todoViewModel(blocks: ThreadBlock[]): TodoViewModel | null {
   const tasks = visibleTasks(snapshot);
   if (tasks.length === 0) return null;
   const completed = tasks.filter((task) => task.status === "completed").length;
+  const accountedFor = tasks.filter((task) => ["completed", "blocked", "skipped"].includes(task.status)).length;
   const byId = new Map(tasks.map((task) => [task.id, task]));
   const activeTask = tasks.find((task) => task.status === "in_progress")
     ?? tasks.find((task) => task.status === "pending")
@@ -160,6 +171,7 @@ export function todoViewModel(blocks: ThreadBlock[]): TodoViewModel | null {
       const dependency = byId.get(id);
       return dependency !== undefined && dependency.status !== "completed";
     })).length,
-    allCompleted: completed === tasks.length,
+    allCompleted: accountedFor === tasks.length,
+    researchPlan: tasks.every((task) => Boolean(task.planId)),
   };
 }

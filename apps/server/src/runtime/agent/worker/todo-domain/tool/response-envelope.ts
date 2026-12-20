@@ -47,6 +47,7 @@ function formatGetLines(task: Task, state: TaskState): string {
 	const blocks = deriveBlocks(state.tasks).get(task.id) ?? [];
 	const lines = [`#${task.id} [${task.status}] ${sanitizeTerminalText(task.subject)}`];
 	if (task.description) lines.push(`  description: ${sanitizeTerminalText(task.description)}`);
+	if (task.note) lines.push(`  note: ${sanitizeTerminalText(task.note)}`);
 	if (task.activeForm) lines.push(`  activeForm: ${sanitizeTerminalText(task.activeForm)}`);
 	if (task.blockedBy?.length) {
 		lines.push(`  blockedBy: ${task.blockedBy.map((id) => `#${id}`).join(", ")}`);

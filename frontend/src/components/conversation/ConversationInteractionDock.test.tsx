@@ -13,6 +13,27 @@ const questionnaire: PendingQuestionnaire = { toolCallId: "tool-1", questions: [
 const form = () => screen.getByRole("region", { name: /Choose (a mode|outputs)/ });
 
 describe("compact ConversationInteractionDock", () => {
+  it("binds plan decisions to the displayed version after a revised card arrives", () => {
+    const onRespond = vi.fn();
+    const plan: PendingInteraction = {
+      requestId: "plan-1", method: "confirm", title: "Research plan",
+      presentation: {
+        titleKey: "researchPlan.title", titleParams: { revision: 1 },
+        messageParams: { goal: "Compare two groups", steps: "Check samples", deliverables: "Comparison table" },
+      },
+    };
+    const view = render(<ConversationInteractionDock interaction={plan} questionnaire={null} onRespond={onRespond} />);
+    expect(screen.getByRole("heading", { name: "Research plan · v1" })).toBeInTheDocument();
+    expect(screen.getByText("Comparison table")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Request changes" })).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox", { name: "What should change?" }), { target: { value: "Use matched samples" } });
+    fireEvent.click(screen.getByRole("button", { name: "Request changes" }));
+    expect(onRespond).toHaveBeenLastCalledWith({ value: "revise:Use matched samples" }, "plan-1");
+    view.rerender(<ConversationInteractionDock interaction={{ ...plan, requestId: "plan-2", presentation: { ...plan.presentation!, titleParams: { revision: 2 } } }} questionnaire={null} onRespond={onRespond} />);
+    expect(screen.getByRole("heading", { name: "Research plan · v2" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Approve plan" }));
+    expect(onRespond).toHaveBeenLastCalledWith({ confirmed: true }, "plan-2");
+  });
   it("waits for a matching pair, never renders an actionable stale form, and removes expired prompts", () => {
     const props = { interaction, questionnaire, onRespond: vi.fn() };
     const view = render(<ConversationInteractionDock {...props} interaction={null} questionnaire={null} />);

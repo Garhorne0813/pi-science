@@ -45,7 +45,8 @@ export const MSG_NO_TODOS = "No todos yet. Ask the agent to add some!";
 // Public domain types
 // ---------------------------------------------------------------------------
 
-export type TaskStatus = "pending" | "in_progress" | "completed" | "deleted";
+export const TASK_STATUSES = ["pending", "in_progress", "completed", "blocked", "skipped", "deleted"] as const;
+export type TaskStatus = typeof TASK_STATUSES[number];
 
 export type TaskAction = "create" | "update" | "list" | "get" | "delete" | "clear";
 
@@ -54,6 +55,8 @@ export interface Task {
 	subject: string;
 	description?: string;
 	activeForm?: string;
+	note?: string;
+	planId?: string;
 	status: TaskStatus;
 	blockedBy?: number[];
 	owner?: string;
@@ -84,6 +87,7 @@ export interface TaskMutationParams {
 	subject?: string;
 	description?: string;
 	activeForm?: string;
+	note?: string;
 	status?: TaskStatus;
 	blockedBy?: number[];
 	addBlockedBy?: number[];
@@ -109,11 +113,12 @@ export const TodoParamsSchema = Type.Object({
 		}),
 	),
 	status: Type.Optional(
-		StringEnum(["pending", "in_progress", "completed", "deleted"] as const, {
+		StringEnum(TASK_STATUSES, {
 			description:
-				"Set this task's status (update): one of pending, in_progress, completed, deleted. When action is list, filters returned tasks by this status.",
+				"Update a task or filter the list. Use blocked for work that cannot proceed and skipped for work intentionally omitted.",
 		}),
 	),
+	note: Type.Optional(Type.String({ maxLength: 500, description: "Brief result or reason the task was blocked or skipped (update only)." })),
 	blockedBy: Type.Optional(
 		Type.Array(Type.Number(), {
 			description: "Initial blockedBy ids (create only)",
