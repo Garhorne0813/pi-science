@@ -574,7 +574,7 @@ describe.skipIf(process.env.PI_SCIENCE_SANDBOX_TEST !== "1" || process.platform 
           sandbox_policy_id: expect.any(String),
           environment_revision_id: "test-rev",
         });
-        expect(execution?.files.written.map((entry) => entry.path)).toContain(
+        expect(execution?.result.workspace_changes_observed).toContain(
           "research/study/candidates/one/work/result.txt",
         );
         const notebookPath = "research/study/candidates/one/work/run.ipynb";

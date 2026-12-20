@@ -19,9 +19,9 @@ import { bashDependencies, SANDBOX_RUNTIME } from "../../sandbox/settings.js";
 import { executionGrantPolicy } from "../../sandbox/execution-grants.js";
 import { type SandboxIdentity } from "./confined-read-tool.js";
 import { toolEnvironment } from "../agent-runtime-environment.js";
-import { snapshotSandboxOutputs, sandboxArtifactCapture } from "../../sandbox/artifacts.js";
+import { snapshotSandboxOutputs } from "../../sandbox/artifacts.js";
 import { diffWorkspaceSnapshots } from "../../artifacts/workspace-artifact-snapshot.js";
-import { publishWorkspaceArtifactsDetailed } from "../../artifacts/workspace-artifact-publisher.js";
+import { previewWorkspaceChanges } from "../../executions/workspace-change-preview.js";
 import { ToolProgressCollector } from "./progress/collector.js";
 import { DEFAULT_PROGRESS_ADAPTERS } from "./progress/registry.js";
 import { readToolProgressStream } from "./tool-progress-stream.js";
@@ -189,33 +189,7 @@ export function sandboxBashTool(
           const after = before ? await snapshotSandboxOutputs(identity.cwd, policy) : null;
           const diff =
             before && after ? diffWorkspaceSnapshots(before, after) : { created: [], modified: [] };
-          const entries = [...diff.created, ...diff.modified];
-          const published = await publishWorkspaceArtifactsDetailed(
-            identity.cwd,
-            entries.map((entry) => entry.path),
-            {
-              tool: "bash",
-              executionId,
-              sessionId: identity.sessionId,
-              ...(policy.mode === "required"
-                ? { captureFile: sandboxArtifactCapture(identity.cwd, policy) }
-                : {}),
-            },
-          );
-          return {
-            files: {
-              written: entries.map((entry) => ({
-                path: entry.path,
-                detection: "snapshot" as const,
-              })),
-            },
-            artifacts: published.artifacts.map((artifact) => ({
-              artifact_id: artifact.artifact_id,
-              version: artifact.version,
-              relation: "output" as const,
-            })),
-            failures: published.failures,
-          };
+          return [...diff.created, ...diff.modified].map(({ path }) => path);
         };
         const executions = await getExecutions();
         try {
@@ -400,7 +374,7 @@ export function sandboxBashTool(
                 : part,
             ),
           };
-          const evidence = await outputs();
+          const observedPaths = await outputs();
           await executions.finish(identity.cwd, executionId, {
             status: "succeeded",
             producer: "bash",
@@ -412,12 +386,14 @@ export function sandboxBashTool(
                 .map((part) => (part.type === "text" ? part.text : ""))
                 .join("\n")
                 .slice(0, 16 * 1024),
-              ...(evidence.failures.length ? { artifact_publish_errors: evidence.failures } : {}),
+              workspace_changes_observed: observedPaths,
             },
-            files: evidence.files,
-            artifacts: evidence.artifacts,
           });
-          const references = { execution_id: executionId, artifact_refs: evidence.artifacts };
+          const references = {
+            execution_id: executionId,
+            artifact_refs: [],
+            ...previewWorkspaceChanges(observedPaths),
+          };
           const details = {
             ...result.details,
             execution_id: executionId,
@@ -428,7 +404,7 @@ export function sandboxBashTool(
               ? { exit_code: outcome.exitCode, exitCode: outcome.exitCode }
               : {}),
           };
-          return binding || evidence.artifacts.length
+          return binding || observedPaths.length
             ? {
                 ...result,
                 content: [
@@ -448,7 +424,7 @@ export function sandboxBashTool(
             (context.abortSignal?.reason instanceof Error &&
               context.abortSignal.reason.message === "Execution time budget exhausted");
           if (started) {
-            const evidence = await outputs();
+            const observedPaths = await outputs();
             await executions.finish(identity.cwd, executionId, {
               status: timedOut
                 ? "timed_out"
@@ -461,13 +437,11 @@ export function sandboxBashTool(
                 ...evidencePolicy,
                 ...(outcome.exitCode !== undefined ? { exit_code: outcome.exitCode } : {}),
                 ...(outcome.errorCode ? { execution_error_code: outcome.errorCode } : {}),
-                ...(evidence.failures.length ? { artifact_publish_errors: evidence.failures } : {}),
+                workspace_changes_observed: observedPaths,
               },
-              files: evidence.files,
-              artifacts: evidence.artifacts,
             });
             throw new Error(
-              `${message}\n${JSON.stringify({ execution_id: executionId, artifact_refs: evidence.artifacts })}`,
+              `${message}\n${JSON.stringify({ execution_id: executionId, artifact_refs: [], ...previewWorkspaceChanges(observedPaths) })}`,
               { cause: error },
             );
           }

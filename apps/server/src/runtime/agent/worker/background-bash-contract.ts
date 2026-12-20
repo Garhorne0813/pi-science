@@ -48,6 +48,13 @@ export const backgroundExecutionOperationSchema = z.discriminatedUnion("action",
     })
     .strict(),
   z.object({ action: z.literal("execution_status"), executionId }).strict(),
+  z
+    .object({
+      action: z.literal("execution_observations"),
+      executionId,
+      offset: z.number().int().min(0).max(1_000_000),
+    })
+    .strict(),
   z.object({ action: z.literal("execution_cancel"), executionId }).strict(),
 ]);
 export type BackgroundExecutionOperation = z.infer<typeof backgroundExecutionOperationSchema>;
@@ -71,7 +78,11 @@ export const backgroundExecutionResultSchema = z.object({
   stdout: z.string().optional(),
   stderr: z.string().optional(),
   output: z.string().optional(),
-  workspace_changes_observed: z.array(z.string()).optional(),
+  workspace_changes_observed: z.array(z.string()).max(16).optional(),
+  workspace_changes_total: z.number().int().nonnegative().optional(),
+  workspace_changes_path_truncated: z.boolean().optional(),
+  workspace_changes_truncated: z.boolean().optional(),
+  workspace_changes_next_offset: z.number().int().nonnegative().optional(),
   artifact_refs: z
     .array(
       z.object({

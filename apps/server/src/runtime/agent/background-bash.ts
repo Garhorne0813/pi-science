@@ -1,3 +1,4 @@
+import { previewWorkspaceChanges } from "../executions/workspace-change-preview.js";
 import { createHash } from "node:crypto";
 import type { HandleBackgroundExecution } from "./agent-runtime-client.js";
 import type { BackgroundExecutionResult } from "./worker/background-bash-contract.js";
@@ -79,6 +80,7 @@ export function backgroundBashHandler(
 
     const view = (
       record: Awaited<ReturnType<ExecutionRepository["get"]>>,
+      includeObservations = true,
     ): BackgroundExecutionResult | null => {
       if (
         !record ||
@@ -111,9 +113,9 @@ export function backgroundBashHandler(
                 .cell_execution_ids as BackgroundExecutionResult["cell_execution_ids"],
             }
           : {}),
-        workspace_changes_observed: record.result.workspace_changes_observed as
-          | string[]
-          | undefined,
+        ...(includeObservations
+          ? previewWorkspaceChanges(record.result.workspace_changes_observed)
+          : {}),
         artifact_refs: record.artifacts
           .filter((artifact) => artifact.relation === "output")
           .map((artifact) => ({ ...artifact, relation: "output" as const })),
@@ -125,7 +127,7 @@ export function backgroundBashHandler(
         limit: 100,
         background: true,
       });
-      return records.map(view).filter((record) => record !== null);
+      return records.map((record) => view(record, false)).filter((record) => record !== null);
     }
 
     if (operation.action === "execution_wait_for_run") {
@@ -164,6 +166,19 @@ export function backgroundBashHandler(
     }
 
     const execution = await executions.get(cwd, operation.executionId);
+    if (operation.action === "execution_observations") {
+      if (execution?.correlation.session_id !== sessionId)
+        throw new Error("Execution not found in this session");
+      return {
+        execution_id: execution.execution_id,
+        status: execution.status,
+        ...previewWorkspaceChanges(
+          execution.result.workspace_changes_observed ?? [],
+          operation.offset,
+          true,
+        ),
+      };
+    }
     const result = view(execution);
     if (!execution || !result) throw new Error("Background execution not found in this session");
     if (isBackgroundNotebook(execution)) {

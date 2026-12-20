@@ -12,7 +12,10 @@ import {
 import { ownerProcessIdentity } from "../jobs/job-lease-manager.js";
 import { authorizeKernelPolicy } from "../sandbox/kernel-authorization.js";
 import { isWithin } from "../sandbox/policy.js";
-import { notebookApiRequest, runNotebookCells } from "../shared/extensions/pi-science-notebook.js";
+import {
+  notebookApiRequest,
+  runWorkspaceNotebookCells,
+} from "../shared/extensions/pi-science-notebook.js";
 import { withWorkspaceAdmission } from "../workspace/workspace-lifecycle.js";
 import type { BackgroundExecutionOperation } from "./worker/background-bash-contract.js";
 import { workspaceIdentity } from "./workspace-session-identity.js";
@@ -90,9 +93,6 @@ export class BackgroundNotebookRuns {
       const path = await realpath(resolve(root, operation.params.path));
       if (!isWithin(root, path))
         throw new Error("Background notebook must be inside the workspace");
-      const kernelInstanceId = `background-${createHash("sha256")
-        .update(JSON.stringify([sessionId, path]))
-        .digest("hex")}`;
       const params = { ...operation.params, path: relative(root, path) };
       const id = executionIdFor(
         "background-notebook",
@@ -145,7 +145,7 @@ export class BackgroundNotebookRuns {
         try {
           const signal = AbortSignal.any([controller.signal, timeout, budgetController.signal]);
           await waitForNotebook(previous, signal);
-          await this.run(cwd, sessionId, id, { ...operation, params }, kernelInstanceId, signal);
+          await this.run(cwd, sessionId, id, { ...operation, params }, signal);
         } finally {
           await stopBudgetWatch();
           this.active.delete(id);
@@ -221,7 +221,6 @@ export class BackgroundNotebookRuns {
     sessionId: string,
     id: string,
     operation: Submission,
-    kernelInstanceId: string,
     signal: AbortSignal,
   ): Promise<void> {
     let progress = { current: 0, total: operation.params.cell_ids.length };
@@ -237,7 +236,7 @@ export class BackgroundNotebookRuns {
     try {
       signal.throwIfAborted();
       if ((await this.executions.get(cwd, id))?.status !== "running") return;
-      const result = await runNotebookCells(
+      const result = await runWorkspaceNotebookCells(
         id,
         operation.params,
         signal,
@@ -245,8 +244,6 @@ export class BackgroundNotebookRuns {
         {
           cwd,
           sessionId,
-          kernelInstanceId,
-          observeWorkspaceChanges: true,
           sandboxGrant: operation.grant,
           onCell: async (cell, measurement) => {
             const execution = executionRecordSchema.safeParse(cell.execution);

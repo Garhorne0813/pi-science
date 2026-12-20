@@ -1,3 +1,4 @@
+import { BACKGROUND_CONTEXT, NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -21,6 +22,7 @@ import { workerKernelGrant } from "../sandbox/kernel-authorization.js";
 import type { WorkspaceEnvironmentService } from "../workspace/workspace-environment.js";
 import { backgroundBashHandler } from "./background-bash.js";
 import { BackgroundNotebookRuns } from "./background-notebook.js";
+import { notebookHarnessTools } from "./worker/notebook-tools.js";
 import type { BackgroundExecutionOperation } from "./worker/background-bash-contract.js";
 
 const token = "fixture-internal-token";
@@ -121,6 +123,27 @@ it
           cells,
         });
       const session = "notebook-owner";
+      vi.stubEnv("PI_SCIENCE_BACKEND_URL", backendUrl);
+      vi.stubEnv("PI_SCIENCE_INTERNAL_TOKEN", token);
+      const env = new NodeExecutionEnv({ cwd });
+      const syncTool = notebookHarnessTools(cwd, session).find(
+        ({ name }) => name === "notebook_run",
+      )!;
+      const runSync = (path: string, id: string) =>
+        syncTool.execute(
+          id,
+          { path, cell_ids: [id] },
+          () => undefined,
+          { env },
+          {
+            operationId: id,
+            invocationId: id,
+            turnId: id,
+            getMemo: async () => undefined,
+            setMemo: async () => {},
+          },
+          BACKGROUND_CONTEXT,
+        );
       const submit = async (
         path: string,
         id: string,
@@ -226,6 +249,28 @@ it
       await vi.waitFor(() => expect(kernels.hasOwner(cwd, session)).toBe(false));
       workerPresent = true;
 
+      const mixedPath = "mixed.ipynb";
+      await writeFile(
+        join(cwd, mixedPath),
+        notebook([
+          cell("initialize", "value = 41"),
+          cell(
+            "increment",
+            "from pathlib import Path\nimport time\nPath('mixed-entered').write_text('ready')\nwhile not Path('mixed-release').exists(): time.sleep(0.03)\nvalue += 1",
+          ),
+          cell("report", "print(value)"),
+        ]),
+      );
+      expect((await runSync(mixedPath, "initialize")).content[0]).toMatchObject({
+        text: expect.stringContaining("succeeded"),
+      });
+      const increment = await submit(mixedPath, "increment", ["increment"]);
+      await waitForFile("mixed-entered");
+      const report = runSync(mixedPath, "report");
+      await writeFile(join(cwd, "mixed-release"), "");
+      expect((await report).content[0]).toMatchObject({ text: expect.stringContaining("stdout:\n42") });
+      expect(await executions.get(cwd, increment)).toMatchObject({ status: "succeeded" });
+
       const observerPath = "observer.ipynb";
       await writeFile(
         join(cwd, observerPath),
@@ -245,6 +290,25 @@ it
       );
       const bash = backgroundBashHandler(jobs, executions, events, runner);
       const signal = new AbortController().signal;
+      // Use a different notebook so both readers span the managed Bash write.
+      await writeFile(
+        join(cwd, "sync-reader.ipynb"),
+        notebook([
+          cell(
+            "read-only",
+            "from pathlib import Path\nimport time\nwhile not Path('sync-release').exists(): time.sleep(0.03)\nprint('done')",
+          ),
+        ]),
+      );
+      const reader = runSync("sync-reader.ipynb", "read-only");
+      let readerId = "";
+      await vi.waitFor(async () => {
+        const cell = (await executions.list(cwd)).find(
+          (record) => record.request.cell_id === "read-only",
+        );
+        expect(cell?.status).toBe("running");
+        readerId = cell!.execution_id;
+      });
       const writer = await bash(
         cwd,
         session,
@@ -279,6 +343,14 @@ it
           artifact_refs: [],
         }),
       );
+      await writeFile(join(cwd, "sync-release"), "");
+      expect((await reader).content[0]).toMatchObject({ text: expect.stringContaining("done") });
+      expect(await executions.get(cwd, readerId)).toMatchObject({
+        status: "succeeded",
+        result: { workspace_changes_observed: expect.arrayContaining(["results.csv"]) },
+        files: { written: [] },
+        artifacts: [],
+      });
       await writeFile(join(cwd, "observer-release"), "");
       await vi.waitFor(
         async () =>
@@ -291,6 +363,8 @@ it
         { timeout: 5000 },
       );
       expect(kernels.hasOwner(cwd, session)).toBe(true);
+
+      await env.cleanup(BACKGROUND_CONTEXT);
 
       const conflictPath = "conflict.ipynb";
       await writeFile(

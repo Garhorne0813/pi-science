@@ -1,7 +1,9 @@
 import type { AgentHarnessTool, NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
 import type { TSchema } from "typebox";
 import { withTaskDescription } from "./task-description.js";
-import registerNotebookTools from "../../shared/extensions/pi-science-notebook.js";
+import registerNotebookTools, {
+  runWorkspaceNotebookCells,
+} from "../../shared/extensions/pi-science-notebook.js";
 import { realpath, lstat } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
 import { isWithin } from "../../sandbox/policy.js";
@@ -181,7 +183,8 @@ export function notebookHarnessTools(
             true,
           );
         }
-        const result = await tool.execute(toolCallId, params, context.abortSignal, onUpdate, {
+        const execute = tool.name === "notebook_run" ? runWorkspaceNotebookCells : tool.execute;
+        const result = await execute(toolCallId, params, context.abortSignal, onUpdate, {
           cwd,
           sessionId,
           sandboxGrant,

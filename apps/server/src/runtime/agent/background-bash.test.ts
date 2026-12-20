@@ -77,7 +77,7 @@ it.skipIf(process.platform === "win32").each(modes)(
         { cwd, sessionId },
         {},
         async () => [],
-        undefined,
+        async () => executions,
         undefined,
         interactions,
         request,
@@ -145,6 +145,34 @@ it.skipIf(process.platform === "win32").each(modes)(
         expect(await request(observerStatus)).toMatchObject({ stdout: "observing\n" }),
       );
       await new ExecutionBudgetLedger(cwd, "observer-operation").cancelOperation();
+      const liveSyncOutput = vi.fn();
+      const syncObserver = bash.execute(
+        "sync-observer",
+        {
+          command: "printf 'sync-reader\\n'; while [[ ! -e sync-release ]]; do sleep .05; done",
+          description: "Wait without writing",
+          timeout: 10,
+        },
+        (snapshot) => liveSyncOutput(snapshot),
+        { env },
+        {
+          operationId: "sync-observer",
+          invocationId: "sync-observer",
+          turnId: "turn",
+          getMemo: async () => undefined,
+          setMemo: async () => {},
+        },
+        BACKGROUND_CONTEXT,
+      );
+      await vi.waitFor(() =>
+        expect(liveSyncOutput).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.arrayContaining([
+              expect.objectContaining({ text: expect.stringContaining("sync-reader") }),
+            ]),
+          }),
+        ),
+      );
       const continuation = request({ action: "execution_wait_for_run", operationId, seen: [] });
       await writeFile(join(cwd, "ready"), "");
       expect(await continuation).toEqual([
@@ -172,6 +200,17 @@ it.skipIf(process.platform === "win32").each(modes)(
       });
       expect(await readFile(join(cwd, "result.txt"), "utf8")).toBe("once\n");
       expect((await executions.get(cwd, job.execution_id))?.files.written).toEqual([]);
+      await writeFile(join(cwd, "sync-release"), "");
+      const syncResult = await syncObserver;
+      expect(syncResult.details).toMatchObject({
+        workspace_changes_observed: expect.arrayContaining(["result.txt"]),
+        artifact_refs: [],
+      });
+      const syncId = (syncResult.details as { execution_id: string }).execution_id;
+      expect(await executions.get(cwd, syncId)).toMatchObject({
+        files: { written: [] },
+        artifacts: [],
+      });
       await writeFile(join(cwd, "observer-release"), "");
       await vi.waitFor(async () =>
         expect(await request(observerStatus)).toMatchObject({
@@ -186,6 +225,36 @@ it.skipIf(process.platform === "win32").each(modes)(
         sessionId,
         expect.objectContaining({ executionId: job.execution_id, status: job.execution_id }),
       );
+
+      const paths = Array.from(
+        { length: 1000 },
+        (_, index) => `results/${index}-${"界".repeat(80)}.csv`,
+      );
+      await executions.publishBackgroundJobUpdate(cwd, job.execution_id, paths);
+      const preview = await request(status);
+      if (Array.isArray(preview)) throw new Error("Expected one Bash execution");
+      expect(preview).toMatchObject({
+        workspace_changes_total: 1000,
+        workspace_changes_truncated: true,
+      });
+      expect(
+        Buffer.byteLength(JSON.stringify(preview.workspace_changes_observed)),
+      ).toBeLessThanOrEqual(2048);
+      const offset = preview.workspace_changes_next_offset!;
+      expect(offset).toBeGreaterThan(0);
+      const page = {
+        action: "execution_observations",
+        executionId: job.execution_id,
+        offset,
+      } as const;
+      expect(await request(page)).toMatchObject({
+        workspace_changes_observed: paths.slice(offset, offset + 16),
+        workspace_changes_next_offset: offset + 16,
+      });
+      await expect(handler(cwd, "other-session", page, signal)).rejects.toThrow("not found");
+      expect(
+        (await executions.get(cwd, job.execution_id))?.result.workspace_changes_observed,
+      ).toEqual(paths);
 
       const nextOperation = "cancel-operation";
       await new ExecutionBudgetLedger(cwd, nextOperation).configure({});
@@ -224,7 +293,7 @@ it.skipIf(process.platform === "win32").each(modes)(
       await vi.waitFor(async () =>
         expect(await request(attachedStatus)).toMatchObject({ status: "cancelled" }),
       );
-      expect(jobs.hasConversationBash(cwd, sessionId)).toBe(false);
+      await vi.waitFor(() => expect(jobs.hasConversationBash(cwd, sessionId)).toBe(false));
     } finally {
       await env.cleanup(BACKGROUND_CONTEXT);
       await jobs.shutdown();

@@ -1,15 +1,8 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import {
-  diffWorkspaceSnapshots,
-  type WorkspaceDiff,
-} from "../artifacts/workspace-artifact-snapshot.js";
-import {
-  publishWorkspaceArtifactsDetailed,
-  type WorkspaceArtifactPublishFailure,
-} from "../artifacts/workspace-artifact-publisher.js";
+import { diffWorkspaceSnapshots } from "../artifacts/workspace-artifact-snapshot.js";
 import type { ExecutionRepository } from "../executions/execution-repository.js";
-import { snapshotSandboxOutputs, sandboxArtifactCapture } from "../sandbox/artifacts.js";
+import { snapshotSandboxOutputs } from "../sandbox/artifacts.js";
 import type { SandboxPolicy } from "../sandbox/policy.js";
 import { SANDBOX_RUNTIME } from "../sandbox/settings.js";
 import type { WorkspaceEnvironmentService } from "../workspace/workspace-environment.js";
@@ -21,7 +14,6 @@ export const executeCellRequestSchema = z.object({
   session_id: z.string().min(1).optional().nullable(),
   environment_revision_id: z.string().min(1).optional().nullable(),
   kernel_instance_id: z.string().min(1).optional().nullable(),
-  observe_workspace_changes: z.boolean().optional(),
   source: z.enum(["agent", "session_notebook", "file_notebook", "terminal", "chat"]).optional(),
   notebook_path: z.string().optional().nullable(),
   cell_id: z.string().optional().nullable(),
@@ -77,105 +69,15 @@ export async function startKernelExecution(
   return { before, execution };
 }
 
-export async function captureKernelOutputs(
+export async function observeKernelWorkspaceChanges(
   cwd: string,
   before: Awaited<ReturnType<typeof snapshotSandboxOutputs>>,
-  executionId: string,
-  body: z.infer<typeof executeCellRequestSchema>,
-  logger: { warn: (...args: any[]) => void },
   policy: SandboxPolicy,
-) {
+): Promise<string[]> {
   const after = await snapshotSandboxOutputs(cwd, policy);
-  const diff = after ? diffWorkspaceSnapshots(before, after) : { created: [], modified: [] };
-  // Workspace snapshots include changes from any concurrent writer.
-  if (body.observe_workspace_changes) {
-    return {
-      written: [],
-      artifacts: [],
-      failures: [],
-      observedPaths: [...diff.created, ...diff.modified].map(({ path }) => path),
-    };
-  }
-  return {
-    ...(await publishKernelOutputs(cwd, diff, executionId, body, logger, policy)),
-    observedPaths: undefined,
-  };
-}
-
-async function publishKernelOutputs(
-  cwd: string,
-  diff: WorkspaceDiff,
-  executionId: string,
-  body: z.infer<typeof executeCellRequestSchema>,
-  logger?: { warn: (...args: any[]) => void },
-  policy?: SandboxPolicy,
-): Promise<{
-  written: Array<{
-    path: string;
-    detection: "snapshot";
-    sha256?: string;
-    artifact_id?: string;
-    artifact_version?: number;
-  }>;
-  artifacts: Array<{ artifact_id: string; version: number; relation: "output" }>;
-  failures: WorkspaceArtifactPublishFailure[];
-}> {
-  const entries = [...diff.created, ...diff.modified];
-  const published = await publishWorkspaceArtifactsDetailed(
-    cwd,
-    entries.map((entry) => entry.path),
-    {
-      tool: "node-kernel-gateway",
-      ...(policy?.mode === "required" ? { captureFile: sandboxArtifactCapture(cwd, policy) } : {}),
-      executionId,
-      sessionId: body.session_id,
-      source: body.source,
-      notebookPath: body.notebook_path,
-      cellId: body.cell_id,
-      environment: {
-        language: body.language,
-        ...(body.environment_revision_id
-          ? { environment_revision_id: body.environment_revision_id }
-          : {}),
-        ...(body.notebook_path ? { notebook_path: body.notebook_path } : {}),
-        ...(body.cell_id ? { cell_id: body.cell_id } : {}),
-      },
-      onFailure: (failure) =>
-        logger?.warn(
-          {
-            execution_id: executionId,
-            artifact_path: failure.path,
-            artifact_error: failure.error,
-            ...(failure.code ? { error_code: failure.code } : {}),
-          },
-          "Kernel output artifact publication failed",
-        ),
-    },
-  );
-
-  const byPath = new Map(published.artifacts.map((artifact) => [artifact.path, artifact]));
-  return {
-    written: entries.map((entry) => {
-      const artifact = byPath.get(entry.path);
-      return {
-        path: entry.path,
-        detection: "snapshot" as const,
-        ...(artifact
-          ? {
-              sha256: artifact.sha256,
-              artifact_id: artifact.artifact_id,
-              artifact_version: artifact.version,
-            }
-          : {}),
-      };
-    }),
-    artifacts: published.artifacts.map((artifact) => ({
-      artifact_id: artifact.artifact_id,
-      version: artifact.version,
-      relation: "output" as const,
-    })),
-    failures: published.failures,
-  };
+  if (!after) return [];
+  const diff = diffWorkspaceSnapshots(before, after);
+  return [...diff.created, ...diff.modified].map(({ path }) => path);
 }
 
 export function preview(value: unknown): string {
