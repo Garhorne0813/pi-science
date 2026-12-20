@@ -1,0 +1,195 @@
+import { BACKGROUND_CONTEXT, NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
+import { sandboxBashTool } from "./worker/sandbox-bash.js";
+import type { InteractionBridge } from "./worker/interaction-bridge.js";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { SqliteStateStore } from "../../storage/sqlite/state-store.js";
+import { JobRepository } from "../../storage/sqlite/repositories/job-repository.js";
+import { ConversationEventHub } from "../events/conversation-event-hub.js";
+import { ExecutionBudgetLedger } from "../executions/execution-budget.js";
+import { ExecutionRepository } from "../executions/execution-repository.js";
+import { JobCoordinator } from "../jobs/job-coordinator.js";
+import { workspacePolicy } from "../sandbox/policy.js";
+import { skillResourcePolicy } from "../sandbox/skill-resources.js";
+import { backgroundBashHandler } from "./background-bash.js";
+import { awaitBackgroundExecution } from "./worker/background-bash-tool.js";
+import type {
+  BackgroundExecutionResult,
+  RequestBackgroundExecution,
+} from "./worker/background-bash-contract.js";
+
+const modes =
+  process.env.PI_SCIENCE_SANDBOX_TEST === "1" ? ["trusted-host", "required"] : ["trusted-host"];
+it.skipIf(process.platform === "win32").each(modes)(
+  "detaches a real %s Bash job once, keeps live logs, and collects its output",
+  async (mode) => {
+    const root = await mkdtemp(join(await realpath(tmpdir()), "pi-background-bash-"));
+    const cwd = join(root, "workspace");
+    const home = join(root, "service");
+    await Promise.all([mkdir(cwd), mkdir(home)]);
+    vi.stubEnv("PI_SCIENCE_HOME", home);
+    vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", mode);
+    const store = new SqliteStateStore({ path: join(root, "state.sqlite") });
+    const executions = new ExecutionRepository(store);
+    const jobs = new JobCoordinator(
+      { environment: async () => ({ PATH: "/usr/bin:/bin" }) },
+      {},
+      executions,
+      new JobRepository(store),
+    );
+    const events = new ConversationEventHub();
+    const publish = vi.spyOn(events, "publish").mockResolvedValue();
+    const env = new NodeExecutionEnv({ cwd });
+    try {
+      await store.start();
+      const sessionId = "owner-session";
+      const operationId = "test-operation";
+      await new ExecutionBudgetLedger(cwd, operationId).reserve("bash", operationId, "call");
+      const policy = await skillResourcePolicy(
+        await workspacePolicy(cwd, undefined, "analysis", sessionId),
+        [],
+      );
+      const handler = backgroundBashHandler(jobs, executions, events);
+      const signal = new AbortController().signal;
+      const request: RequestBackgroundExecution = (operation, waitSignal) =>
+        handler(cwd, sessionId, operation, waitSignal ?? signal);
+      const submit = {
+        action: "bash_submit" as const,
+        command:
+          "printf 'started\\n'; while [[ ! -e ready ]]; do sleep .05; done; printf 'once\\n' >> result.txt",
+        description: "Generate a result",
+        timeout: 15,
+        operationId,
+        invocationId: "call",
+        toolCallId: "provider-call",
+        turnId: "turn",
+        policyId: policy.id,
+        skillDirectories: [],
+      };
+      const confirm = vi.fn(async () => "once");
+      const interactions = {
+        withPermission: async (_key: string, action: () => Promise<boolean>) => action(),
+        request: confirm,
+      } as unknown as InteractionBridge;
+      const bash = sandboxBashTool(
+        { cwd, sessionId },
+        {},
+        async () => [],
+        undefined,
+        undefined,
+        interactions,
+        request,
+      );
+      const waiting = bash.execute(
+        "provider-call",
+        {
+          command: submit.command,
+          description: submit.description,
+          timeout: submit.timeout,
+          wait_seconds: 10,
+        },
+        () => undefined,
+        { env },
+        {
+          operationId,
+          invocationId: "call",
+          turnId: "turn",
+          getMemo: async () => undefined,
+          setMemo: async () => {},
+        },
+        BACKGROUND_CONTEXT,
+      );
+      // Keep the process blocked so the tool can return only after detaching.
+      let executionId = "";
+      await vi.waitFor(async () => {
+        const [record] = await executions.list(cwd, { session_id: sessionId, background: true });
+        expect(record?.correlation.tool_call_id).toBe("provider-call");
+        expect(record?.request.foreground_wait_until).toBeGreaterThan(Date.now());
+        executionId = record!.execution_id;
+      });
+      expect(await executions.releaseForegroundWait(cwd, executionId)).toMatchObject({
+        execution_id: executionId,
+        request: { foreground_wait_until: 0 },
+      });
+      const reply = await waiting;
+      const job = reply.details as BackgroundExecutionResult;
+      expect(job).toMatchObject({ execution_id: executionId, foreground_wait_until: 0 });
+      expect(["pending", "running"]).toContain(job.status);
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(await request(submit)).toMatchObject({ execution_id: job.execution_id });
+      const status = { action: "execution_status", executionId: job.execution_id } as const;
+      await vi.waitFor(
+        async () => expect(await request(status)).toMatchObject({ stdout: "started\n" }),
+        { timeout: 4000 },
+      );
+      await expect(handler(cwd, "other-session", status, signal)).rejects.toThrow("not found");
+      expect(await request({ action: "execution_list" })).toEqual([
+        expect.objectContaining({ execution_id: job.execution_id }),
+      ]);
+
+      expect(
+        await request({ action: "execution_wait_for_run", operationId: "other-run", seen: [] }),
+      ).toEqual([]);
+      const continuation = request({ action: "execution_wait_for_run", operationId, seen: [] });
+      await writeFile(join(cwd, "ready"), "");
+      expect(await continuation).toEqual([
+        expect.objectContaining({
+          execution_id: job.execution_id,
+          status: "succeeded",
+          stdout: "started\n",
+          artifact_refs: expect.arrayContaining([expect.objectContaining({ version: 1 })]),
+        }),
+      ]);
+      expect(
+        await request({
+          action: "execution_wait_for_run",
+          operationId,
+          seen: [job.execution_id],
+        }),
+      ).toEqual([]);
+      const completed = await awaitBackgroundExecution(request, job, 5, signal);
+      expect(completed).toMatchObject({
+        status: "succeeded",
+        exit_code: 0,
+        artifact_refs: expect.arrayContaining([expect.objectContaining({ version: 1 })]),
+      });
+      expect(await readFile(join(cwd, "result.txt"), "utf8")).toBe("once\n");
+      expect((await executions.get(cwd, job.execution_id))?.files.written).toEqual(
+        expect.arrayContaining([expect.objectContaining({ path: "result.txt" })]),
+      );
+      expect(publish).toHaveBeenCalledWith(
+        cwd,
+        sessionId,
+        expect.objectContaining({ executionId: job.execution_id, status: job.execution_id }),
+      );
+
+      const next = await request({
+        ...submit,
+        invocationId: "cancel",
+        toolCallId: "cancel-call",
+        command: "printf 'started\\n'; sleep 10",
+      });
+      if (Array.isArray(next)) throw new Error("Expected one Bash execution");
+      await vi.waitFor(
+        async () =>
+          expect(await request({ ...status, executionId: next.execution_id })).toMatchObject({
+            stdout: "started\n",
+          }),
+        { timeout: 4000 },
+      );
+      expect(
+        await request({ action: "execution_cancel", executionId: next.execution_id }),
+      ).toMatchObject({ status: "cancelled" });
+      expect(jobs.hasConversationBash(cwd, sessionId)).toBe(false);
+    } finally {
+      await env.cleanup(BACKGROUND_CONTEXT);
+      await jobs.shutdown();
+      await store.close();
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  20_000,
+);

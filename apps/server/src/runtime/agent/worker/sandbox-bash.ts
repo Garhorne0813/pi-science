@@ -35,6 +35,13 @@ type EnvironmentOperations = {
   request: RequestEnvironment;
   confirm: InteractionBridge["confirmPermission"];
 };
+import type { RequestBackgroundExecution } from "./background-bash-contract.js";
+import {
+  awaitBackgroundExecution,
+  backgroundExecutionResult,
+  waitSecondsParameter,
+} from "./background-bash-tool.js";
+
 type Tool = AgentHarnessTool<{ env: NodeExecutionEnv }>;
 /** Require a display description and run upstream Bash with the selected OS backend. */
 export function sandboxBashTool(
@@ -44,12 +51,18 @@ export function sandboxBashTool(
   getExecutions: () => Promise<ExecutionRepository> = async () => executionRepository,
   environments?: EnvironmentOperations,
   interactions?: InteractionBridge,
+  background?: RequestBackgroundExecution,
 ): Tool {
   const original = createBashTool();
+  const parameters = withTaskDescription(original.parameters);
+  if (background)
+    Object.assign((parameters as { properties: object }).properties, {
+      wait_seconds: waitSecondsParameter,
+    });
   return {
     ...original,
-    parameters: withTaskDescription(original.parameters),
-    description: `Use for running programs, scripts, tests, builds, scientific computations and operations that require a shell. When available, prefer the dedicated ls tool for directory browsing, glob for finding files by name, grep for searching file contents, and read for inspecting a known file. Keep routine file inspection in those tools rather than combining ls/find/rg/grep/cat into a Bash command for convenience. Use Bash when the task requires program execution or shell processing beyond those tools' supported operations. A dedicated tool's access_denied result is not a reason to retry the same access through Bash.\n${original.description}${environments ? "\nFor Python dependencies, use a separate python -m pip install <package> call to request confirmation for a workspace environment change. Quote package specs containing extras or comparison operators." : ""}\nSandbox paths: use "$TMPDIR" or Python tempfile for temporary files within this call; they are removed afterwards. For cross-call intermediates use a normal workspace directory such as data/work/. Do not hard-code /tmp or hidden .tmp/. Skill resource directories, when granted, are read-only; place helper outputs in the workspace or "$TMPDIR". HTTP downloads must check failure status and use timeouts. Progress is read automatically from tqdm bars, \`pv --format '%b/%s '\`, \`rsync --info=progress2\` and \`dd status=progress\`. Any other program can report its own count by writing a complete line starting with <<pi-progress>> followed by a space and a JSON object such as {"version":1,"scopeId":"process-files:1","scopeLabel":"Processing files","current":72,"total":100,"unit":"files","totalKind":"fixed"}.`,
+    parameters,
+    description: `Use for running programs, scripts, tests, builds, scientific computations and operations that require a shell. For one-level directory listings, use the ls command. When available, prefer glob for finding files by name, grep for searching file contents, and read for inspecting a known file. A dedicated tool's access_denied result is not a reason to retry the same access through Bash.\n${original.description}${background ? "\nSet wait_seconds to start a managed Bash task and return after that wait. Use execution_control to inspect or cancel it." : ""}${environments ? "\nFor Python dependencies, use a separate python -m pip install <package> call to request confirmation for a workspace environment change. Quote package specs containing extras or comparison operators." : ""}\nSandbox paths: use "$TMPDIR" or Python tempfile for temporary files within this call; they are removed afterwards. For cross-call intermediates use a normal workspace directory such as data/work/. Do not hard-code /tmp or hidden .tmp/. Skill resource directories, when granted, are read-only; place helper outputs in the workspace or "$TMPDIR". HTTP downloads must check failure status and use timeouts. Progress is read automatically from tqdm bars, \`pv --format '%b/%s '\`, \`rsync --info=progress2\` and \`dd status=progress\`. Any other program can report its own count by writing a complete line starting with <<pi-progress>> followed by a space and a JSON object such as {"version":1,"scopeId":"process-files:1","scopeLabel":"Processing files","current":72,"total":100,"unit":"files","totalKind":"fixed"}.`,
     async execute(id, params, update, ctx, invocation, context) {
       const confined =
         !!identity.executionGrantId ||
@@ -60,12 +73,26 @@ export function sandboxBashTool(
         throw new Error(
           "Candidate execution requires a server-bound candidate or generic execution grant",
         );
-      const values = params as { command: string; timeout?: number };
+      const values = params as {
+        command: string;
+        description?: string;
+        timeout?: number;
+        wait_seconds?: number;
+      };
       const timeout = values.timeout ?? 600;
       if (!Number.isFinite(timeout) || timeout <= 0)
         throw new Error("Invalid timeout: must be a finite number of seconds");
       const operations = !confined && !identity.delegatedAgent ? environments : undefined;
       const packages = operations ? parsePythonInstallCommand(values.command) : null;
+      const wait = values.wait_seconds;
+      if (wait !== undefined) {
+        if (!background || confined || identity.delegatedAgent || !interactions)
+          throw new Error("Background Bash is unavailable in this session");
+        if (!Number.isFinite(wait) || wait < 0 || wait > 600)
+          throw new Error("Invalid wait_seconds");
+        if (parsePythonInstallCommand(values.command))
+          throw new Error("Use synchronous Bash for managed package installation");
+      }
       if (!confined && !identity.delegatedAgent && !packages && interactions) {
         update({ content: [], details: { approval: "waiting" } });
         try {
@@ -102,6 +129,7 @@ export function sandboxBashTool(
         environment.PI_SCIENCE_ENVIRONMENT_ID = current.environmentId;
       }
       const revision = environment.PI_SCIENCE_ENVIRONMENT_REVISION_ID;
+      const resources = confined ? [] : await skillDirectories();
       const policy = confined
         ? await executionGrantPolicy(identity, revision, "bash")
         : await skillResourcePolicy(
@@ -112,8 +140,31 @@ export function sandboxBashTool(
               identity.delegatedAgent ? undefined : identity.sessionId,
               context.abortSignal,
             ),
-            await skillDirectories(),
+            resources,
           );
+      if (wait !== undefined && background) {
+        const job = await background(
+          {
+            action: "bash_submit",
+            command: values.command,
+            description: values.description ?? "Bash execution",
+            timeout: Math.min(timeout, 600),
+            waitSeconds: wait,
+            operationId: invocation.operationId,
+            invocationId: invocation.invocationId,
+            toolCallId: id,
+            turnId: invocation.turnId,
+            policyId: policy.id,
+            skillDirectories: resources,
+          },
+          context.abortSignal,
+        );
+        if (Array.isArray(job)) throw new Error("Invalid background Bash submission response");
+        return backgroundExecutionResult(
+          await awaitBackgroundExecution(background, job, wait, context.abortSignal, true),
+          true,
+        );
+      }
       const binding = confined ? { directory: policy.cwd } : undefined;
       const evidencePolicy = packages
         ? { admission_policy_id: policy.id }

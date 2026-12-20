@@ -24,6 +24,7 @@ import {
   type AssistantMessage,
 } from "@earendil-works/pi-ai";
 import type { AgentRuntimeStartOptions } from "./protocol.js";
+import type { RequestBackgroundExecution } from "./background-bash-contract.js";
 import type { agentModels } from "./agent-models.js";
 import * as discoveryBackend from "./workspace-discovery-contract.js";
 import { SessionRuntime } from "./session-runtime.js";
@@ -42,6 +43,7 @@ const ensureMcp = (instance: SessionRuntime) =>
 async function runtime(
   prepare?: (cwd: string) => Promise<void>,
   options: Partial<AgentRuntimeStartOptions> = {},
+  background?: RequestBackgroundExecution,
 ) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-science-worker-mutations-")));
   roots.push(cwd);
@@ -64,6 +66,10 @@ async function runtime(
     (error) => {
       throw error;
     },
+    undefined,
+    undefined,
+    undefined,
+    background,
   );
   runtimes.push(instance);
   await instance.command("activate", {});
@@ -585,7 +591,6 @@ describe("agent-core worker mutations", () => {
           "bash",
           "write",
           "edit",
-          "ls",
           "glob",
           "grep",
           "subagent",
@@ -1484,8 +1489,8 @@ describe("agent-core worker mutations", () => {
             },
             context,
           );
-      const result = await invoke("ls", { path: ".pi/skills" });
-      expect(JSON.stringify(result)).toContain("review/");
+      const result = await invoke("glob", { path: ".pi/skills", pattern: "**/*" });
+      expect(JSON.stringify(result)).toContain("review/helper.py");
       expect(JSON.stringify(result)).toContain("loose.md");
       expect(JSON.stringify(result)).not.toMatch(/disabled|sibling/);
       expect(
@@ -1515,16 +1520,22 @@ describe("agent-core worker mutations", () => {
       ).toMatchObject({ success: true });
       await expect(invoke("read", { path: ".pi/skills/loose.md" })).rejects.toThrow();
       await expect(invoke("read", { path: ".pi/skills/review/helper.py" })).rejects.toThrow();
-      await expect(invoke("ls", { path: ".pi/skills" })).rejects.toThrow("access_denied");
+      await expect(invoke("glob", { path: ".pi/skills", pattern: "**/*" })).rejects.toThrow(
+        "access_denied",
+      );
       expect(
         await instance.command("set_skill_policy", { policy: { mode: "inherit" } }),
       ).toMatchObject({ success: true });
       await rm(join(parts.executionEnv.cwd, ".pi/skills/review/SKILL.md"));
       expect(await instance.command("refresh_skills", {})).toMatchObject({ success: true });
       await expect(invoke("read", { path: ".pi/skills/review/helper.py" })).rejects.toThrow();
-      await expect(invoke("ls", { path: ".pi/skills/review" })).rejects.toThrow("access_denied");
+      await expect(invoke("glob", { path: ".pi/skills/review", pattern: "**/*" })).rejects.toThrow(
+        "access_denied",
+      );
       await expect(invoke("read", { path: ".pi/skills/secrets/SKILL.md" })).rejects.toThrow();
-      await expect(invoke("ls", { path: ".pi/skills/secrets" })).rejects.toThrow("access_denied");
+      await expect(invoke("glob", { path: ".pi/skills/secrets", pattern: "**/*" })).rejects.toThrow(
+        "access_denied",
+      );
       expect(JSON.stringify(await invoke("read", { path: ".pi/skills/loose.md" }))).toContain(
         "Standalone instructions",
       );
@@ -1701,7 +1712,7 @@ it("keeps recalled instruction attacks out of system instructions and the durabl
 }, 15000);
 
 it.skipIf(!discoveryBackend.discoveryBackendAvailable())(
-  "migrates an old read-enabled session once and preserves manually disabled discovery tools",
+  "migrates discovery once, drops saved ls and preserves manually disabled tools",
   async () => {
     const cwd = resolve(await mkdtemp(join(tmpdir(), "runtime-discovery-migration-")));
     roots.push(cwd);
@@ -1720,18 +1731,21 @@ it.skipIf(!discoveryBackend.discoveryBackendAvailable())(
     const upgraded = await SessionRuntime.open({ ...options, sessionId: id }, () => {}, fatal);
     runtimes.push(upgraded);
     expect(await upgraded.command("get_state", {})).toMatchObject({
-      data: { activeTools: expect.arrayContaining(["read", "ls", "glob", "grep"]) },
+      data: { activeTools: expect.arrayContaining(["read", "glob", "grep"]) },
     });
     const lane = (upgraded as unknown as { lane: AgentLane }).lane;
+    // Simulate a saved selection from a release that still registered ls.
     await lane.setActiveTools(["read", "ls", "glob"], context);
     await upgraded.close();
     const reopened = await SessionRuntime.open({ ...options, sessionId: id }, () => {}, fatal);
     runtimes.push(reopened);
     const state = await reopened.command("get_state", {});
     expect(state).toMatchObject({
-      data: { activeTools: expect.arrayContaining(["read", "ls", "glob"]) },
+      data: { activeTools: expect.arrayContaining(["read", "glob"]) },
     });
-    expect((state as { data: { activeTools: string[] } }).data.activeTools).not.toContain("grep");
+    const active = (state as { data: { activeTools: string[] } }).data.activeTools;
+    expect(active).not.toContain("grep");
+    expect(active).not.toContain("ls");
   },
 );
 
@@ -1770,7 +1784,7 @@ it("defers discovery migration while the durable lane has a recovering operation
   const state = (await session.getValue(address, context))!.value;
   await session.setValue(address, { ...state, currentOperationId: "recovering" }, context);
   try {
-    await migrateDiscoveryTools(session, new Set(["ls", "glob", "grep"]), true);
+    await migrateDiscoveryTools(session, true);
     expect(await session.getValue(discoveryToolsVersion, context)).toBeUndefined();
   } finally {
     await session.setValue(address, state, context);
@@ -1827,20 +1841,21 @@ it("removes saved discovery selections on an unsupported backend without marking
 });
 
 it.skipIf(!discoveryBackend.discoveryBackendAvailable())(
-  "registers and activates all three discovery tools on the native supported platform",
+  "registers and activates glob and grep on the native supported platform",
   async () => {
     const { instance, parts } = await runtime();
-    expect((await parts.harness.getTools(context)).map((tool) => tool.name)).toEqual(
-      expect.arrayContaining(["ls", "glob", "grep"]),
-    );
-    expect(await instance.command("get_state", {})).toMatchObject({
-      data: { activeTools: expect.arrayContaining(["ls", "glob", "grep"]) },
-    });
+    const registered = (await parts.harness.getTools(context)).map((tool) => tool.name);
+    expect(registered).toEqual(expect.arrayContaining(["glob", "grep"]));
+    expect(registered).not.toContain("ls");
+    const state = await instance.command("get_state", {});
+    const active = (state as { data: { activeTools: string[] } }).data.activeTools;
+    expect(active).toEqual(expect.arrayContaining(["glob", "grep"]));
+    expect(active).not.toContain("ls");
   },
 );
 
 it.skipIf(!discoveryBackend.discoveryBackendAvailable())(
-  "executes model-requested ls, glob and grep through the native session harness",
+  "executes model-requested glob and grep through the native session harness",
   async () => {
     const { instance, parts } = await runtime(
       async (cwd) => {
@@ -1852,7 +1867,6 @@ it.skipIf(!discoveryBackend.discoveryBackendAvailable())(
       { skillPolicy: { mode: "none" } },
     );
     const plan: Array<{ name: string; arguments: Record<string, string> }> = [
-      { name: "ls", arguments: { path: "." } },
       { name: "glob", arguments: { pattern: "**/*.csv" } },
       { name: "grep", arguments: { pattern: "temperature" } },
     ];
@@ -1890,13 +1904,13 @@ it.skipIf(!discoveryBackend.discoveryBackendAvailable())(
     ).toMatchObject({ success: true });
     await vi.waitFor(
       async () => {
-        expect(turns).toBe(4);
+        expect(turns).toBe(3);
         expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
       },
       { timeout: 15000 },
     );
     const results = latest!.messages.filter((message) => message.role === "toolResult");
-    expect(results.map((result) => result.toolName)).toEqual(["ls", "glob", "grep"]);
+    expect(results.map((result) => result.toolName)).toEqual(["glob", "grep"]);
     expect(results.every((result) => !result.isError)).toBe(true);
     const data = results.map((result) =>
       JSON.parse(
@@ -1906,9 +1920,8 @@ it.skipIf(!discoveryBackend.discoveryBackendAvailable())(
           .join(""),
       ),
     );
-    expect(data[0].entries).toEqual([{ path: "data/", type: "directory" }]);
-    expect(data[1].files).toEqual(["data/sample.csv"]);
-    expect(data[2].matches).toEqual([
+    expect(data[0].files).toEqual(["data/sample.csv"]);
+    expect(data[1].matches).toEqual([
       { path: "data/sample.csv", line: 1, column: 1, text: "temperature,humidity" },
     ]);
   },
@@ -2348,3 +2361,101 @@ it("queries from durable prompt, steer and follow-up messages in delivery order"
     { timeout: 10000 },
   );
 }, 15000);
+
+it.each(["succeeded", "running"] as const)(
+  "continues the same run and reports a %s background execution only once",
+  async (status) => {
+    const executionId = "exec_0123456789abcdef01234567";
+    let publishResult!: () => void;
+    const available = new Promise<void>((resolve) => {
+      publishResult = resolve;
+    });
+    const request = vi.fn<RequestBackgroundExecution>(async (operation) => {
+      if (operation.action !== "execution_wait_for_run" || operation.seen.includes(executionId))
+        return [];
+      await available;
+      return [
+        {
+          execution_id: executionId,
+          status,
+          ...(status === "succeeded" ? { stdout: "finished-analysis" } : {}),
+        },
+      ];
+    });
+    const { instance, parts, events } = await runtime(
+      undefined,
+      { allowedTools: ["read"] },
+      request,
+    );
+    const requests = captureRequests(parts);
+    const admitted = await instance.command("prompt", { message: "Analyze the data." });
+    expect(admitted.success).toBe(true);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(request.mock.calls[0]?.[0]).toMatchObject({
+      operationId: admitted.operationId,
+      seen: [],
+    });
+    expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: true } });
+    await vi.waitFor(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "background.wait",
+          runId: admitted.operationId,
+          waiting: true,
+        }),
+      ),
+    );
+    publishResult();
+    await vi.waitFor(async () => {
+      expect(requests).toHaveLength(2);
+      expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
+    });
+    expect(JSON.stringify(requests[1]?.messages)).toContain(
+      status === "succeeded" ? "finished-analysis" : executionId,
+    );
+    expect(request.mock.calls[1]?.[0]).toMatchObject({
+      operationId: admitted.operationId,
+      seen: [executionId],
+    });
+    const entries = await parts.lane.findEntries(undefined, context);
+    const notices = entries.filter(
+      (entry) =>
+        entry.type === "message" &&
+        entry.message.role === "custom" &&
+        entry.message.customType === "background_execution_results",
+    );
+    expect(notices).toHaveLength(1);
+    expect(events.filter((event) => event.type === "background.wait")).toEqual([
+      expect.objectContaining({ waiting: true }),
+      expect.objectContaining({ waiting: false }),
+    ]);
+    expect(events.filter((event) => event.type === "operation.settled")).toHaveLength(1);
+  },
+);
+
+it("lets the user steer while a run is waiting on background work", async () => {
+  const request = vi
+    .fn<RequestBackgroundExecution>()
+    .mockImplementationOnce(
+      (_operation, signal) =>
+        new Promise((_, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    )
+    .mockResolvedValue([]);
+  const { instance, parts } = await runtime(undefined, { allowedTools: ["read"] }, request);
+  const requests = captureRequests(parts);
+  const admitted = await instance.command("prompt", { message: "Start analysis." });
+  expect(admitted.success).toBe(true);
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+  const waitSignal = request.mock.calls[0]?.[1];
+  expect(
+    await instance.command("steer", { message: "Change the requested output." }),
+  ).toMatchObject({ success: true });
+  await vi.waitFor(async () => {
+    expect(waitSignal?.aborted).toBe(true);
+    expect(requests).toHaveLength(2);
+    expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
+  });
+  expect(JSON.stringify(requests[1]?.messages)).toContain("Change the requested output.");
+});

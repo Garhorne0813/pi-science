@@ -1,0 +1,89 @@
+import { z } from "zod";
+
+const executionId = z.string().regex(/^exec_[a-f0-9]{24}$/);
+export const notebookRunParamsSchema = z
+  .object({
+    path: z.string().min(1).max(4096),
+    cell_ids: z.array(z.string().min(1).max(256)).min(1).max(50),
+    clean_kernel: z.boolean().optional(),
+    continue_on_error: z.boolean().optional(),
+    timeout_seconds: z.number().int().min(1).max(600).optional(),
+  })
+  .strict();
+export const backgroundExecutionOperationSchema = z.discriminatedUnion("action", [
+  z
+    .object({
+      action: z.literal("bash_submit"),
+      command: z.string().min(1).max(100_000),
+      description: z.string().max(80),
+      timeout: z.number().positive().max(600),
+      waitSeconds: z.number().min(0).max(600).optional(),
+      operationId: z.string().min(1).max(256),
+      invocationId: z.string().min(1).max(256),
+      toolCallId: z.string().min(1).max(256).optional(),
+      turnId: z.string().min(1).max(256),
+      policyId: z.string().regex(/^[a-f0-9]{64}$/),
+      skillDirectories: z.array(z.string().max(4096)).max(512),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("notebook_submit"),
+      params: notebookRunParamsSchema,
+      waitSeconds: z.number().min(0).max(600).optional(),
+      grant: z.string().min(1).max(4096),
+      description: z.string().max(80),
+      operationId: z.string().min(1).max(256),
+      invocationId: z.string().min(1).max(256),
+      toolCallId: z.string().min(1).max(256).optional(),
+      turnId: z.string().min(1).max(256),
+    })
+    .strict(),
+  z.object({ action: z.literal("execution_list") }).strict(),
+  z
+    .object({
+      action: z.literal("execution_wait_for_run"),
+      operationId: z.string().min(1).max(256),
+      seen: z.array(executionId).max(100),
+    })
+    .strict(),
+  z.object({ action: z.literal("execution_status"), executionId }).strict(),
+  z.object({ action: z.literal("execution_cancel"), executionId }).strict(),
+]);
+export type BackgroundExecutionOperation = z.infer<typeof backgroundExecutionOperationSchema>;
+export const backgroundExecutionResultSchema = z.object({
+  execution_id: executionId,
+  status: z.enum([
+    "pending",
+    "running",
+    "succeeded",
+    "failed",
+    "cancelled",
+    "timed_out",
+    "interrupted",
+    "lost",
+  ]),
+  description: z.string().optional(),
+  foreground_wait_until: z.number().optional(),
+  progress: z.object({ current: z.number(), total: z.number() }).optional(),
+  cell_execution_ids: z.array(z.string()).optional(),
+  exit_code: z.number().nullable().optional(),
+  stdout: z.string().optional(),
+  stderr: z.string().optional(),
+  output: z.string().optional(),
+  artifact_refs: z
+    .array(
+      z.object({
+        artifact_id: z.string(),
+        version: z.number(),
+        relation: z.literal("output"),
+      }),
+    )
+    .optional(),
+});
+export type BackgroundExecutionResult = z.infer<typeof backgroundExecutionResultSchema>;
+export type BackgroundExecutionResponse = BackgroundExecutionResult | BackgroundExecutionResult[];
+export type RequestBackgroundExecution = (
+  operation: BackgroundExecutionOperation,
+  signal?: AbortSignal,
+) => Promise<BackgroundExecutionResponse>;

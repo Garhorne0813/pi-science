@@ -381,7 +381,7 @@ it("preserves omitted, empty and explicit tool declarations across all role sour
 });
 
 it("keeps discovery inside the workspace parent tool ceiling", () => {
-  const parent = ["read", "ls", "glob", "grep"];
+  const parent = ["read", "glob", "grep"];
   expect(childToolAllowance(undefined, parent, "workspace")).toEqual(parent);
   expect(childToolAllowance(["grep", "bash"], parent, "workspace")).toEqual(["grep"]);
   expect(childToolAllowance(["grep"], ["read"], "workspace")).toEqual([]);

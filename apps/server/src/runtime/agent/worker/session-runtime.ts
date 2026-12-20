@@ -30,6 +30,9 @@ import { requestNetworkAccess } from "./network-approval.js";
 import { startNetworkApprovalChannel } from "../../sandbox/network-approval-channel.js";
 import { discoveryToolsVersion, migrateDiscoveryTools } from "./discovery-tool-migration.js";
 import { discoveryBackendAvailable } from "./workspace-discovery-contract.js";
+import type { RequestBackgroundExecution } from "./background-bash-contract.js";
+import { BackgroundContinuation } from "./background-continuation.js";
+import { executionControlTool } from "./background-bash-tool.js";
 import { workspaceDiscoveryTools } from "./workspace-discovery-tools.js";
 import { workspaceFileTool } from "./workspace-file-tool.js";
 import { executionBudgetTools, watchExecutionDeadline } from "./execution-budget.js";
@@ -216,6 +219,7 @@ export class SessionRuntime {
     acquireApproval?: AcquireApproval,
     executionStore?: SqliteStateStore,
     requestEnvironment?: RequestEnvironment,
+    requestBackgroundBash?: RequestBackgroundExecution,
   ): Promise<SessionRuntime> {
     if (options.initialApproval) initialSessionApprovalSchema.parse(options.initialApproval);
     const runtimeEpoch = randomUUID();
@@ -325,7 +329,7 @@ export class SessionRuntime {
         !options.delegatedAgent &&
         options.allowedTools === undefined;
       if (created && discoveryEligible) await session.setValue(discoveryToolsVersion, 1, context);
-      else await migrateDiscoveryTools(session, new Set(["ls", "glob", "grep"]), discoveryEligible);
+      else await migrateDiscoveryTools(session, discoveryEligible);
       const sandboxIdentity: SandboxIdentity = {
         cwd: options.cwd,
         sessionId: session.metadata.id,
@@ -387,6 +391,10 @@ export class SessionRuntime {
           options.allowedTools.some((name) => name === "web_search" || name === "web_fetch"))
           ? await webTools()
           : [];
+      const backgroundBash =
+        interactive && !candidateScoped && !options.delegatedAgent && !options.parentSessionId
+          ? requestBackgroundBash
+          : undefined;
       const budgets = executionBudgetTools(
         options.cwd,
         options.budgetOperationId,
@@ -480,8 +488,10 @@ export class SessionRuntime {
                     }
                   : undefined,
                 interactions,
+                backgroundBash,
               ),
             ),
+            ...(backgroundBash ? [executionControlTool(backgroundBash)] : []),
             workspaceFileTool(
               createEditTool(),
               options.cwd,
@@ -502,6 +512,7 @@ export class SessionRuntime {
               session.metadata.id,
               sandboxIdentity,
               interactions,
+              backgroundBash,
             ).map(budgets.wrap),
             questionnaireHarnessTool(interactions),
             ...(interactive &&
@@ -583,6 +594,16 @@ export class SessionRuntime {
       }
       const lane = await harness.lane("main", context);
       openedLane = lane;
+      const continuation = backgroundBash
+        ? new BackgroundContinuation(backgroundBash, (runId, waiting) =>
+            emit({ type: "background.wait", runId, waiting }),
+          )
+        : undefined;
+      if (continuation)
+        harness.hooks.on("before_run_end", async ({ runId, messages }, hookContext) => {
+          await continuation.beforeEnd(lane, runId, messages, hookContext);
+          return undefined;
+        });
       const watch = await lane.watch(context);
       const runtime = new SessionRuntime(
         session.metadata.id,
@@ -601,6 +622,7 @@ export class SessionRuntime {
         skillPolicy,
         fatal,
       );
+      runtime.backgroundContinuation = continuation;
       runtime.budgetTools = budgets;
       runtime.networkApproval = networkApproval;
       runtime.settings = options.settings ?? {};
@@ -627,6 +649,7 @@ export class SessionRuntime {
         "list_host_grants",
         "request_host_access",
         "request_network_access",
+        "execution_control",
         "search_memory",
         "read_memory",
         "write_memory",
@@ -1069,8 +1092,11 @@ export class SessionRuntime {
           const message = params.message;
           if (typeof message !== "string" || !message.trim())
             return { success: false, code: "invalid_message", error: "message is required" };
-          if (type === "follow_up")
-            return resultValue(await this.lane.followUp(message, undefined, context));
+          if (type === "follow_up") {
+            const queued = await this.lane.followUp(message, undefined, context);
+            if (queued.ok) this.backgroundContinuation?.interrupt();
+            return resultValue(queued);
+          }
           const id =
             typeof params.client_message_id === "string" ? params.client_message_id : undefined;
           const contentHash = id ? createHash("sha256").update(message).digest("hex") : undefined;
@@ -1082,16 +1108,24 @@ export class SessionRuntime {
           // command still trims the message before expanding it for the model.
           const prepared = this.prepareMessage(id ? message.trim() : message);
           if (!prepared.ok) return { success: false, code: prepared.code, error: prepared.error };
-          if (!id) return resultValue(await this.lane.steer(prepared.message, undefined, context));
-          const input = { ...userPrompt(prepared.message, id), prompt_content_sha256: contentHash };
-          if (typeof params.delivery_attempt_id === "string")
-            input.steer_attempt_id = params.delivery_attempt_id;
-          return resultValue(await this.lane.steer(input, undefined, context));
+          const input = id
+            ? {
+                ...userPrompt(prepared.message, id),
+                prompt_content_sha256: contentHash,
+                ...(typeof params.delivery_attempt_id === "string"
+                  ? { steer_attempt_id: params.delivery_attempt_id }
+                  : {}),
+              }
+            : prepared.message;
+          const queued = await this.lane.steer(input, undefined, context);
+          if (queued.ok) this.backgroundContinuation?.interrupt();
+          return resultValue(queued);
         }
         case "abort": {
           this.aborting = true;
           try {
             const watchedOperation = this.watchedBudgetOperation;
+            this.backgroundContinuation?.interrupt();
             this.mcpController?.abort(new Error("MCP discovery cancelled"));
             await this.mcpStartup?.catch(() => undefined);
             this.subagents?.cancelAll();
@@ -1433,6 +1467,8 @@ export class SessionRuntime {
     }));
   }
 
+  private backgroundContinuation?: BackgroundContinuation;
+
   private drainBudgetWatch(): void {
     this.watchedBudgetOperation = undefined;
     const pending = this.stopBudgetWatch?.();
@@ -1465,6 +1501,7 @@ export class SessionRuntime {
   }
 
   async close(): Promise<void> {
+    this.backgroundContinuation?.interrupt();
     this.drainBudgetWatch();
     await Promise.all([...this.budgetWatchDrains]);
     this.subagents?.close();

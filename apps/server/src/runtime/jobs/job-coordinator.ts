@@ -1,4 +1,5 @@
 import { ApplicationError, type ApplicationErrorKind } from "../../modules/application-error.js";
+import { workspaceIdentity } from "../agent/workspace-session-identity.js";
 import { ExecutionBudgetLedger, watchExecutionDeadline } from "../executions/execution-budget.js";
 import type { ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -46,6 +47,13 @@ import {
   workspacePolicy,
 } from "../sandbox/policy.js";
 import { prepareSandbox, launcherPath, type PreparedSandbox } from "../sandbox/process.js";
+import { skillResourcePolicy } from "../sandbox/skill-resources.js";
+import { sandboxArtifactCapture, snapshotSandboxOutputs } from "../sandbox/artifacts.js";
+import { diffWorkspaceSnapshots } from "../artifacts/workspace-artifact-snapshot.js";
+import {
+  publishWorkspaceArtifactsDetailed,
+  type PublishedWorkspaceArtifact,
+} from "../artifacts/workspace-artifact-publisher.js";
 import { bashDependencies, SANDBOX_RUNTIME } from "../sandbox/settings.js";
 
 export type {
@@ -61,6 +69,16 @@ export type {
 export { publicJobRecord, isNonterminal, isTerminal, transitionJobStatus } from "./job-types.js";
 export { restrictLocalJobEnvironment, restrictResearchEnvironment } from "./job-environment.js";
 export { windowsTaskkillArgs } from "./job-process-supervisor.js";
+
+export interface ConversationBashJob {
+  waitSeconds?: number;
+  sessionId: string;
+  policyId: string;
+  skillDirectories: string[];
+  deadline: number;
+  signal: AbortSignal;
+  onComplete(record: JobRecord, artifacts: PublishedWorkspaceArtifact[]): Promise<void>;
+}
 
 export interface JobCoordinatorHooks {
   beforeSpawn?: (record: Readonly<JobRecord>) => Promise<void>;
@@ -128,6 +146,7 @@ export class JobCoordinator {
   }
   private readonly processes: ProcessSupervisor;
   private readonly leases: JobLeaseManager;
+  private readonly conversationJobs = new Map<string, { cwd: string; sessionId: string }>();
   private readonly jobs = new Map<string, Promise<void>>();
   private readonly cancelled = new Set<string>();
   private log: (message: string, details: Record<string, unknown>) => void = (message, details) =>
@@ -184,6 +203,7 @@ export class JobCoordinator {
     cwd: string,
     body: Record<string, unknown>,
     budgetBinding?: { owner: string; nodeId?: string },
+    conversation?: ConversationBashJob,
   ): Promise<JobRecord> {
     if (this.closing)
       throw new JobRequestError(
@@ -213,10 +233,10 @@ export class JobCoordinator {
             );
           return existing;
         }
-        return this.submitNew(cwd, body, budgetBinding, { jobId, digest });
+        return this.submitNew(cwd, body, budgetBinding, { jobId, digest }, conversation);
       });
     }
-    return this.submitNew(cwd, body, budgetBinding);
+    return this.submitNew(cwd, body, budgetBinding, undefined, conversation);
   }
 
   private async submitNew(
@@ -224,7 +244,9 @@ export class JobCoordinator {
     body: Record<string, unknown>,
     budgetBinding?: { owner: string; nodeId?: string },
     identity?: { jobId: string; digest: string },
+    conversation?: ConversationBashJob,
   ): Promise<JobRecord> {
+    conversation?.signal.throwIfAborted();
     const command = parseCommand(body.command);
     if (!command.length) throw new JobRequestError("command is empty");
     const requirement = (
@@ -268,7 +290,6 @@ export class JobCoordinator {
     )
       throw new JobRequestError("execution cwd escapes the workspace");
     const now = this.now();
-    const ownership = this.leases.createOwnership(now);
     const jobId = identity?.jobId ?? `job_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
     const executionId = executionIdFor("job", resolve(cwd), jobId);
     if (budgetBinding)
@@ -285,15 +306,35 @@ export class JobCoordinator {
       if (!isWithin(admittedRoot, executionCwd))
         throw new Error("Job execution cwd escapes the workspace");
     }
-    const admission = admittedRoot
-      ? identifyPolicy({
-          ...(await workspacePolicy(
-            admittedRoot,
+    const admission = conversation
+      ? await skillResourcePolicy(
+          await workspacePolicy(
+            cwd,
             baseEnvironment.PI_SCIENCE_ENVIRONMENT_REVISION_ID,
-          )),
-          cwd: executionCwd,
-        })
-      : undefined;
+            "analysis",
+            conversation.sessionId,
+            conversation.signal,
+          ),
+          conversation.skillDirectories,
+        )
+      : admittedRoot
+        ? identifyPolicy({
+            ...(await workspacePolicy(
+              admittedRoot,
+              baseEnvironment.PI_SCIENCE_ENVIRONMENT_REVISION_ID,
+            )),
+            cwd: executionCwd,
+          })
+        : undefined;
+    if (
+      conversation &&
+      (admission?.id !== conversation.policyId || conversation.deadline <= Date.now())
+    )
+      throw new JobRequestError(
+        "Bash authorization or execution deadline changed before submission",
+      );
+    conversation?.signal.throwIfAborted();
+    const ownership = this.leases.createOwnership(now);
     const record: JobRecord = {
       job_id: jobId,
       execution_id: executionId,
@@ -319,7 +360,7 @@ export class JobCoordinator {
         prefix: baseEnvironment.PI_SCIENCE_ENVIRONMENT_PREFIX,
         revision: baseEnvironment.PI_SCIENCE_ENVIRONMENT_REVISION_ID,
         npm_prefix: environment.npm_config_prefix,
-        ...(admission
+        ...(admission?.mode === "required"
           ? {
               sandbox: SANDBOX_RUNTIME,
               sandbox_policy_id: admission.id,
@@ -338,6 +379,16 @@ export class JobCoordinator {
       created_at: record.created_at,
       correlation: correlationFrom(body, jobId),
       request: {
+        ...(conversation
+          ? {
+              tool: "bash",
+              description: body.description,
+              background: true,
+              foreground_wait_until: conversation.waitSeconds
+                ? Date.now() + conversation.waitSeconds * 1000
+                : 0,
+            }
+          : {}),
         command: redactCommand(command),
         cwd: record.execution_cwd ?? record.cwd,
         requirement,
@@ -362,12 +413,20 @@ export class JobCoordinator {
           .catch(() => undefined);
       throw error;
     }
-    const task = this.run(record, environment);
+    const task = this.run(record, environment, conversation, admission);
     this.jobs.set(record.job_id, task);
+    if (conversation)
+      this.conversationJobs.set(record.job_id, {
+        cwd: workspaceIdentity(cwd),
+        sessionId: conversation.sessionId,
+      });
     void task
       .catch(() => undefined)
       .finally(() => {
-        if (this.jobs.get(record.job_id) === task) this.jobs.delete(record.job_id);
+        if (this.jobs.get(record.job_id) === task) {
+          this.conversationJobs.delete(record.job_id);
+          this.jobs.delete(record.job_id);
+        }
       });
     return record;
   }
@@ -405,15 +464,44 @@ export class JobCoordinator {
     const record = await readJson<JobRecord | null>(this.jobPath(cwd, id), null);
     return record ? this.healOrphan(record) : null;
   }
+  private conversationJobIds(cwd: string, sessionId: string) {
+    const workspace = workspaceIdentity(cwd);
+    return [...this.conversationJobs]
+      .filter(([, owner]) => owner.cwd === workspace && owner.sessionId === sessionId)
+      .map(([id]) => id);
+  }
+
+  hasConversationBash(cwd: string, sessionId: string): boolean {
+    return this.conversationJobIds(cwd, sessionId).length > 0;
+  }
+
+  async cancelConversationBash(cwd: string, sessionId: string): Promise<void> {
+    await Promise.all(
+      this.conversationJobIds(cwd, sessionId).map(async (id) => {
+        await this.cancel(cwd, id);
+        await this.waitForCompletion(id);
+      }),
+    );
+  }
+
+  async waitForCompletion(id: string): Promise<void> {
+    const job = this.jobs.get(id);
+    if (!job) return;
+    await job.catch(() => undefined);
+    if (this.jobs.get(id) === job) this.conversationJobs.delete(id);
+  }
+
   async logs(cwd: string, id: string) {
     const record = await this.get(cwd, id);
     return record
       ? {
           job_id: record.job_id,
-          stdout: record.stdout,
-          stderr: record.stderr,
-          stdout_truncated: record.stdout_truncated === true,
-          stderr_truncated: record.stderr_truncated === true,
+          ...(this.processes.output(id) ?? {
+            stdout: record.stdout,
+            stderr: record.stderr,
+            stdout_truncated: record.stdout_truncated === true,
+            stderr_truncated: record.stderr_truncated === true,
+          }),
         }
       : null;
   }
@@ -616,7 +704,12 @@ export class JobCoordinator {
     if (isTerminal(healed.status)) await this.finishExecution(healed);
     return healed;
   }
-  private async run(record: JobRecord, environment: NodeJS.ProcessEnv): Promise<void> {
+  private async run(
+    record: JobRecord,
+    environment: NodeJS.ProcessEnv,
+    conversation?: ConversationBashJob,
+    admittedPolicy?: Awaited<ReturnType<typeof workspacePolicy>>,
+  ): Promise<void> {
     const path = this.jobPath(record.cwd, record.job_id);
     if (this.cancelled.has(record.job_id)) {
       const cancelled = this.repository
@@ -679,9 +772,11 @@ export class JobCoordinator {
     let child: ChildProcess | undefined;
     let spawnedProcess: SpawnedJobProcess | undefined;
     let sandbox: PreparedSandbox | undefined;
+    let before: Awaited<ReturnType<typeof snapshotSandboxOutputs>> | undefined;
+    let artifacts: PublishedWorkspaceArtifact[] = [];
     let stopBudgetWatch: (() => Promise<void>) | undefined;
     let budgetFailure: Error | undefined;
-    let budgetDeadline = Infinity;
+    let budgetDeadline = conversation?.deadline ?? Infinity;
     try {
       await this.hooks.beforeSpawn?.(record);
       if (this.cancelled.has(record.job_id)) {
@@ -719,19 +814,33 @@ export class JobCoordinator {
           throw new Error("Job execution mode changed after admission; resubmit the job");
       };
       validateExecutionMode();
+      if (conversation && admittedPolicy) {
+        const revision =
+          typeof record.environment.revision === "string" ? record.environment.revision : undefined;
+        const current = await skillResourcePolicy(
+          await workspacePolicy(record.cwd, revision, "analysis", conversation.sessionId),
+          conversation.skillDirectories,
+        );
+        if (current.id !== admittedPolicy.id)
+          throw new Error("Bash sandbox policy changed after admission");
+        before = await snapshotSandboxOutputs(record.cwd, admittedPolicy);
+      }
       if (record.environment.execution_mode === "required") {
         const root = await realpath(record.cwd);
         const cwd = await canonicalDirectory(await realpath(record.execution_cwd ?? record.cwd));
         if (!isWithin(root, cwd)) throw new Error("Job execution cwd escapes the workspace");
-        const policy = identifyPolicy({
-          ...(await workspacePolicy(
-            root,
-            typeof record.environment.revision === "string"
-              ? record.environment.revision
-              : undefined,
-          )),
-          cwd,
-        });
+        const policy =
+          conversation && admittedPolicy
+            ? admittedPolicy
+            : identifyPolicy({
+                ...(await workspacePolicy(
+                  root,
+                  typeof record.environment.revision === "string"
+                    ? record.environment.revision
+                    : undefined,
+                )),
+                cwd,
+              });
         if (policy.id !== record.environment.sandbox_policy_id)
           throw new Error("Job sandbox policy changed after admission");
         const dependencies = [
@@ -766,6 +875,7 @@ export class JobCoordinator {
           undefined,
           undefined,
           scopedEnvironment,
+          conversation ? { cwd: record.cwd, sessionId: conversation.sessionId } : undefined,
         );
       }
       const launchCommand = sandbox
@@ -920,6 +1030,39 @@ export class JobCoordinator {
       record.ended_at = new Date(this.now()).toISOString();
       this.processes.forget(record.job_id);
       try {
+        if (
+          conversation &&
+          before &&
+          admittedPolicy &&
+          record.status !== "cancelled" &&
+          !this.cancelled.has(record.job_id)
+        ) {
+          try {
+            const after = await snapshotSandboxOutputs(record.cwd, admittedPolicy);
+            const diff = after
+              ? diffWorkspaceSnapshots(before, after)
+              : { created: [], modified: [] };
+            const published = await publishWorkspaceArtifactsDetailed(
+              record.cwd,
+              [...diff.created, ...diff.modified].map((entry) => entry.path),
+              {
+                tool: "bash",
+                sessionId: conversation.sessionId,
+                executionId: record.execution_id,
+                ...(admittedPolicy.mode === "required"
+                  ? { captureFile: sandboxArtifactCapture(record.cwd, admittedPolicy) }
+                  : {}),
+              },
+            );
+            artifacts = published.artifacts;
+            record.artifact_ids = artifacts.map(({ artifact_id }) => artifact_id);
+          } catch (error) {
+            this.log("Background Bash output capture failed", {
+              job_id: record.job_id,
+              error: String(error),
+            });
+          }
+        }
         await this.hooks.beforeTerminalSave?.(record);
         if (this.repository) {
           await this.repository.locked(record.job_id, async () => {
@@ -969,6 +1112,7 @@ export class JobCoordinator {
         await sandbox?.cleanup();
       }
       await this.finishExecution(record);
+      if (conversation) await conversation.onComplete(record, artifacts);
     }
   }
 
@@ -1039,6 +1183,7 @@ function correlationFrom(body: Record<string, unknown>, jobId: string) {
     "message_id",
     "run_id",
     "operation_id",
+    "tool_call_id",
     "loop_id",
     "candidate_id",
     "parent_execution_id",

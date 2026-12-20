@@ -1,3 +1,4 @@
+import type { HandleBackgroundExecution } from "./agent-runtime-client.js";
 import { workspaceIdentity } from "./workspace-session-identity.js";
 import { pathIsInside } from "../../support/platform-utils.js";
 import {
@@ -75,6 +76,7 @@ export class AgentRuntimeManager {
     private readonly onWorkerExit?: (cwd: string, sessionId: string) => Promise<void>,
     private readonly executionDatabasePath?: string,
     private readonly handleEnvironment?: HandleEnvironmentOperation,
+    private readonly handleBackgroundBash?: HandleBackgroundExecution,
   ) {}
   private readonly retirements = new Map<
     string,
@@ -234,6 +236,7 @@ export class AgentRuntimeManager {
         },
         undefined,
         this.handleEnvironment,
+        this.handleBackgroundBash,
       );
     } catch (error) {
       capacity.delete(slot);
