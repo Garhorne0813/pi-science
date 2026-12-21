@@ -3,7 +3,7 @@ import type { PromptConfiguration } from "../prompts/compose.js";
 import { z } from "zod";
 import {
   backgroundExecutionOperationSchema,
-  backgroundExecutionResultSchema,
+  backgroundExecutionResponseSchema,
   type BackgroundExecutionOperation,
 } from "./background-bash-contract.js";
 import { initialSessionApprovalSchema, type CreateSessionRequest } from "@pi-science/contracts";
@@ -87,7 +87,7 @@ const environmentResponseSchema = z
       z.object({ error: z.string() }).strict(),
       z
         .object({
-          job: z.union([backgroundExecutionResultSchema, z.array(backgroundExecutionResultSchema)]),
+          job: backgroundExecutionResponseSchema,
         })
         .strict(),
     ]),

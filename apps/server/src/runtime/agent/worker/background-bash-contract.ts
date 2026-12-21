@@ -39,7 +39,12 @@ export const backgroundExecutionOperationSchema = z.discriminatedUnion("action",
       turnId: z.string().min(1).max(256),
     })
     .strict(),
-  z.object({ action: z.literal("execution_list") }).strict(),
+  z
+    .object({
+      action: z.literal("execution_list"),
+      offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+    })
+    .strict(),
   z
     .object({
       action: z.literal("execution_wait_for_run"),
@@ -52,7 +57,7 @@ export const backgroundExecutionOperationSchema = z.discriminatedUnion("action",
     .object({
       action: z.literal("execution_observations"),
       executionId,
-      offset: z.number().int().min(0).max(1_000_000),
+      offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
     })
     .strict(),
   z.object({ action: z.literal("execution_cancel"), executionId }).strict(),
@@ -99,7 +104,17 @@ export const backgroundExecutionResultSchema = z.object({
     .optional(),
 });
 export type BackgroundExecutionResult = z.infer<typeof backgroundExecutionResultSchema>;
-export type BackgroundExecutionResponse = BackgroundExecutionResult | BackgroundExecutionResult[];
+export const backgroundExecutionPageSchema = z.object({
+  executions: z.array(backgroundExecutionResultSchema),
+  total: z.number().int().nonnegative(),
+  next_offset: z.number().int().nonnegative().nullable(),
+});
+export const backgroundExecutionResponseSchema = z.union([
+  backgroundExecutionResultSchema,
+  z.array(backgroundExecutionResultSchema),
+  backgroundExecutionPageSchema,
+]);
+export type BackgroundExecutionResponse = z.infer<typeof backgroundExecutionResponseSchema>;
 export type RequestBackgroundExecution = (
   operation: BackgroundExecutionOperation,
   signal?: AbortSignal,

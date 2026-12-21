@@ -22,6 +22,7 @@ import { workerKernelGrant } from "../sandbox/kernel-authorization.js";
 import type { WorkspaceEnvironmentService } from "../workspace/workspace-environment.js";
 import { backgroundBashHandler } from "./background-bash.js";
 import { BackgroundNotebookRuns } from "./background-notebook.js";
+import { sandboxBashTool } from "./worker/sandbox-bash.js";
 import { notebookHarnessTools } from "./worker/notebook-tools.js";
 import type { BackgroundExecutionOperation } from "./worker/background-bash-contract.js";
 
@@ -249,6 +250,76 @@ it
       await vi.waitFor(() => expect(kernels.hasOwner(cwd, session)).toBe(false));
       workerPresent = true;
 
+      // The cell has returned and its request is closed, but its thread can
+      // still change the workspace while a later read-only Bash command runs.
+      const idlePath = "idle-writer.ipynb";
+      await writeFile(
+        join(cwd, idlePath),
+        notebook([
+          cell(
+            "spawn-writer",
+            [
+              "from pathlib import Path",
+              "from threading import Thread",
+              "import time",
+              "def write_later():",
+              "    while not Path('idle-release').exists(): time.sleep(0.03)",
+              "    Path('idle-result.csv').write_text('result')",
+              "Thread(target=write_later, daemon=True).start()",
+            ].join("\n"),
+          ),
+        ]),
+      );
+      expect((await runSync(idlePath, "spawn-writer")).content[0]).toMatchObject({
+        text: expect.stringContaining("succeeded"),
+      });
+      const onRead = vi.fn();
+      const readonly = sandboxBashTool(
+        { cwd, sessionId: session },
+        {},
+        async () => [],
+        async () => executions,
+      ).execute(
+        "idle-reader",
+        {
+          command:
+            "printf 'reading\\n'; while [[ ! -s idle-result.csv ]]; do sleep .05; done; cat idle-result.csv",
+          description: "Read the notebook's result",
+          timeout: 10,
+        },
+        (update) => onRead(update.content),
+        { env },
+        {
+          operationId: "idle-reader",
+          invocationId: "idle-reader",
+          turnId: "idle-reader",
+          getMemo: async () => undefined,
+          setMemo: async () => {},
+        },
+        BACKGROUND_CONTEXT,
+      );
+      await vi.waitFor(
+        () =>
+          expect(onRead).toHaveBeenCalledWith(
+            expect.arrayContaining([
+              expect.objectContaining({ text: expect.stringContaining("reading") }),
+            ]),
+          ),
+        { timeout: 5000 },
+      );
+      await writeFile(join(cwd, "idle-release"), "");
+      const read = await readonly;
+      expect(read.details).toMatchObject({
+        artifact_refs: [],
+        workspace_changes_observed: expect.arrayContaining(["idle-result.csv"]),
+      });
+      const readId = (read.details as { execution_id: string }).execution_id;
+      expect(await executions.get(cwd, readId)).toMatchObject({
+        artifacts: [],
+        files: { written: [] },
+      });
+      await kernels.shutdownOwner(cwd, session);
+
       const mixedPath = "mixed.ipynb";
       await writeFile(
         join(cwd, mixedPath),
@@ -327,7 +398,8 @@ it
         },
         signal,
       );
-      if (Array.isArray(writer)) throw new Error("Expected one Bash execution");
+      if (Array.isArray(writer) || !("execution_id" in writer))
+        throw new Error("Expected one Bash execution");
       await vi.waitFor(
         async () =>
           expect(
@@ -441,5 +513,5 @@ it
       await rm(root, { recursive: true, force: true });
     }
   },
-  45_000,
+  55_000,
 );

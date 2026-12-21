@@ -171,7 +171,8 @@ export function notebookHarnessTools(
             },
             context.abortSignal,
           );
-          if (Array.isArray(job)) throw new Error("Invalid Notebook submission response");
+          if (Array.isArray(job) || !("execution_id" in job))
+            throw new Error("Invalid Notebook submission response");
           return backgroundExecutionResult(
             await awaitBackgroundExecution(
               background,

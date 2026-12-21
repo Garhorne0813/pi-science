@@ -171,6 +171,7 @@ export function registerKernelExecutionRoutes(
       }
       const result = await kernels.execute({
         sandboxPolicy: policy,
+        workspaceActivity: activity.handle,
         authorize: () =>
           authorizeCurrentRevision(
             cwd,

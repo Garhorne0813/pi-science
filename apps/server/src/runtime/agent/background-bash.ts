@@ -122,13 +122,18 @@ export function backgroundBashHandler(
       };
     };
     if (operation.action === "execution_list") {
-      const records = await executions.list(cwd, {
+      const offset = operation.offset ?? 0;
+      const { executions: records, total } = await executions.query(cwd, {
         session_id: sessionId,
         limit: 100,
+        offset,
         background: true,
       });
-      const summaries: BackgroundExecutionResult[] = [];
-      let bytes = 2;
+      const page: {
+        executions: BackgroundExecutionResult[];
+        total: number;
+        next_offset: number | null;
+      } = { executions: [], total, next_offset: null };
       for (const record of records) {
         const { execution_id, status, request, result, artifacts } = record;
         const progress = backgroundExecutionProgressSchema.safeParse(result.progress);
@@ -143,12 +148,17 @@ export function backgroundBashHandler(
             ? result.workspace_changes_observed.length
             : undefined,
         };
-        const size = Buffer.byteLength(JSON.stringify(summary)) + (summaries.length ? 1 : 0);
-        if (bytes + size > 8 * 1024) break;
-        bytes += size;
-        summaries.push(summary);
+        page.executions.push(summary);
+        const next = offset + page.executions.length;
+        const cursor = page.next_offset;
+        page.next_offset = next < total ? next : null;
+        if (Buffer.byteLength(JSON.stringify(page)) > 8 * 1024) {
+          page.executions.pop();
+          page.next_offset = cursor;
+          break;
+        }
       }
-      return summaries;
+      return page;
     }
 
     if (operation.action === "execution_wait_for_run") {

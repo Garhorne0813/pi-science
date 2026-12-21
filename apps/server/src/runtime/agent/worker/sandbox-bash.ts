@@ -20,7 +20,10 @@ import { executionGrantPolicy } from "../../sandbox/execution-grants.js";
 import { type SandboxIdentity } from "./confined-read-tool.js";
 import { toolEnvironment } from "../agent-runtime-environment.js";
 import { snapshotSandboxOutputs } from "../../sandbox/artifacts.js";
-import { beginWorkspaceExecution } from "../../artifacts/workspace-execution-capture.js";
+import {
+  beginWorkspaceExecution,
+  workspaceWriterGuard,
+} from "../../artifacts/workspace-execution-capture.js";
 import { diffWorkspaceSnapshots } from "../../artifacts/workspace-artifact-snapshot.js";
 import { previewWorkspaceChanges } from "../../executions/workspace-change-preview.js";
 import { ToolProgressCollector } from "./progress/collector.js";
@@ -160,7 +163,8 @@ export function sandboxBashTool(
           },
           context.abortSignal,
         );
-        if (Array.isArray(job)) throw new Error("Invalid background Bash submission response");
+        if (Array.isArray(job) || !("execution_id" in job))
+          throw new Error("Invalid background Bash submission response");
         return backgroundExecutionResult(
           await awaitBackgroundExecution(background, job, wait, context.abortSignal, true),
           true,
@@ -295,6 +299,8 @@ export function sandboxBashTool(
               ...bashDependencies(),
             ]),
           ];
+          activity = await beginWorkspaceExecution(identity.cwd);
+          const guard = workspaceWriterGuard(activity.handle);
           prepared =
             policy.mode === "required"
               ? await prepareSandbox(
@@ -314,6 +320,7 @@ export function sandboxBashTool(
                     : {},
                   { cwd: identity.cwd, sessionId: identity.sessionId },
                   context.abortSignal,
+                  guard,
                 )
               : undefined;
           env = new NodeExecutionEnv({
@@ -323,14 +330,16 @@ export function sandboxBashTool(
           // Upstream throws on nonzero exits and omits the code from the thrown
           // error. Observe its structured OS result without parsing output text.
           const exec = env.exec.bind(env);
-          env.exec = async (...args) => {
-            const result = await exec(...args);
+          env.exec = async (command, ...args) => {
+            const result = await exec(
+              guard && !prepared ? `${guard}\n${command}` : command,
+              ...args,
+            );
             outcome = result.ok
               ? { exitCode: result.value.exitCode }
               : { errorCode: result.error.code };
             return result;
           };
-          activity = await beginWorkspaceExecution(identity.cwd);
           before = await snapshotSandboxOutputs(identity.cwd, policy);
           const safeOriginal = createBashTool({
             prepare(execution) {

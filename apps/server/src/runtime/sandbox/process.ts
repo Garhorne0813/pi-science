@@ -35,6 +35,7 @@ export async function prepareSandbox(
   scopedEnvironment: Record<string, string> = {},
   approvalIdentity?: { cwd: string; sessionId: string; contextId?: string },
   signal?: AbortSignal,
+  shellGuard?: string,
 ): Promise<PreparedSandbox> {
   signal?.throwIfAborted();
   const networkGrants =
@@ -143,7 +144,7 @@ export async function prepareSandbox(
     );
     await writeFile(
       shell,
-      `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(launcherPath)} ${shellQuote(manifest)} "$@"\n`,
+      `#!/bin/sh\n${shellGuard ? `${shellGuard}\n` : ""}exec ${shellQuote(process.execPath)} ${shellQuote(launcherPath)} ${shellQuote(manifest)} "$@"\n`,
       { mode: 0o700 },
     );
     signal?.throwIfAborted();
