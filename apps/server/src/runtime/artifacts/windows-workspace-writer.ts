@@ -19,6 +19,17 @@ export function windowsWriterMayBeAlive(id: string): boolean {
   );
 }
 
+export function windowsProcessIdentity(pid: number): string | null {
+  const result = spawnSync(windowsWorkspaceWriter, ["--identity", String(pid)], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+    windowsHide: true,
+    timeout: 1_000,
+  });
+  const ticks = result.stdout?.trim();
+  return result.status === 0 && ticks && /^\d+$/.test(ticks) ? ticks : null;
+}
+
 export async function findWindowsBash(): Promise<string> {
   const roots = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]];
   const candidates = [

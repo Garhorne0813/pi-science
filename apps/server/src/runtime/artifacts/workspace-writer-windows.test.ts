@@ -5,7 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { windowsWorkspaceWriter, windowsWriterMayBeAlive } from "./windows-workspace-writer.js";
+import { beginWorkspaceExecution } from "./workspace-execution-capture.js";
+import {
+  windowsProcessIdentity,
+  windowsWorkspaceWriter,
+  windowsWriterMayBeAlive,
+} from "./windows-workspace-writer.js";
 
 it.skipIf(process.platform !== "win32")(
   "contains a Windows job before launch and through coordinator loss",
@@ -58,6 +63,31 @@ it.skipIf(process.platform !== "win32")(
         },
         { timeout: 5_000 },
       );
+      const registry = await beginWorkspaceExecution(root);
+      const path = registry.handle.path;
+      await registry.close();
+      await writeFile(
+        path,
+        JSON.stringify({
+          latest: id,
+          active: [
+            {
+              id,
+              family: id,
+              windowsJob: true,
+              owner: { pid: coordinator.pid, identity: "0" },
+            },
+          ],
+        }),
+      );
+      const competing = await beginWorkspaceExecution(root);
+      try {
+        expect(JSON.parse(await readFile(path, "utf8")).active).toEqual(
+          expect.arrayContaining([expect.objectContaining({ id })]),
+        );
+      } finally {
+        await competing.close();
+      }
       coordinator.kill("SIGKILL");
       await exited;
       await vi.waitFor(
@@ -117,5 +147,50 @@ it.skipIf(process.platform !== "win32")(
     console.info(
       `Windows writer startup: direct ${Math.round(baseline)}ms, contained ${Math.round(performance.now() - guarded)}ms`,
     );
+  },
+);
+
+it.skipIf(process.platform !== "win32")(
+  "recovers a writer registration owned by an earlier process with the same Windows PID",
+  async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "pi-writer-pid-reuse-"));
+    try {
+      const initial = await beginWorkspaceExecution(cwd, undefined, true);
+      const path = initial.handle.path;
+      await initial.close();
+      const identity = windowsProcessIdentity(process.pid);
+      expect(identity).toMatch(/^\d+$/);
+      const stale = randomUUID();
+      await writeFile(
+        path,
+        JSON.stringify({
+          latest: stale,
+          active: [
+            {
+              id: stale,
+              family: stale,
+              windowsJob: true,
+              owner: { pid: process.pid, identity: String(BigInt(identity!) - 1n) },
+            },
+          ],
+        }),
+      );
+      expect(windowsWriterMayBeAlive(stale)).toBe(false);
+      const recovered = await beginWorkspaceExecution(cwd, undefined, true);
+      try {
+        expect(JSON.parse(await readFile(path, "utf8")).active).toEqual([
+          {
+            id: recovered.handle.id,
+            family: recovered.handle.id,
+            windowsJob: true,
+            owner: { pid: process.pid, identity },
+          },
+        ]);
+      } finally {
+        await recovered.close();
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
   },
 );

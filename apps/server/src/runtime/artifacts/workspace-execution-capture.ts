@@ -1,4 +1,4 @@
-import { windowsWriterMayBeAlive } from "./windows-workspace-writer.js";
+import { windowsProcessIdentity, windowsWriterMayBeAlive } from "./windows-workspace-writer.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
@@ -55,22 +55,24 @@ function processExists(pid: number): boolean {
   }
 }
 
+function processIdentity(pid: number): string | null {
+  return process.platform === "win32"
+    ? windowsProcessIdentity(pid)
+    : (ownerProcessIdentity(pid, process.platform)?.value ?? null);
+}
+
 function ownerAlive(value: Entry["owner"]): boolean {
   if (!value || !processExists(value.pid)) return false;
   if (value.identity === null) return true;
-  if (process.platform === "win32") return true;
-  const current =
-    value.pid === process.pid && owner
-      ? owner.identity
-      : ownerProcessIdentity(value.pid, process.platform)?.value;
+  const current = value.pid === process.pid && owner ? owner.identity : processIdentity(value.pid);
   return current == null || current === value.identity;
 }
 
 function writerAlive(value: Entry["writer"]): boolean {
   if (!value || !processExists(value.group ? -value.pid : value.pid)) return false;
-  if (process.platform !== "win32" && value.identity !== null && processExists(value.pid)) {
-    const current = ownerProcessIdentity(value.pid, process.platform);
-    if (current && current.value !== value.identity) return false;
+  if (value.identity !== null && processExists(value.pid)) {
+    const current = processIdentity(value.pid);
+    if (current && current !== value.identity) return false;
   }
   if (!value.group) return true;
   // A PID or group can remain visible after every writer has become a zombie.
@@ -114,10 +116,7 @@ export async function bindWorkspaceWriter(path: string, id: string, pid: number,
   const writer = {
     pid,
     group,
-    identity:
-      process.platform === "win32"
-        ? null
-        : (ownerProcessIdentity(pid, process.platform)?.value ?? null),
+    identity: processIdentity(pid),
   };
   await withFileWriteLock(path, async () => {
     const state = await readActivity(path);
@@ -173,19 +172,16 @@ export async function beginWorkspaceExecution(
 ) {
   const path = workspaceFile(await realpath(cwd), "workspace-execution-capture.json");
   const id = randomUUID();
+  const currentOwner = (owner ??= {
+    pid: process.pid,
+    identity: processIdentity(process.pid),
+  });
   const beganAlone = await withFileWriteLock(path, async () => {
     const state = await readActivity(path);
     const active = state.active.filter(
       (entry) => ownerAlive(entry.owner) || activityWriterAlive(entry),
     );
     const root = parent?.path === path ? active.find((entry) => entry.id === parent.id) : undefined;
-    const currentOwner = (owner ??= {
-      pid: process.pid,
-      identity:
-        process.platform === "win32"
-          ? null
-          : (ownerProcessIdentity(process.pid, process.platform)?.value ?? null),
-    });
     await writeJsonAtomic(path, {
       latest: root ? state.latest : id,
       boot,

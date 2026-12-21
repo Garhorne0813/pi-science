@@ -72,6 +72,10 @@ export const backgroundExecutionProgressSchema = z.object({
   current: z.number(),
   total: z.number(),
 });
+export const artifactPublishErrorLimit = 512;
+export const backgroundArtifactPublishErrorsSchema = z
+  .array(z.object({ path: z.string().max(128), error: z.string().max(artifactPublishErrorLimit) }))
+  .max(1);
 export const backgroundExecutionResultSchema = z.object({
   execution_id: executionId,
   status: z.enum([
@@ -98,6 +102,7 @@ export const backgroundExecutionResultSchema = z.object({
   workspace_changes_path_truncated: z.boolean().optional(),
   workspace_changes_truncated: z.boolean().optional(),
   workspace_changes_next_offset: z.number().int().nonnegative().optional(),
+  artifact_publish_errors: backgroundArtifactPublishErrorsSchema.optional(),
   artifact_refs: z
     .array(
       z.object({

@@ -2,6 +2,7 @@ import { previewWorkspaceChanges } from "../executions/workspace-change-preview.
 import { createHash, randomUUID } from "node:crypto";
 import type { HandleBackgroundExecution } from "./agent-runtime-client.js";
 import {
+  backgroundArtifactPublishErrorsSchema,
   backgroundExecutionProgressSchema,
   type BackgroundExecutionResult,
 } from "./worker/background-bash-contract.js";
@@ -97,9 +98,13 @@ export function backgroundBashHandler(
         )
       )
         return null;
+      const publishErrors = backgroundArtifactPublishErrorsSchema.safeParse(
+        record.result.artifact_publish_errors,
+      );
       return {
         execution_id: record.execution_id,
         status: record.status,
+        ...(publishErrors.success ? { artifact_publish_errors: publishErrors.data } : {}),
         foreground_wait_until:
           typeof record.request.foreground_wait_until === "number"
             ? record.request.foreground_wait_until

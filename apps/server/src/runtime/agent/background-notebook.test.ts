@@ -26,7 +26,10 @@ import { backgroundBashHandler } from "./background-bash.js";
 import { BackgroundNotebookRuns } from "./background-notebook.js";
 import { sandboxBashTool } from "./worker/sandbox-bash.js";
 import { notebookHarnessTools } from "./worker/notebook-tools.js";
-import type { BackgroundExecutionOperation } from "./worker/background-bash-contract.js";
+import {
+  backgroundExecutionResponseSchema,
+  type BackgroundExecutionOperation,
+} from "./worker/background-bash-contract.js";
 
 const token = "fixture-internal-token";
 
@@ -151,7 +154,7 @@ it
         path: string,
         id: string,
         cells: string[],
-        opts?: { clean_kernel?: boolean; waitSeconds?: number },
+        opts?: { clean_kernel?: boolean; waitSeconds?: number; result_artifact?: string },
       ) => {
         const operationId = `operation-${id}`;
         const budget = new ExecutionBudgetLedger(cwd, operationId);
@@ -165,7 +168,13 @@ it
           description: "Run Notebook",
           grant,
           waitSeconds: opts?.waitSeconds,
-          params: { path, cell_ids: cells, timeout_seconds: 20, clean_kernel: opts?.clean_kernel },
+          params: {
+            path,
+            cell_ids: cells,
+            timeout_seconds: 20,
+            clean_kernel: opts?.clean_kernel,
+            result_artifact: opts?.result_artifact,
+          },
         };
         const signal = new AbortController();
         const result = await runner.submit(cwd, session, operation, signal.signal);
@@ -435,6 +444,56 @@ it
       );
       const bash = backgroundBashHandler(jobs, executions, events, runner);
       const signal = new AbortController().signal;
+      const missingResultPath = "missing-result.ipynb";
+      await writeFile(join(cwd, missingResultPath), notebook([cell("no-value", "print('ran')")]));
+      const missingResult = await submit(missingResultPath, "missing-result", ["no-value"], {
+        result_artifact: "missing.txt",
+      });
+      const publishErrors = [
+        { path: "missing.txt", error: expect.stringContaining("The cell did not return a value") },
+      ];
+      await vi.waitFor(
+        async () => {
+          expect(await executions.get(cwd, missingResult)).toMatchObject({
+            status: "succeeded",
+            result: { artifact_publish_errors: publishErrors },
+            artifacts: [],
+          });
+        },
+        { timeout: 8_000 },
+      );
+      const statusResult = await bash(
+        cwd,
+        session,
+        {
+          action: "execution_status",
+          executionId: missingResult,
+        },
+        signal,
+      );
+      expect(backgroundExecutionResponseSchema.parse(statusResult)).toMatchObject({
+        status: "succeeded",
+        artifact_refs: [],
+        artifact_publish_errors: publishErrors,
+      });
+      const continuation = await bash(
+        cwd,
+        session,
+        {
+          action: "execution_wait_for_run",
+          operationId: "operation-missing-result",
+          seen: [],
+        },
+        signal,
+      );
+      expect(backgroundExecutionResponseSchema.parse(continuation)).toMatchObject([
+        {
+          execution_id: missingResult,
+          status: "succeeded",
+          artifact_publish_errors: publishErrors,
+        },
+      ]);
+
       // Use a different notebook so both readers span the managed Bash write.
       await writeFile(
         join(cwd, "sync-reader.ipynb"),

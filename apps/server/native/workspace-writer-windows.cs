@@ -183,6 +183,20 @@ internal static class WorkspaceWriter {
 
     static int Main(string[] args) {
         try {
+            if (args.Length == 2 && args[0] == "--identity") {
+                IntPtr process = OpenProcess(QueryLimitedInformation, false, UInt32.Parse(args[1]));
+                Require(process != IntPtr.Zero);
+                try {
+                    long created, unused;
+                    Require(GetProcessTimes(process, out created, out unused, out unused, out unused));
+                    // Match the UTC ticks stored by older PowerShell-based registrations.
+                    Console.WriteLine(DateTime.FromFileTimeUtc(created).Ticks.ToString(
+                        System.Globalization.CultureInfo.InvariantCulture));
+                    return 0;
+                } finally {
+                    CloseHandle(process);
+                }
+            }
             if (args.Length == 2 && args[0] == "--probe") {
                 IntPtr job = OpenJobObject(JobQuery, false, JobName(args[1]));
                 if (job == IntPtr.Zero) return Marshal.GetLastWin32Error() == 2 ? 1 : 2;
