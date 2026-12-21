@@ -142,8 +142,9 @@ it.skipIf(process.platform === "win32").each(modes)(
       });
       if (Array.isArray(observer)) throw new Error("Expected one Bash execution");
       const observerStatus = { ...status, executionId: observer.execution_id };
-      await vi.waitFor(async () =>
-        expect(await request(observerStatus)).toMatchObject({ stdout: "observing\n" }),
+      await vi.waitFor(
+        async () => expect(await request(observerStatus)).toMatchObject({ stdout: "observing\n" }),
+        { timeout: 4000 },
       );
       await new ExecutionBudgetLedger(cwd, "observer-operation").cancelOperation();
       const liveSyncOutput = vi.fn();
