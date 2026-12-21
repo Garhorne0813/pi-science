@@ -69,6 +69,12 @@ export interface ExecutionQuery {
   background?: boolean;
 }
 
+const backgroundExecutions = `(
+  (json_extract(record_json, '$.kind') = 'job' AND json_extract(record_json, '$.request.tool') = 'bash')
+  OR (json_extract(record_json, '$.kind') = 'tool' AND json_extract(record_json, '$.request.tool') = 'notebook_run'
+      AND json_extract(record_json, '$.request.background') = 1)
+)`;
+
 export class ExecutionRepository {
   constructor(private readonly store?: SqliteStateStore) {}
 
@@ -119,15 +125,7 @@ export class ExecutionRepository {
         SELECT execution_id, created_at, record_json, json_extract(record_json, '$.status') AS status
         FROM execution_records
         WHERE workspace_path = ?1
-          ${
-            background
-              ? `AND (
-          (json_extract(record_json, '$.kind') = 'job' AND json_extract(record_json, '$.request.tool') = 'bash')
-          OR (json_extract(record_json, '$.kind') = 'tool' AND json_extract(record_json, '$.request.tool') = 'notebook_run'
-              AND json_extract(record_json, '$.request.background') = 1)
-        )`
-              : ""
-          }
+          ${background ? `AND ${backgroundExecutions}` : ""}
           ${session_id ? "AND json_extract(record_json, '$.correlation.session_id') = ?5" : ""}
           ${operation_id ? `AND json_extract(record_json, '$.correlation.operation_id') = ?${session_id ? 6 : 5}` : ""}
       ), counts AS (
@@ -166,6 +164,37 @@ export class ExecutionRepository {
       limit,
       offset,
     };
+  }
+
+  async backgroundExecutionIds(cwd: string, sessionId: string): Promise<string[]> {
+    return this.withStore(async (store) => {
+      const row = await store.get<{ ids: string }>(
+        `SELECT json_group_array(execution_id ORDER BY
+          CASE WHEN json_extract(record_json, '$.status') IN ('pending', 'running') THEN 0 ELSE 1 END,
+          created_at DESC, execution_id ASC) AS ids
+         FROM execution_records
+         WHERE workspace_path = ? AND json_extract(record_json, '$.correlation.session_id') = ?
+           AND ${backgroundExecutions}`,
+        [workspaceIdentity(cwd), sessionId],
+      );
+      return JSON.parse(row?.ids ?? "[]") as string[];
+    });
+  }
+
+  async executionPageRows(cwd: string, sessionId: string, ids: string[]) {
+    return this.withStore(async (store) => {
+      const row = await store.get<{ results: string }>(
+        `SELECT json_group_array(record_json) AS results
+         FROM execution_records
+         WHERE workspace_path = ? AND json_extract(record_json, '$.correlation.session_id') = ?
+           AND execution_id IN (SELECT value FROM json_each(?))`,
+        [workspaceIdentity(cwd), sessionId, JSON.stringify(ids)],
+      );
+      const records = (JSON.parse(row?.results ?? "[]") as string[])
+        .map(parseExecutionRecord)
+        .filter(isRecord);
+      return new Map(records.map((record) => [record.execution_id, record]));
+    });
   }
 
   async get(cwd: string, executionId: string): Promise<ExecutionRecord | null> {

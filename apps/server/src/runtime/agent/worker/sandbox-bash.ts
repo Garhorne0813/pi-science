@@ -1,3 +1,12 @@
+import { Type } from "typebox";
+import {
+  executionArtifactNamePattern,
+  publishExecutionOutput,
+} from "../../artifacts/workspace-artifact-publisher.js";
+import {
+  findWindowsBash,
+  windowsWorkspaceWriter,
+} from "../../artifacts/windows-workspace-writer.js";
 import { delimiter, join } from "node:path";
 import { createHash } from "node:crypto";
 import { withTaskDescription } from "./task-description.js";
@@ -59,6 +68,15 @@ export function sandboxBashTool(
 ): Tool {
   const original = createBashTool();
   const parameters = withTaskDescription(original.parameters);
+  Object.assign((parameters as { properties: object }).properties, {
+    output_artifact: Type.Optional(
+      Type.String({
+        pattern: executionArtifactNamePattern,
+        description:
+          "Archive this synchronous command's combined UTF-8 output under this filename. Use stdout for result data. The live workspace is not read for this artifact.",
+      }),
+    ),
+  });
   if (background)
     Object.assign((parameters as { properties: object }).properties, {
       wait_seconds: waitSecondsParameter,
@@ -82,13 +100,24 @@ export function sandboxBashTool(
         description?: string;
         timeout?: number;
         wait_seconds?: number;
+        output_artifact?: string;
       };
       const timeout = values.timeout ?? 600;
       if (!Number.isFinite(timeout) || timeout <= 0)
         throw new Error("Invalid timeout: must be a finite number of seconds");
       const operations = !confined && !identity.delegatedAgent ? environments : undefined;
       const packages = operations ? parsePythonInstallCommand(values.command) : null;
+      const outputArtifact = values.output_artifact;
       const wait = values.wait_seconds;
+      if (outputArtifact !== undefined) {
+        if (
+          typeof outputArtifact !== "string" ||
+          !new RegExp(executionArtifactNamePattern).test(outputArtifact)
+        )
+          throw new Error("Invalid artifact filename");
+        if (wait !== undefined || packages)
+          throw new Error("Output artifacts require a synchronous Bash command");
+      }
       if (wait !== undefined) {
         if (!background || confined || identity.delegatedAgent || !interactions)
           throw new Error("Background Bash is unavailable in this session");
@@ -299,8 +328,11 @@ export function sandboxBashTool(
               ...bashDependencies(),
             ]),
           ];
-          activity = await beginWorkspaceExecution(identity.cwd);
-          const guard = workspaceWriterGuard(activity.handle);
+          const windows = process.platform === "win32";
+          const windowsBash = windows ? await findWindowsBash() : undefined;
+          activity = await beginWorkspaceExecution(identity.cwd, undefined, windows);
+          const guard = windows ? undefined : workspaceWriterGuard(activity.handle);
+          const writerId = activity.handle.id;
           prepared =
             policy.mode === "required"
               ? await prepareSandbox(
@@ -325,7 +357,9 @@ export function sandboxBashTool(
               : undefined;
           env = new NodeExecutionEnv({
             cwd: policy.cwd,
-            ...(prepared ? { shellPath: prepared.shell } : {}),
+            ...(prepared || windows
+              ? { shellPath: prepared?.shell ?? windowsWorkspaceWriter }
+              : {}),
           });
           // Upstream throws on nonzero exits and omits the code from the thrown
           // error. Observe its structured OS result without parsing output text.
@@ -344,6 +378,12 @@ export function sandboxBashTool(
           const safeOriginal = createBashTool({
             prepare(execution) {
               execution.env = prepared?.env ?? toolEnvironment(environment);
+              if (windowsBash)
+                Object.assign(execution.env, {
+                  PI_SCIENCE_WRITER_SHELL: windowsBash,
+                  PI_SCIENCE_WRITER_OWNER: String(process.pid),
+                  PI_SCIENCE_WRITER_ID: writerId,
+                });
               execution.inheritEnv = false;
             },
           });
@@ -406,7 +446,25 @@ export function sandboxBashTool(
                 : part,
             ),
           };
-          const { observedPaths, files, artifacts, failures } = await outputs();
+          const { observedPaths, files, artifacts: capturedArtifacts, failures } = await outputs();
+          const artifacts = [...capturedArtifacts];
+          if (outputArtifact) {
+            try {
+              if (rawResult.details?.truncation) throw new Error("Command output was truncated");
+              const capturedText =
+                latestUpdate?.[0].content.find((part) => part.type === "text")?.text ?? "";
+              artifacts.push(
+                await publishExecutionOutput(identity.cwd, outputArtifact, capturedText, {
+                  tool: "bash",
+                  executionId,
+                  sessionId: identity.sessionId,
+                  source: "command_output",
+                }),
+              );
+            } catch (error) {
+              failures.push({ path: outputArtifact, error: String(error) });
+            }
+          }
           await executions.finish(identity.cwd, executionId, {
             status: "succeeded",
             producer: "bash",
@@ -427,6 +485,7 @@ export function sandboxBashTool(
           const references = {
             execution_id: executionId,
             artifact_refs: artifacts,
+            ...(outputArtifact && failures.length ? { artifact_publish_errors: failures } : {}),
             ...previewWorkspaceChanges(observedPaths),
           };
           const details = {
@@ -439,7 +498,7 @@ export function sandboxBashTool(
               ? { exit_code: outcome.exitCode, exitCode: outcome.exitCode }
               : {}),
           };
-          return binding || artifacts.length || observedPaths.length
+          return binding || outputArtifact || artifacts.length || observedPaths.length
             ? {
                 ...result,
                 content: [

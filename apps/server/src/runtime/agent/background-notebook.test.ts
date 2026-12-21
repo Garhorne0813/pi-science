@@ -1,3 +1,5 @@
+import { resolveArtifactContent } from "../artifacts/artifact-content-store.js";
+import { workspaceFile } from "../../storage/persistence.js";
 import { BACKGROUND_CONTEXT, NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -319,6 +321,75 @@ it
         files: { written: [] },
       });
       await kernels.shutdownOwner(cwd, session);
+
+      const explicitPath = "explicit-result.ipynb";
+      await writeFile(
+        join(cwd, explicitPath),
+        notebook([cell("seed", "sample = 41"), cell("measure", "sample + 1")]),
+      );
+      const explicit = await syncTool.execute(
+        "measure-two-cells",
+        { path: explicitPath, cell_ids: ["seed", "measure"], result_artifact: "cell-result.txt" },
+        () => undefined,
+        { env },
+        {
+          operationId: "measure-two-cells",
+          invocationId: "measure-two-cells",
+          turnId: "measure-two-cells",
+          getMemo: async () => undefined,
+          setMemo: async () => {},
+        },
+        BACKGROUND_CONTEXT,
+      );
+      expect(explicit.content[0]).toMatchObject({ text: expect.stringContaining("Ran 2/2") });
+      const cellRecord = (await executions.list(cwd)).find(
+        (record) => record.request.cell_id === "measure",
+      )!;
+      expect(cellRecord.artifacts).toHaveLength(1);
+      const explicitBash = await sandboxBashTool(
+        { cwd, sessionId: session },
+        {},
+        async () => [],
+        async () => executions,
+      ).execute(
+        "explicit-bash",
+        { command: "printf 'sample,value\\nA,42\\n'", output_artifact: "result.csv" },
+        () => undefined,
+        { env },
+        {
+          operationId: "explicit-bash",
+          invocationId: "explicit-bash",
+          turnId: "explicit-bash",
+          getMemo: async () => undefined,
+          setMemo: async () => {},
+        },
+        BACKGROUND_CONTEXT,
+      );
+      expect(kernels.hasOwner(cwd, session)).toBe(true);
+      const bashRecord = await executions.get(
+        cwd,
+        (explicitBash.details as { execution_id: string }).execution_id,
+      );
+      expect(bashRecord?.artifacts).toHaveLength(1);
+      const manifests = (await readFile(workspaceFile(cwd, "artifacts.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((row) => JSON.parse(row) as { path: string; sha256: string; artifact_id: string });
+      for (const [record, expected] of [
+        [cellRecord, "42"],
+        [bashRecord!, "sample,value\nA,42\n"],
+      ] as const) {
+        const manifest = manifests.find(
+          ({ artifact_id }) => artifact_id === record.artifacts[0]!.artifact_id,
+        )!;
+        const frozen = await resolveArtifactContent(cwd, manifest.path, manifest.sha256);
+        try {
+          expect(await frozen.handle.readFile("utf8")).toBe(expected);
+        } finally {
+          await frozen.handle.close();
+        }
+        expect(record.files.written).toEqual([]);
+      }
 
       const mixedPath = "mixed.ipynb";
       await writeFile(

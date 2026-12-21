@@ -1,3 +1,7 @@
+import {
+  executionArtifactNamePattern,
+  publishExecutionOutput,
+} from "../artifacts/workspace-artifact-publisher.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { beginWorkspaceExecution } from "../artifacts/workspace-execution-capture.js";
@@ -18,6 +22,7 @@ export const executeCellRequestSchema = z.object({
   kernel_instance_id: z.string().min(1).optional().nullable(),
   source: z.enum(["agent", "session_notebook", "file_notebook", "terminal", "chat"]).optional(),
   notebook_path: z.string().optional().nullable(),
+  result_artifact: z.string().regex(new RegExp(executionArtifactNamePattern)).optional(),
   cell_id: z.string().optional().nullable(),
   timeout_seconds: z.number().min(1).max(600).optional(),
 });
@@ -84,6 +89,7 @@ export async function captureKernelWorkspaceChanges(
   activity: Awaited<ReturnType<typeof beginWorkspaceExecution>>,
   body: z.infer<typeof executeCellRequestSchema>,
   executionId: string,
+  cellResult?: string | null,
 ) {
   const after = await snapshotSandboxOutputs(cwd, policy);
   const diff = after ? diffWorkspaceSnapshots(before, after) : { created: [], modified: [] };
@@ -99,6 +105,23 @@ export async function captureKernelWorkspaceChanges(
         cellId: body.cell_id,
         environment: { language: body.language },
       });
+  if (body.result_artifact && cellResult !== undefined) {
+    try {
+      if (cellResult === null) throw new Error("The cell did not return a value");
+      evidence.artifacts.push(
+        await publishExecutionOutput(cwd, body.result_artifact, cellResult, {
+          tool: "node-kernel-gateway",
+          executionId,
+          sessionId: body.session_id,
+          source: "cell_result",
+          notebookPath: body.notebook_path,
+          cellId: body.cell_id,
+        }),
+      );
+    } catch (error) {
+      evidence.failures.push({ path: body.result_artifact, error: String(error) });
+    }
+  }
   const published = new Set(evidence.files.written.map(({ path }) => path));
   return { ...evidence, observedPaths: paths.filter((path) => !published.has(path)) };
 }

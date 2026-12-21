@@ -203,6 +203,7 @@ export function registerKernelExecutionRoutes(
         activity,
         body,
         execution.execution_id,
+        result.ok && !result.interrupted ? (result.result ?? null) : undefined,
       );
       const error = result.error;
       await executions.finish(cwd, execution.execution_id, {

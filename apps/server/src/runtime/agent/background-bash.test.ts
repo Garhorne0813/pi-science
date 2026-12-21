@@ -134,7 +134,7 @@ it.skipIf(process.platform === "win32").each(modes)(
       expect(await request({ action: "execution_list" })).toEqual({
         executions: [expect.objectContaining({ execution_id: job.execution_id })],
         total: 1,
-        next_offset: null,
+        next_cursor: null,
       });
 
       expect(
@@ -420,17 +420,22 @@ it.skipIf(process.platform === "win32").each(modes)(
         request: { tool: "notebook_run", background: true, description: "Older active run" },
       });
       const ids = new Set<string>();
-      let nextOffset: number | null = 0;
+      let nextCursor: string | null | undefined;
       let pages = 0;
-      while (nextOffset !== null && pages < 10) {
-        const page = await request({ action: "execution_list", offset: nextOffset });
+      while (nextCursor !== null && pages < 10) {
+        const page = await request({ action: "execution_list", cursor: nextCursor });
         if (Array.isArray(page) || !("executions" in page))
           throw new Error("Expected an execution page");
         expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(8192);
         expect(page.total).toBeGreaterThan(48);
         if (pages === 0) {
           expect(page.executions[0]?.execution_id).toBe(olderActive.execution_id);
-          expect(page.next_offset).toBeGreaterThan(0);
+          expect(typeof page.next_cursor).toBe("string");
+          // The oldest active row would move to the tail in an offset-based list.
+          await executions.finish(cwd, olderActive.execution_id, {
+            producer: "background-notebook",
+            status: "succeeded",
+          });
           const verboseRow = page.executions[1]!;
           expect(verboseRow).toMatchObject({ status: "succeeded", artifact_count: 0 });
           expect(
@@ -444,11 +449,11 @@ it.skipIf(process.platform === "win32").each(modes)(
           expect(row).not.toHaveProperty("output");
           ids.add(row.execution_id);
         }
-        nextOffset = page.next_offset;
-        if (nextOffset === null) expect(ids.size).toBe(page.total);
+        nextCursor = page.next_cursor;
+        if (nextCursor === null) expect(ids.size).toBe(page.total);
         pages++;
       }
-      expect(nextOffset).toBeNull();
+      expect(nextCursor).toBeNull();
       expect(pages).toBeGreaterThan(1);
     } finally {
       await env.cleanup(BACKGROUND_CONTEXT);

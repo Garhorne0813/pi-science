@@ -1,3 +1,4 @@
+import { executionArtifactNamePattern } from "../../artifacts/workspace-artifact-publisher.js";
 import { z } from "zod";
 
 const executionId = z.string().regex(/^exec_[a-f0-9]{24}$/);
@@ -5,6 +6,7 @@ export const notebookRunParamsSchema = z
   .object({
     path: z.string().min(1).max(4096),
     cell_ids: z.array(z.string().min(1).max(256)).min(1).max(50),
+    result_artifact: z.string().regex(new RegExp(executionArtifactNamePattern)).optional(),
     clean_kernel: z.boolean().optional(),
     continue_on_error: z.boolean().optional(),
     timeout_seconds: z.number().int().min(1).max(600).optional(),
@@ -42,7 +44,10 @@ export const backgroundExecutionOperationSchema = z.discriminatedUnion("action",
   z
     .object({
       action: z.literal("execution_list"),
-      offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+      cursor: z
+        .string()
+        .regex(/^[a-f0-9-]{36}\.\d{1,15}$/)
+        .optional(),
     })
     .strict(),
   z
@@ -107,7 +112,7 @@ export type BackgroundExecutionResult = z.infer<typeof backgroundExecutionResult
 export const backgroundExecutionPageSchema = z.object({
   executions: z.array(backgroundExecutionResultSchema),
   total: z.number().int().nonnegative(),
-  next_offset: z.number().int().nonnegative().nullable(),
+  next_cursor: z.string().nullable(),
 });
 export const backgroundExecutionResponseSchema = z.union([
   backgroundExecutionResultSchema,

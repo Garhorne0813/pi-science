@@ -1,3 +1,4 @@
+import { windowsWriterMayBeAlive } from "./windows-workspace-writer.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
@@ -23,6 +24,7 @@ const activityEntry = z.object({
   id: z.string(),
   family: z.string(),
   owner: ownerSchema.nullable(),
+  windowsJob: z.boolean().optional(),
   writer: ownerSchema.extend({ group: z.boolean() }).optional(),
 });
 const activitySchema = z.object({
@@ -56,6 +58,7 @@ function processExists(pid: number): boolean {
 function ownerAlive(value: Entry["owner"]): boolean {
   if (!value || !processExists(value.pid)) return false;
   if (value.identity === null) return true;
+  if (process.platform === "win32") return true;
   const current =
     value.pid === process.pid && owner
       ? owner.identity
@@ -65,7 +68,7 @@ function ownerAlive(value: Entry["owner"]): boolean {
 
 function writerAlive(value: Entry["writer"]): boolean {
   if (!value || !processExists(value.group ? -value.pid : value.pid)) return false;
-  if (value.identity !== null && processExists(value.pid)) {
+  if (process.platform !== "win32" && value.identity !== null && processExists(value.pid)) {
     const current = ownerProcessIdentity(value.pid, process.platform);
     if (current && current.value !== value.identity) return false;
   }
@@ -111,7 +114,10 @@ export async function bindWorkspaceWriter(path: string, id: string, pid: number,
   const writer = {
     pid,
     group,
-    identity: ownerProcessIdentity(pid, process.platform)?.value ?? null,
+    identity:
+      process.platform === "win32"
+        ? null
+        : (ownerProcessIdentity(pid, process.platform)?.value ?? null),
   };
   await withFileWriteLock(path, async () => {
     const state = await readActivity(path);
@@ -138,16 +144,15 @@ export function workspaceWriterGuard(handle: WorkspaceActivityHandle): string {
       import.meta.url,
     ),
   );
-  const windows = process.platform === "win32";
   const argv = [
-    windows ? process.execPath.replaceAll("\\", "/") : process.execPath,
+    process.execPath,
     ...(source ? ["--import", import.meta.resolve("tsx")] : []),
     entry,
     handle.path,
     handle.id,
   ];
   const command = argv.map((value) => `'${value.replaceAll("'", "'\\''")}'`).join(" ");
-  return windows ? `MSYS2_ARG_CONV_EXCL='*' ${command} || exit 125` : `${command} "$$" || exit 125`;
+  return `${command} "$$" || exit 125`;
 }
 
 /**
@@ -157,23 +162,42 @@ export function workspaceWriterGuard(handle: WorkspaceActivityHandle): string {
  * Hold the same lock while freezing bytes so another run cannot start in the
  * gap between proving exclusivity and capturing an immutable artifact.
  */
-export async function beginWorkspaceExecution(cwd: string, parent?: WorkspaceActivityHandle) {
+function activityWriterAlive(entry: Entry) {
+  return entry.windowsJob ? windowsWriterMayBeAlive(entry.id) : writerAlive(entry.writer);
+}
+
+export async function beginWorkspaceExecution(
+  cwd: string,
+  parent?: WorkspaceActivityHandle,
+  windowsJob = false,
+) {
   const path = workspaceFile(await realpath(cwd), "workspace-execution-capture.json");
   const id = randomUUID();
   const beganAlone = await withFileWriteLock(path, async () => {
     const state = await readActivity(path);
     const active = state.active.filter(
-      (entry) => ownerAlive(entry.owner) || writerAlive(entry.writer),
+      (entry) => ownerAlive(entry.owner) || activityWriterAlive(entry),
     );
     const root = parent?.path === path ? active.find((entry) => entry.id === parent.id) : undefined;
     const currentOwner = (owner ??= {
       pid: process.pid,
-      identity: ownerProcessIdentity(process.pid, process.platform)?.value ?? null,
+      identity:
+        process.platform === "win32"
+          ? null
+          : (ownerProcessIdentity(process.pid, process.platform)?.value ?? null),
     });
     await writeJsonAtomic(path, {
       latest: root ? state.latest : id,
       boot,
-      active: [...active, { id, family: root?.family ?? id, owner: currentOwner }],
+      active: [
+        ...active,
+        {
+          id,
+          family: root?.family ?? id,
+          owner: currentOwner,
+          ...(windowsJob ? { windowsJob } : {}),
+        },
+      ],
     });
     return active.length === 0;
   });
@@ -194,7 +218,7 @@ export async function beginWorkspaceExecution(cwd: string, parent?: WorkspaceAct
         if (
           state.latest !== id ||
           state.active.some((entry) => entry.family !== id) ||
-          !state.active.some((entry) => entry.id === id && !writerAlive(entry.writer))
+          !state.active.some((entry) => entry.id === id && !activityWriterAlive(entry))
         )
           return { files: { written: [] }, artifacts: [], failures: [] };
 
@@ -229,7 +253,7 @@ export async function beginWorkspaceExecution(cwd: string, parent?: WorkspaceAct
         const state = await readActivity(path);
         const entry = state.active.find((candidate) => candidate.id === id);
         if (!entry) return;
-        const active = writerAlive(entry.writer)
+        const active = activityWriterAlive(entry)
           ? state.active.map((candidate) =>
               candidate === entry ? { ...entry, owner: null } : candidate,
             )

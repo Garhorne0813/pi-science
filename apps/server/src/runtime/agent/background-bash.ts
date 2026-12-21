@@ -1,5 +1,5 @@
 import { previewWorkspaceChanges } from "../executions/workspace-change-preview.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { HandleBackgroundExecution } from "./agent-runtime-client.js";
 import {
   backgroundExecutionProgressSchema,
@@ -20,6 +20,10 @@ export function backgroundBashHandler(
   notebooks?: BackgroundNotebookRuns,
   allowBash = true,
 ): HandleBackgroundExecution {
+  const snapshots = new Map<
+    string,
+    { cwd: string; sessionId: string; ids: string[]; expires: number }
+  >();
   return async (cwd, sessionId, operation, signal) => {
     signal.throwIfAborted();
     if (operation.action === "notebook_submit") {
@@ -122,19 +126,49 @@ export function backgroundBashHandler(
       };
     };
     if (operation.action === "execution_list") {
-      const offset = operation.offset ?? 0;
-      const { executions: records, total } = await executions.query(cwd, {
-        session_id: sessionId,
-        limit: 100,
-        offset,
-        background: true,
-      });
+      for (const [id, snapshot] of snapshots)
+        if (snapshot.expires <= Date.now()) snapshots.delete(id);
+      let id: string;
+      let offset: number;
+      let snapshot;
+      if (operation.cursor) {
+        const [key, index] = operation.cursor.split(".");
+        id = key!;
+        offset = Number(index);
+        snapshot = snapshots.get(id);
+        if (
+          !snapshot ||
+          snapshot.cwd !== cwd ||
+          snapshot.sessionId !== sessionId ||
+          offset >= snapshot.ids.length
+        )
+          throw new Error("Execution list cursor expired or invalid. Start a new list.");
+      } else {
+        id = randomUUID();
+        offset = 0;
+        snapshot = {
+          cwd,
+          sessionId,
+          ids: await executions.backgroundExecutionIds(cwd, sessionId),
+          expires: Date.now() + 10 * 60_000,
+        };
+      }
+      const total = snapshot.ids.length;
+      const ids = snapshot.ids.slice(offset, offset + 100);
+      const records = await executions.executionPageRows(cwd, sessionId, ids);
       const page: {
         executions: BackgroundExecutionResult[];
         total: number;
-        next_offset: number | null;
-      } = { executions: [], total, next_offset: null };
-      for (const record of records) {
+        next_cursor: string | null;
+      } = { executions: [], total, next_cursor: null };
+      for (const [index, executionId] of ids.entries()) {
+        const next = offset + index + 1;
+        const nextCursor = next < total ? `${id}.${next}` : null;
+        const record = records.get(executionId);
+        if (!record) {
+          page.next_cursor = nextCursor;
+          continue;
+        }
         const { execution_id, status, request, result, artifacts } = record;
         const progress = backgroundExecutionProgressSchema.safeParse(result.progress);
         const summary: BackgroundExecutionResult = {
@@ -149,14 +183,17 @@ export function backgroundBashHandler(
             : undefined,
         };
         page.executions.push(summary);
-        const next = offset + page.executions.length;
-        const cursor = page.next_offset;
-        page.next_offset = next < total ? next : null;
+        const cursor = page.next_cursor;
+        page.next_cursor = nextCursor;
         if (Buffer.byteLength(JSON.stringify(page)) > 8 * 1024) {
           page.executions.pop();
-          page.next_offset = cursor;
+          page.next_cursor = cursor;
           break;
         }
+      }
+      if (page.next_cursor && !snapshots.has(id)) {
+        if (snapshots.size >= 32) snapshots.delete(snapshots.keys().next().value!);
+        snapshots.set(id, snapshot);
       }
       return page;
     }

@@ -1,3 +1,4 @@
+import { windowsWorkspaceWriter } from "../artifacts/windows-workspace-writer.js";
 import { ApplicationError, type ApplicationErrorKind } from "../../modules/application-error.js";
 import { workspaceIdentity } from "../agent/workspace-session-identity.js";
 import { ExecutionBudgetLedger, watchExecutionDeadline } from "../executions/execution-budget.js";
@@ -828,7 +829,7 @@ export class JobCoordinator {
           throw new Error("Job execution mode changed after admission; resubmit the job");
       };
       validateExecutionMode();
-      activity = await beginWorkspaceExecution(record.cwd);
+      activity = await beginWorkspaceExecution(record.cwd, undefined, process.platform === "win32");
       if (conversation && admittedPolicy) {
         const revision =
           typeof record.environment.revision === "string" ? record.environment.revision : undefined;
@@ -896,7 +897,7 @@ export class JobCoordinator {
       const command = sandbox ? [process.execPath, launcherPath, sandbox.manifest] : record.command;
       const launchCommand =
         process.platform === "win32"
-          ? command
+          ? [windowsWorkspaceWriter, "--run", String(process.pid), activity.handle.id, ...command]
           : [
               "/bin/sh",
               "-c",
@@ -938,8 +939,6 @@ export class JobCoordinator {
               ) * 1000,
             );
             child = spawnedProcess.child;
-            if (process.platform === "win32" && child.pid)
-              await activity?.bindWriter(child.pid, false);
             const updatedOwnership = {
               ...current.ownership!,
               child: {
@@ -995,8 +994,6 @@ export class JobCoordinator {
               ) * 1000,
             );
             child = spawnedProcess.child;
-            if (process.platform === "win32" && child.pid)
-              await activity?.bindWriter(child.pid, false);
             current.ownership = {
               ...current.ownership!,
               child: {
