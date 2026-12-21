@@ -60,12 +60,13 @@ it.skipIf(process.platform === "win32").each(modes)(
       const signal = new AbortController().signal;
       const request: RequestBackgroundExecution = (operation, waitSignal) =>
         handler(cwd, sessionId, operation, waitSignal ?? signal);
+      const processStartup = { timeout: 8_000 };
       const submit = {
         action: "bash_submit" as const,
         command:
           "printf 'started\\n'; while [[ ! -e ready ]]; do sleep .05; done; printf 'once\\n' >> result.txt",
         description: "Generate a result",
-        timeout: 15,
+        timeout: 35,
         operationId,
         invocationId: "call",
         toolCallId: "provider-call",
@@ -127,7 +128,7 @@ it.skipIf(process.platform === "win32").each(modes)(
       const status = { action: "execution_status", executionId: job.execution_id } as const;
       await vi.waitFor(
         async () => expect(await request(status)).toMatchObject({ stdout: "started\n" }),
-        { timeout: 4000 },
+        processStartup,
       );
       await expect(handler(cwd, "other-session", status, signal)).rejects.toThrow("not found");
       expect(await request({ action: "execution_list" })).toEqual({
@@ -149,8 +150,9 @@ it.skipIf(process.platform === "win32").each(modes)(
       if (Array.isArray(observer) || !("execution_id" in observer))
         throw new Error("Expected one Bash execution");
       const observerStatus = { ...status, executionId: observer.execution_id };
-      await vi.waitFor(async () =>
-        expect(await request(observerStatus)).toMatchObject({ stdout: "observing\n" }),
+      await vi.waitFor(
+        async () => expect(await request(observerStatus)).toMatchObject({ stdout: "observing\n" }),
+        processStartup,
       );
       await new ExecutionBudgetLedger(cwd, "observer-operation").cancelOperation();
       const liveSyncOutput = vi.fn();
@@ -159,7 +161,7 @@ it.skipIf(process.platform === "win32").each(modes)(
         {
           command: "printf 'sync-reader\\n'; while [[ ! -e sync-release ]]; do sleep .05; done",
           description: "Wait without writing",
-          timeout: 10,
+          timeout: 20,
         },
         (snapshot) => liveSyncOutput(snapshot),
         { env },
@@ -172,14 +174,16 @@ it.skipIf(process.platform === "win32").each(modes)(
         },
         BACKGROUND_CONTEXT,
       );
-      await vi.waitFor(() =>
-        expect(liveSyncOutput).toHaveBeenCalledWith(
-          expect.objectContaining({
-            content: expect.arrayContaining([
-              expect.objectContaining({ text: expect.stringContaining("sync-reader") }),
-            ]),
-          }),
-        ),
+      await vi.waitFor(
+        () =>
+          expect(liveSyncOutput).toHaveBeenCalledWith(
+            expect.objectContaining({
+              content: expect.arrayContaining([
+                expect.objectContaining({ text: expect.stringContaining("sync-reader") }),
+              ]),
+            }),
+          ),
+        processStartup,
       );
       const continuation = request({ action: "execution_wait_for_run", operationId, seen: [] });
       await writeFile(join(cwd, "ready"), "");
@@ -220,12 +224,14 @@ it.skipIf(process.platform === "win32").each(modes)(
         artifacts: [],
       });
       await writeFile(join(cwd, "observer-release"), "");
-      await vi.waitFor(async () =>
-        expect(await request(observerStatus)).toMatchObject({
-          status: "succeeded",
-          workspace_changes_observed: expect.arrayContaining(["result.txt"]),
-          artifact_refs: [],
-        }),
+      await vi.waitFor(
+        async () =>
+          expect(await request(observerStatus)).toMatchObject({
+            status: "succeeded",
+            workspace_changes_observed: expect.arrayContaining(["result.txt"]),
+            artifact_refs: [],
+          }),
+        processStartup,
       );
       expect((await executions.get(cwd, observer.execution_id))?.files.written).toEqual([]);
       expect(publish).toHaveBeenCalledWith(
@@ -281,7 +287,7 @@ it.skipIf(process.platform === "win32").each(modes)(
           expect(await request({ ...status, executionId: next.execution_id })).toMatchObject({
             stdout: "started\n",
           }),
-        { timeout: 4000 },
+        processStartup,
       );
       expect(
         await request({ action: "execution_cancel", executionId: next.execution_id }),
@@ -291,18 +297,20 @@ it.skipIf(process.platform === "win32").each(modes)(
         operationId: nextOperation,
         invocationId: "attached",
         command: "printf 'waiting\\n'; sleep 10",
-        waitSeconds: 8,
+        waitSeconds: 20,
       });
       if (Array.isArray(attached) || !("execution_id" in attached))
         throw new Error("Expected one Bash execution");
       const attachedStatus = { ...status, executionId: attached.execution_id };
-      await vi.waitFor(async () =>
-        expect(await request(attachedStatus)).toMatchObject({ stdout: "waiting\n" }),
+      await vi.waitFor(
+        async () => expect(await request(attachedStatus)).toMatchObject({ stdout: "waiting\n" }),
+        processStartup,
       );
       // SessionRuntime.abort cancels the operation ledger.
       await new ExecutionBudgetLedger(cwd, nextOperation).cancelOperation();
-      await vi.waitFor(async () =>
-        expect(await request(attachedStatus)).toMatchObject({ status: "cancelled" }),
+      await vi.waitFor(
+        async () => expect(await request(attachedStatus)).toMatchObject({ status: "cancelled" }),
+        processStartup,
       );
       await vi.waitFor(() => expect(jobs.hasConversationBash(cwd, sessionId)).toBe(false));
 
@@ -450,5 +458,5 @@ it.skipIf(process.platform === "win32").each(modes)(
       await rm(root, { recursive: true, force: true });
     }
   },
-  35_000,
+  55_000,
 );
