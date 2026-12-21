@@ -5,4 +5,4 @@ const { bindWorkspaceWriter } = await import(
     : "./workspace-execution-capture.js"
 );
 const [path, id, pid] = process.argv.slice(2);
-await bindWorkspaceWriter(path!, id!, pid ? Number(pid) : process.ppid, Boolean(pid));
+await bindWorkspaceWriter(path!, id!, Number(pid), true);

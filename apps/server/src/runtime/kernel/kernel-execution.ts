@@ -60,6 +60,7 @@ export async function startKernelExecution(
         timeout_seconds: body.timeout_seconds ?? 120,
         source: body.source ?? "agent",
         ...(body.notebook_path ? { notebook_path: body.notebook_path } : {}),
+        ...(body.result_artifact ? { result_artifact: body.result_artifact } : {}),
         ...(body.cell_id ? { cell_id: body.cell_id } : {}),
       },
       runtime: {

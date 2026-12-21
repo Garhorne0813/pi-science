@@ -367,6 +367,12 @@ function executionText(result: Record<string, unknown>, cellId: string): string 
     `${cellId}: ${status}${executionId ? ` (${executionId})` : ""}`,
     stdout ? `stdout:\n${truncate(stdout, MAX_OUTPUT_CHARS)}` : "",
     stderr ? `stderr:\n${truncate(stderr, MAX_OUTPUT_CHARS)}` : "",
+    Array.isArray(result.artifact_refs)
+      ? JSON.stringify({ artifact_refs: result.artifact_refs })
+      : "",
+    Array.isArray(result.artifact_publish_errors)
+      ? JSON.stringify({ artifact_publish_errors: result.artifact_publish_errors })
+      : "",
   ]
     .filter(Boolean)
     .join("\n");

@@ -342,6 +342,7 @@ it
         BACKGROUND_CONTEXT,
       );
       expect(explicit.content[0]).toMatchObject({ text: expect.stringContaining("Ran 2/2") });
+      expect(explicit.content[0]).toMatchObject({ text: expect.stringContaining("artifact_refs") });
       const cellRecord = (await executions.list(cwd)).find(
         (record) => record.request.cell_id === "measure",
       )!;
@@ -581,7 +582,7 @@ it
       await notebookService.shutdown();
       await store.close();
       vi.unstubAllEnvs();
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   },
   55_000,

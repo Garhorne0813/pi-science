@@ -266,6 +266,7 @@ export function sandboxBashTool(
             request: {
               ...(packages ? { operation: "environment_install", source: "pypi", packages } : {}),
               ...(policy.executionGrant ? { execution_grant_id: policy.executionGrant.id } : {}),
+              ...(outputArtifact ? { output_artifact: outputArtifact } : {}),
               command: ["/bin/bash", "-c", values.command],
               timeout_seconds: Math.min(timeout, 600),
             },
