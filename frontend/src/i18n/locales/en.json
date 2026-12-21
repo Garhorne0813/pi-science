@@ -2477,6 +2477,8 @@
   "scienceReview.startError": "Could not start the report review.",
   "scienceReview.noFindings": "No issues were reported in the available evidence.",
   "scienceReview.executions": "Runs from this turn ({{count}})",
+  "scienceReview.executions_one": "Run from this turn ({{count}})",
+  "scienceReview.executions_other": "Runs from this turn ({{count}})",
   "scienceReview.execution": "Run {{number}}",
   "scienceReview.scope": "Findings are based on the evidence available to this review.",
   "memory.scienceReview": "Science review",

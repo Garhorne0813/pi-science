@@ -14,12 +14,18 @@ import { researchPlanAddress } from "./research-plan-state.js";
 
 const planSchema = Type.Object({
   goal: Type.String({ minLength: 1, maxLength: 240 }),
-  steps: Type.Array(Type.Object({
-    subject: Type.String({ minLength: 1, maxLength: 160 }),
-    activeForm: Type.Optional(Type.String({ maxLength: 160 })),
-    description: Type.Optional(Type.String({ maxLength: 240 })),
-  }), { minItems: 1, maxItems: 8 }),
-  deliverables: Type.Array(Type.String({ minLength: 1, maxLength: 160 }), { minItems: 1, maxItems: 6 }),
+  steps: Type.Array(
+    Type.Object({
+      subject: Type.String({ minLength: 1, maxLength: 160 }),
+      activeForm: Type.Optional(Type.String({ maxLength: 160 })),
+      description: Type.Optional(Type.String({ maxLength: 240 })),
+    }),
+    { minItems: 1, maxItems: 8 },
+  ),
+  deliverables: Type.Array(Type.String({ minLength: 1, maxLength: 160 }), {
+    minItems: 1,
+    maxItems: 6,
+  }),
 });
 
 type Proposal = Static<typeof planSchema>;
@@ -34,34 +40,53 @@ function singleLine(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-export function researchPlanTool(session: Session, interactions: InteractionBridge): AgentHarnessTool<{ env: NodeExecutionEnv }, typeof planSchema> {
+export function researchPlanTool(
+  session: Session,
+  interactions: InteractionBridge,
+): AgentHarnessTool<{ env: NodeExecutionEnv }, typeof planSchema> {
   return {
     name: "propose_plan",
     label: "Research plan",
     replay: "safe",
-    description: "In a /plan turn, submit the research goal, concrete steps and expected deliverables for the user to approve. This waits for their decision. Call again with a revised plan when they request changes. After approval use todo to update the returned step IDs.",
+    description:
+      "In a /plan turn, submit the research goal, concrete steps and expected deliverables for the user to approve. This waits for their decision. Call again with a revised plan when they request changes. After approval use todo to update the returned step IDs.",
     parameters: planSchema,
-    async execute(toolCallId, proposal, _update, _toolContext, { invocationId, operationId }, context) {
+    async execute(
+      toolCallId,
+      proposal,
+      _update,
+      _toolContext,
+      { invocationId, operationId },
+      context,
+    ) {
       const address = researchPlanAddress(operationId);
       const receipt = value<PlanResult>("pi-science", `research-plan-result/${invocationId}`);
-      const draft = value<{ revision: number; proposal: Proposal }>("pi-science", `research-plan-version/${invocationId}`);
+      const draft = value<{ revision: number; proposal: Proposal }>(
+        "pi-science",
+        `research-plan-version/${invocationId}`,
+      );
       const admission = await session.mutate(async (mutator, ctx) => {
         const prior = (await mutator.getValue(receipt, ctx))?.value;
         if (prior) return { result: prior };
         const state = (await mutator.getValue(address, ctx))?.value;
         if (!state) return { result: result("Plan review is available in a /plan turn.") };
-        if (state.status === "cancelled") return { result: result("The user cancelled plan review. Stop this task.") };
+        if (state.status === "cancelled")
+          return { result: result("The user cancelled plan review. Stop this task.") };
         if (state.status === "pending") {
-          if (state.invocationId !== invocationId) return { result: result("Another plan version is awaiting the user's decision.") };
+          if (state.invocationId !== invocationId)
+            return { result: result("Another plan version is awaiting the user's decision.") };
           const saved = (await mutator.getValue(draft, ctx))?.value;
           if (!saved) throw new Error("The pending plan version could not be recovered");
           return saved;
         }
         const revision = state.revision + 1;
-        await mutator.commit([
-          setValue(address, { status: "pending", revision, invocationId }),
-          setValue(draft, { revision, proposal }),
-        ], ctx);
+        await mutator.commit(
+          [
+            setValue(address, { status: "pending", revision, invocationId }),
+            setValue(draft, { revision, proposal }),
+          ],
+          ctx,
+        );
         return { revision, proposal };
       }, context);
       if ("result" in admission) return admission.result!;
@@ -76,7 +101,11 @@ export function researchPlanTool(session: Session, interactions: InteractionBrid
           titleParams: { revision },
           messageParams: {
             goal: submitted.goal,
-            steps: submitted.steps.map(({ subject, description }) => singleLine(description ? `${subject} — ${description}` : subject)).join("\n"),
+            steps: submitted.steps
+              .map(({ subject, description }) =>
+                singleLine(description ? `${subject} — ${description}` : subject),
+              )
+              .join("\n"),
             deliverables: submitted.deliverables.map(singleLine).join("\n"),
           },
         },
@@ -92,17 +121,26 @@ export function researchPlanTool(session: Session, interactions: InteractionBrid
         if (answer !== "true") {
           const feedback = answer?.startsWith("revise:") ? answer.slice(7, 2007).trim() : "";
           const status = feedback ? "changes_requested" : "cancelled";
-          const response = result(feedback
-            ? `The user requested changes. Submit a revised plan before executing. Feedback: ${feedback}`
-            : "The user cancelled plan review. Stop this task.", { status, revision });
-          await mutator.commit([setValue(address, { status, revision, invocationId }), setValue(receipt, response)], ctx);
+          const response = result(
+            feedback
+              ? `The user requested changes. Submit a revised plan before executing. Feedback: ${feedback}`
+              : "The user cancelled plan review. Stop this task.",
+            { status, revision },
+          );
+          await mutator.commit(
+            [setValue(address, { status, revision, invocationId }), setValue(receipt, response)],
+            ctx,
+          );
           return response;
         }
 
         const state = await loadTodoState("main", operationId, mutator, ctx);
         const planId = invocationId;
         const tasks: Task[] = submitted.steps.map((step, index) => ({
-          ...step, id: state.nextId + index, status: "pending", planId,
+          ...step,
+          id: state.nextId + index,
+          status: "pending",
+          planId,
         }));
         const next = { nextId: state.nextId + tasks.length, tasks: [...state.tasks, ...tasks] };
         const response = result(
@@ -110,18 +148,26 @@ export function researchPlanTool(session: Session, interactions: InteractionBrid
           { action: "create", ...next, planId, revision },
         );
         if (boundedToolDetails(response.details) === undefined) {
-          const failure = result("The plan could not be added because the task snapshot is full. Plan execution remains paused.");
-          await mutator.commit([
-            setValue(address, { status: "changes_requested", revision, invocationId }),
-            setValue(receipt, failure),
-          ], ctx);
+          const failure = result(
+            "The plan could not be added because the task snapshot is full. Plan execution remains paused.",
+          );
+          await mutator.commit(
+            [
+              setValue(address, { status: "changes_requested", revision, invocationId }),
+              setValue(receipt, failure),
+            ],
+            ctx,
+          );
           return failure;
         }
-        await mutator.commit([
-          setValue(todoStateAddress("main"), { operationId, state: next }),
-          setValue(address, { status: "approved", revision, invocationId, planId }),
-          setValue(receipt, response),
-        ], ctx);
+        await mutator.commit(
+          [
+            setValue(todoStateAddress("main"), { operationId, state: next }),
+            setValue(address, { status: "approved", revision, invocationId, planId }),
+            setValue(receipt, response),
+          ],
+          ctx,
+        );
         return response;
       }, context);
     },

@@ -11,8 +11,8 @@ const port = Number(process.env.PI_SCIENCE_SSE_BUDGET_PORT || 4174);
 const origin = `http://127.0.0.1:${port}`;
 const sessionEndpoint = `/api/sessions/${VISUAL_SESSION}/events`;
 const executionEndpoint = "/api/executions/events";
-// Memory badges poll REST; only the route's live conversation/execution stream is needed.
-const SESSION_PAGE_BUDGET = [sessionEndpoint];
+// The session also watches workspace executions for background run updates.
+const SESSION_PAGE_BUDGET = [sessionEndpoint, executionEndpoint];
 const RUNS_PAGE_BUDGET = [executionEndpoint];
 const server = spawn(process.execPath, ["tests/visual/fixtures/mock-server.mjs"], {
   cwd: frontendRoot,
@@ -277,7 +277,7 @@ try {
   await notebookPage.getByRole("button", { name: "1 execution in this session", exact: true }).click();
   await notebookPage.getByRole("heading", { name: "Executions", exact: true }).waitFor();
   await waitForOpenSource(notebookPage, executionEndpoint);
-  const notebookBudget = [...SESSION_PAGE_BUDGET, executionEndpoint];
+  const notebookBudget = SESSION_PAGE_BUDGET;
   await assertStreamBudget(notebookPage, "Runs plus Notebook", notebookBudget);
   await setHidden(notebookPage, true);
   await waitForNoActiveSources(notebookPage, "Notebook hidden");

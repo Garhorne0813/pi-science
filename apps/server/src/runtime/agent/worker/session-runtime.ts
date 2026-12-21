@@ -507,7 +507,9 @@ export class SessionRuntime {
               !candidateScoped && !options.delegatedAgent ? session.metadata.id : undefined,
             ),
             todoHarnessTool(session),
-            ...(interactive && !candidateScoped && !options.delegatedAgent ? [researchPlanTool(session, interactions)] : []),
+            ...(interactive && !candidateScoped && !options.delegatedAgent
+              ? [researchPlanTool(session, interactions)]
+              : []),
             subagentControlTool(subagents),
             budgets.wrap(subagentHarnessTool(subagents)),
             ...notebookHarnessTools(
@@ -575,39 +577,57 @@ export class SessionRuntime {
         harness.hooks.on("before_tool", async ({ runId, toolName }, requestContext) => {
           const plan = (await session.getValue(researchPlanAddress(runId), requestContext))?.value;
           if (!plan || toolName === "propose_plan") return;
-          if (plan.status !== "approved") return { block: { reason: "This turn requires user approval of a research plan. Use propose_plan before executing." } };
+          if (plan.status !== "approved")
+            return {
+              block: {
+                reason:
+                  "This turn requires user approval of a research plan. Use propose_plan before executing.",
+              },
+            };
         });
       }
       if (interactive) {
-        harness.hooks.on("transform_context", async ({ messages, runId, systemPrompt }, requestContext) => {
-          let references = memoryClient ? await memoryClient.references(messages) : messages;
-          const configuration = (await session.getValue(laneConfig("main"), requestContext))?.value;
-          // Context loading is a read capability too. Never use the control plane
-          // to smuggle workspace files into a confined or read-disabled child.
-          if (
-            !candidateScoped &&
-            configuration?.activeToolNames.includes("read") &&
-            (!options.allowedTools || options.allowedTools.includes("read"))
-          ) {
-            const permission = options.delegatedAgent
-              ? await subagents.request(
-                  { tool: "read" },
-                  requestContext.abortSignal,
-                  "capability.requested",
-                )
-              : { success: true };
-            if (permission.success)
-              references = [await workspaceInstructions(options.cwd), ...references];
-          }
-          const plan = (await session.getValue(researchPlanAddress(runId), requestContext))?.value;
-          if (plan?.status === "approved") {
-            const state = (await session.getValue(todoStateAddress("main"), requestContext))?.value?.state;
-            const open = state?.tasks.filter((task) => task.planId === plan.planId
-              && ["pending", "in_progress"].includes(task.status));
-            if (open?.length) return { messages: references, systemPrompt: `${systemPrompt}\n\nBefore the final reply, use todo.update to account for these open research steps: ${open.map((task) => `#${task.id}`).join(", ")}. Mark each completed, blocked, or skipped according to the results.` };
-          }
-          return { messages: references };
-        });
+        harness.hooks.on(
+          "transform_context",
+          async ({ messages, runId, systemPrompt }, requestContext) => {
+            let references = memoryClient ? await memoryClient.references(messages) : messages;
+            const configuration = (await session.getValue(laneConfig("main"), requestContext))
+              ?.value;
+            // Context loading is a read capability too. Never use the control plane
+            // to smuggle workspace files into a confined or read-disabled child.
+            if (
+              !candidateScoped &&
+              configuration?.activeToolNames.includes("read") &&
+              (!options.allowedTools || options.allowedTools.includes("read"))
+            ) {
+              const permission = options.delegatedAgent
+                ? await subagents.request(
+                    { tool: "read" },
+                    requestContext.abortSignal,
+                    "capability.requested",
+                  )
+                : { success: true };
+              if (permission.success)
+                references = [await workspaceInstructions(options.cwd), ...references];
+            }
+            const plan = (await session.getValue(researchPlanAddress(runId), requestContext))
+              ?.value;
+            if (plan?.status === "approved") {
+              const state = (await session.getValue(todoStateAddress("main"), requestContext))
+                ?.value?.state;
+              const open = state?.tasks.filter(
+                (task) =>
+                  task.planId === plan.planId && ["pending", "in_progress"].includes(task.status),
+              );
+              if (open?.length)
+                return {
+                  messages: references,
+                  systemPrompt: `${systemPrompt}\n\nBefore the final reply, use todo.update to account for these open research steps: ${open.map((task) => `#${task.id}`).join(", ")}. Mark each completed, blocked, or skipped according to the results.`,
+                };
+            }
+            return { messages: references };
+          },
+        );
       }
       const lane = await harness.lane("main", context);
       openedLane = lane;
@@ -1050,15 +1070,24 @@ export class SessionRuntime {
           if (typeof rawMessage !== "string" || !rawMessage.trim())
             return { success: false, code: "invalid_message", error: "prompt message is required" };
           const planRequested = REQUEST_RESEARCH_PLAN.test(rawMessage);
-          const body = planRequested ? rawMessage.replace(REQUEST_RESEARCH_PLAN, "").trimStart() : rawMessage;
-          if (!body.trim()) return { success: false, code: "invalid_message", error: "Research plan needs a task" };
+          const body = planRequested
+            ? rawMessage.replace(REQUEST_RESEARCH_PLAN, "").trimStart()
+            : rawMessage;
+          if (!body.trim())
+            return { success: false, code: "invalid_message", error: "Research plan needs a task" };
           if (planRequested && !(await this.lane.getActiveTools(context)).includes("propose_plan"))
-            return { success: false, code: "invalid_request", error: "Research plan review is unavailable in this session" };
+            return {
+              success: false,
+              code: "invalid_request",
+              error: "Research plan review is unavailable in this session",
+            };
           const clientMessageId =
             typeof params.client_message_id === "string" ? params.client_message_id : undefined;
           const operationId = clientMessageId
             ? promptOperationId(this.sessionId, clientMessageId)
-            : planRequested ? randomUUID() : undefined;
+            : planRequested
+              ? randomUUID()
+              : undefined;
           const contentHash = clientMessageId
             ? createHash("sha256").update(rawMessage).digest("hex")
             : undefined;
@@ -1121,7 +1150,11 @@ export class SessionRuntime {
           if (typeof message !== "string" || !message.trim())
             return { success: false, code: "invalid_message", error: "message is required" };
           if (REQUEST_RESEARCH_PLAN.test(message))
-            return { success: false, code: "session_busy", error: "Start plan review after the current turn ends" };
+            return {
+              success: false,
+              code: "session_busy",
+              error: "Start plan review after the current turn ends",
+            };
           if (type === "follow_up") {
             const queued = await this.lane.followUp(message, undefined, context);
             if (queued.ok) this.backgroundContinuation?.interrupt();

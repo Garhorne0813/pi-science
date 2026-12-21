@@ -55,8 +55,8 @@ function matcher(pattern: string) {
   }
 }
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-// eslint-disable-next-line no-control-regex -- Explicitly strip terminal control bytes from untrusted text.
 const clean = (value: string) =>
+  // eslint-disable-next-line no-control-regex -- Explicitly strip terminal control bytes from untrusted text.
   value.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
 const preview = (value: string, matchIndex: number) => {
   // re2-wasm reports indexes in Unicode code points, including astral characters.

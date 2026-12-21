@@ -31,15 +31,15 @@ import type { TaskStatus } from "../tool/types.js";
  * table only enumerates actual transitions.
  */
 export const VALID_TRANSITIONS: Record<TaskStatus, ReadonlySet<TaskStatus>> = {
-	pending: new Set(["in_progress", "completed", "blocked", "skipped", "deleted"]),
-	in_progress: new Set(["pending", "completed", "blocked", "skipped", "deleted"]),
-	completed: new Set(["deleted"]),
-	blocked: new Set(["pending", "in_progress", "skipped", "deleted"]),
-	skipped: new Set(["deleted"]),
-	deleted: new Set(),
+  pending: new Set(["in_progress", "completed", "blocked", "skipped", "deleted"]),
+  in_progress: new Set(["pending", "completed", "blocked", "skipped", "deleted"]),
+  completed: new Set(["deleted"]),
+  blocked: new Set(["pending", "in_progress", "skipped", "deleted"]),
+  skipped: new Set(["deleted"]),
+  deleted: new Set(),
 };
 
 export function isTransitionValid(from: TaskStatus, to: TaskStatus): boolean {
-	if (from === to) return true;
-	return VALID_TRANSITIONS[from].has(to);
+  if (from === to) return true;
+  return VALID_TRANSITIONS[from].has(to);
 }

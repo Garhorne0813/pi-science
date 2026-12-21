@@ -2477,6 +2477,8 @@
   "scienceReview.startError": "无法发起报告复核。",
   "scienceReview.noFindings": "在本次可用证据中未发现疑点。",
   "scienceReview.executions": "本轮运行（{{count}}）",
+  "scienceReview.executions_one": "本轮运行（{{count}}）",
+  "scienceReview.executions_other": "本轮运行（{{count}}）",
   "scienceReview.execution": "运行 {{number}}",
   "scienceReview.scope": "以下发现基于本次复核可用的证据。",
   "memory.scienceReview": "科学审查",
