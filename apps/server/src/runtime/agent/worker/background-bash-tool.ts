@@ -58,7 +58,7 @@ export function executionControlTool(
     name: "execution_control",
     label: "Background executions",
     description:
-      "List, inspect, collect, or cancel background Bash and Notebook executions in this conversation. Logs and artifact references are returned when available. Collect can wait without cancelling the execution.",
+      "List, inspect, collect, or cancel background Bash and Notebook executions in this conversation. Logs and workspace change previews are returned when available. Use observations with the next offset to read further pages. Collect can wait without cancelling the execution.",
     parameters: Type.Object(
       {
         action: Type.Union([
@@ -66,15 +66,18 @@ export function executionControlTool(
           Type.Literal("status"),
           Type.Literal("collect"),
           Type.Literal("cancel"),
+          Type.Literal("observations"),
         ]),
         execution_id: Type.Optional(Type.String({ pattern: "^exec_[a-f0-9]{24}$" })),
+        offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 1_000_000 })),
         wait_seconds: Type.Optional(Type.Number({ minimum: 0, maximum: 600 })),
       },
       { additionalProperties: false },
     ),
     async execute(_id, params, _update, _ctx, _invocation, context) {
-      const { action, execution_id, wait_seconds } = params as {
-        action: "list" | "status" | "collect" | "cancel";
+      const { action, execution_id, wait_seconds, offset } = params as {
+        action: "list" | "status" | "collect" | "cancel" | "observations";
+        offset?: number;
         execution_id?: string;
         wait_seconds?: number;
       };
@@ -83,6 +86,13 @@ export function executionControlTool(
           await request({ action: "execution_list" }, context.abortSignal),
         );
       if (!execution_id) throw new Error("execution_id is required");
+      if (action === "observations")
+        return backgroundExecutionResult(
+          await request(
+            { action: "execution_observations", executionId: execution_id, offset: offset ?? 0 },
+            context.abortSignal,
+          ),
+        );
       const result = await request(
         {
           action: action === "cancel" ? "execution_cancel" : "execution_status",

@@ -11,8 +11,8 @@ const port = Number(process.env.PI_SCIENCE_SSE_BUDGET_PORT || 4174);
 const origin = `http://127.0.0.1:${port}`;
 const sessionEndpoint = `/api/sessions/${VISUAL_SESSION}/events`;
 const executionEndpoint = "/api/executions/events";
-// The session also watches workspace executions for background run updates.
-const SESSION_PAGE_BUDGET = [sessionEndpoint, executionEndpoint];
+// Memory and background execution badges use REST on the session page.
+const SESSION_PAGE_BUDGET = [sessionEndpoint];
 const RUNS_PAGE_BUDGET = [executionEndpoint];
 const server = spawn(process.execPath, ["tests/visual/fixtures/mock-server.mjs"], {
   cwd: frontendRoot,
@@ -138,8 +138,8 @@ function describeStreams(paths) {
  *  unnoticed, so the whole page is compared against its known budget as a
  *  multiset. */
 async function assertStreamBudget(page, label, allowed) {
-  const active = (await activeSourcePaths(page)).sort();
   const budget = [...allowed].sort();
+  const active = (await activeSourcePaths(page)).sort();
   const balanced = active.length === budget.length && active.every((path, index) => path === budget[index]);
   assert(balanced, `${label}: SSE subscriptions are ${describeStreams(active)}, budgeted ${describeStreams(budget)}`);
 }
@@ -277,7 +277,7 @@ try {
   await notebookPage.getByRole("button", { name: "1 execution in this session", exact: true }).click();
   await notebookPage.getByRole("heading", { name: "Executions", exact: true }).waitFor();
   await waitForOpenSource(notebookPage, executionEndpoint);
-  const notebookBudget = SESSION_PAGE_BUDGET;
+  const notebookBudget = [...SESSION_PAGE_BUDGET, executionEndpoint];
   await assertStreamBudget(notebookPage, "Runs plus Notebook", notebookBudget);
   await setHidden(notebookPage, true);
   await waitForNoActiveSources(notebookPage, "Notebook hidden");

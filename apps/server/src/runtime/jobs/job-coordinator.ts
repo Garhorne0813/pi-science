@@ -48,12 +48,9 @@ import {
 } from "../sandbox/policy.js";
 import { prepareSandbox, launcherPath, type PreparedSandbox } from "../sandbox/process.js";
 import { skillResourcePolicy } from "../sandbox/skill-resources.js";
-import { sandboxArtifactCapture, snapshotSandboxOutputs } from "../sandbox/artifacts.js";
+import { snapshotSandboxOutputs } from "../sandbox/artifacts.js";
+import { beginWorkspaceExecution } from "../artifacts/workspace-execution-capture.js";
 import { diffWorkspaceSnapshots } from "../artifacts/workspace-artifact-snapshot.js";
-import {
-  publishWorkspaceArtifactsDetailed,
-  type PublishedWorkspaceArtifact,
-} from "../artifacts/workspace-artifact-publisher.js";
 import { bashDependencies, SANDBOX_RUNTIME } from "../sandbox/settings.js";
 
 export type {
@@ -73,11 +70,13 @@ export { windowsTaskkillArgs } from "./job-process-supervisor.js";
 export interface ConversationBashJob {
   waitSeconds?: number;
   sessionId: string;
+  operationId: string;
   policyId: string;
   skillDirectories: string[];
   deadline: number;
   signal: AbortSignal;
-  onComplete(record: JobRecord, artifacts: PublishedWorkspaceArtifact[]): Promise<void>;
+  isForegroundWaiting(executionId: string): Promise<boolean>;
+  onComplete(record: JobRecord, observedPaths: string[]): Promise<void>;
 }
 
 export interface JobCoordinatorHooks {
@@ -773,7 +772,8 @@ export class JobCoordinator {
     let spawnedProcess: SpawnedJobProcess | undefined;
     let sandbox: PreparedSandbox | undefined;
     let before: Awaited<ReturnType<typeof snapshotSandboxOutputs>> | undefined;
-    let artifacts: PublishedWorkspaceArtifact[] = [];
+    let observedPaths: string[] = [];
+    let activity: Awaited<ReturnType<typeof beginWorkspaceExecution>> | undefined;
     let stopBudgetWatch: (() => Promise<void>) | undefined;
     let budgetFailure: Error | undefined;
     let budgetDeadline = conversation?.deadline ?? Infinity;
@@ -803,6 +803,17 @@ export class JobCoordinator {
           this.processes.terminate(record.job_id);
         });
       }
+      if (conversation && record.execution_id) {
+        const id = record.execution_id;
+        stopBudgetWatch = watchExecutionDeadline(
+          new ExecutionBudgetLedger(record.cwd, conversation.operationId, true),
+          (error) => {
+            budgetFailure = error;
+            this.processes.terminate(record.job_id);
+          },
+          () => conversation.isForegroundWaiting(id),
+        );
+      }
       const validateExecutionMode = () => {
         if (this.closing) throw new Error("Job coordinator is shutting down");
         if (budgetFailure) throw budgetFailure;
@@ -814,6 +825,7 @@ export class JobCoordinator {
           throw new Error("Job execution mode changed after admission; resubmit the job");
       };
       validateExecutionMode();
+      activity = await beginWorkspaceExecution(record.cwd);
       if (conversation && admittedPolicy) {
         const revision =
           typeof record.environment.revision === "string" ? record.environment.revision : undefined;
@@ -983,7 +995,7 @@ export class JobCoordinator {
             return true;
           });
       if (!spawned || !child || !spawnedProcess) return;
-      if (this.cancelled.has(record.job_id)) this.processes.terminate(child);
+      if (this.cancelled.has(record.job_id) || budgetFailure) this.processes.terminate(child);
       const result = await spawnedProcess.result;
       record.stdout = result.stdout;
       record.stderr = [result.stderr, budgetFailure?.message].filter(Boolean).join("\n");
@@ -1042,20 +1054,8 @@ export class JobCoordinator {
             const diff = after
               ? diffWorkspaceSnapshots(before, after)
               : { created: [], modified: [] };
-            const published = await publishWorkspaceArtifactsDetailed(
-              record.cwd,
-              [...diff.created, ...diff.modified].map((entry) => entry.path),
-              {
-                tool: "bash",
-                sessionId: conversation.sessionId,
-                executionId: record.execution_id,
-                ...(admittedPolicy.mode === "required"
-                  ? { captureFile: sandboxArtifactCapture(record.cwd, admittedPolicy) }
-                  : {}),
-              },
-            );
-            artifacts = published.artifacts;
-            record.artifact_ids = artifacts.map(({ artifact_id }) => artifact_id);
+            // This diff is workspace-wide evidence, so it carries no execution attribution.
+            observedPaths = [...diff.created, ...diff.modified].map((entry) => entry.path);
           } catch (error) {
             this.log("Background Bash output capture failed", {
               job_id: record.job_id,
@@ -1109,10 +1109,14 @@ export class JobCoordinator {
       } finally {
         this.leases.release(record.ownership);
         this.cancelled.delete(record.job_id);
-        await sandbox?.cleanup();
+        try {
+          await sandbox?.cleanup();
+        } finally {
+          await activity?.close();
+        }
       }
       await this.finishExecution(record);
-      if (conversation) await conversation.onComplete(record, artifacts);
+      if (conversation) await conversation.onComplete(record, observedPaths);
     }
   }
 

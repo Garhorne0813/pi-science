@@ -18,11 +18,13 @@ vi.mock("../../lib/workspace", async (importOriginal) => ({
   useRequiredWorkspaceCwd: () => "/workspace",
 }));
 
+const subscribeExecutionInvalidation = vi.hoisted(() => vi.fn((_cwd: string, options: { onConnectionChange: (connected: boolean) => void }) => {
+  options.onConnectionChange(true);
+  return () => undefined;
+}));
+
 vi.mock("../../lib/runs/execution-events", () => ({
-  subscribeExecutionInvalidation: (_cwd: string, options: { onConnectionChange: (connected: boolean) => void }) => {
-    options.onConnectionChange(true);
-    return () => undefined;
-  },
+  subscribeExecutionInvalidation,
 }));
 
 vi.mock("../../components/feedback/feedback-context", () => ({
@@ -513,7 +515,8 @@ it("shows completed cell progress and cancels a background Notebook from Runs", 
   ]));
 });
 
-it("opens, detaches, and cancels conversation executions independently of the agent", async () => {
+it("opens, detaches, and cancels conversation executions without a separate event stream", async () => {
+  subscribeExecutionInvalidation.mockClear();
   const onOpen = vi.fn();
   records = [
     {
@@ -535,7 +538,7 @@ it("opens, detaches, and cancels conversation executions independently of the ag
     return background && <button onClick={background.open}>Open tool execution</button>;
   }
   render(<AstryxTestWrapper>
-    <BackgroundExecutionsProvider cwd="/workspace" sessionId="B" onOpen={onOpen}>
+    <BackgroundExecutionsProvider cwd="/workspace" sessionId="B" working onOpen={onOpen}>
       <ToolLink />
       <BackgroundExecutionDock waiting />
     </BackgroundExecutionsProvider>
@@ -545,6 +548,7 @@ it("opens, detaches, and cancels conversation executions independently of the ag
   fireEvent.click(await screen.findByRole("button", { name: "Open tool execution" }));
   expect(onOpen).toHaveBeenLastCalledWith("exec_managed");
   expect(listRequests().some((url) => url.searchParams.get("background") === "true")).toBe(true);
+  expect(subscribeExecutionInvalidation).not.toHaveBeenCalled();
 
   const openTasks = async (count: number) => {
     fireEvent.click(await screen.findByRole("button", { name: `${count} running` }));

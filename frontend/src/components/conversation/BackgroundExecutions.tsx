@@ -7,7 +7,6 @@ import type { ExecutionRecord } from "@pi-science/contracts";
 import type { ToolCallBlock } from "../../types/thread";
 import { queryClient } from "../../lib/client/query-client";
 import { cancelBackgroundNotebook, cancelRunJob, isActiveExecution, isWaitingInForeground, releaseForegroundWait, runsPageQuery } from "../../lib/runs";
-import { subscribeExecutionInvalidation } from "../../lib/runs/execution-events";
 
 const lookupKey = (operationId?: string, callId?: string) => JSON.stringify([operationId, callId]);
 type BackgroundState = {
@@ -21,20 +20,17 @@ type BackgroundState = {
 const BackgroundContext = createContext<BackgroundState | null>(null);
 const empty: ExecutionRecord[] = [];
 
-export function BackgroundExecutionsProvider({ cwd, sessionId, onOpen, children }: {
+export function BackgroundExecutionsProvider({ cwd, sessionId, working = false, onOpen, children }: {
   cwd: string;
   sessionId?: string | null;
+  working?: boolean;
   onOpen: (id: string) => void;
   children: ReactNode;
 }) {
-  const [connected, setConnected] = useState(false);
-  useEffect(() => {
-    if (!sessionId) return;
-    return subscribeExecutionInvalidation(cwd, { onConnectionChange: setConnected });
-  }, [cwd, sessionId]);
   const query = useQuery({
-    ...runsPageQuery(cwd, { session_id: sessionId ?? "", limit: 100, background: true }, connected),
+    ...runsPageQuery(cwd, { session_id: sessionId ?? "", limit: 100, background: true }),
     enabled: Boolean(sessionId),
+    ...(working ? { refetchInterval: 2_000 } : {}),
   }, queryClient);
   const records = query.data?.executions ?? empty;
   const activeCount = query.data?.activeCount ?? 0;

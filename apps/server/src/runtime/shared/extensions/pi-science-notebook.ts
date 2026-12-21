@@ -1,3 +1,9 @@
+import { createHash } from "node:crypto";
+import { realpath } from "node:fs/promises";
+import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { acquireFileLock, workspaceFile } from "../../../storage/persistence.js";
+
 /**
  * Pi tools for file-backed Jupyter notebooks.
  *
@@ -143,7 +149,7 @@ function truncate(value: string, limit: number): string {
 }
 
 function buildToolResult(message: string, details: Record<string, unknown>) {
-  return { content: [{ type: "text", text: message }], details };
+  return { content: [{ type: "text" as const, text: message }], details };
 }
 
 function errorToolResult(error: unknown) {
@@ -597,7 +603,7 @@ export default function registerPiScienceNotebook(pi: any) {
     name: "notebook_run",
     label: "Run Notebook Cells",
     description:
-      "Execute selected code cells in order through the persistent Node-owned kernel, persist bounded outputs back to the .ipynb, and return execution and artifact evidence.",
+      "Execute selected code cells in order through the persistent Node-owned kernel, persist bounded outputs back to the .ipynb, and return execution evidence.",
     promptSnippet: "Run selected notebook code cells in order through the persistent kernel",
     promptGuidelines: [
       "Pass cell_ids in the intended execution order; use continue_on_error only when later cells are independent of a failure.",
@@ -609,6 +615,43 @@ export default function registerPiScienceNotebook(pi: any) {
   });
 }
 
+/** Share the kernel and the whole notebook transaction across worker and server runs. */
+export async function runWorkspaceNotebookCells(...args: Parameters<typeof runNotebookCells>) {
+  const [id, params, signal, onUpdate, ctx, request] = args;
+  const owner = sessionId(ctx);
+  if (!owner || !isRecord(params) || typeof params.path !== "string")
+    return runNotebookCells(...args);
+  try {
+    signal?.throwIfAborted();
+    const cwd = await realpath(workspaceCwd(ctx));
+    const path = await realpath(resolve(cwd, params.path));
+    const pathKey = createHash("sha256").update(path).digest("hex");
+    const kernelInstanceId = `notebook-${createHash("sha256")
+      .update(JSON.stringify([owner, path]))
+      .digest("hex")}`;
+    // Serialize reads, clean-kernel and output persistence as one run, including
+    // runs from other conversations using the same notebook file.
+    const unlock = await acquireFileLock(workspaceFile(cwd, `notebook-runs/${pathKey}.json`), {
+      sleep: (ms) => delay(ms, undefined, { signal }),
+    });
+    try {
+      signal?.throwIfAborted();
+      return await runNotebookCells(
+        id,
+        params,
+        signal,
+        onUpdate,
+        { ...ctx, kernelInstanceId },
+        request,
+      );
+    } finally {
+      await unlock();
+    }
+  } catch (error) {
+    return errorToolResult(error);
+  }
+}
+
 export async function runNotebookCells(
   _toolCallId: string,
   params: unknown,
@@ -618,6 +661,8 @@ export async function runNotebookCells(
     cwd?: string;
     sessionId?: string;
     sandboxGrant?: string;
+    kernelInstanceId?: string;
+    observeWorkspaceChanges?: boolean;
     onCell?: (
       result: Record<string, unknown>,
       progress: { current: number; total: number },
@@ -656,7 +701,7 @@ export async function runNotebookCells(
     const notebookId = stableNotebookId(notebook.path);
     if (params.clean_kernel === true) {
       await request(
-        `/api/kernels/${encodeURIComponent(notebookId)}/shutdown?cwd=${encodeURIComponent(cwd)}&language=${language}`,
+        `/api/kernels/${encodeURIComponent(ctx.kernelInstanceId ?? notebookId)}/shutdown?cwd=${encodeURIComponent(cwd)}&language=${language}`,
         { method: "POST" },
         signal,
       );
@@ -680,7 +725,7 @@ export async function runNotebookCells(
           ) + 1;
     for (const [index, cell] of cells.entries()) {
       signal?.throwIfAborted();
-      if (ctx?.onCell && index > 0) {
+      if (ctx.kernelInstanceId && index > 0 && notebookRevision) {
         const latest = notebookDocument(
           await request(
             `/api/notebooks/document?${documentQuery(cwd, params.path, false)}`,
@@ -705,6 +750,8 @@ export async function runNotebookCells(
               language,
               code: sourceText(cell.source),
               notebook_id: notebookId,
+              kernel_instance_id: ctx.kernelInstanceId,
+              observe_workspace_changes: ctx.observeWorkspaceChanges,
               source: "agent",
               notebook_path: notebook.path,
               cell_id: cellId,
@@ -811,7 +858,13 @@ export async function runNotebookCells(
           stderr: truncate(text(result.stderr), MAX_OUTPUT_CHARS),
           notebook_output_persistence_error: outputPersistenceError,
         });
-      } else results.push(cellResult);
+      } else {
+        if (isRecord(execution.result)) {
+          const { workspace_changes_observed: _observed, ...result } = execution.result;
+          execution = { ...execution, result };
+        }
+        results.push({ ...cellResult, execution });
+      }
       if (typeof _onUpdate === "function") _onUpdate({ content: [], details: { progress } });
       if (outputPersistenceError) break;
       if (executionFailed(combined) && params.continue_on_error !== true) break;

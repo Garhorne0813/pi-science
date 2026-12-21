@@ -48,9 +48,20 @@ export const backgroundExecutionOperationSchema = z.discriminatedUnion("action",
     })
     .strict(),
   z.object({ action: z.literal("execution_status"), executionId }).strict(),
+  z
+    .object({
+      action: z.literal("execution_observations"),
+      executionId,
+      offset: z.number().int().min(0).max(1_000_000),
+    })
+    .strict(),
   z.object({ action: z.literal("execution_cancel"), executionId }).strict(),
 ]);
 export type BackgroundExecutionOperation = z.infer<typeof backgroundExecutionOperationSchema>;
+export const backgroundExecutionProgressSchema = z.object({
+  current: z.number(),
+  total: z.number(),
+});
 export const backgroundExecutionResultSchema = z.object({
   execution_id: executionId,
   status: z.enum([
@@ -65,12 +76,18 @@ export const backgroundExecutionResultSchema = z.object({
   ]),
   description: z.string().optional(),
   foreground_wait_until: z.number().optional(),
-  progress: z.object({ current: z.number(), total: z.number() }).optional(),
+  progress: backgroundExecutionProgressSchema.optional(),
+  artifact_count: z.number().int().nonnegative().optional(),
   cell_execution_ids: z.array(z.string()).optional(),
   exit_code: z.number().nullable().optional(),
   stdout: z.string().optional(),
   stderr: z.string().optional(),
   output: z.string().optional(),
+  workspace_changes_observed: z.array(z.string()).max(16).optional(),
+  workspace_changes_total: z.number().int().nonnegative().optional(),
+  workspace_changes_path_truncated: z.boolean().optional(),
+  workspace_changes_truncated: z.boolean().optional(),
+  workspace_changes_next_offset: z.number().int().nonnegative().optional(),
   artifact_refs: z
     .array(
       z.object({

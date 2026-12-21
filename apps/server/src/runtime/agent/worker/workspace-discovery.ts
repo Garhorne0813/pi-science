@@ -55,9 +55,11 @@ function matcher(pattern: string) {
   }
 }
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const clean = (value: string) =>
-  // eslint-disable-next-line no-control-regex -- Explicitly strip terminal control bytes from untrusted text.
-  value.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+// eslint-disable-next-line no-control-regex -- Strip terminal escape sequences from untrusted text.
+const terminalEscape = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+// eslint-disable-next-line no-control-regex -- Strip the remaining control bytes while preserving tabs and newlines.
+const terminalControl = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
+const clean = (value: string) => value.replace(terminalEscape, "").replace(terminalControl, "");
 const preview = (value: string, matchIndex: number) => {
   // re2-wasm reports indexes in Unicode code points, including astral characters.
   // Map the original match to sanitized text so removed controls cannot shift it

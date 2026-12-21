@@ -3,7 +3,7 @@ import { realpath } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 import { executionRecordSchema, type ExecutionRecord } from "@pi-science/contracts";
 import type { ConversationEventHub } from "../events/conversation-event-hub.js";
-import { ExecutionBudgetLedger } from "../executions/execution-budget.js";
+import { ExecutionBudgetLedger, watchExecutionDeadline } from "../executions/execution-budget.js";
 import {
   executionIdFor,
   type ExecutionRepository,
@@ -12,7 +12,10 @@ import {
 import { ownerProcessIdentity } from "../jobs/job-lease-manager.js";
 import { authorizeKernelPolicy } from "../sandbox/kernel-authorization.js";
 import { isWithin } from "../sandbox/policy.js";
-import { notebookApiRequest, runNotebookCells } from "../shared/extensions/pi-science-notebook.js";
+import {
+  notebookApiRequest,
+  runWorkspaceNotebookCells,
+} from "../shared/extensions/pi-science-notebook.js";
 import { withWorkspaceAdmission } from "../workspace/workspace-lifecycle.js";
 import type { BackgroundExecutionOperation } from "./worker/background-bash-contract.js";
 import { workspaceIdentity } from "./workspace-session-identity.js";
@@ -59,6 +62,8 @@ export class BackgroundNotebookRuns {
     private readonly events: ConversationEventHub,
     private readonly getBackendUrl: () => string,
     private readonly token: string,
+    private readonly shutdownKernelOwner: (cwd: string, sessionId: string) => Promise<void>,
+    private readonly hasWorkerOwner: (cwd: string, sessionId: string) => boolean,
   ) {}
 
   async submit(
@@ -70,7 +75,8 @@ export class BackgroundNotebookRuns {
     return withWorkspaceAdmission(cwd, async () => {
       if (this.stopping) throw new Error("Notebook execution service is stopping");
       signal.throwIfAborted();
-      const budget = await new ExecutionBudgetLedger(cwd, operation.operationId, true).status();
+      const ledger = new ExecutionBudgetLedger(cwd, operation.operationId, true);
+      const budget = await ledger.status();
       if (budget.cancelled || budget.deadline <= Date.now())
         throw new Error("Notebook execution budget expired");
       const policy = await authorizeKernelPolicy(
@@ -129,12 +135,21 @@ export class BackgroundNotebookRuns {
       const previous = this.tails.get(path) ?? Promise.resolve();
       const deadline = Math.min(budget.deadline, Date.now() + 600_000);
       const timeout = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+      const budgetController = new AbortController();
+      const stopBudgetWatch = watchExecutionDeadline(
+        ledger,
+        (error) => budgetController.abort(error),
+        () => this.executions.isForegroundWaiting(cwd, id),
+      );
       const done = withWorkspaceAdmission(cwd, async () => {
         try {
-          await waitForNotebook(previous, AbortSignal.any([controller.signal, timeout]));
-          await this.run(cwd, sessionId, id, { ...operation, params }, controller, timeout);
+          const signal = AbortSignal.any([controller.signal, timeout, budgetController.signal]);
+          await waitForNotebook(previous, signal);
+          await this.run(cwd, sessionId, id, { ...operation, params }, signal);
         } finally {
+          await stopBudgetWatch();
           this.active.delete(id);
+          await this.retireIdleOwner(root, sessionId);
         }
       });
       const drain = done.catch((error) =>
@@ -153,6 +168,12 @@ export class BackgroundNotebookRuns {
   hasOwner(cwd: string, sessionId: string): boolean {
     const root = workspaceIdentity(cwd);
     return [...this.active.values()].some((run) => run.cwd === root && run.sessionId === sessionId);
+  }
+
+  async retireIdleOwner(cwd: string, sessionId: string): Promise<void> {
+    const root = workspaceIdentity(cwd);
+    if (!this.hasOwner(root, sessionId) && !this.hasWorkerOwner(root, sessionId))
+      await this.shutdownKernelOwner(root, sessionId);
   }
 
   async cancel(cwd: string, id: string): Promise<ExecutionRecord | null> {
@@ -200,15 +221,14 @@ export class BackgroundNotebookRuns {
     sessionId: string,
     id: string,
     operation: Submission,
-    controller: AbortController,
-    timeout: AbortSignal,
+    signal: AbortSignal,
   ): Promise<void> {
-    const signal = AbortSignal.any([controller.signal, timeout]);
     let progress = { current: 0, total: operation.params.cell_ids.length };
     let stdout = "";
     let stderr = "";
     let output = "";
     const cellExecutionIds: string[] = [];
+    const observedPaths = new Set<string>();
     const written = new Map<string, ExecutionRecord["files"]["written"][number]>();
     const artifacts = new Map<string, ExecutionRecord["artifacts"][number]>();
     let status: FinishExecutionInput["status"] = "succeeded";
@@ -216,7 +236,7 @@ export class BackgroundNotebookRuns {
     try {
       signal.throwIfAborted();
       if ((await this.executions.get(cwd, id))?.status !== "running") return;
-      const result = await runNotebookCells(
+      const result = await runWorkspaceNotebookCells(
         id,
         operation.params,
         signal,
@@ -225,12 +245,17 @@ export class BackgroundNotebookRuns {
           cwd,
           sessionId,
           sandboxGrant: operation.grant,
+          observeWorkspaceChanges: true,
           onCell: async (cell, measurement) => {
             const execution = executionRecordSchema.safeParse(cell.execution);
             progress = measurement;
             if (execution.success) {
               const value = execution.data;
               cellExecutionIds.push(value.execution_id);
+              const observed = value.result.workspace_changes_observed;
+              if (Array.isArray(observed)) {
+                for (const path of observed) if (typeof path === "string") observedPaths.add(path);
+              }
               for (const file of value.files.written) written.set(file.path, file);
               for (const artifact of value.artifacts)
                 artifacts.set(`${artifact.artifact_id}:${artifact.version}`, artifact);
@@ -260,6 +285,7 @@ export class BackgroundNotebookRuns {
                 stdout_preview: stdout,
                 stderr_preview: stderr,
                 output_preview: output,
+                workspace_changes_observed: [...observedPaths],
                 ...(error ? { error } : {}),
               },
               { read: [], written: [...written.values()] },
@@ -273,13 +299,15 @@ export class BackgroundNotebookRuns {
       if ("isError" in result && result.isError)
         throw new Error(String(result.details.error ?? "Notebook execution failed"));
     } catch (failure) {
-      status = timeout.aborted
-        ? "timed_out"
-        : this.stopping
-          ? "interrupted"
-          : controller.signal.aborted
-            ? "cancelled"
-            : "failed";
+      status =
+        signal.reason?.name === "TimeoutError" ||
+        signal.reason?.message === "Execution time budget exhausted"
+          ? "timed_out"
+          : this.stopping
+            ? "interrupted"
+            : signal.aborted
+              ? "cancelled"
+              : "failed";
       error = (failure instanceof Error ? failure.message : String(failure)).slice(0, 4000);
     }
     const record = await this.executions.finish(cwd, id, {
