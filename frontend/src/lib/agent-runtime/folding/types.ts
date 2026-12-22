@@ -52,6 +52,7 @@ export interface EventFoldState {
   recoveryEpoch?: string;
   activeTurnId?: string;
   activeRunId?: string;
+  backgroundWaitRunId?: string;
   activeItemKey?: string;
   lastAgentBlockId?: string;
   turnOrdinal: number;

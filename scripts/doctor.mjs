@@ -87,7 +87,7 @@ export async function doctor(args = [], env = process.env) {
       return `namespace and nested seccomp startup passed; rg=${helpers.rg}, socat=${helpers.socat}, bwrap=${helpers.bwrap}`;
     });
   }
-  await check("Workspace discovery (ls/glob/grep)", async () => {
+  await check("Workspace discovery (glob/grep)", async () => {
     if (!["linux", "darwin"].includes(process.platform)) throw new Error("unavailable: native descriptor traversal has not been verified on this platform");
     const require = createRequire(join(root, "apps/server/package.json"));
     const { RE2 } = require("re2-wasm");

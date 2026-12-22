@@ -1,12 +1,12 @@
 import type { ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, Crosshair } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import type { ExecutionLog, ExecutionRecord } from "@pi-science/contracts";
 import { Button } from "../ui/controls";
 import { IconButton } from "../ui/Icon";
-import { executionArguments, isActiveExecution, runLogQuery } from "../../lib/runs";
+import { cancelBackgroundNotebook, cancelRunJob, executionArguments, isActiveExecution, runLogQuery } from "../../lib/runs";
 import { executionDuration, executionShortLabel, formatTimestamp } from "./run-formatters";
 
 interface ExecutionDetailsProps {
@@ -40,7 +40,18 @@ export function ExecutionDetails({
     queryKey: [...logOptions.queryKey, run.ended_at ?? run.status],
     refetchInterval: isActiveExecution(run) ? 5_000 : false,
   });
+  const jobId = run.kind === "job" ? run.correlation.job_id : undefined;
   const { request, result } = run;
+  const cancellableNotebook = request.tool === "notebook_run" && request.background === true;
+  const notebookProgress = cancellableNotebook && result.progress && typeof result.progress === "object"
+    ? result.progress as { current?: number; total?: number }
+    : undefined;
+  const cancellableBash = jobId && request.tool === "bash";
+  const cancellation = useMutation({
+    mutationFn: () => cancellableBash
+      ? cancelRunJob(cwd, jobId)
+      : cancelBackgroundNotebook(cwd, run.execution_id),
+  });
   const args = executionArguments(run);
   const argsText = Object.keys(args).length ? JSON.stringify(args, null, 2) : "";
   const command = request.command
@@ -75,6 +86,21 @@ export function ExecutionDetails({
             <span>{executionDuration(run)}</span>
           </p>
         </header>
+      )}
+
+      {typeof notebookProgress?.current === "number" && typeof notebookProgress.total === "number" && (
+        <p className="text-ui-caption text-muted">
+          {t("runs.notebookProgress", { current: notebookProgress.current, total: notebookProgress.total })}
+        </p>
+      )}
+
+      {(cancellableBash || cancellableNotebook) && isActiveExecution(run) && (
+        <div className="space-y-1">
+          <Button type="button" disabled={cancellation.isPending} onClick={() => cancellation.mutate()}>
+            {t("runs.cancelExecution")}
+          </Button>
+          {cancellation.isError && <p role="alert" className="text-ui-caption text-error-text">{cancellation.error.message}</p>}
+        </div>
       )}
 
       {(result.error || result.exit_code != null || (summary && summary !== stdout?.trim())) && (

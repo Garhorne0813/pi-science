@@ -28,6 +28,7 @@ export type ProductHooks = {
 export type SessionServerOptions = {
   backendUrl?: string;
   internalToken?: string;
+  cancelSessionJobs?: (cwd: string, sessionId: string) => Promise<void>;
   onWorkerExit?: (cwd: string, sessionId: string) => Promise<void>;
   hasApprovalResources?: (cwd: string, sessionId: string) => boolean;
   revokeApprovalResources?: (

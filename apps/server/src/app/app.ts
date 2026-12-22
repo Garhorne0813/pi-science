@@ -56,6 +56,7 @@ export function buildApp(
     environments,
     kernels,
     notebooks,
+    backgroundNotebooks,
     stateStore,
     workspaces,
     sqliteEnabled,
@@ -245,7 +246,8 @@ export function buildApp(
   if (config.nodeSettings !== false) {
     registerModelRoutes(app, nodeSessionService, settings);
   }
-  if (config.nodeExecutions !== false) registerExecutionRoutes(app, jobs, modules.executions);
+  if (config.nodeExecutions !== false)
+    registerExecutionRoutes(app, jobs, modules.executions, backgroundNotebooks);
   if (config.nodeExecutions !== false)
     registerKernelExecutionRoutes(app, config, environments, kernels, modules.executions);
   registerNotebookRoutes(app, notebooks, config.internalToken);
@@ -282,6 +284,7 @@ export function buildApp(
         app.log.warn({ err: error }, "Python package install recovery failed");
       }
 
+      await backgroundNotebooks?.recover();
       await jobs.startReconciliation(async () =>
         sqliteEnabled
           ? (await workspaces.listKnown()).map((workspace) => workspace.path)
@@ -298,6 +301,9 @@ export function buildApp(
           : knownWorkspacePaths(),
     });
   }
+  app.addHook("preClose", async () => {
+    await backgroundNotebooks?.shutdown();
+  });
   app.addHook("onClose", async () => {
     // Stop producers before draining runtimes; storage is always closed last.
     const failures: unknown[] = [];

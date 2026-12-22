@@ -200,8 +200,10 @@ export async function stats(
     : { error: "session not found in this workspace", code: "not_found" };
 }
 
+type DeleteSessionContext = SessionLifecycleContext & Pick<SessionContext, "server">;
+
 export async function deleteSession(
-  context: SessionLifecycleContext,
+  context: DeleteSessionContext,
   cwd: string,
   sessionId: string,
 ): Promise<RuntimeResult> {
@@ -209,7 +211,7 @@ export async function deleteSession(
 }
 
 export async function deleteOnce(
-  context: SessionLifecycleContext,
+  context: DeleteSessionContext,
   cwd: string,
   sessionId: string,
 ): Promise<RuntimeResult> {
@@ -247,6 +249,7 @@ export async function deleteOnce(
   try {
     // Commit deletion before cleanup so a restart cannot rediscover the transcript.
     await context.registry.markDeleted(cwd, sessionId, path);
+    await context.server.cancelSessionJobs?.(cwd, sessionId);
     if (live) {
       live.suppressRecovery = true;
       context.events.expectExit(live.runtime);

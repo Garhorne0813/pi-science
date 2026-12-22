@@ -31,7 +31,7 @@ export async function buildWorkspaceDiscoveryNative({
     // Never retain an older backend after a failed rebuild.
     await rm(output, { force: true });
     if (required) throw error;
-    warn(`[workspace-discovery] ${error.message} Native ls/glob/grep are unavailable (tool_unavailable); continuing without macOS discovery.`);
+    warn(`[workspace-discovery] ${error.message} Native glob/grep are unavailable (tool_unavailable); continuing without macOS discovery.`);
   } finally { await rm(temporary, { force: true }); }
 }
 

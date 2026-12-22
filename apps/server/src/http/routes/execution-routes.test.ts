@@ -112,6 +112,49 @@ describe("execution routes", () => {
     });
   });
 
+  it("lists managed tasks for a conversation and detaches only managed executions", async () => {
+    const cwd = await workspace();
+    const foreground_wait_until = Date.now() + 30_000;
+    for (const [id, sessionId, background] of [
+      ["managed", "A", true],
+      ["direct", "A", false],
+      ["elsewhere", "B", true],
+    ] as const) {
+      await executionRepository.start(cwd, {
+        execution_id: id,
+        kind: "tool",
+        surface: "pi",
+        producer: "test",
+        correlation: { session_id: sessionId },
+        request: { tool: "notebook_run", background, foreground_wait_until },
+      });
+    }
+    const app = Fastify();
+    registerExecutionRoutes(app, undefined, executionRepository);
+    try {
+      const query = `cwd=${encodeURIComponent(cwd)}`;
+      const list = await app.inject(`/api/executions?${query}&session_id=A&background=true`);
+      expect(list.json()).toMatchObject({
+        executions: [{ execution_id: "managed" }],
+        total: 1,
+        status_counts: { running: 1 },
+      });
+      const detach = (id: string) =>
+        app.inject({ method: "POST", url: `/api/executions/${id}/detach?${query}` });
+      expect((await detach("managed")).json()).toMatchObject({
+        execution_id: "managed",
+        status: "running",
+        request: { foreground_wait_until: 0 },
+      });
+      expect((await detach("direct")).statusCode).toBe(404);
+      expect(await executionRepository.get(cwd, "elsewhere")).toMatchObject({
+        request: { foreground_wait_until },
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
   it("rejects invalid filters and unknown executions", async () => {
     const cwd = await workspace();
     const app = Fastify();

@@ -1,3 +1,10 @@
+import { executionArtifactNamePattern } from "../../artifacts/workspace-artifact-publisher.js";
+import { createHash } from "node:crypto";
+import { realpath } from "node:fs/promises";
+import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { acquireFileLock, workspaceFile } from "../../../storage/persistence.js";
+
 /**
  * Pi tools for file-backed Jupyter notebooks.
  *
@@ -108,6 +115,12 @@ const NOTEBOOK_RUN_SCHEMA = {
   additionalProperties: false,
   required: ["path", "cell_ids"],
   properties: {
+    result_artifact: {
+      type: "string",
+      pattern: executionArtifactNamePattern,
+      description:
+        "Archive the last cell's returned value (its text representation) with this filename, independently of workspace writes.",
+    },
     path: { type: "string", description: "Workspace-relative path to a .ipynb file" },
     cell_ids: {
       type: "array",
@@ -143,7 +156,7 @@ function truncate(value: string, limit: number): string {
 }
 
 function buildToolResult(message: string, details: Record<string, unknown>) {
-  return { content: [{ type: "text", text: message }], details };
+  return { content: [{ type: "text" as const, text: message }], details };
 }
 
 function errorToolResult(error: unknown) {
@@ -171,41 +184,50 @@ function sessionId(ctx: any): string | undefined {
   return undefined;
 }
 
-async function requestJson<T>(
-  path: string,
-  init: RequestInit = {},
-  signal?: AbortSignal,
-): Promise<T> {
-  // Agent runtimes do not have the browser's HttpOnly cookie, so forward the
-  // control-plane token through the server-provided runtime environment.
-  const headers = new Headers(init.headers);
-  const token = process.env.PI_SCIENCE_INTERNAL_TOKEN;
-  if (token) headers.set(INTERNAL_TOKEN_HEADER, token);
-  const response = await fetch(`${backendBaseUrl()}${path}`, {
-    ...init,
-    headers,
-    signal: signal ?? init.signal,
-  });
-  const raw = await response.text();
-  let payload: unknown = {};
-  if (raw) {
-    try {
-      payload = JSON.parse(raw);
-    } catch {
-      payload = { error: raw };
+function requestJson<T>(path: string, init?: RequestInit, signal?: AbortSignal): Promise<T> {
+  return notebookApiRequest(backendBaseUrl, process.env.PI_SCIENCE_INTERNAL_TOKEN)<T>(
+    path,
+    init,
+    signal,
+  );
+}
+
+export function notebookApiRequest(getBaseUrl: () => string, token?: string) {
+  return async function request<T>(
+    path: string,
+    init: RequestInit = {},
+    signal?: AbortSignal,
+  ): Promise<T> {
+    // Agent runtimes do not have the browser's HttpOnly cookie, so forward the
+    // control-plane token through the server-provided runtime environment.
+    const headers = new Headers(init.headers);
+    if (token) headers.set(INTERNAL_TOKEN_HEADER, token);
+    const response = await fetch(`${getBaseUrl()}${path}`, {
+      ...init,
+      headers,
+      signal: signal ?? init.signal,
+    });
+    const raw = await response.text();
+    let payload: unknown = {};
+    if (raw) {
+      try {
+        payload = JSON.parse(raw);
+      } catch {
+        payload = { error: raw };
+      }
     }
-  }
-  if (!response.ok) {
-    const message =
-      isRecord(payload) && typeof payload.error === "string"
-        ? payload.error
-        : `${response.status} ${response.statusText}`;
-    const failure = new Error(message);
-    (failure as Error & { status?: number; payload?: unknown }).status = response.status;
-    (failure as Error & { status?: number; payload?: unknown }).payload = payload;
-    throw failure;
-  }
-  return payload as T;
+    if (!response.ok) {
+      const message =
+        isRecord(payload) && typeof payload.error === "string"
+          ? payload.error
+          : `${response.status} ${response.statusText}`;
+      const failure = new Error(message);
+      (failure as Error & { status?: number; payload?: unknown }).status = response.status;
+      (failure as Error & { status?: number; payload?: unknown }).payload = payload;
+      throw failure;
+    }
+    return payload as T;
+  };
 }
 
 function documentQuery(cwd: string, path: string, includeOutputs: boolean): string {
@@ -345,6 +367,12 @@ function executionText(result: Record<string, unknown>, cellId: string): string 
     `${cellId}: ${status}${executionId ? ` (${executionId})` : ""}`,
     stdout ? `stdout:\n${truncate(stdout, MAX_OUTPUT_CHARS)}` : "",
     stderr ? `stderr:\n${truncate(stderr, MAX_OUTPUT_CHARS)}` : "",
+    Array.isArray(result.artifact_refs)
+      ? JSON.stringify({ artifact_refs: result.artifact_refs })
+      : "",
+    Array.isArray(result.artifact_publish_errors)
+      ? JSON.stringify({ artifact_publish_errors: result.artifact_publish_errors })
+      : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -588,7 +616,7 @@ export default function registerPiScienceNotebook(pi: any) {
     name: "notebook_run",
     label: "Run Notebook Cells",
     description:
-      "Execute selected code cells in order through the persistent Node-owned kernel, persist bounded outputs back to the .ipynb, and return execution and artifact evidence.",
+      "Execute selected code cells in order through the persistent Node-owned kernel, persist bounded outputs back to the .ipynb, and return execution evidence.",
     promptSnippet: "Run selected notebook code cells in order through the persistent kernel",
     promptGuidelines: [
       "Pass cell_ids in the intended execution order; use continue_on_error only when later cells are independent of a failure.",
@@ -596,204 +624,286 @@ export default function registerPiScienceNotebook(pi: any) {
       "Execution count, stdout/stderr, result MIME data, and errors are written back after each cell; reread the notebook if output persistence reports a revision conflict.",
     ],
     parameters: NOTEBOOK_RUN_SCHEMA,
-    async execute(
-      _toolCallId: string,
-      params: unknown,
-      signal: AbortSignal | undefined,
-      _onUpdate: unknown,
-      ctx: any,
-    ) {
-      try {
-        if (
-          !isRecord(params) ||
-          typeof params.path !== "string" ||
-          !Array.isArray(params.cell_ids) ||
-          params.cell_ids.length === 0
-        )
-          throw new Error("path and at least one cell_id are required");
-        const cwd = workspaceCwd(ctx);
-        const notebook = notebookDocument(
-          await requestJson(
+    execute: runNotebookCells,
+  });
+}
+
+/** Share the kernel and the whole notebook transaction across worker and server runs. */
+export async function runWorkspaceNotebookCells(...args: Parameters<typeof runNotebookCells>) {
+  const [id, params, signal, onUpdate, ctx, request] = args;
+  const owner = sessionId(ctx);
+  if (!owner || !isRecord(params) || typeof params.path !== "string")
+    return runNotebookCells(...args);
+  try {
+    signal?.throwIfAborted();
+    const cwd = await realpath(workspaceCwd(ctx));
+    const path = await realpath(resolve(cwd, params.path));
+    const pathKey = createHash("sha256").update(path).digest("hex");
+    const kernelInstanceId = `notebook-${createHash("sha256")
+      .update(JSON.stringify([owner, path]))
+      .digest("hex")}`;
+    // Serialize reads, clean-kernel and output persistence as one run, including
+    // runs from other conversations using the same notebook file.
+    const unlock = await acquireFileLock(workspaceFile(cwd, `notebook-runs/${pathKey}.json`), {
+      sleep: (ms) => delay(ms, undefined, { signal }),
+    });
+    try {
+      signal?.throwIfAborted();
+      return await runNotebookCells(
+        id,
+        params,
+        signal,
+        onUpdate,
+        { ...ctx, kernelInstanceId },
+        request,
+      );
+    } finally {
+      await unlock();
+    }
+  } catch (error) {
+    return errorToolResult(error);
+  }
+}
+
+export async function runNotebookCells(
+  _toolCallId: string,
+  params: unknown,
+  signal: AbortSignal | undefined,
+  _onUpdate: unknown,
+  ctx: {
+    cwd?: string;
+    sessionId?: string;
+    sandboxGrant?: string;
+    kernelInstanceId?: string;
+    observeWorkspaceChanges?: boolean;
+    onCell?: (
+      result: Record<string, unknown>,
+      progress: { current: number; total: number },
+    ) => Promise<void>;
+  },
+  request: typeof requestJson = requestJson,
+) {
+  try {
+    if (
+      !isRecord(params) ||
+      typeof params.path !== "string" ||
+      !Array.isArray(params.cell_ids) ||
+      params.cell_ids.length === 0
+    )
+      throw new Error("path and at least one cell_id are required");
+    const cwd = workspaceCwd(ctx);
+    const notebook = notebookDocument(
+      await request(
+        `/api/notebooks/document?${documentQuery(cwd, params.path, false)}`,
+        {
+          headers: ctx?.sandboxGrant ? { "x-pi-science-sandbox-grant": ctx.sandboxGrant } : {},
+        },
+        signal,
+      ),
+    );
+    const requestedIds = params.cell_ids.map(text);
+    const byId = new Map(notebook.document.cells.map((cell) => [text(cell.id), cell]));
+    const cells = requestedIds.map((id) => {
+      const cell = byId.get(id);
+      if (!cell) throw new Error(`Notebook cell not found: ${id}`);
+      if (text(cell.cell_type) !== "code")
+        throw new Error(`Notebook cell ${id} is ${text(cell.cell_type)}, not code`);
+      return cell;
+    });
+    const language = notebookLanguage(notebook.document);
+    const notebookId = stableNotebookId(notebook.path);
+    if (params.clean_kernel === true) {
+      await request(
+        `/api/kernels/${encodeURIComponent(ctx.kernelInstanceId ?? notebookId)}/shutdown?cwd=${encodeURIComponent(cwd)}&language=${language}`,
+        { method: "POST" },
+        signal,
+      );
+    }
+    const results: Record<string, unknown>[] = [];
+    // The last cell counted is the value the settled row keeps, so the
+    // returned details carry it for history and for a client that missed
+    // the update.
+    let lastProgress: Record<string, unknown> | undefined;
+    let notebookRevision: string | undefined = notebook.sha256;
+    let nextExecutionCount =
+      params.clean_kernel === true
+        ? 1
+        : Math.max(
+            0,
+            ...notebook.document.cells.map((cell) =>
+              typeof cell.execution_count === "number" && Number.isInteger(cell.execution_count)
+                ? cell.execution_count
+                : 0,
+            ),
+          ) + 1;
+    for (const [index, cell] of cells.entries()) {
+      signal?.throwIfAborted();
+      if (ctx.kernelInstanceId && index > 0 && notebookRevision) {
+        const latest = notebookDocument(
+          await request(
             `/api/notebooks/document?${documentQuery(cwd, params.path, false)}`,
-            {
-              headers: ctx?.sandboxGrant ? { "x-pi-science-sandbox-grant": ctx.sandboxGrant } : {},
-            },
+            { headers: ctx.sandboxGrant ? { "x-pi-science-sandbox-grant": ctx.sandboxGrant } : {} },
             signal,
           ),
         );
-        const requestedIds = params.cell_ids.map(text);
-        const byId = new Map(notebook.document.cells.map((cell) => [text(cell.id), cell]));
-        const cells = requestedIds.map((id) => {
-          const cell = byId.get(id);
-          if (!cell) throw new Error(`Notebook cell not found: ${id}`);
-          if (text(cell.cell_type) !== "code")
-            throw new Error(`Notebook cell ${id} is ${text(cell.cell_type)}, not code`);
-          return cell;
-        });
-        const language = notebookLanguage(notebook.document);
-        const notebookId = stableNotebookId(notebook.path);
-        if (params.clean_kernel === true) {
-          await requestJson(
-            `/api/kernels/${encodeURIComponent(notebookId)}/shutdown?cwd=${encodeURIComponent(cwd)}&language=${language}`,
-            { method: "POST" },
+        if (latest.sha256 !== notebookRevision) throw new Error("Notebook changed between cells");
+      }
+      const cellId = requestedIds[index]!;
+      let result: Record<string, unknown>;
+      try {
+        result = await request<Record<string, unknown>>(
+          `/api/kernels/execute?cwd=${encodeURIComponent(cwd)}`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              ...(ctx?.sandboxGrant ? { "x-pi-science-sandbox-grant": ctx.sandboxGrant } : {}),
+            },
+            body: JSON.stringify({
+              language,
+              code: sourceText(cell.source),
+              notebook_id: notebookId,
+              kernel_instance_id: ctx.kernelInstanceId,
+              observe_workspace_changes: ctx.observeWorkspaceChanges,
+              source: "agent",
+              notebook_path: notebook.path,
+              cell_id: cellId,
+              result_artifact: index === cells.length - 1 ? params.result_artifact : undefined,
+              timeout_seconds:
+                typeof params.timeout_seconds === "number" ? params.timeout_seconds : 120,
+              ...(sessionId(ctx) ? { session_id: sessionId(ctx) } : {}),
+            }),
+          },
+          signal,
+        );
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (error instanceof Error && error.name === "AbortError") throw error;
+        const rawPayload = (error as Error & { payload?: unknown }).payload;
+        const payload = isRecord(rawPayload) ? rawPayload : {};
+        result = {
+          ok: false,
+          status: (error as Error & { status?: number }).status === 504 ? "timed_out" : "failed",
+          error: error instanceof Error ? error.message : String(error),
+          ...(typeof payload.execution_id === "string"
+            ? { execution_id: payload.execution_id }
+            : {}),
+          interrupted: false,
+          mime: {},
+        };
+      }
+      signal?.throwIfAborted();
+      let execution = result;
+      const executionId = typeof result.execution_id === "string" ? result.execution_id : undefined;
+      if (executionId) {
+        try {
+          execution = await request<Record<string, unknown>>(
+            `/api/executions/${encodeURIComponent(executionId)}?cwd=${encodeURIComponent(cwd)}`,
+            {},
             signal,
           );
+        } catch {
+          /* The kernel response remains useful if the record read races persistence. */
         }
-        const results: Record<string, unknown>[] = [];
-        // The last cell counted is the value the settled row keeps, so the
-        // returned details carry it for history and for a client that missed
-        // the update.
-        let lastProgress: Record<string, unknown> | undefined;
-        let notebookRevision: string | undefined = notebook.sha256;
-        let nextExecutionCount =
-          params.clean_kernel === true
-            ? 1
-            : Math.max(
-                0,
-                ...notebook.document.cells.map((cell) =>
-                  typeof cell.execution_count === "number" && Number.isInteger(cell.execution_count)
-                    ? cell.execution_count
-                    : 0,
-                ),
-              ) + 1;
-        for (const [index, cell] of cells.entries()) {
-          const cellId = requestedIds[index]!;
-          let result: Record<string, unknown>;
-          try {
-            result = await requestJson<Record<string, unknown>>(
-              `/api/kernels/execute?cwd=${encodeURIComponent(cwd)}`,
-              {
-                method: "POST",
-                headers: {
-                  "content-type": "application/json",
-                  ...(ctx?.sandboxGrant ? { "x-pi-science-sandbox-grant": ctx.sandboxGrant } : {}),
-                },
-                body: JSON.stringify({
-                  language,
-                  code: sourceText(cell.source),
-                  notebook_id: notebookId,
-                  source: "agent",
-                  notebook_path: notebook.path,
-                  cell_id: cellId,
-                  timeout_seconds:
-                    typeof params.timeout_seconds === "number" ? params.timeout_seconds : 120,
-                  ...(sessionId(ctx) ? { session_id: sessionId(ctx) } : {}),
-                }),
-              },
-              signal,
-            );
-          } catch (error) {
-            if (error instanceof Error && error.name === "AbortError") throw error;
-            const rawPayload = (error as Error & { payload?: unknown }).payload;
-            const payload = isRecord(rawPayload) ? rawPayload : {};
-            result = {
-              ok: false,
-              status:
-                (error as Error & { status?: number }).status === 504 ? "timed_out" : "failed",
-              error: error instanceof Error ? error.message : String(error),
-              ...(typeof payload.execution_id === "string"
-                ? { execution_id: payload.execution_id }
-                : {}),
-              interrupted: false,
-              mime: {},
-            };
-          }
-          let execution = result;
-          const executionId =
-            typeof result.execution_id === "string" ? result.execution_id : undefined;
-          if (executionId) {
-            try {
-              execution = await requestJson<Record<string, unknown>>(
-                `/api/executions/${encodeURIComponent(executionId)}?cwd=${encodeURIComponent(cwd)}`,
-                {},
-                signal,
-              );
-            } catch {
-              /* The kernel response remains useful if the record read races persistence. */
-            }
-          }
-          const combined = { ...result, execution };
-          const executionCount = nextExecutionCount;
-          nextExecutionCount += 1;
-          let outputPersistenceError: string | undefined;
-          if (notebookRevision) {
-            try {
-              const persisted: Record<string, unknown> = await requestJson<Record<string, unknown>>(
-                `/api/notebooks/output?cwd=${encodeURIComponent(cwd)}`,
-                {
-                  method: "POST",
-                  headers: {
-                    "content-type": "application/json",
-                    ...(ctx?.sandboxGrant
-                      ? { "x-pi-science-sandbox-grant": ctx.sandboxGrant }
-                      : {}),
-                  },
-                  body: JSON.stringify({
-                    path: notebook.path,
-                    expected_sha256: notebookRevision,
-                    cell_id: cellId,
-                    execution_count: executionCount,
-                    outputs: notebookExecutionOutputs(result, executionCount),
-                    execution_id: executionId,
-                    ...(sessionId(ctx) ? { session_id: sessionId(ctx) } : {}),
-                  }),
-                },
-                signal,
-              );
-              if (typeof persisted.sha256 !== "string" || !persisted.sha256)
-                throw new Error("Control plane returned no notebook revision after output update");
-              notebookRevision = persisted.sha256;
-            } catch (error) {
-              outputPersistenceError = error instanceof Error ? error.message : String(error);
-              notebookRevision = undefined;
-            }
-          }
-          results.push({
-            ...combined,
-            cell_id: cellId,
-            execution_count: executionCount,
-            notebook_output_persisted: !outputPersistenceError,
-            ...(outputPersistenceError
-              ? { notebook_output_persistence_error: outputPersistenceError }
-              : {}),
-          });
-          const progress: Record<string, unknown> = {
-            version: 1,
-            scopeId: "notebook-cells:1",
-            scopeLabel: "Running notebook cells",
-            current: index + 1,
-            total: cells.length,
-            unit: "cells",
-            totalKind: "fixed",
-          };
-          lastProgress = progress;
-          if (typeof _onUpdate === "function") _onUpdate({ content: [], details: { progress } });
-          if (outputPersistenceError) break;
-          if (executionFailed(combined) && params.continue_on_error !== true) break;
-        }
-        const persistenceWarning = results.find(
-          (result) => typeof result.notebook_output_persistence_error === "string",
-        );
-        const message = [
-          `Ran ${results.length}/${cells.length} cell(s) in ${notebook.path}.`,
-          ...results.map((result) => executionText(result, text(result.cell_id))),
-          ...(persistenceWarning
-            ? [
-                `Notebook output was not fully persisted: ${text(persistenceWarning.notebook_output_persistence_error)}`,
-              ]
-            : []),
-        ].join("\n\n");
-        return buildToolResult(message, {
-          path: notebook.path,
-          notebook_id: notebookId,
-          language,
-          ...(notebookRevision ? { notebook_revision: notebookRevision } : {}),
-          ...(lastProgress ? { progress: lastProgress } : {}),
-          results,
-        });
-      } catch (error) {
-        return errorToolResult(error);
       }
-    },
-  });
+      const combined = { ...result, execution };
+      const executionCount = nextExecutionCount;
+      nextExecutionCount += 1;
+      let outputPersistenceError: string | undefined;
+      if (notebookRevision) {
+        try {
+          const persisted: Record<string, unknown> = await request<Record<string, unknown>>(
+            `/api/notebooks/output?cwd=${encodeURIComponent(cwd)}`,
+            {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                ...(ctx?.sandboxGrant ? { "x-pi-science-sandbox-grant": ctx.sandboxGrant } : {}),
+              },
+              body: JSON.stringify({
+                path: notebook.path,
+                expected_sha256: notebookRevision,
+                cell_id: cellId,
+                execution_count: executionCount,
+                outputs: notebookExecutionOutputs(result, executionCount),
+                execution_id: executionId,
+                ...(sessionId(ctx) ? { session_id: sessionId(ctx) } : {}),
+              }),
+            },
+            signal,
+          );
+          if (typeof persisted.sha256 !== "string" || !persisted.sha256)
+            throw new Error("Control plane returned no notebook revision after output update");
+          notebookRevision = persisted.sha256;
+        } catch (error) {
+          outputPersistenceError = error instanceof Error ? error.message : String(error);
+          notebookRevision = undefined;
+        }
+      }
+      const cellResult = {
+        ...combined,
+        cell_id: cellId,
+        execution_count: executionCount,
+        notebook_output_persisted: !outputPersistenceError,
+        ...(outputPersistenceError
+          ? { notebook_output_persistence_error: outputPersistenceError }
+          : {}),
+      };
+      const progress: Record<string, unknown> = {
+        version: 1,
+        scopeId: "notebook-cells:1",
+        scopeLabel: "Running notebook cells",
+        current: index + 1,
+        total: cells.length,
+        unit: "cells",
+        totalKind: "fixed",
+      };
+      lastProgress = progress;
+      if (ctx?.onCell) {
+        await ctx.onCell(cellResult, { current: index + 1, total: cells.length });
+        // The background execution record already owns the evidence. Keep only
+        // bounded text here so large per-cell MIME payloads can be released.
+        results.push({
+          cell_id: cellId,
+          status: result.status,
+          ok: result.ok,
+          execution_id: executionId,
+          stdout: truncate(text(result.stdout), MAX_OUTPUT_CHARS),
+          stderr: truncate(text(result.stderr), MAX_OUTPUT_CHARS),
+          notebook_output_persistence_error: outputPersistenceError,
+        });
+      } else {
+        if (isRecord(execution.result)) {
+          const { workspace_changes_observed: _observed, ...result } = execution.result;
+          execution = { ...execution, result };
+        }
+        results.push({ ...cellResult, execution });
+      }
+      if (typeof _onUpdate === "function") _onUpdate({ content: [], details: { progress } });
+      if (outputPersistenceError) break;
+      if (executionFailed(combined) && params.continue_on_error !== true) break;
+    }
+    const persistenceWarning = results.find(
+      (result) => typeof result.notebook_output_persistence_error === "string",
+    );
+    const message = [
+      `Ran ${results.length}/${cells.length} cell(s) in ${notebook.path}.`,
+      ...results.map((result) => executionText(result, text(result.cell_id))),
+      ...(persistenceWarning
+        ? [
+            `Notebook output was not fully persisted: ${text(persistenceWarning.notebook_output_persistence_error)}`,
+          ]
+        : []),
+    ].join("\n\n");
+    return buildToolResult(message, {
+      path: notebook.path,
+      notebook_id: notebookId,
+      language,
+      ...(notebookRevision ? { notebook_revision: notebookRevision } : {}),
+      ...(lastProgress ? { progress: lastProgress } : {}),
+      results,
+    });
+  } catch (error) {
+    return errorToolResult(error);
+  }
 }
