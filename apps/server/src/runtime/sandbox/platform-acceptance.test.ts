@@ -25,6 +25,7 @@ import { changeNetworkGrant, revokeNetworkGrant, networkGrantsPath } from "./net
 import type { SandboxProfile } from "./profiles.js";
 import { changeHostGrant, readHostGrants } from "./host-grants.js";
 import { workspacePolicy } from "./policy.js";
+import * as filesystemScan from "./filesystem-scan.js";
 import { killSandboxGroup, launcherPath, prepareSandbox } from "./process.js";
 import { NodeKernelManager } from "../kernel/node-kernel-manager.js";
 import { runEnvironmentProcess } from "./environment-process.js";
@@ -133,6 +134,47 @@ describe.skipIf(
     expect(await readFile(join(cwd, ".netrc"), "utf8")).toBe("SECRET");
     expect(result, result.stderr).toMatchObject({ code: 0, stdout: "isolated\n" });
     expect(await readFile(join(cwd, "result.txt"), "utf8")).toBe("success");
+  }, 30_000);
+  it("starts with an oversized folder grant and mounts only its affected subtree read-only", async () => {
+    const cwd = await fixture();
+    const external = await fixture();
+    const control = await fixture();
+    const config = join(control, "profiles.json");
+    vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
+    vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", config);
+    await writeFile(
+      config,
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaceGrants: { [cwd]: { readPaths: [], writePaths: [external] } },
+      }),
+      { mode: 0o600 },
+    );
+
+    const bulk = join(external, "bulk");
+    await mkdir(join(bulk, "samples"), { recursive: true });
+    await writeFile(join(bulk, "input.txt"), "reference");
+    await writeFile(join(bulk, "samples", "credentials.json"), "fixture credential");
+    const scan = filesystemScan.scanSandboxPaths;
+    vi.spyOn(filesystemScan, "scanSandboxPaths").mockImplementation((reads, writes, options) =>
+      scan(reads, writes, writes.includes(external) ? { ...options, directoryLimit: 1 } : options),
+    );
+
+    const result = await execute(cwd, [
+      "/bin/bash",
+      "-c",
+      `set -eu
+      test "$(cat "$1/bulk/input.txt")" = reference
+      test -z "$(cat "$1/bulk/samples/credentials.json" 2>/dev/null || true)"
+      if (printf changed > "$1/bulk/input.txt") 2>/dev/null; then exit 71; fi
+      printf output > "$1/result.txt"
+      echo started`,
+      "large-grant-probe",
+      external,
+    ]);
+    expect(result, result.stderr).toMatchObject({ code: 0, stdout: "started\n" });
+    expect(await readFile(join(external, "result.txt"), "utf8")).toBe("output");
+    expect(await readFile(join(bulk, "input.txt"), "utf8")).toBe("reference");
   }, 30_000);
   it("scopes analysis directory grants to the selected workspace", async () => {
     const cwd = await fixture(),

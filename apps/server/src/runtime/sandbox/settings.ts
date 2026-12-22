@@ -124,7 +124,7 @@ export async function processSettings(
       [...new Set([...policy.readPaths, ...policy.writePaths])],
       CREDENTIAL_NAMES,
       [permissionRoot, hostControl, ...readPolicy.protectedRoots, ...policy.denyPaths],
-      { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : undefined },
+      signal,
     )
   ).paths.map(literal);
   signal?.throwIfAborted();

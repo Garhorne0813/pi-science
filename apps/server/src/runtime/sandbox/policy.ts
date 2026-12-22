@@ -1,9 +1,10 @@
 import type { NetworkTransport } from "./network-grant-state.js";
 import { sessionPolicy } from "./session-approval.js";
 import { createHash } from "node:crypto";
-import { lstat, opendir, realpath } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { canonicalDirectory, isSensitiveWorkspaceName } from "./path-policy.js";
+import { realpath } from "node:fs/promises";
+import { resolve } from "node:path";
+import { canonicalDirectory } from "./path-policy.js";
+import { scanSandboxPaths } from "./filesystem-scan.js";
 import { runtimeReadPolicy, runtimeReadPolicyId } from "./read-grants.js";
 
 export { canonicalDirectory, isSensitiveWorkspaceName, isWithin } from "./path-policy.js";
@@ -49,76 +50,6 @@ export interface SandboxPolicy {
     budget: { path: string; nodeId: string; ownerHash: string };
   };
 }
-// Bound outstanding metadata requests rather than serializing one filesystem
-// round trip per file or queuing an entire large tree. Never cache metadata:
-// even an unchanged directory can contain a file whose link count changed.
-const PROTECTED_PATH_STAT_BATCH = 32;
-
-/** Enumerate protected paths instead of assuming a broad workspace read grant hides secrets.
- * Reject aliases/hardlinks: a second name for a protected inode must not reopen it. */
-export async function protectedPaths(
-  cwd: string,
-  signal: AbortSignal = AbortSignal.timeout(30_000),
-): Promise<string[]> {
-  // Include absent control paths too. srt creates deny-write placeholders at startup;
-  // those placeholders must not change a persistent kernel's policy identity.
-  const denied: string[] = [
-    ".pi-science",
-    ".pi",
-    ".git",
-    ".env",
-    ".ssh",
-    ".aws",
-    "node_modules",
-    ".bash_profile",
-    ".bashrc",
-    ".claude",
-    ".gitconfig",
-    ".gitmodules",
-    ".idea",
-    ".mcp.json",
-    ".profile",
-    ".ripgreprc",
-    ".vscode",
-    ".zprofile",
-    ".zshrc",
-  ].map((name) => join(cwd, name));
-  let count = 0;
-  const visit = async (directory: string): Promise<void> => {
-    signal.throwIfAborted();
-    const entries: string[] = [];
-    for await (const entry of await opendir(directory)) {
-      signal.throwIfAborted();
-      if (++count > 100_000) throw new Error("Workspace too large to establish sandbox policy");
-      entries.push(entry.name);
-    }
-    for (let offset = 0; offset < entries.length; offset += PROTECTED_PATH_STAT_BATCH) {
-      signal.throwIfAborted();
-      const batch = await Promise.all(
-        entries.slice(offset, offset + PROTECTED_PATH_STAT_BATCH).map(async (name) => {
-          const path = join(directory, name);
-          return {
-            path,
-            info: isSensitiveWorkspaceName(name) ? undefined : await lstat(path),
-          };
-        }),
-      );
-      for (const { path, info } of batch) {
-        if (
-          !info ||
-          info.isSymbolicLink() ||
-          (!info.isDirectory() && (!info.isFile() || info.nlink !== 1))
-        ) {
-          denied.push(path);
-          continue;
-        }
-        if (info.isDirectory()) await visit(path);
-      }
-    }
-  };
-  await visit(cwd);
-  return [...new Set(denied)].sort();
-}
 export async function workspacePolicy(
   cwd: string,
   environmentRevision?: string,
@@ -136,19 +67,13 @@ export async function workspacePolicy(
     cwd,
     readPaths: [cwd],
     writePaths: [cwd],
-    denyPaths:
-      mode === "required"
-        ? await protectedPaths(
-            cwd,
-            signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : undefined,
-          )
-        : [],
+    ...(mode === "required" ? await scanSandboxPaths([], [cwd], { signal }) : { denyPaths: [] }),
     network: { mode: "none" },
     ...(environmentRevision ? { environmentRevision } : {}),
   });
   return identifyPolicy(
     await sessionPolicy(
-      mode === "required" ? await applySandboxProfile(policy, profile) : policy,
+      mode === "required" ? await applySandboxProfile(policy, profile, { signal }) : policy,
       sessionId,
     ),
   );

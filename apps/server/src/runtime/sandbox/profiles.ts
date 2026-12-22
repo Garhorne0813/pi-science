@@ -16,9 +16,9 @@ import {
   identifyPolicy,
   isSensitiveWorkspaceName,
   isWithin,
-  protectedPaths,
   type SandboxPolicy,
 } from "./policy.js";
+import { scanSandboxPaths } from "./filesystem-scan.js";
 import { canonicalHostGrant, readHostGrants, sameHostGrantDirectory } from "./host-grants.js";
 import { readOperatorConfig } from "./operator-config.js";
 import {
@@ -192,7 +192,7 @@ const defaultPort = (domain: string) => (domain.includes(":") ? domain : `${doma
 export async function applySandboxProfile(
   policy: SandboxPolicy,
   profile: SandboxProfile,
-  options: { inheritFilesystemGrants?: boolean } = {},
+  options: { inheritFilesystemGrants?: boolean; signal?: AbortSignal } = {},
 ): Promise<SandboxPolicy> {
   if (policy.scope === "candidate" || policy.scope === "confined") {
     if (profile !== "candidate" || policy.network.mode !== "none")
@@ -241,7 +241,6 @@ export async function applySandboxProfile(
     writes.push(...scopedWrites);
   }
 
-  const denied = [...policy.denyPaths];
   for (const path of new Set([...reads, ...writes])) {
     if (
       [
@@ -261,8 +260,8 @@ export async function applySandboxProfile(
       throw new Error("Host grants require narrow directories");
     if (config.file && isWithin(path, config.file))
       throw new Error("Sandbox profile config overlaps a host grant");
-    denied.push(...(await protectedPaths(path)));
   }
+  const scanned = await scanSandboxPaths(reads, writes, { signal: options.signal });
   const network =
     config.profiles[profile] ??
     (profile === "install"
@@ -277,7 +276,10 @@ export async function applySandboxProfile(
       : {}),
     readPaths: [...new Set([...policy.readPaths, ...reads, ...writes])],
     writePaths: [...new Set([...policy.writePaths, ...writes])],
-    denyPaths: [...new Set(denied)].sort(),
+    denyPaths: [...new Set([...policy.denyPaths, ...scanned.denyPaths])].sort(),
+    writeDenyPaths: [
+      ...new Set([...(policy.writeDenyPaths ?? []), ...scanned.writeDenyPaths]),
+    ].sort(),
     network:
       profile === "analysis" || profile === "mcp"
         ? analysisNetworkPolicy(config, profile)

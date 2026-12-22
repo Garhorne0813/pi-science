@@ -3,7 +3,10 @@ import { mkdir, mkdtemp, realpath, rm, symlink, link, stat, writeFile } from "no
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { canonicalDirectory, isWithin, protectedPaths, workspacePolicy } from "./policy.js";
+import { canonicalDirectory, isWithin, workspacePolicy } from "./policy.js";
+import { scanSandboxPaths } from "./filesystem-scan.js";
+
+const scannedDenies = async (root: string) => (await scanSandboxPaths([root], [])).denyPaths;
 
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>();
@@ -88,7 +91,7 @@ it("refreshes every file's link count even when its parent directory is unchange
     outside = await fixture();
   const paths = Array.from({ length: 97 }, (_, index) => join(root, `helper-${index}.py`));
   await Promise.all(paths.map((path) => writeFile(path, "print('helper')")));
-  const first = await protectedPaths(root);
+  const first = await scannedDenies(root);
   expect(paths.every((path) => !first.includes(path))).toBe(true);
   const before = await stat(root);
   // A link created outside the scanned tree changes nlink without invalidating
@@ -96,7 +99,7 @@ it("refreshes every file's link count even when its parent directory is unchange
   const linked = paths[48]!;
   await link(linked, join(outside, "external-link.py"));
   expect((await stat(root)).mtimeMs).toBe(before.mtimeMs);
-  const second = await protectedPaths(root);
+  const second = await scannedDenies(root);
   expect(second).toContain(linked);
   expect(paths.filter((path) => second.includes(path))).toEqual([linked]);
 });
@@ -108,14 +111,14 @@ it("detects fresh nested secrets and directory-to-symlink replacements on the ne
     replaced = join(root, "helpers");
   await mkdir(nested, { recursive: true });
   await mkdir(replaced);
-  const first = await protectedPaths(root);
+  const first = await scannedDenies(root);
   const secret = join(nested, "credentials.json");
   expect(first).not.toContain(secret);
   expect(first).not.toContain(replaced);
   await writeFile(secret, "new-secret");
   await rm(replaced, { recursive: true });
   await symlink(outside, replaced, process.platform === "win32" ? "junction" : "dir");
-  expect(await protectedPaths(root)).toEqual(expect.arrayContaining([secret, replaced]));
+  expect(await scannedDenies(root)).toEqual(expect.arrayContaining([secret, replaced]));
 });
 
 it("fails closed when directory enumeration or metadata inspection fails", async () => {
@@ -124,25 +127,40 @@ it("fails closed when directory enumeration or metadata inspection fails", async
   vi.mocked(fs.lstat).mockRejectedValueOnce(
     Object.assign(new Error("metadata unavailable"), { code: "EACCES" }),
   );
-  await expect(protectedPaths(root)).rejects.toThrow("metadata unavailable");
+  await expect(scannedDenies(root)).rejects.toThrow("metadata unavailable");
   vi.mocked(fs.opendir).mockRejectedValueOnce(new Error("directory unavailable"));
-  await expect(protectedPaths(root)).rejects.toThrow("directory unavailable");
+  await expect(scannedDenies(root)).rejects.toThrow("directory unavailable");
 });
 
-it.each([false, true])(
-  "refuses a tree exceeding the inspection cap before returning partial protection (nested: %s)",
-  async (nested) => {
-    const root = await fixture();
-    await mkdir(join(root, "child"));
-    const directory = (count: number) =>
-      ({
-        async *[Symbol.asyncIterator]() {
-          for (let index = 0; index < count; index += 1) yield { name: "child" };
-        },
-      }) as unknown as Awaited<ReturnType<typeof fs.opendir>>;
-    if (nested) vi.mocked(fs.opendir).mockResolvedValueOnce(directory(1));
-    // Only the names are needed: the guard rejects before metadata inspection.
-    vi.mocked(fs.opendir).mockResolvedValueOnce(directory(nested ? 100_000 : 100_001));
-    await expect(protectedPaths(root)).rejects.toThrow("Workspace too large");
-  },
-);
+it("does not count ordinary files against the writable directory budget", async () => {
+  const root = await fixture();
+  const sample = join(root, "data.csv");
+  await writeFile(sample, "sample data");
+  const metadata = await fs.lstat(sample);
+  vi.mocked(fs.opendir).mockResolvedValueOnce({
+    async *[Symbol.asyncIterator]() {
+      for (let index = 0; index < 100_001; index++) yield { name: `data-${index}.csv` };
+      yield { name: "credentials.json" };
+    },
+  } as unknown as Awaited<ReturnType<typeof fs.opendir>>);
+  await vi.mocked(fs.lstat).withImplementation(
+    async () => metadata,
+    async () => {
+      const scan = await scanSandboxPaths([], [root], { directoryLimit: 0 });
+      expect(scan.writeDenyPaths).toEqual([]);
+      expect(scan.denyPaths).toContain(join(root, "credentials.json"));
+    },
+  );
+});
+
+it("makes the affected subtree read-only and still inspects its contents", async () => {
+  const root = await fixture();
+  const bulk = join(root, "bulk");
+  const secret = join(bulk, "one", "credentials.json");
+  await mkdir(join(bulk, "one"), { recursive: true });
+  await writeFile(secret, "protected data");
+  const scan = await scanSandboxPaths([], [root], { directoryLimit: 1 });
+  expect(scan.writeDenyPaths).toEqual([bulk]);
+  expect(scan.denyPaths).toContain(secret);
+  expect(scan.denyPaths).not.toContain(bulk);
+});
