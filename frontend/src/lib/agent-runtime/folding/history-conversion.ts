@@ -107,6 +107,7 @@ export function convertHistoryToBlocks(messages: HistoryMessage[]): ThreadBlock[
           blocks.push({
             kind: "agent",
             id: msg.id,
+            durableMessageId: msg.id,
             parts: [{ id: msg.itemId ?? msg.id, text }],
             ...(msg.turnStatus ? { turnStatus: msg.turnStatus, turnStartedAt: msg.turnStartedAt, turnEndedAt: msg.turnEndedAt } : {}),
             ...(msg.turnId ? { turnId: msg.turnId } : {}),

@@ -9,6 +9,8 @@ function StatusIcon({ status, compact }: { status: TodoStatus; compact: boolean 
   switch (status) {
     case "in_progress": return <Icon icon={Loader2} size={size} className="shrink-0 animate-spin text-accent" />;
     case "completed": return <Icon icon={CheckCircle2} size={size} className="shrink-0 text-ok-text" />;
+    case "blocked": return <Icon icon={Circle} size={size} className="shrink-0 text-warn-text" />;
+    case "skipped": return <Icon icon={Circle} size={size} className="shrink-0 text-muted" />;
     case "pending": return <Icon icon={Circle} size={size} className="shrink-0 text-muted" />;
     case "deleted": return <Icon icon={Circle} size={size} className="shrink-0 text-muted" />;
   }
@@ -49,6 +51,7 @@ export function TodoTaskRow({ task, blocked, compact = false, t }: { task: TodoT
             {statusLabel(task.status, t)}
           </span>
         </div>
+        {task.note && <p className="break-words text-ui-micro text-muted">{task.note}</p>}
         {!compact && (task.description || (task.blockedBy?.length ?? 0) > 0 || task.owner) && (
           <div className={cn("flex flex-wrap gap-y-0.5 text-muted", compact ? "mt-px gap-x-2 text-ui-micro" : "mt-0.5 gap-x-3 text-ui-meta")}>
             {task.description && <span className="min-w-0 truncate" title={task.description}>{task.description}</span>}

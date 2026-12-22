@@ -51,6 +51,7 @@ import {
   BACKGROUND_CONTEXT,
   JsonlSessionRepo,
   NodeExecutionEnv,
+  setValue,
   createEditTool,
   createReadTool,
   createWriteTool,
@@ -80,7 +81,9 @@ import { promptOperationId, userPrompt } from "../agent-message.js";
 import { notebookHarnessTools } from "./notebook-tools.js";
 import { citationVerifyTool } from "./citation-tool.js";
 import { citeEvidenceTool, readSourceEvidenceTool } from "./citation-evidence-tool.js";
-import { todoHarnessTool } from "./todo-tool.js";
+import { todoHarnessTool, todoStateAddress } from "./todo-tool.js";
+import { researchPlanTool } from "./research-plan-tool.js";
+import { REQUEST_RESEARCH_PLAN, researchPlanAddress } from "./research-plan-state.js";
 import { SubagentBridge, subagentHarnessTool, subagentControlTool } from "./subagent-tool.js";
 import { InteractionBridge } from "./interaction-bridge.js";
 import type { RequestEnvironment } from "./environment-bridge.js";
@@ -102,6 +105,20 @@ import {
 
 const context = BACKGROUND_CONTEXT;
 const initialMcpDiscovery = value<boolean>("pi-science", "initial-mcp-discovery");
+const researchPlanDraftTools = new Set([
+  "read",
+  "glob",
+  "grep",
+  "web_search",
+  "web_fetch",
+  "notebook_read",
+  "ask_user_question",
+  "search_memory",
+  "read_memory",
+  "workbench_catalog",
+  "workbench_list",
+  "workbench_get",
+]);
 
 function failure(error: unknown): RuntimeResult {
   return {
@@ -505,6 +522,9 @@ export class SessionRuntime {
               !candidateScoped && !options.delegatedAgent ? session.metadata.id : undefined,
             ),
             todoHarnessTool(session),
+            ...(interactive && !candidateScoped && !options.delegatedAgent
+              ? [researchPlanTool(session, interactions)]
+              : []),
             subagentControlTool(subagents),
             budgets.wrap(subagentHarnessTool(subagents)),
             ...notebookHarnessTools(
@@ -568,29 +588,116 @@ export class SessionRuntime {
         },
         context,
       );
-      if (interactive) {
-        harness.hooks.on("transform_context", async ({ messages }, requestContext) => {
-          let references = memoryClient ? await memoryClient.references(messages) : messages;
-          const configuration = (await session.getValue(laneConfig("main"), requestContext))?.value;
-          // Context loading is a read capability too. Never use the control plane
-          // to smuggle workspace files into a confined or read-disabled child.
-          if (
-            !candidateScoped &&
-            configuration?.activeToolNames.includes("read") &&
-            (!options.allowedTools || options.allowedTools.includes("read"))
-          ) {
-            const permission = options.delegatedAgent
-              ? await subagents.request(
-                  { tool: "read" },
-                  requestContext.abortSignal,
-                  "capability.requested",
-                )
-              : { success: true };
-            if (permission.success)
-              references = [await workspaceInstructions(options.cwd), ...references];
-          }
-          return { messages: references };
+      // Record completion on the worker before event delivery or observation
+      // queues can delay it past an assistant report using the tool result.
+      const toolCompletionTimes = new Map<string, string>();
+      const toolStartTimes = new Map<string, string>();
+      const toolKey = (runId: string, toolCallId: string) => JSON.stringify([runId, toolCallId]);
+      harness.hooks.on("before_tool", ({ runId, toolCallId }) => {
+        toolStartTimes.set(toolKey(runId, toolCallId), new Date().toISOString());
+        return undefined;
+      });
+      harness.hooks.on("after_tool", ({ runId, toolCallId }) => {
+        toolCompletionTimes.set(toolKey(runId, toolCallId), new Date().toISOString());
+        return undefined;
+      });
+      if (interactive && !candidateScoped && !options.delegatedAgent) {
+        // Capture the whole assistant response before the harness dispatches
+        // parallel calls, so a sibling cannot race a revised plan's admission.
+        const batchAddress = (runId: string) =>
+          value<string[]>("pi-science", `proposal-batch/${runId}`);
+        harness.hooks.on("after_response", async ({ runId, message }, requestContext) => {
+          const calls = message.content.filter((part) => part.type === "toolCall");
+          const blocked = calls.some((call) => call.name === "propose_plan")
+            ? calls.filter((call) => call.name !== "propose_plan").map((call) => call.id)
+            : [];
+          await session.mutate(async (mutator, ctx) => {
+            await mutator.commit([setValue(batchAddress(runId), blocked)], ctx);
+          }, requestContext);
+          return undefined;
         });
+        harness.hooks.on(
+          "before_tool",
+          async ({ runId, toolName, toolCallId, args }, requestContext) => {
+            const plan = (await session.getValue(researchPlanAddress(runId), requestContext))
+              ?.value;
+            if (!plan) return;
+            if (plan.status === "cancelled")
+              return { block: { reason: "The user cancelled plan review. Stop this task." } };
+            if (toolName === "propose_plan") return;
+            if (
+              (await session.getValue(batchAddress(runId), requestContext))?.value.includes(
+                toolCallId,
+              )
+            )
+              return {
+                block: {
+                  reason:
+                    "Submit a plan proposal in its own response. Wait for the user's decision before using other tools.",
+                },
+              };
+            if (plan.status === "approved") return;
+            const inspectsExecution =
+              toolName === "execution_control" &&
+              (args.action === "list" ||
+                args.action === "status" ||
+                args.action === "observations");
+            if (
+              (plan.status === "required" || plan.status === "changes_requested") &&
+              (researchPlanDraftTools.has(toolName) || inspectsExecution)
+            )
+              return;
+            return {
+              block: {
+                reason:
+                  "This turn requires user approval of a research plan before execution. Use the planning tools described in your role instructions, then submit the plan with propose_plan.",
+              },
+            };
+          },
+        );
+      }
+      if (interactive) {
+        harness.hooks.on(
+          "transform_context",
+          async ({ messages, runId, systemPrompt }, requestContext) => {
+            let references = memoryClient ? await memoryClient.references(messages) : messages;
+            const configuration = (await session.getValue(laneConfig("main"), requestContext))
+              ?.value;
+            // Context loading is a read capability too. Never use the control plane
+            // to smuggle workspace files into a confined or read-disabled child.
+            if (
+              !candidateScoped &&
+              configuration?.activeToolNames.includes("read") &&
+              (!options.allowedTools || options.allowedTools.includes("read"))
+            ) {
+              const permission = options.delegatedAgent
+                ? await subagents.request(
+                    { tool: "read" },
+                    requestContext.abortSignal,
+                    "capability.requested",
+                  )
+                : { success: true };
+              if (permission.success)
+                references = [await workspaceInstructions(options.cwd), ...references];
+            }
+            const plan = (await session.getValue(researchPlanAddress(runId), requestContext))
+              ?.value;
+            if (plan?.status === "approved") {
+              const state = (await session.getValue(todoStateAddress("main"), requestContext))
+                ?.value?.state;
+              const open = state?.tasks.filter(
+                (task) =>
+                  task.planId === plan.planId && ["pending", "in_progress"].includes(task.status),
+              );
+              if (open?.length)
+                return {
+                  messages: references,
+                  systemPrompt: `${systemPrompt}\n\nBefore the final reply, use todo.update to account for these open research steps: ${open.map((task) => `#${task.id}`).join(", ")}. Mark each completed, blocked, or skipped according to the results.`,
+                };
+            }
+            return { messages: references };
+          },
+        );
       }
       const lane = await harness.lane("main", context);
       openedLane = lane;
@@ -601,6 +708,10 @@ export class SessionRuntime {
         : undefined;
       if (continuation)
         harness.hooks.on("before_run_end", async ({ runId, messages }, hookContext) => {
+          const plan = (await session.getValue(researchPlanAddress(runId), hookContext))?.value;
+          // Existing background jobs continue independently; do not queue a
+          // model continuation after the user cancels the plan.
+          if (plan?.status === "cancelled") return undefined;
           await continuation.beforeEnd(lane, runId, messages, hookContext);
           return undefined;
         });
@@ -654,6 +765,7 @@ export class SessionRuntime {
         "read_memory",
         "write_memory",
         ...workbenchNames,
+        "propose_plan",
       ])
         if (available.has(name) && !activeTools.includes(name)) activeTools.push(name);
       if (
@@ -780,7 +892,27 @@ export class SessionRuntime {
       const adapter = new AgentCoreEventAdapter();
       runtime.activateWatch = () => {
         watch.start((event) => {
-          for (const mapped of adapter.adapt(event)) {
+          const key =
+            event.type === "tool_end" || event.type === "tool_start"
+              ? toolKey(event.runId, event.toolCallId)
+              : undefined;
+          const startedAt =
+            key && event.type === "tool_start" ? toolStartTimes.get(key) : undefined;
+          const completedAt =
+            key && event.type === "tool_end" ? toolCompletionTimes.get(key) : undefined;
+          if (key && event.type === "tool_start") toolStartTimes.delete(key);
+          if (key && event.type === "tool_end") {
+            toolCompletionTimes.delete(key);
+            toolStartTimes.delete(key);
+          }
+          if (event.type === "run_end") {
+            const prefix = `[${JSON.stringify(event.runId)},`;
+            for (const pending of toolStartTimes.keys())
+              if (pending.startsWith(prefix)) toolStartTimes.delete(pending);
+            for (const pending of toolCompletionTimes.keys())
+              if (pending.startsWith(prefix)) toolCompletionTimes.delete(pending);
+          }
+          for (const mapped of adapter.adapt(event, { startedAt, completedAt })) {
             if (
               mapped.type === "operation.settled" &&
               mapped.runId === runtime.watchedBudgetOperation
@@ -1031,11 +1163,25 @@ export class SessionRuntime {
           const rawMessage = params.message;
           if (typeof rawMessage !== "string" || !rawMessage.trim())
             return { success: false, code: "invalid_message", error: "prompt message is required" };
+          const planRequested = REQUEST_RESEARCH_PLAN.test(rawMessage);
+          const body = planRequested
+            ? rawMessage.replace(REQUEST_RESEARCH_PLAN, "").trimStart()
+            : rawMessage;
+          if (!body.trim())
+            return { success: false, code: "invalid_message", error: "Research plan needs a task" };
+          if (planRequested && !(await this.lane.getActiveTools(context)).includes("propose_plan"))
+            return {
+              success: false,
+              code: "invalid_request",
+              error: "Research plan review is unavailable in this session",
+            };
           const clientMessageId =
             typeof params.client_message_id === "string" ? params.client_message_id : undefined;
           const operationId = clientMessageId
             ? promptOperationId(this.sessionId, clientMessageId)
-            : undefined;
+            : planRequested
+              ? randomUUID()
+              : undefined;
           const contentHash = clientMessageId
             ? createHash("sha256").update(rawMessage).digest("hex")
             : undefined;
@@ -1043,9 +1189,11 @@ export class SessionRuntime {
             const prior = await this.findUserDelivery(clientMessageId);
             if (prior) return { ...this.duplicateDelivery(prior, contentHash), operationId };
           }
-          const prepared = this.prepareMessage(rawMessage);
+          const prepared = this.prepareMessage(body);
           if (!prepared.ok) return { success: false, code: prepared.code, error: prepared.error };
-          const message = prepared.message;
+          const message = planRequested ? `/plan\n${prepared.message}` : prepared.message;
+          const plan = planRequested && operationId ? researchPlanAddress(operationId) : undefined;
+          if (plan) await this.session.setValue(plan, { status: "required", revision: 0 }, context);
           const admitted = await this.lane.accept(
             {
               kind: "prompt",
@@ -1057,7 +1205,10 @@ export class SessionRuntime {
             },
             context,
           );
-          if (!admitted.ok) return resultValue(admitted);
+          if (!admitted.ok) {
+            if (plan) await this.session.deleteValue(plan, context);
+            return resultValue(admitted);
+          }
           const acceptedId = admitted.value.operationId;
           await this.guardBudget(acceptedId);
           void this.driveWhenReady(acceptedId).catch(this.fatal); // A fresh worker resumes the durable operation.
@@ -1092,6 +1243,12 @@ export class SessionRuntime {
           const message = params.message;
           if (typeof message !== "string" || !message.trim())
             return { success: false, code: "invalid_message", error: "message is required" };
+          if (REQUEST_RESEARCH_PLAN.test(message))
+            return {
+              success: false,
+              code: "session_busy",
+              error: "Start plan review after the current turn ends",
+            };
           if (type === "follow_up") {
             const queued = await this.lane.followUp(message, undefined, context);
             if (queued.ok) this.backgroundContinuation?.interrupt();

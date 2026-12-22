@@ -85,6 +85,7 @@ export const memoryCommandSchemas = {
   "run.cancel": id,
   "run.apply": id.extend({ verifiedProposals: z.array(cas).max(5) }),
   "run.get": id,
+  "run.scienceReview": z.object({ messageId: z.string().min(1) }),
   "run.retry": id.extend({ deadline: z.number() }),
   "run.dispatch": lease,
   "run.heartbeat": lease,
@@ -119,6 +120,7 @@ export interface MemoryRun {
   createdAt: number;
   deadline: number;
   evidence?: string;
+  executionIds?: string[];
   endedAt?: number;
   startedAt?: number;
   leaseUntil?: number;
@@ -182,6 +184,7 @@ interface MemoryOutputs {
   "run.cancel": MemoryRun;
   "run.apply": { applied: number };
   "run.get": MemoryRun;
+  "run.scienceReview": MemoryRun | null;
   "run.retry": MemoryRun;
   "run.finish": MemoryRun;
   "run.fail": MemoryRun;
@@ -252,4 +255,8 @@ export function parseMemoryCommand(value: unknown): MemoryCommand {
     );
   const envelope = parsed.data;
   return { ...envelope, input: parseMemoryInput(envelope.action, envelope.input) } as MemoryCommand;
+}
+
+export function scienceReviewKey(projectId: string, sessionId: string, messageId: string): string {
+  return `science-review:${projectId}:${sessionId}:${messageId}`;
 }

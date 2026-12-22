@@ -11,7 +11,7 @@ const port = Number(process.env.PI_SCIENCE_SSE_BUDGET_PORT || 4174);
 const origin = `http://127.0.0.1:${port}`;
 const sessionEndpoint = `/api/sessions/${VISUAL_SESSION}/events`;
 const executionEndpoint = "/api/executions/events";
-// Memory badges poll REST; only the route's live conversation/execution stream is needed.
+// Memory and background execution badges use REST on the session page.
 const SESSION_PAGE_BUDGET = [sessionEndpoint];
 const RUNS_PAGE_BUDGET = [executionEndpoint];
 const server = spawn(process.execPath, ["tests/visual/fixtures/mock-server.mjs"], {
@@ -138,8 +138,8 @@ function describeStreams(paths) {
  *  unnoticed, so the whole page is compared against its known budget as a
  *  multiset. */
 async function assertStreamBudget(page, label, allowed) {
-  const active = (await activeSourcePaths(page)).sort();
   const budget = [...allowed].sort();
+  const active = (await activeSourcePaths(page)).sort();
   const balanced = active.length === budget.length && active.every((path, index) => path === budget[index]);
   assert(balanced, `${label}: SSE subscriptions are ${describeStreams(active)}, budgeted ${describeStreams(budget)}`);
 }

@@ -13,20 +13,30 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BACKGROUND_CONTEXT,
+  setValue,
   type AgentLane,
   type AgentHarness,
   type NodeExecutionEnv,
+  type Session,
 } from "@earendil-works/pi-agent-core/node";
+import { loadTodoState, todoStateAddress } from "./todo-tool.js";
+import { researchPlanAddress } from "./research-plan-state.js";
+import { AgentSessionRepository } from "../agent-session-repository.js";
+import { ConversationProjection } from "../../events/conversation/projection.js";
+import { ConversationStreams } from "../../events/conversation/streams.js";
 import {
   createAssistantMessageEventStream,
   getSystemMessageText,
   normalizeContext,
+  Type,
   type AssistantMessage,
 } from "@earendil-works/pi-ai";
 import type { AgentRuntimeStartOptions } from "./protocol.js";
 import type { RequestBackgroundExecution } from "./background-bash-contract.js";
 import type { agentModels } from "./agent-models.js";
 import * as discoveryBackend from "./workspace-discovery-contract.js";
+import * as discoveryRunner from "./workspace-discovery-runner.js";
+import { discover } from "./workspace-discovery.js";
 import { SessionRuntime } from "./session-runtime.js";
 import { AgentMcpTools } from "./mcp-tools.js";
 import { networkGrantsPath, readNetworkGrants } from "../../sandbox/network-grants.js";
@@ -102,18 +112,23 @@ async function approveBashOnce(
   });
 }
 
-function captureRequests(parts: Awaited<ReturnType<typeof runtime>>["parts"]) {
+function captureRequests(
+  parts: Awaited<ReturnType<typeof runtime>>["parts"],
+  script: AssistantMessage["content"][] = [],
+) {
   const requests: ReturnType<typeof normalizeContext>[] = [];
   vi.spyOn(parts.models, "streamSimple").mockImplementation((model, request) => {
     requests.push(normalizeContext(request));
     const stream = createAssistantMessageEventStream();
+    const content = script[requests.length - 1] ?? [{ type: "text", text: "OK" }];
+    const reason = content.some((item) => item.type === "toolCall") ? "toolUse" : "stop";
     const message: AssistantMessage = {
       role: "assistant",
-      content: [{ type: "text", text: "OK" }],
+      content,
       api: model.api,
       provider: model.provider,
       model: model.id,
-      stopReason: "stop",
+      stopReason: reason,
       timestamp: Date.now(),
       usage: {
         input: 1,
@@ -125,11 +140,532 @@ function captureRequests(parts: Awaited<ReturnType<typeof runtime>>["parts"]) {
       },
     };
     stream.push({ type: "start", partial: { ...message, content: [] } });
-    stream.push({ type: "done", reason: "stop", message });
+    stream.push({ type: "done", reason, message });
     return stream;
   });
   return requests;
 }
+
+it("blocks a side effect batched with a revised proposal after approval", async () => {
+  let cwd = "";
+  const { instance, events, parts } = await runtime(
+    async (path) => {
+      cwd = path;
+      await writeFile(join(cwd, "sample.txt"), "workspace sample");
+    },
+    {
+      allowedTools: ["read", "write", "propose_plan"],
+    },
+  );
+  const plan = { goal: "Investigate", steps: [{ subject: "Inspect" }], deliverables: ["Report"] };
+  captureRequests(parts, [
+    [{ type: "toolCall", id: "v1", name: "propose_plan", arguments: plan }],
+    [
+      { type: "toolCall", id: "mixed-read", name: "read", arguments: { path: "sample.txt" } },
+      { type: "toolCall", id: "v2", name: "propose_plan", arguments: plan },
+      {
+        type: "toolCall",
+        id: "side-effect",
+        name: "write",
+        arguments: { path: "side-effect.txt", content: "unsafe" },
+      },
+    ],
+  ]);
+  await instance.command("prompt", { message: "/plan\nInvestigate" });
+  const decision = async (id: string) =>
+    vi.waitFor(
+      () => {
+        const event = events.find(
+          (item) => item.type === "interaction.requested" && item.toolCallId === id,
+        );
+        expect(event).toBeDefined();
+        return event!;
+      },
+      { timeout: 10000 },
+    );
+  const first = await decision("v1");
+  instance.notify("extension_ui_response", { id: first.id, confirmed: true });
+  const revised = await decision("v2");
+  await expect(readFile(join(cwd, "side-effect.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  instance.notify("extension_ui_response", { id: revised.id, confirmed: false });
+  await vi.waitFor(
+    async () =>
+      expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } }),
+    { timeout: 10000 },
+  );
+  await expect(readFile(join(cwd, "side-effect.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  const entries = await parts.lane.findEntries({ order: "newestFirst" }, context);
+  for (const toolCallId of ["mixed-read", "side-effect"]) {
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        message: expect.objectContaining({
+          toolCallId,
+          content: expect.arrayContaining([
+            expect.objectContaining({ text: expect.stringContaining("in its own response") }),
+          ]),
+        }),
+      }),
+    );
+  }
+});
+
+it("compacts superseded plan tasks when approving a revision near the snapshot limit", async () => {
+  const { instance, events, parts } = await runtime(undefined, { allowedTools: ["propose_plan"] });
+  const plan = { goal: "Investigate", steps: [{ subject: "Inspect" }], deliverables: ["Report"] };
+  captureRequests(parts, [
+    [{ type: "toolCall", id: "compact", name: "propose_plan", arguments: plan }],
+  ]);
+  const admitted = await instance.command("prompt", { message: "/plan\nInvestigate" });
+  const pending = await vi.waitFor(
+    () => {
+      const found = events.find(
+        (item) => item.type === "interaction.requested" && item.toolCallId === "compact",
+      );
+      expect(found).toBeDefined();
+      return found!;
+    },
+    { timeout: 10000 },
+  );
+  const session = (instance as unknown as { session: Session }).session;
+  const tasks = Array.from({ length: 150 }, (_, i) => ({
+    id: i + 1,
+    subject: "x".repeat(700),
+    status: "completed" as const,
+    planId: "old",
+    ...(i === 0 ? { blockedBy: [2] } : {}),
+  }));
+  await session.mutate(async (mutator, ctx) => {
+    await mutator.commit(
+      [
+        setValue(todoStateAddress("main"), {
+          operationId: String(admitted.operationId),
+          state: {
+            tasks: [...tasks, { id: 151, subject: "ordinary", status: "pending", blockedBy: [1] }],
+            nextId: 152,
+          },
+        }),
+      ],
+      ctx,
+    );
+  }, context);
+  instance.notify("extension_ui_response", { id: pending.id, confirmed: true });
+  await vi.waitFor(
+    async () =>
+      expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } }),
+    { timeout: 10000 },
+  );
+  const entries = await parts.lane.findEntries({ order: "newestFirst" }, context);
+  expect(entries).toContainEqual(
+    expect.objectContaining({
+      message: expect.objectContaining({
+        toolCallId: "compact",
+        details: expect.objectContaining({
+          tasks: [
+            expect.objectContaining({ id: 1, blockedBy: [2] }),
+            expect.objectContaining({ id: 2 }),
+            expect.objectContaining({ id: 151, blockedBy: [1] }),
+            expect.objectContaining({ id: 152, subject: "Inspect" }),
+          ],
+        }),
+      }),
+    }),
+  );
+});
+
+it("does not wait for outstanding background work after cancelling a revision", async () => {
+  const background = vi.fn(async () => []) as unknown as RequestBackgroundExecution;
+  const { instance, events, parts } = await runtime(
+    undefined,
+    { allowedTools: ["todo", "propose_plan"] },
+    background,
+  );
+  const plan = {
+    goal: "Investigate",
+    steps: [{ subject: "Done" }, { subject: "Active" }, { subject: "Pending" }],
+    deliverables: ["Report"],
+  };
+  captureRequests(parts, [
+    [{ type: "toolCall", id: "cancel-v1", name: "propose_plan", arguments: plan }],
+    [
+      {
+        type: "toolCall",
+        id: "done-step",
+        name: "todo",
+        arguments: { action: "update", id: 1, status: "completed" },
+      },
+    ],
+    [
+      {
+        type: "toolCall",
+        id: "active-step",
+        name: "todo",
+        arguments: { action: "update", id: 2, status: "in_progress" },
+      },
+    ],
+    [{ type: "toolCall", id: "cancel-v2", name: "propose_plan", arguments: plan }],
+  ]);
+  await instance.command("prompt", { message: "/plan\nInvestigate" });
+  for (const [id, confirmed] of [
+    ["cancel-v1", true],
+    ["cancel-v2", false],
+  ] as const) {
+    const event = await vi.waitFor(
+      () => {
+        const found = events.find(
+          (item) => item.type === "interaction.requested" && item.toolCallId === id,
+        );
+        expect(found).toBeDefined();
+        return found!;
+      },
+      { timeout: 10000 },
+    );
+    instance.notify("extension_ui_response", { id: event.id, confirmed });
+  }
+  await vi.waitFor(
+    async () =>
+      expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } }),
+    { timeout: 10000 },
+  );
+  expect(background).not.toHaveBeenCalled();
+  const entries = await parts.lane.findEntries({ order: "newestFirst" }, context);
+  expect(entries).toContainEqual(
+    expect.objectContaining({
+      message: expect.objectContaining({
+        toolCallId: "cancel-v2",
+        details: expect.objectContaining({
+          status: "cancelled",
+          planId: expect.any(String),
+          tasks: [
+            expect.objectContaining({ id: 1, status: "completed" }),
+            expect.objectContaining({
+              id: 2,
+              status: "skipped",
+              note: expect.stringContaining("cancelled"),
+            }),
+            expect.objectContaining({
+              id: 3,
+              status: "skipped",
+              note: expect.stringContaining("cancelled"),
+            }),
+          ],
+        }),
+      }),
+    }),
+  );
+});
+
+it("projects a bounded cancelled plan and replays the full dependency graph near the history limit", async () => {
+  let cwd = "";
+  const { instance, events, parts } = await runtime(
+    async (path) => {
+      cwd = path;
+    },
+    { allowedTools: ["propose_plan"] },
+  );
+  const plan = { goal: "Investigate", steps: [{ subject: "Inspect" }], deliverables: ["Report"] };
+  captureRequests(parts, [
+    [{ type: "toolCall", id: "near-v1", name: "propose_plan", arguments: plan }],
+    [{ type: "toolCall", id: "near-v2", name: "propose_plan", arguments: plan }],
+  ]);
+  const admitted = await instance.command("prompt", { message: "/plan\nInvestigate" });
+  const runId = String(admitted.operationId);
+  const decision = async (id: string) =>
+    vi.waitFor(
+      () => {
+        const found = events.find(
+          (item) => item.type === "interaction.requested" && item.toolCallId === id,
+        );
+        expect(found).toBeDefined();
+        return found!;
+      },
+      { timeout: 10000 },
+    );
+  const first = await decision("near-v1");
+  const session = (instance as unknown as { session: Session }).session;
+  const planState = (await session.getValue(researchPlanAddress(runId), context))!.value;
+  if (planState.status !== "pending") throw new Error("Expected pending plan");
+  const planId = planState.invocationId;
+  const old = { id: 1, subject: "Old dependency", status: "pending" as const, planId: "old" };
+  const ordinary = {
+    id: 2,
+    subject: "Ordinary",
+    status: "pending" as const,
+    blockedBy: [1],
+    description: "",
+  };
+  const newTask = { id: 3, subject: "Inspect", status: "pending" as const, planId };
+  const template = {
+    action: "create",
+    nextId: 4,
+    tasks: [old, ordinary, newTask],
+    planId,
+    revision: 1,
+  };
+  ordinary.description = "x".repeat(99_990 - JSON.stringify(template).length);
+  await session.mutate(async (mutator, ctx) => {
+    await mutator.commit(
+      [
+        setValue(todoStateAddress("main"), {
+          operationId: runId,
+          state: { nextId: 3, tasks: [old, ordinary] },
+        }),
+      ],
+      ctx,
+    );
+  }, context);
+  instance.notify("extension_ui_response", { id: first.id, confirmed: true });
+  const revised = await decision("near-v2");
+  instance.notify("extension_ui_response", { id: revised.id, confirmed: false });
+  await vi.waitFor(
+    async () =>
+      expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } }),
+    { timeout: 10000 },
+  );
+  const event = events.find(
+    (item) => item.type === "tool.completed" && item.toolCallId === "near-v2",
+  )!;
+  expect(event.completedAt).toEqual(expect.any(String));
+  const startEvent = events.find(
+    (item) => item.type === "tool.started" && item.toolCallId === "near-v2",
+  )!;
+  expect(startEvent.startedAt).toEqual(expect.any(String));
+  expect(Date.parse(String(startEvent.startedAt))).toBeLessThanOrEqual(
+    Date.parse(String(event.completedAt)),
+  );
+  expect(event.details).toMatchObject({
+    status: "cancelled",
+    partial: true,
+    planId,
+    tasks: [expect.objectContaining({ id: 3, status: "skipped" })],
+  });
+  const projected = new ConversationProjection(new ConversationStreams({})).normalize(
+    cwd,
+    instance.sessionId,
+    event as never,
+  );
+  expect(projected.find((item) => item.type === "tool.completed")?.details).toEqual(event.details);
+  const history = await new AgentSessionRepository().messages(cwd, instance.sessionId);
+  expect(history.find((message) => message.toolCallId === "near-v2")?.details).toEqual(
+    event.details,
+  );
+  const restored = await session.mutate(
+    (mutator, ctx) => loadTodoState("main", "next-operation", mutator, ctx),
+    context,
+  );
+  expect(restored.tasks).toEqual([
+    old,
+    ordinary,
+    expect.objectContaining({ id: 3, status: "skipped" }),
+  ]);
+  expect(restored.tasks[1]?.blockedBy).toEqual([1]);
+});
+
+it("gates research work until the current plan is approved and imports its steps once", async () => {
+  let cwd = "";
+  const { instance, events, parts } = await runtime(
+    async (path) => {
+      cwd = path;
+      await writeFile(join(cwd, "sample.csv"), "temperature,humidity\n10,20\n");
+    },
+    { allowedTools: ["read", "glob", "grep", "write", "todo", "propose_plan"] },
+  );
+  const discovery = [
+    { name: "read", arguments: { path: "sample.csv" }, expected: "temperature,humidity" },
+  ];
+  const nativeDiscovery = [
+    { name: "glob", arguments: { pattern: "*.csv" }, expected: "sample.csv" },
+    { name: "grep", arguments: { pattern: "temperature" }, expected: "temperature,humidity" },
+  ];
+  const tools = discoveryBackend.discoveryBackendAvailable()
+    ? [...discovery, ...nativeDiscovery]
+    : discovery;
+  // Exercise the real discovery implementation without the worker startup deadline.
+  vi.spyOn(discoveryRunner, "runDiscovery").mockImplementation(discover);
+  const planningTools = [
+    "web_search",
+    "web_fetch",
+    "notebook_read",
+    "ask_user_question",
+    "search_memory",
+    "read_memory",
+    "workbench_catalog",
+    "workbench_list",
+    "workbench_get",
+  ];
+  const mcpTool = "mcp__paper-search__search_pubmed";
+  const toolStubs = [...planningTools, "execution_control", mcpTool].map((name) => ({
+    name,
+    label: name,
+    description: "Stub for testing the plan approval gate",
+    parameters: Type.Object({ action: Type.Optional(Type.String()) }),
+    async execute() {
+      return { content: [{ type: "text" as const, text: `${name} ran` }], details: undefined };
+    },
+  }));
+  await parts.harness.setTools([...(await parts.harness.getTools(context)), ...toolStubs], context);
+  await parts.lane.setActiveTools(
+    [...(await parts.lane.getActiveTools(context)), ...toolStubs.map(({ name }) => name)],
+    context,
+  );
+  const executionReads = ["list", "status", "observations"];
+  const blockedExecutionActions = ["cancel", "collect"];
+  const draftCalls = (phase: string): AssistantMessage["content"] => [
+    ...tools.map(({ name, arguments: args }) => ({
+      type: "toolCall" as const,
+      id: `${phase}-${name}`,
+      name,
+      arguments: args,
+    })),
+    ...planningTools.map((name) => ({
+      type: "toolCall" as const,
+      id: `${phase}-${name}`,
+      name,
+      arguments: {},
+    })),
+    ...[...executionReads, ...blockedExecutionActions].map((action) => ({
+      type: "toolCall" as const,
+      id: `${phase}-execution-${action}`,
+      name: "execution_control",
+      arguments: { action },
+    })),
+    { type: "toolCall", id: `${phase}-mcp`, name: mcpTool, arguments: {} },
+    {
+      type: "toolCall",
+      id: `${phase}-write`,
+      name: "write",
+      arguments: { path: `${phase}.txt`, content: "premature" },
+    },
+  ];
+  const plan = {
+    goal: "Compare two groups",
+    steps: [{ subject: "Check the samples" }],
+    deliverables: ["Comparison table"],
+  };
+  const requests = captureRequests(parts, [
+    draftCalls("initial"),
+    [
+      {
+        type: "toolCall",
+        id: "early",
+        name: "todo",
+        arguments: { action: "create", subject: "Too early" },
+      },
+    ],
+    [{ type: "toolCall", id: "first-plan", name: "propose_plan", arguments: plan }],
+    draftCalls("revision"),
+    [
+      {
+        type: "toolCall",
+        id: "revised-plan",
+        name: "propose_plan",
+        arguments: { ...plan, steps: [{ subject: "Check matched samples" }] },
+      },
+    ],
+    [
+      {
+        type: "toolCall",
+        id: "accounted",
+        name: "todo",
+        arguments: { action: "update", id: 1, status: "blocked", note: "No matched samples" },
+      },
+    ],
+  ]);
+  expect(await instance.command("prompt", { message: "/plan\nCompare two groups" })).toMatchObject({
+    success: true,
+  });
+  const decision = (callId: string) =>
+    vi.waitFor(
+      () => {
+        const event = events.find(
+          (event) => event.type === "interaction.requested" && event.toolCallId === callId,
+        );
+        expect(event).toBeDefined();
+        return event!;
+      },
+      { timeout: 10000 },
+    );
+  const first = await decision("first-plan");
+  expect(JSON.stringify(requests.at(-1)?.messages)).toContain("requires user approval");
+  expect(
+    instance.notify("extension_ui_response", { id: first.id, value: "revise:Use matched samples" }),
+  ).toMatchObject({ success: true });
+
+  const revised = await decision("revised-plan");
+  const results = requests.at(-1)?.messages.filter((message) => message.role === "toolResult");
+  const permitted = [
+    ...tools,
+    ...planningTools.map((name) => ({ name, expected: `${name} ran` })),
+    ...executionReads.map((action) => ({
+      name: `execution-${action}`,
+      expected: "execution_control ran",
+    })),
+  ];
+  const blocked = [
+    "write",
+    "mcp",
+    ...blockedExecutionActions.map((action) => `execution-${action}`),
+  ];
+  for (const phase of ["initial", "revision"]) {
+    for (const { name, expected } of permitted) {
+      expect(results?.find((message) => message.toolCallId === `${phase}-${name}`)).toMatchObject({
+        isError: false,
+        content: expect.arrayContaining([
+          expect.objectContaining({ text: expect.stringContaining(expected) }),
+        ]),
+      });
+    }
+    for (const name of blocked) {
+      expect(results?.find((message) => message.toolCallId === `${phase}-${name}`)).toMatchObject({
+        content: expect.arrayContaining([
+          expect.objectContaining({ text: expect.stringContaining("requires user approval") }),
+        ]),
+      });
+    }
+    await expect(readFile(join(cwd, `${phase}.txt`))).rejects.toMatchObject({ code: "ENOENT" });
+  }
+  expect(revised).toMatchObject({ presentation: { titleParams: { revision: 2 } } });
+  expect(await instance.command("get_state", {})).toMatchObject({
+    data: { busy: true, pendingInteraction: true },
+  });
+  expect(instance.notify("extension_ui_response", { id: first.id, confirmed: true })).toMatchObject(
+    { success: false },
+  );
+  expect(
+    instance.notify("extension_ui_response", { id: revised.id, confirmed: true }),
+  ).toMatchObject({ success: true });
+  expect(
+    instance.notify("extension_ui_response", { id: revised.id, confirmed: true }),
+  ).toMatchObject({ success: false });
+  await vi.waitFor(
+    async () => {
+      expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
+    },
+    { timeout: 10000 },
+  );
+  const entries = await parts.lane.findEntries({ order: "newestFirst" }, context);
+  const finalTodo = entries.find(
+    (entry) =>
+      entry.type === "message" &&
+      entry.message.role === "toolResult" &&
+      entry.message.toolCallId === "accounted",
+  );
+  expect(finalTodo).toMatchObject({
+    message: {
+      details: {
+        planId: expect.any(String),
+        nextId: 2,
+        tasks: [
+          {
+            id: 1,
+            subject: "Check matched samples",
+            status: "blocked",
+            note: "No matched samples",
+          },
+        ],
+      },
+    },
+  });
+});
 
 async function generate(
   instance: SessionRuntime,

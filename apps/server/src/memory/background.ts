@@ -8,6 +8,7 @@ import { loadDefaultPiConfig } from "../runtime/agent/runtime-config.js";
 import type { NodeSessionService } from "../runtime/node/node-session-service.js";
 import type { JobCoordinator } from "../runtime/jobs/job-coordinator.js";
 import { scienceReviewPrompt } from "../project-review/science-review.js";
+import { scienceReviewKey } from "../modules/memory/commands.js";
 import type { MemoryRun, ClaimedMemoryRun } from "../modules/memory/commands.js";
 export type { MemoryRun as BackgroundRun } from "../modules/memory/commands.js";
 
@@ -101,14 +102,21 @@ export class MemoryBackground {
     cwd: string,
     report: NonNullable<MemoryRun["messages"]>[number],
     evidence: string,
+    executionIds: string[] = [],
   ) {
     return withWorkspaceAdmission(cwd, () =>
       this.queue(
         ctx,
         cwd,
         "science_review",
-        `science-review:${ctx.projectId}:${ctx.sessionId}:${report.id}`,
-        { messages: [report], messageIds: [report.id], evidence, sessionId: ctx.sessionId },
+        scienceReviewKey(ctx.projectId, ctx.sessionId ?? "", report.id),
+        {
+          messages: [report],
+          messageIds: [report.id],
+          evidence,
+          executionIds,
+          sessionId: ctx.sessionId,
+        },
       ),
     );
   }

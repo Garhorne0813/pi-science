@@ -210,6 +210,16 @@ it("keeps report review available with Memory disabled and validates report prov
     run.id,
   );
   expect(model).toHaveBeenCalledOnce();
+  expect(await service.command(ctx, "run.scienceReview", { messageId: "report" })).toMatchObject({
+    id: run.id,
+    status: "completed",
+    results: [{ record: { title: "Unverified evidence" } }],
+  });
+  expect(
+    await service.command({ ...ctx, sessionId: "other" }, "run.scienceReview", {
+      messageId: "report",
+    }),
+  ).toBeNull();
   expect((await service.command(context, "reviews")).records[0]).toMatchObject({
     origin: "science_review",
     status: "pending_review",
