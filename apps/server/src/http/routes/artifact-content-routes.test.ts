@@ -4,6 +4,9 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { publishExecutionOutput } from "../../runtime/artifacts/workspace-artifact-publisher.js";
+import { workspaceFile } from "../../storage/persistence.js";
 import { registerArtifactRoutes } from "./artifact-routes.js";
 
 const apps: Array<{ close(): Promise<unknown> }> = [];
@@ -70,6 +73,53 @@ describe("immutable artifact content", () => {
       url: `/api/artifacts/content/${firstArtifact.sha256}/serve?cwd=${encodeURIComponent(cwd)}&path=result.txt`,
     });
     expect(tampered.statusCode).toBeGreaterThanOrEqual(400);
+  });
+
+  it("verifies an execution output from its immutable bytes even if a live file has the same path", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "pi-science-artifact-verify-"));
+    workspaces.push(cwd);
+    await mkdir(join(cwd, ".pi-science"), { recursive: true });
+    const executionId = "exec_0123456789abcdef01234567";
+    const content = "measurement,42";
+    const artifact = await publishExecutionOutput(cwd, "result.csv", content, {
+      executionId,
+      tool: "bash",
+      source: "command_output",
+    });
+    const sha256 = createHash("sha256").update(content).digest("hex");
+    const app = Fastify({ logger: false });
+    registerArtifactRoutes(app);
+    apps.push(app);
+    const verify = () =>
+      app.inject({
+        method: "POST",
+        url: `/api/artifacts/verify?cwd=${encodeURIComponent(cwd)}`,
+        payload: { artifact_id: artifact.artifact_id, version: artifact.version },
+      });
+
+    const valid = await verify();
+    expect(valid.statusCode).toBe(200);
+    expect(valid.json()).toMatchObject({
+      verification: { status: "passed", checks: { sha256, expected: sha256 } },
+    });
+
+    const label = join(cwd, "execution-outputs", executionId);
+    await mkdir(label, { recursive: true });
+    await writeFile(join(label, "result.csv"), content);
+    await writeFile(workspaceFile(cwd, `artifact-content/${sha256}`), "measurement,43");
+    const invalid = await verify();
+    expect(invalid.statusCode).toBe(200);
+    expect(invalid.json()).toMatchObject({
+      verification: {
+        status: "failed",
+        checks: { expected: sha256, error: expect.stringContaining("hash mismatch") },
+      },
+    });
+
+    await rm(workspaceFile(cwd, `artifact-content/${sha256}`));
+    expect((await verify()).json()).toMatchObject({
+      verification: { status: "failed", checks: { expected: sha256 } },
+    });
   });
 
   it("rejects request-controlled hashes and paths before filesystem access", async () => {

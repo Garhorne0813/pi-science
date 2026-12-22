@@ -1,3 +1,5 @@
+import { resolveArtifactContent } from "../artifacts/artifact-content-store.js";
+import { workspaceFile } from "../../storage/persistence.js";
 import { BACKGROUND_CONTEXT, NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -22,8 +24,12 @@ import { workerKernelGrant } from "../sandbox/kernel-authorization.js";
 import type { WorkspaceEnvironmentService } from "../workspace/workspace-environment.js";
 import { backgroundBashHandler } from "./background-bash.js";
 import { BackgroundNotebookRuns } from "./background-notebook.js";
+import { sandboxBashTool } from "./worker/sandbox-bash.js";
 import { notebookHarnessTools } from "./worker/notebook-tools.js";
-import type { BackgroundExecutionOperation } from "./worker/background-bash-contract.js";
+import {
+  backgroundExecutionResponseSchema,
+  type BackgroundExecutionOperation,
+} from "./worker/background-bash-contract.js";
 
 const token = "fixture-internal-token";
 
@@ -148,7 +154,7 @@ it
         path: string,
         id: string,
         cells: string[],
-        opts?: { clean_kernel?: boolean; waitSeconds?: number },
+        opts?: { clean_kernel?: boolean; waitSeconds?: number; result_artifact?: string },
       ) => {
         const operationId = `operation-${id}`;
         const budget = new ExecutionBudgetLedger(cwd, operationId);
@@ -162,7 +168,13 @@ it
           description: "Run Notebook",
           grant,
           waitSeconds: opts?.waitSeconds,
-          params: { path, cell_ids: cells, timeout_seconds: 20, clean_kernel: opts?.clean_kernel },
+          params: {
+            path,
+            cell_ids: cells,
+            timeout_seconds: 20,
+            clean_kernel: opts?.clean_kernel,
+            result_artifact: opts?.result_artifact,
+          },
         };
         const signal = new AbortController();
         const result = await runner.submit(cwd, session, operation, signal.signal);
@@ -249,6 +261,146 @@ it
       await vi.waitFor(() => expect(kernels.hasOwner(cwd, session)).toBe(false));
       workerPresent = true;
 
+      // The cell has returned and its request is closed, but its thread can
+      // still change the workspace while a later read-only Bash command runs.
+      const idlePath = "idle-writer.ipynb";
+      await writeFile(
+        join(cwd, idlePath),
+        notebook([
+          cell(
+            "spawn-writer",
+            [
+              "from pathlib import Path",
+              "from threading import Thread",
+              "import time",
+              "def write_later():",
+              "    while not Path('idle-release').exists(): time.sleep(0.03)",
+              "    Path('idle-result.csv').write_text('result')",
+              "Thread(target=write_later, daemon=True).start()",
+            ].join("\n"),
+          ),
+        ]),
+      );
+      expect((await runSync(idlePath, "spawn-writer")).content[0]).toMatchObject({
+        text: expect.stringContaining("succeeded"),
+      });
+      const onRead = vi.fn();
+      const readonly = sandboxBashTool(
+        { cwd, sessionId: session },
+        {},
+        async () => [],
+        async () => executions,
+      ).execute(
+        "idle-reader",
+        {
+          command:
+            "printf 'reading\\n'; while [[ ! -s idle-result.csv ]]; do sleep .05; done; cat idle-result.csv",
+          description: "Read the notebook's result",
+          timeout: 10,
+        },
+        (update) => onRead(update.content),
+        { env },
+        {
+          operationId: "idle-reader",
+          invocationId: "idle-reader",
+          turnId: "idle-reader",
+          getMemo: async () => undefined,
+          setMemo: async () => {},
+        },
+        BACKGROUND_CONTEXT,
+      );
+      await vi.waitFor(
+        () =>
+          expect(onRead).toHaveBeenCalledWith(
+            expect.arrayContaining([
+              expect.objectContaining({ text: expect.stringContaining("reading") }),
+            ]),
+          ),
+        { timeout: 5000 },
+      );
+      await writeFile(join(cwd, "idle-release"), "");
+      const read = await readonly;
+      expect(read.details).toMatchObject({
+        artifact_refs: [],
+        workspace_changes_observed: expect.arrayContaining(["idle-result.csv"]),
+      });
+      const readId = (read.details as { execution_id: string }).execution_id;
+      expect(await executions.get(cwd, readId)).toMatchObject({
+        artifacts: [],
+        files: { written: [] },
+      });
+      await kernels.shutdownOwner(cwd, session);
+
+      const explicitPath = "explicit-result.ipynb";
+      await writeFile(
+        join(cwd, explicitPath),
+        notebook([cell("seed", "sample = 41"), cell("measure", "sample + 1")]),
+      );
+      const explicit = await syncTool.execute(
+        "measure-two-cells",
+        { path: explicitPath, cell_ids: ["seed", "measure"], result_artifact: "cell-result.txt" },
+        () => undefined,
+        { env },
+        {
+          operationId: "measure-two-cells",
+          invocationId: "measure-two-cells",
+          turnId: "measure-two-cells",
+          getMemo: async () => undefined,
+          setMemo: async () => {},
+        },
+        BACKGROUND_CONTEXT,
+      );
+      expect(explicit.content[0]).toMatchObject({ text: expect.stringContaining("Ran 2/2") });
+      expect(explicit.content[0]).toMatchObject({ text: expect.stringContaining("artifact_refs") });
+      const cellRecord = (await executions.list(cwd)).find(
+        (record) => record.request.cell_id === "measure",
+      )!;
+      expect(cellRecord.artifacts).toHaveLength(1);
+      const explicitBash = await sandboxBashTool(
+        { cwd, sessionId: session },
+        {},
+        async () => [],
+        async () => executions,
+      ).execute(
+        "explicit-bash",
+        { command: "printf 'sample,value\\nA,42\\n'", output_artifact: "result.csv" },
+        () => undefined,
+        { env },
+        {
+          operationId: "explicit-bash",
+          invocationId: "explicit-bash",
+          turnId: "explicit-bash",
+          getMemo: async () => undefined,
+          setMemo: async () => {},
+        },
+        BACKGROUND_CONTEXT,
+      );
+      expect(kernels.hasOwner(cwd, session)).toBe(true);
+      const bashRecord = await executions.get(
+        cwd,
+        (explicitBash.details as { execution_id: string }).execution_id,
+      );
+      expect(bashRecord?.artifacts).toHaveLength(1);
+      const manifests = (await readFile(workspaceFile(cwd, "artifacts.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((row) => JSON.parse(row) as { path: string; sha256: string; artifact_id: string });
+      for (const [record, expected] of [
+        [cellRecord, "42"],
+        [bashRecord!, "sample,value\nA,42\n"],
+      ] as const) {
+        const manifest = manifests.find(
+          ({ artifact_id }) => artifact_id === record.artifacts[0]!.artifact_id,
+        )!;
+        const frozen = await resolveArtifactContent(cwd, manifest.path, manifest.sha256);
+        try {
+          expect(await frozen.handle.readFile("utf8")).toBe(expected);
+        } finally {
+          await frozen.handle.close();
+        }
+        expect(record.files.written).toEqual([]);
+      }
+
       const mixedPath = "mixed.ipynb";
       await writeFile(
         join(cwd, mixedPath),
@@ -292,6 +444,56 @@ it
       );
       const bash = backgroundBashHandler(jobs, executions, events, runner);
       const signal = new AbortController().signal;
+      const missingResultPath = "missing-result.ipynb";
+      await writeFile(join(cwd, missingResultPath), notebook([cell("no-value", "print('ran')")]));
+      const missingResult = await submit(missingResultPath, "missing-result", ["no-value"], {
+        result_artifact: "missing.txt",
+      });
+      const publishErrors = [
+        { path: "missing.txt", error: expect.stringContaining("The cell did not return a value") },
+      ];
+      await vi.waitFor(
+        async () => {
+          expect(await executions.get(cwd, missingResult)).toMatchObject({
+            status: "succeeded",
+            result: { artifact_publish_errors: publishErrors },
+            artifacts: [],
+          });
+        },
+        { timeout: 8_000 },
+      );
+      const statusResult = await bash(
+        cwd,
+        session,
+        {
+          action: "execution_status",
+          executionId: missingResult,
+        },
+        signal,
+      );
+      expect(backgroundExecutionResponseSchema.parse(statusResult)).toMatchObject({
+        status: "succeeded",
+        artifact_refs: [],
+        artifact_publish_errors: publishErrors,
+      });
+      const continuation = await bash(
+        cwd,
+        session,
+        {
+          action: "execution_wait_for_run",
+          operationId: "operation-missing-result",
+          seen: [],
+        },
+        signal,
+      );
+      expect(backgroundExecutionResponseSchema.parse(continuation)).toMatchObject([
+        {
+          execution_id: missingResult,
+          status: "succeeded",
+          artifact_publish_errors: publishErrors,
+        },
+      ]);
+
       // Use a different notebook so both readers span the managed Bash write.
       await writeFile(
         join(cwd, "sync-reader.ipynb"),
@@ -327,7 +529,8 @@ it
         },
         signal,
       );
-      if (Array.isArray(writer)) throw new Error("Expected one Bash execution");
+      if (Array.isArray(writer) || !("execution_id" in writer))
+        throw new Error("Expected one Bash execution");
       await vi.waitFor(
         async () =>
           expect(
@@ -438,8 +641,8 @@ it
       await notebookService.shutdown();
       await store.close();
       vi.unstubAllEnvs();
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   },
-  45_000,
+  55_000,
 );

@@ -5,6 +5,10 @@ import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface, type Interface } from "node:readline";
+import {
+  beginWorkspaceExecution,
+  type WorkspaceActivityHandle,
+} from "../artifacts/workspace-execution-capture.js";
 import { metadataRoot } from "../../storage/persistence.js";
 import { toolEnvironment } from "../agent/agent-runtime-environment.js";
 import { bindRuntimeReadPolicy, workspacePolicy, type SandboxPolicy } from "../sandbox/policy.js";
@@ -58,6 +62,7 @@ export interface KernelExecuteOptions {
   onEvent?: (event: KernelStreamEvent) => void;
   /** Trusted internal binding, never accepted from the HTTP request body. */
   sandboxPolicy?: SandboxPolicy;
+  workspaceActivity?: WorkspaceActivityHandle;
   /** Re-resolve signed authority after queueing and immediately before dispatch. */
   authorize?: () => Promise<SandboxPolicy>;
   abortSignal?: AbortSignal;
@@ -517,6 +522,7 @@ class NodeKernelSession {
   private tail: Promise<void> = Promise.resolve();
   private stopPromise?: Promise<void>;
   private sandbox?: PreparedSandbox;
+  private activity?: Awaited<ReturnType<typeof beginWorkspaceExecution>>;
   private outputBytes = 0;
 
   private constructor(
@@ -688,7 +694,7 @@ class NodeKernelSession {
         try {
           if (this.deps.platform === "win32" && child.pid !== undefined)
             this.deps.killProcessTree(child.pid);
-          else if (this.sandbox) killSandboxGroup(child.pid);
+          else if (this.sandbox || this.options.workspaceActivity) killSandboxGroup(child.pid);
           else {
             child.kill("SIGTERM");
             if (!settled)
@@ -708,7 +714,7 @@ class NodeKernelSession {
     // Leader exit does not prove its background descendants have stopped.
     // Keep both the process-group identity and sandbox until retirement is
     // verified, including when stop() is triggered by a spontaneous exit.
-    if (child && this.sandbox && this.deps.platform !== "win32")
+    if (child && (this.sandbox || this.options.workspaceActivity) && this.deps.platform !== "win32")
       await retireSandboxGroup(child.pid);
     if (this.child === child) this.child = undefined;
     this.reader?.close();
@@ -716,6 +722,8 @@ class NodeKernelSession {
     if (this.rCodeFile) await rm(this.rCodeFile, { force: true });
     await this.sandbox?.cleanup();
     this.sandbox = undefined;
+    await this.activity?.close();
+    this.activity = undefined;
   }
 
   private async start(signal?: AbortSignal): Promise<void> {
@@ -756,6 +764,10 @@ class NodeKernelSession {
         this.options.environment,
         toolEnvironment(process.env),
       );
+    this.activity = await beginWorkspaceExecution(this.options.cwd, this.options.workspaceActivity);
+    if (signal?.aborted || this.stopPromise) throw kernelStartCancelledError();
+    const group =
+      !!(this.sandbox || this.options.workspaceActivity) && this.deps.platform !== "win32";
     const child = this.deps.spawnProcess(
       this.sandbox ? process.execPath : executable,
       this.sandbox ? [launcherPath, this.sandbox.manifest] : args,
@@ -765,7 +777,7 @@ class NodeKernelSession {
         stdio: this.sandbox ? ["pipe", "pipe", "pipe", "ipc"] : ["pipe", "pipe", "pipe"],
         // A new process group lets Windows deliver CTRL_BREAK_EVENT (SIGBREAK)
         // to the kernel alone instead of terminating the whole tree.
-        ...(this.sandbox || this.deps.platform === "win32" ? { detached: true } : {}),
+        ...(group || this.deps.platform === "win32" ? { detached: true } : {}),
       },
     );
     this.child = child;
@@ -803,10 +815,11 @@ class NodeKernelSession {
       this.pending.clear();
       this.reader?.close();
       this.reader = undefined;
-      if (this.sandbox && !this.stopPromise) void this.stop().catch(() => undefined);
+      if (this.activity && !this.stopPromise) void this.stop().catch(() => undefined);
     });
     if (signal?.aborted) throw kernelStartCancelledError();
 
+    if (child.pid) await this.activity.bindWriter(child.pid, group);
     const health = await this.sendRequest(HEALTH_CHECK_CODE, undefined, 30_000);
     if (!health.ok)
       throw new Error(`Kernel health check failed: ${health.error ?? "unknown error"}`);

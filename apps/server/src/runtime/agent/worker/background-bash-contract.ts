@@ -1,3 +1,4 @@
+import { executionArtifactNamePattern } from "../../artifacts/workspace-artifact-publisher.js";
 import { z } from "zod";
 
 const executionId = z.string().regex(/^exec_[a-f0-9]{24}$/);
@@ -5,6 +6,7 @@ export const notebookRunParamsSchema = z
   .object({
     path: z.string().min(1).max(4096),
     cell_ids: z.array(z.string().min(1).max(256)).min(1).max(50),
+    result_artifact: z.string().regex(new RegExp(executionArtifactNamePattern)).optional(),
     clean_kernel: z.boolean().optional(),
     continue_on_error: z.boolean().optional(),
     timeout_seconds: z.number().int().min(1).max(600).optional(),
@@ -39,7 +41,15 @@ export const backgroundExecutionOperationSchema = z.discriminatedUnion("action",
       turnId: z.string().min(1).max(256),
     })
     .strict(),
-  z.object({ action: z.literal("execution_list") }).strict(),
+  z
+    .object({
+      action: z.literal("execution_list"),
+      cursor: z
+        .string()
+        .regex(/^[a-f0-9-]{36}\.\d{1,15}$/)
+        .optional(),
+    })
+    .strict(),
   z
     .object({
       action: z.literal("execution_wait_for_run"),
@@ -52,7 +62,7 @@ export const backgroundExecutionOperationSchema = z.discriminatedUnion("action",
     .object({
       action: z.literal("execution_observations"),
       executionId,
-      offset: z.number().int().min(0).max(1_000_000),
+      offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
     })
     .strict(),
   z.object({ action: z.literal("execution_cancel"), executionId }).strict(),
@@ -62,6 +72,10 @@ export const backgroundExecutionProgressSchema = z.object({
   current: z.number(),
   total: z.number(),
 });
+export const artifactPublishErrorLimit = 512;
+export const backgroundArtifactPublishErrorsSchema = z
+  .array(z.object({ path: z.string().max(128), error: z.string().max(artifactPublishErrorLimit) }))
+  .max(1);
 export const backgroundExecutionResultSchema = z.object({
   execution_id: executionId,
   status: z.enum([
@@ -88,6 +102,7 @@ export const backgroundExecutionResultSchema = z.object({
   workspace_changes_path_truncated: z.boolean().optional(),
   workspace_changes_truncated: z.boolean().optional(),
   workspace_changes_next_offset: z.number().int().nonnegative().optional(),
+  artifact_publish_errors: backgroundArtifactPublishErrorsSchema.optional(),
   artifact_refs: z
     .array(
       z.object({
@@ -99,7 +114,17 @@ export const backgroundExecutionResultSchema = z.object({
     .optional(),
 });
 export type BackgroundExecutionResult = z.infer<typeof backgroundExecutionResultSchema>;
-export type BackgroundExecutionResponse = BackgroundExecutionResult | BackgroundExecutionResult[];
+export const backgroundExecutionPageSchema = z.object({
+  executions: z.array(backgroundExecutionResultSchema),
+  total: z.number().int().nonnegative(),
+  next_cursor: z.string().nullable(),
+});
+export const backgroundExecutionResponseSchema = z.union([
+  backgroundExecutionResultSchema,
+  z.array(backgroundExecutionResultSchema),
+  backgroundExecutionPageSchema,
+]);
+export type BackgroundExecutionResponse = z.infer<typeof backgroundExecutionResponseSchema>;
 export type RequestBackgroundExecution = (
   operation: BackgroundExecutionOperation,
   signal?: AbortSignal,

@@ -1,3 +1,7 @@
+import { beginWorkspaceExecution } from "../artifacts/workspace-execution-capture.js";
+import { retireSandboxGroup } from "../sandbox/process.js";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { workspaceFile } from "../../storage/persistence.js";
 import { BACKGROUND_CONTEXT, NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
 import { sandboxBashTool } from "./worker/sandbox-bash.js";
@@ -56,12 +60,13 @@ it.skipIf(process.platform === "win32").each(modes)(
       const signal = new AbortController().signal;
       const request: RequestBackgroundExecution = (operation, waitSignal) =>
         handler(cwd, sessionId, operation, waitSignal ?? signal);
+      const processStartup = { timeout: 8_000 };
       const submit = {
         action: "bash_submit" as const,
         command:
           "printf 'started\\n'; while [[ ! -e ready ]]; do sleep .05; done; printf 'once\\n' >> result.txt",
         description: "Generate a result",
-        timeout: 15,
+        timeout: 35,
         operationId,
         invocationId: "call",
         toolCallId: "provider-call",
@@ -123,12 +128,14 @@ it.skipIf(process.platform === "win32").each(modes)(
       const status = { action: "execution_status", executionId: job.execution_id } as const;
       await vi.waitFor(
         async () => expect(await request(status)).toMatchObject({ stdout: "started\n" }),
-        { timeout: 4000 },
+        processStartup,
       );
       await expect(handler(cwd, "other-session", status, signal)).rejects.toThrow("not found");
-      expect(await request({ action: "execution_list" })).toEqual([
-        expect.objectContaining({ execution_id: job.execution_id }),
-      ]);
+      expect(await request({ action: "execution_list" })).toEqual({
+        executions: [expect.objectContaining({ execution_id: job.execution_id })],
+        total: 1,
+        next_cursor: null,
+      });
 
       expect(
         await request({ action: "execution_wait_for_run", operationId: "other-run", seen: [] }),
@@ -140,11 +147,12 @@ it.skipIf(process.platform === "win32").each(modes)(
         invocationId: "observer",
         command: "printf 'observing\\n'; while [[ ! -e observer-release ]]; do sleep .05; done",
       });
-      if (Array.isArray(observer)) throw new Error("Expected one Bash execution");
+      if (Array.isArray(observer) || !("execution_id" in observer))
+        throw new Error("Expected one Bash execution");
       const observerStatus = { ...status, executionId: observer.execution_id };
       await vi.waitFor(
         async () => expect(await request(observerStatus)).toMatchObject({ stdout: "observing\n" }),
-        { timeout: 4000 },
+        processStartup,
       );
       await new ExecutionBudgetLedger(cwd, "observer-operation").cancelOperation();
       const liveSyncOutput = vi.fn();
@@ -153,7 +161,7 @@ it.skipIf(process.platform === "win32").each(modes)(
         {
           command: "printf 'sync-reader\\n'; while [[ ! -e sync-release ]]; do sleep .05; done",
           description: "Wait without writing",
-          timeout: 10,
+          timeout: 20,
         },
         (snapshot) => liveSyncOutput(snapshot),
         { env },
@@ -166,14 +174,16 @@ it.skipIf(process.platform === "win32").each(modes)(
         },
         BACKGROUND_CONTEXT,
       );
-      await vi.waitFor(() =>
-        expect(liveSyncOutput).toHaveBeenCalledWith(
-          expect.objectContaining({
-            content: expect.arrayContaining([
-              expect.objectContaining({ text: expect.stringContaining("sync-reader") }),
-            ]),
-          }),
-        ),
+      await vi.waitFor(
+        () =>
+          expect(liveSyncOutput).toHaveBeenCalledWith(
+            expect.objectContaining({
+              content: expect.arrayContaining([
+                expect.objectContaining({ text: expect.stringContaining("sync-reader") }),
+              ]),
+            }),
+          ),
+        processStartup,
       );
       const continuation = request({ action: "execution_wait_for_run", operationId, seen: [] });
       await writeFile(join(cwd, "ready"), "");
@@ -214,12 +224,14 @@ it.skipIf(process.platform === "win32").each(modes)(
         artifacts: [],
       });
       await writeFile(join(cwd, "observer-release"), "");
-      await vi.waitFor(async () =>
-        expect(await request(observerStatus)).toMatchObject({
-          status: "succeeded",
-          workspace_changes_observed: expect.arrayContaining(["result.txt"]),
-          artifact_refs: [],
-        }),
+      await vi.waitFor(
+        async () =>
+          expect(await request(observerStatus)).toMatchObject({
+            status: "succeeded",
+            workspace_changes_observed: expect.arrayContaining(["result.txt"]),
+            artifact_refs: [],
+          }),
+        processStartup,
       );
       expect((await executions.get(cwd, observer.execution_id))?.files.written).toEqual([]);
       expect(publish).toHaveBeenCalledWith(
@@ -234,7 +246,8 @@ it.skipIf(process.platform === "win32").each(modes)(
       );
       await executions.publishBackgroundJobUpdate(cwd, job.execution_id, paths);
       const preview = await request(status);
-      if (Array.isArray(preview)) throw new Error("Expected one Bash execution");
+      if (Array.isArray(preview) || !("execution_id" in preview))
+        throw new Error("Expected one Bash execution");
       expect(preview).toMatchObject({
         workspace_changes_total: 1000,
         workspace_changes_truncated: true,
@@ -267,13 +280,14 @@ it.skipIf(process.platform === "win32").each(modes)(
         toolCallId: "cancel-call",
         command: "printf 'started\\n'; sleep 10",
       });
-      if (Array.isArray(next)) throw new Error("Expected one Bash execution");
+      if (Array.isArray(next) || !("execution_id" in next))
+        throw new Error("Expected one Bash execution");
       await vi.waitFor(
         async () =>
           expect(await request({ ...status, executionId: next.execution_id })).toMatchObject({
             stdout: "started\n",
           }),
-        { timeout: 4000 },
+        processStartup,
       );
       expect(
         await request({ action: "execution_cancel", executionId: next.execution_id }),
@@ -283,19 +297,70 @@ it.skipIf(process.platform === "win32").each(modes)(
         operationId: nextOperation,
         invocationId: "attached",
         command: "printf 'waiting\\n'; sleep 10",
-        waitSeconds: 8,
+        waitSeconds: 20,
       });
-      if (Array.isArray(attached)) throw new Error("Expected one Bash execution");
+      if (Array.isArray(attached) || !("execution_id" in attached))
+        throw new Error("Expected one Bash execution");
       const attachedStatus = { ...status, executionId: attached.execution_id };
-      await vi.waitFor(async () =>
-        expect(await request(attachedStatus)).toMatchObject({ stdout: "waiting\n" }),
+      await vi.waitFor(
+        async () => expect(await request(attachedStatus)).toMatchObject({ stdout: "waiting\n" }),
+        processStartup,
       );
       // SessionRuntime.abort cancels the operation ledger.
       await new ExecutionBudgetLedger(cwd, nextOperation).cancelOperation();
-      await vi.waitFor(async () =>
-        expect(await request(attachedStatus)).toMatchObject({ status: "cancelled" }),
+      await vi.waitFor(
+        async () => expect(await request(attachedStatus)).toMatchObject({ status: "cancelled" }),
+        processStartup,
       );
       await vi.waitFor(() => expect(jobs.hasConversationBash(cwd, sessionId)).toBe(false));
+
+      // A real worker dies after committing its durable registration.
+      const captureModule = new URL("../artifacts/workspace-execution-capture.ts", import.meta.url)
+        .href;
+      const crashed = spawn(
+        process.execPath,
+        [
+          "--import",
+          import.meta.resolve("tsx"),
+          "--input-type=module",
+          "-e",
+          `import { spawn } from "node:child_process";
+         import { beginWorkspaceExecution } from ${JSON.stringify(captureModule)};
+         const registration = await beginWorkspaceExecution(process.argv[1]);
+         const writer = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+           detached: true, stdio: "ignore",
+         });
+         await registration.bindWriter(writer.pid, true);
+         console.log(writer.pid);
+         setInterval(() => {}, 1000);`,
+          cwd,
+        ],
+        { env: process.env, stdio: ["ignore", "pipe", "inherit"] },
+      );
+      const crashedExit = once(crashed, "exit");
+      let writerPid: number;
+      try {
+        const [ready] = await Promise.race([once(crashed.stdout!, "data"), crashedExit]);
+        writerPid = Number(String(ready).trim());
+        expect(writerPid).toBeGreaterThan(1);
+      } finally {
+        crashed.kill("SIGKILL");
+        await crashedExit;
+      }
+
+      try {
+        const probe = await beginWorkspaceExecution(cwd);
+        try {
+          await writeFile(join(cwd, "overlap.csv"), "must not be claimed");
+          expect(await probe.capture(policy, ["overlap.csv"], { tool: "bash" })).toMatchObject({
+            artifacts: [],
+          });
+        } finally {
+          await probe.close();
+        }
+      } finally {
+        await retireSandboxGroup(writerPid!);
+      }
 
       const saved = await bash.execute(
         "standalone",
@@ -346,18 +411,50 @@ it.skipIf(process.platform === "win32").each(modes)(
           });
         }),
       );
-      const summaries = await request({ action: "execution_list" });
-      if (!Array.isArray(summaries)) throw new Error("Expected an execution list");
-      expect(summaries.length).toBeGreaterThan(1);
-      expect(summaries.length).toBeLessThan(48);
-      expect(Buffer.byteLength(JSON.stringify(summaries))).toBeLessThanOrEqual(8192);
-      expect(summaries[0]).toMatchObject({ status: "succeeded", artifact_count: 0 });
-      expect(summaries[0]).not.toHaveProperty("stdout");
-      expect(summaries[0]).not.toHaveProperty("stderr");
-      expect(summaries[0]).not.toHaveProperty("output");
-      expect(
-        await request({ action: "execution_status", executionId: summaries[0]!.execution_id }),
-      ).toMatchObject({ stdout: verbose });
+      const olderActive = await executions.start(cwd, {
+        kind: "tool",
+        surface: "pi",
+        producer: "background-notebook",
+        correlation: { session_id: sessionId },
+        created_at: "2020-01-01T00:00:00.000Z",
+        request: { tool: "notebook_run", background: true, description: "Older active run" },
+      });
+      const ids = new Set<string>();
+      let nextCursor: string | null | undefined;
+      let pages = 0;
+      while (nextCursor !== null && pages < 10) {
+        const page = await request({ action: "execution_list", cursor: nextCursor });
+        if (Array.isArray(page) || !("executions" in page))
+          throw new Error("Expected an execution page");
+        expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(8192);
+        expect(page.total).toBeGreaterThan(48);
+        if (pages === 0) {
+          expect(page.executions[0]?.execution_id).toBe(olderActive.execution_id);
+          expect(typeof page.next_cursor).toBe("string");
+          // The oldest active row would move to the tail in an offset-based list.
+          await executions.finish(cwd, olderActive.execution_id, {
+            producer: "background-notebook",
+            status: "succeeded",
+          });
+          const verboseRow = page.executions[1]!;
+          expect(verboseRow).toMatchObject({ status: "succeeded", artifact_count: 0 });
+          expect(
+            await request({ action: "execution_status", executionId: verboseRow.execution_id }),
+          ).toMatchObject({ stdout: verbose });
+        }
+        for (const row of page.executions) {
+          expect(ids.has(row.execution_id)).toBe(false);
+          expect(row).not.toHaveProperty("stdout");
+          expect(row).not.toHaveProperty("stderr");
+          expect(row).not.toHaveProperty("output");
+          ids.add(row.execution_id);
+        }
+        nextCursor = page.next_cursor;
+        if (nextCursor === null) expect(ids.size).toBe(page.total);
+        pages++;
+      }
+      expect(nextCursor).toBeNull();
+      expect(pages).toBeGreaterThan(1);
     } finally {
       await env.cleanup(BACKGROUND_CONTEXT);
       await jobs.shutdown();
@@ -366,5 +463,5 @@ it.skipIf(process.platform === "win32").each(modes)(
       await rm(root, { recursive: true, force: true });
     }
   },
-  20_000,
+  55_000,
 );

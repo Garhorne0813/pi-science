@@ -1,3 +1,4 @@
+import { executionArtifactNamePattern } from "../../artifacts/workspace-artifact-publisher.js";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -114,6 +115,12 @@ const NOTEBOOK_RUN_SCHEMA = {
   additionalProperties: false,
   required: ["path", "cell_ids"],
   properties: {
+    result_artifact: {
+      type: "string",
+      pattern: executionArtifactNamePattern,
+      description:
+        "Archive the last cell's returned value (its text representation) with this filename, independently of workspace writes.",
+    },
     path: { type: "string", description: "Workspace-relative path to a .ipynb file" },
     cell_ids: {
       type: "array",
@@ -360,6 +367,12 @@ function executionText(result: Record<string, unknown>, cellId: string): string 
     `${cellId}: ${status}${executionId ? ` (${executionId})` : ""}`,
     stdout ? `stdout:\n${truncate(stdout, MAX_OUTPUT_CHARS)}` : "",
     stderr ? `stderr:\n${truncate(stderr, MAX_OUTPUT_CHARS)}` : "",
+    Array.isArray(result.artifact_refs)
+      ? JSON.stringify({ artifact_refs: result.artifact_refs })
+      : "",
+    Array.isArray(result.artifact_publish_errors)
+      ? JSON.stringify({ artifact_publish_errors: result.artifact_publish_errors })
+      : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -756,6 +769,7 @@ export async function runNotebookCells(
               source: "agent",
               notebook_path: notebook.path,
               cell_id: cellId,
+              result_artifact: index === cells.length - 1 ? params.result_artifact : undefined,
               timeout_seconds:
                 typeof params.timeout_seconds === "number" ? params.timeout_seconds : 120,
               ...(sessionId(ctx) ? { session_id: sessionId(ctx) } : {}),

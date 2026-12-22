@@ -34,7 +34,8 @@ export async function awaitBackgroundExecution(
         { action: "execution_status", executionId: job.execution_id },
         waitSignal,
       );
-      if (Array.isArray(result)) throw new Error("Invalid background execution status");
+      if (Array.isArray(result) || !("execution_id" in result))
+        throw new Error("Invalid background execution status");
       job = result;
       if (returnWhenDetached && job.foreground_wait_until === 0) return job;
     }
@@ -47,7 +48,12 @@ export async function awaitBackgroundExecution(
 export function backgroundExecutionResult(result: BackgroundExecutionResponse, background = false) {
   return {
     content: [{ type: "text" as const, text: JSON.stringify(result) }],
-    details: Array.isArray(result) ? undefined : background ? { ...result, background } : result,
+    details:
+      Array.isArray(result) || !("execution_id" in result)
+        ? undefined
+        : background
+          ? { ...result, background }
+          : result,
   };
 }
 
@@ -58,7 +64,7 @@ export function executionControlTool(
     name: "execution_control",
     label: "Background executions",
     description:
-      "List, inspect, collect, or cancel background Bash and Notebook executions in this conversation. Logs and workspace change previews are returned when available. Use observations with the next offset to read further pages. Collect can wait without cancelling the execution.",
+      "List, inspect, collect, or cancel background Bash and Notebook executions in this conversation. Logs and workspace change previews are returned when available. Pass next_cursor as cursor to list, or workspace_changes_next_offset as offset to observations. Collect can wait without cancelling the execution.",
     parameters: Type.Object(
       {
         action: Type.Union([
@@ -69,21 +75,23 @@ export function executionControlTool(
           Type.Literal("observations"),
         ]),
         execution_id: Type.Optional(Type.String({ pattern: "^exec_[a-f0-9]{24}$" })),
-        offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 1_000_000 })),
+        cursor: Type.Optional(Type.String()),
+        offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
         wait_seconds: Type.Optional(Type.Number({ minimum: 0, maximum: 600 })),
       },
       { additionalProperties: false },
     ),
     async execute(_id, params, _update, _ctx, _invocation, context) {
-      const { action, execution_id, wait_seconds, offset } = params as {
+      const { action, execution_id, wait_seconds, offset, cursor } = params as {
         action: "list" | "status" | "collect" | "cancel" | "observations";
         offset?: number;
+        cursor?: string;
         execution_id?: string;
         wait_seconds?: number;
       };
       if (action === "list")
         return backgroundExecutionResult(
-          await request({ action: "execution_list" }, context.abortSignal),
+          await request({ action: "execution_list", cursor }, context.abortSignal),
         );
       if (!execution_id) throw new Error("execution_id is required");
       if (action === "observations")
@@ -100,7 +108,8 @@ export function executionControlTool(
         },
         context.abortSignal,
       );
-      if (action !== "collect" || Array.isArray(result)) return backgroundExecutionResult(result);
+      if (action !== "collect" || Array.isArray(result) || !("execution_id" in result))
+        return backgroundExecutionResult(result);
       return backgroundExecutionResult(
         await awaitBackgroundExecution(request, result, wait_seconds ?? 30, context.abortSignal),
       );

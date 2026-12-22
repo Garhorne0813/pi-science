@@ -15,7 +15,10 @@ import {
   withFileWriteLock,
   workspaceFile,
 } from "../../storage/persistence.js";
-import { persistArtifactFile } from "../../runtime/artifacts/artifact-content-store.js";
+import {
+  persistArtifactFile,
+  resolveSnapshot,
+} from "../../runtime/artifacts/artifact-content-store.js";
 import {
   diffArtifactVersions,
   type DiffableManifest,
@@ -245,23 +248,50 @@ function registerRoutes(app: FastifyInstance): void {
             ),
       );
     if (!item) return reply.code(404).send({ error: "Artifact not found" });
-    try {
-      const target = await resolveWorkspaceFile(cwd, item.path);
-      const bytes = await readFile(target);
-      const actual = createHash("sha256").update(bytes).digest("hex");
-      const updated = {
-        ...item,
-        verification: {
+    const { source, execution_id: executionId } = item.producer ?? {};
+    const executionOutput =
+      (source === "command_output" || source === "cell_result") &&
+      typeof executionId === "string" &&
+      item.path.startsWith(`execution-outputs/${executionId}/`);
+    let verification: { status: string; checks: Record<string, unknown> };
+    if (executionOutput) {
+      try {
+        // The path labels the manifest. Verify the immutable bytes with no
+        // fallback to a file that happens to occupy the same workspace path.
+        const snapshot = await resolveSnapshot(cwd, item.path, item.sha256.toLowerCase());
+        await snapshot.handle.close();
+        verification = {
+          status: "passed",
+          checks: { sha256: item.sha256, expected: item.sha256 },
+        };
+      } catch (error) {
+        verification = {
+          status: "failed",
+          checks: {
+            expected: item.sha256,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        };
+      }
+    } else {
+      try {
+        const target = await resolveWorkspaceFile(cwd, item.path);
+        const bytes = await readFile(target);
+        const actual = createHash("sha256").update(bytes).digest("hex");
+        verification = {
           status: actual === item.sha256 ? "passed" : "failed",
           checks: { sha256: actual, expected: item.sha256 },
-          checked_at: new Date().toISOString(),
-        },
-      };
-      await appendJsonLine(workspaceFile(cwd, "artifacts.jsonl"), updated);
-      return updated;
-    } catch (error) {
-      return reply.code(404).send({ error: String(error) });
+        };
+      } catch (error) {
+        return reply.code(404).send({ error: String(error) });
+      }
     }
+    const updated = {
+      ...item,
+      verification: { ...verification, checked_at: new Date().toISOString() },
+    };
+    await appendJsonLine(workspaceFile(cwd, "artifacts.jsonl"), updated);
+    return updated;
   });
   app.post("/api/artifacts/claim-check", async (request, reply) => {
     const body = (request.body ?? {}) as Record<string, unknown>;

@@ -171,6 +171,7 @@ export function registerKernelExecutionRoutes(
       }
       const result = await kernels.execute({
         sandboxPolicy: policy,
+        workspaceActivity: activity.handle,
         authorize: () =>
           authorizeCurrentRevision(
             cwd,
@@ -202,6 +203,7 @@ export function registerKernelExecutionRoutes(
         activity,
         body,
         execution.execution_id,
+        result.ok && !result.interrupted ? (result.result ?? null) : undefined,
       );
       const error = result.error;
       await executions.finish(cwd, execution.execution_id, {
@@ -224,14 +226,18 @@ export function registerKernelExecutionRoutes(
       });
       await activity.close();
       const warnings = failures.length ? { artifact_publish_errors: failures } : {};
+      const published = body.result_artifact ? { artifact_refs: artifacts } : {};
       if (!stream)
-        return reply.send(withExecutionId({ ...result, ...warnings }, execution.execution_id));
+        return reply.send(
+          withExecutionId({ ...result, ...warnings, ...published }, execution.execution_id),
+        );
       if (!reply.raw.destroyed) {
         reply.raw.write(
           JSON.stringify({
             type: "result",
             ...result,
             ...warnings,
+            ...published,
             execution_id: execution.execution_id,
           }) + "\n",
         );

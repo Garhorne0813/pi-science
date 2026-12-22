@@ -17,7 +17,11 @@ import {
   runWorkspaceNotebookCells,
 } from "../shared/extensions/pi-science-notebook.js";
 import { withWorkspaceAdmission } from "../workspace/workspace-lifecycle.js";
-import type { BackgroundExecutionOperation } from "./worker/background-bash-contract.js";
+import {
+  artifactPublishErrorLimit,
+  type BackgroundExecutionOperation,
+  type BackgroundExecutionResult,
+} from "./worker/background-bash-contract.js";
 import { workspaceIdentity } from "./workspace-session-identity.js";
 
 type Submission = Extract<BackgroundExecutionOperation, { action: "notebook_submit" }>;
@@ -233,6 +237,7 @@ export class BackgroundNotebookRuns {
     const artifacts = new Map<string, ExecutionRecord["artifacts"][number]>();
     let status: FinishExecutionInput["status"] = "succeeded";
     let error: string | undefined;
+    let publishErrors: BackgroundExecutionResult["artifact_publish_errors"];
     try {
       signal.throwIfAborted();
       if ((await this.executions.get(cwd, id))?.status !== "running") return;
@@ -262,6 +267,17 @@ export class BackgroundNotebookRuns {
                 artifacts.set(`${artifact.artifact_id}:${artifact.version}`, artifact);
             } else if (typeof cell.execution_id === "string")
               cellExecutionIds.push(cell.execution_id);
+            const warnings =
+              cell.artifact_publish_errors ??
+              (execution.success ? execution.data.result.artifact_publish_errors : undefined);
+            const artifactName = operation.params.result_artifact;
+            if (artifactName && Array.isArray(warnings)) {
+              const warning = warnings.find((item) => item?.path === artifactName);
+              if (typeof warning?.error === "string")
+                publishErrors = [
+                  { path: artifactName, error: warning.error.slice(0, artifactPublishErrorLimit) },
+                ];
+            }
             if (typeof cell.stdout === "string") stdout = (stdout + cell.stdout).slice(-32_000);
             if (typeof cell.stderr === "string") stderr = (stderr + cell.stderr).slice(-32_000);
             if (typeof cell.result === "string")
@@ -287,6 +303,7 @@ export class BackgroundNotebookRuns {
                 stderr_preview: stderr,
                 output_preview: output,
                 workspace_changes_observed: [...observedPaths],
+                ...(publishErrors ? { artifact_publish_errors: publishErrors } : {}),
                 ...(error ? { error } : {}),
               },
               { read: [], written: [...written.values()] },
@@ -314,7 +331,12 @@ export class BackgroundNotebookRuns {
     const record = await this.executions.finish(cwd, id, {
       producer,
       status,
-      result: { progress, cell_execution_ids: cellExecutionIds, ...(error ? { error } : {}) },
+      result: {
+        progress,
+        cell_execution_ids: cellExecutionIds,
+        ...(publishErrors ? { artifact_publish_errors: publishErrors } : {}),
+        ...(error ? { error } : {}),
+      },
     });
     if (record)
       await this.events.publish(cwd, sessionId, {
