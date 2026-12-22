@@ -1,7 +1,8 @@
 import type { SandboxPolicy } from "./policy.js";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { identifyPolicy, workspacePolicy, protectedPaths, isWithin } from "./policy.js";
+import { identifyPolicy, workspacePolicy, isWithin } from "./policy.js";
+import { scanSandboxPaths } from "./filesystem-scan.js";
 import { prepareSandbox, launcherPath, killSandboxGroup } from "./process.js";
 
 /** Darwin lacks Node's /proc/self/fd directory traversal. Perform the commit
@@ -20,11 +21,11 @@ export async function writeSandboxFile(
     grantedPolicy ?? (await workspacePolicy(cwd, undefined, undefined, undefined, signal));
   const policy = identifyPolicy({
     ...base,
+    ...(base.mode === "trusted-host" ? await scanSandboxPaths([], [cwd], { signal }) : {}),
     mode: "required",
     profile: "control",
     readPaths: [cwd],
     writePaths: [cwd],
-    denyPaths: base.mode === "required" ? base.denyPaths : await protectedPaths(cwd),
     network: { mode: "none" },
   });
   const helper = fileURLToPath(new URL("./file-write-helper.mjs", import.meta.url));

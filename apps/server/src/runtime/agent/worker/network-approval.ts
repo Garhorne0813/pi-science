@@ -2,17 +2,21 @@ import { z } from "zod";
 import {
   assertGrantable,
   changeNetworkGrant,
-  domainMatches,
+  SHARED_HTTP_PORTS,
+  SHARED_TLS_PORTS,
+  grantedNetwork,
   networkDomain,
   networkGrantProfile,
   networkGrantTargetKey,
   privateNetworkTarget,
   readNetworkGrants,
+  sharedHostnameRevision,
 } from "../../sandbox/network-grants.js";
-import { profileConfiguration } from "../../sandbox/profiles.js";
+import { analysisNetworkPolicy, profileConfiguration } from "../../sandbox/profiles.js";
+import { domainAllowed } from "../../sandbox/network.js";
 import type { InteractionBridge } from "./interaction-bridge.js";
 
-/** Host-only approval invoked by the actual network request, never by the model. */
+/** Shared approval for blocked connections and explicit hostname requests. */
 export async function requestNetworkAccess(
   bridge: InteractionBridge,
   params: { domain: string; profile?: "analysis" | "mcp"; reason?: string },
@@ -27,47 +31,54 @@ export async function requestNetworkAccess(
     .strict()
     .parse(params);
   const target = privateNetworkTarget(domain);
-  const access = target
-    ? `HTTP and a TCP tunnel on port ${target.port} after TLS ClientHello inspection (the TLS handshake is not verified)`
-    : "a TCP tunnel on port 443 after TLS ClientHello inspection (the TLS handshake is not verified)";
+  const config = await profileConfiguration();
+  const shared = config.networkPreset === "shared-analysis";
+  const access = shared
+    ? "HTTP on ports 80, 443, 8080 and 8443 and raw TCP forwarding on ports 443 and 8443 after TLS ClientHello inspection (the proxy does not verify the TLS handshake)"
+    : target
+      ? `HTTP and a TCP tunnel on port ${target.port} after TLS ClientHello inspection (the TLS handshake is not verified)`
+      : "a TCP tunnel on port 443 after TLS ClientHello inspection (the TLS handshake is not verified)";
   const result = (status: string, message: string) => ({
     content: [{ type: "text" as const, text: JSON.stringify({ status, message }) }],
     details: { status, domain, profile },
   });
+  if (shared && target)
+    return result("denied", "The Shared analysis preset only prompts for public hostnames.");
+
   const check = async () => {
     await assertGrantable(profile, domain);
+    const current = await profileConfiguration();
+    if (current.id !== config.id) throw new Error("Network policy changed; request access again");
     const before = await readNetworkGrants();
-    const decision = before.rules.some(
-      (rule) =>
-        rule.profile === profile &&
-        rule.decision === "deny" &&
-        (domainMatches(domain, rule.domain) ||
-          // The proxy checks the requested transport before prompting for a
-          // legacy IP grant. A hostname prompt is always for HTTPS on 443.
-          (!target && rule.domain === `https://${domain}:443`)),
-    )
-      ? "deny"
-      : before.rules.find((rule) => rule.profile === profile && rule.domain === domain)?.decision;
-    if (decision === "deny")
+    const effective = grantedNetwork(analysisNetworkPolicy(current, profile), before, profile);
+    const host = target?.host ?? domain;
+    const port = target?.port ?? 443;
+    if (effective.mode !== "allowlist") return { before, settled: undefined };
+    const endpoints = shared
+      ? [
+          ...SHARED_TLS_PORTS.map((port) => ({ port, transport: "https" as const })),
+          ...SHARED_HTTP_PORTS.map((port) => ({ port, transport: "http" as const })),
+        ]
+      : [
+          { port, transport: "https" as const },
+          ...(target ? [{ port, transport: "http" as const }] : []),
+        ];
+    const eligible = endpoints.filter(({ port, transport }) =>
+      domainAllowed(host, port, { ...effective, allowedDomains: [`${host}:${port}`] }, transport),
+    );
+    if (!eligible.length) {
       return {
         before,
         settled: result(
           "denied",
-          "A standing denial blocks this domain. The user can change it in Network settings.",
+          "A standing denial blocks this domain. You can review it in Settings → Network.",
         ),
       };
-    const config = await profileConfiguration();
-    if (
-      decision === "allow" ||
-      config.profiles[profile]?.allowedDomains.some(
-        (pattern) =>
-          (!target || pattern.includes(":") || target.port === 443) &&
-          domainMatches(domain, pattern),
-      )
-    )
+    }
+    if (eligible.every(({ port, transport }) => domainAllowed(host, port, effective, transport)))
       return {
         before,
-        settled: result("already_allowed", `This destination is already allowed over ${access}.`),
+        settled: result("already_allowed", "This destination is already allowed."),
       };
     return { before, settled: undefined };
   };
@@ -75,14 +86,14 @@ export async function requestNetworkAccess(
   if (initial.settled) return initial.settled;
   // Keep the grant commit inside admission; waiting workers read fresh state.
   return bridge.withPermission(
-    JSON.stringify(["network", profile, domain]),
+    JSON.stringify(["network", shared ? "shared" : profile, domain]),
     async () => {
       const { before, settled } = await check();
       if (settled) return settled;
       const answer = await bridge.request(`Network access: ${domain}`, "", signal, {
         method: "select",
         kind: "permission",
-        message: `${reason ? `${reason}\n\n` : ""}Allow ${domain} over ${access} for ${profile} across all projects? This persists until revoked in Settings → Network.`,
+        message: `${reason ? `${reason}\n\n` : ""}Allow ${domain} over ${access} for ${shared ? "analysis and local MCP" : profile} across all projects? This persists until revoked in Settings → Network.`,
         options: [
           { label: "Always allow", value: "allow" },
           { label: "Deny this request", value: "deny_once" },
@@ -93,13 +104,17 @@ export async function requestNetworkAccess(
         presentation: {
           titleKey: "interaction.networkApproval.title",
           titleParams: { domain },
-          messageKey: target
+          messageKey: shared
             ? reason
-              ? "interaction.networkApproval.messageWithReasonHttp"
-              : "interaction.networkApproval.messageHttp"
-            : reason
-              ? "interaction.networkApproval.messageWithReasonTls"
-              : "interaction.networkApproval.messageTls",
+              ? "interaction.networkApproval.sharedWithReason"
+              : "interaction.networkApproval.shared"
+            : target
+              ? reason
+                ? "interaction.networkApproval.messageWithReasonHttp"
+                : "interaction.networkApproval.messageHttp"
+              : reason
+                ? "interaction.networkApproval.messageWithReasonTls"
+                : "interaction.networkApproval.messageTls",
           messageParams: {
             domain,
             port: target?.port ?? 443,
@@ -116,10 +131,14 @@ export async function requestNetworkAccess(
       signal?.throwIfAborted();
       if (answer !== "allow" && answer !== "deny")
         return result("denied", "Network access was not granted.");
+      if ((await profileConfiguration()).id !== config.id)
+        throw new Error("Network policy changed while approval was pending; request access again");
       await changeNetworkGrant(
-        { domain, profile, decision: answer },
+        { domain, profile: shared ? "analysis" : profile, decision: answer },
         "approval",
-        { targetRevision: before.targetRevisions[networkGrantTargetKey(profile, domain)] ?? 0 },
+        shared
+          ? { sharedHostnameRevision: sharedHostnameRevision(before, domain) }
+          : { targetRevision: before.targetRevisions[networkGrantTargetKey(profile, domain)] ?? 0 },
         reason,
       );
       return result(

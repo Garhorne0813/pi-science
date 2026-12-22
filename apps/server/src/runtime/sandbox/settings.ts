@@ -118,19 +118,26 @@ export async function processSettings(
     }
   const literal = (path: string) => ({ path, literal: true as const });
   const permissionRoot = dirname(networkGrantsPath());
+  const hostControl = join(dirname(permissionRoot), "host-permissions");
   const credentials = (
     await expandCredentialDenies(
       [...new Set([...policy.readPaths, ...policy.writePaths])],
       CREDENTIAL_NAMES,
-      [permissionRoot, ...readPolicy.protectedRoots, ...policy.denyPaths],
-      { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : undefined },
+      [permissionRoot, hostControl, ...readPolicy.protectedRoots, ...policy.denyPaths],
+      signal,
     )
   ).paths.map(literal);
   signal?.throwIfAborted();
   return {
     network: {
       allowedDomains: policy.network.mode === "allowlist" ? policy.network.allowedDomains : [],
-      deniedDomains: policy.network.mode === "allowlist" ? policy.network.deniedDomains : ["*"],
+      // SRT's config schema accepts leading wildcards only. The outer proxy
+      // receives the complete policy via the launch manifest and enforces
+      // interior wildcards before resolving or connecting to a target.
+      deniedDomains:
+        policy.network.mode === "allowlist"
+          ? policy.network.deniedDomains.filter((domain) => !domain.includes(".*."))
+          : ["*"],
       strictAllowlist: true,
       allowUnixSockets: [],
       allowAllUnixSockets: false,
@@ -138,7 +145,13 @@ export async function processSettings(
     },
     filesystem: {
       denyRead: [
-        ...["/", permissionRoot, ...readPolicy.protectedRoots, ...policy.denyPaths].map(literal),
+        ...[
+          "/",
+          permissionRoot,
+          hostControl,
+          ...readPolicy.protectedRoots,
+          ...policy.denyPaths,
+        ].map(literal),
         ...credentials,
       ],
       allowRead: [
@@ -153,6 +166,7 @@ export async function processSettings(
       denyWrite: [
         ...[
           permissionRoot,
+          hostControl,
           ...readPolicy.protectedRoots,
           ...policy.denyPaths,
           ...(policy.writeDenyPaths ?? []),
