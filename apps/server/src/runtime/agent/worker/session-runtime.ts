@@ -51,6 +51,7 @@ import {
   BACKGROUND_CONTEXT,
   JsonlSessionRepo,
   NodeExecutionEnv,
+  setValue,
   createEditTool,
   createReadTool,
   createWriteTool,
@@ -574,9 +575,34 @@ export class SessionRuntime {
         context,
       );
       if (interactive && !candidateScoped && !options.delegatedAgent) {
-        harness.hooks.on("before_tool", async ({ runId, toolName }, requestContext) => {
+        // Capture the whole assistant response before the harness dispatches
+        // parallel calls, so a sibling cannot race a revised plan's admission.
+        const batchAddress = (runId: string) =>
+          value<string[]>("pi-science", `proposal-batch/${runId}`);
+        harness.hooks.on("after_response", async ({ runId, message }, requestContext) => {
+          const calls = message.content.filter((part) => part.type === "toolCall");
+          const blocked = calls.some((call) => call.name === "propose_plan")
+            ? calls.filter((call) => call.name !== "propose_plan").map((call) => call.id)
+            : [];
+          await session.mutate(async (mutator, ctx) => {
+            await mutator.commit([setValue(batchAddress(runId), blocked)], ctx);
+          }, requestContext);
+          return undefined;
+        });
+        harness.hooks.on("before_tool", async ({ runId, toolName, toolCallId }, requestContext) => {
           const plan = (await session.getValue(researchPlanAddress(runId), requestContext))?.value;
           if (!plan || toolName === "propose_plan") return;
+          if (
+            (await session.getValue(batchAddress(runId), requestContext))?.value.includes(
+              toolCallId,
+            )
+          )
+            return {
+              block: {
+                reason:
+                  "Task tools cannot run in the same response as a plan proposal. Wait for the user's decision.",
+              },
+            };
           if (plan.status !== "approved")
             return {
               block: {
@@ -638,6 +664,10 @@ export class SessionRuntime {
         : undefined;
       if (continuation)
         harness.hooks.on("before_run_end", async ({ runId, messages }, hookContext) => {
+          const plan = (await session.getValue(researchPlanAddress(runId), hookContext))?.value;
+          // Existing background jobs continue independently; do not queue a
+          // model continuation after the user cancels the plan.
+          if (plan?.status === "cancelled") return undefined;
           await continuation.beforeEnd(lane, runId, messages, hookContext);
           return undefined;
         });

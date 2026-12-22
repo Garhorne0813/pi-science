@@ -107,20 +107,26 @@ export function todoHarnessTool(
           plan &&
           (plan.status !== "approved" || !isPlanProgressAction(params, state, plan.planId))
         ) {
-          return buildToolResult(params.action, {}, state, {
+          const rejected = buildToolResult(params.action, {}, state, {
             kind: "error",
             message:
               "Only step status and notes can change within an approved research plan. Use propose_plan to revise the plan.",
           });
+          if (plan.status === "approved") rejected.details.planId = plan.planId;
+          return rejected;
         }
         let applied = applyTaskMutation(state, params.action, params);
         let result = buildToolResult(params.action, params, applied.state, applied.op);
+        if (plan?.status === "approved")
+          result.details = { ...result.details, planId: plan.planId };
         if (boundedToolDetails(result.details) === undefined) {
           applied = {
             state,
             op: { kind: "error", message: "Task snapshot exceeds the history size limit" },
           };
           result = buildToolResult(params.action, {}, state, applied.op);
+          if (plan?.status === "approved")
+            result.details = { ...result.details, planId: plan.planId };
         }
         await mutator.commit(
           [

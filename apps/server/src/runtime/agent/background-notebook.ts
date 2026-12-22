@@ -244,6 +244,7 @@ export class BackgroundNotebookRuns {
         {
           cwd,
           sessionId,
+          operationId: operation.operationId,
           sandboxGrant: operation.grant,
           observeWorkspaceChanges: true,
           onCell: async (cell, measurement) => {

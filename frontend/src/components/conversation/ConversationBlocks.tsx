@@ -81,7 +81,7 @@ const ConversationTurn = memo(function ConversationTurn({ turn, codeRunner, acti
         quote={visibleAgent && text ? { blockId: visibleAgent.id, role: "agent", ...scope, messageText: text } : undefined} />
       {reviewable && codeRunner.cwd && codeRunner.sessionId && turn.finalAgent && <TurnScienceReview
         key={turn.finalAgent.id} cwd={codeRunner.cwd} sessionId={codeRunner.sessionId}
-        {...(reviewTurnId ? { turnId: reviewTurnId } : { messageId: turn.finalAgent.id })} />}
+        turnId={reviewTurnId} messageId={turn.finalAgent.id} />}
       {turn.activityBlocks.map(block=>block.kind==="tool"&&block.status==="done"&&(block.tool==="workbench_create"||block.tool==="workbench_patch")&&codeRunner.cwd
         ?<WorkbenchCard key={block.id} cwd={codeRunner.cwd} input={block.input} output={block.output}/>:null)}
 

@@ -90,6 +90,11 @@ describe("visibleTasks", () => {
 });
 
 describe("extractLatestTodoBatchSnapshot", () => {
+  it("restores the active plan from a later update alone", () => {
+    const older = { id: 1, subject: "Old", status: "pending", planId: "first" };
+    const current = { id: 2, subject: "Current", status: "blocked", planId: "second" };
+    expect(extractLatestTodoBatchSnapshot([todoBlock({ action: "update", tasks: [older, current], nextId: 3, planId: "second" })])?.tasks).toEqual([current]);
+  });
   it("shows the latest approved plan rather than the older imported steps", () => {
     const older = { id: 1, subject: "Original step", status: "pending", planId: "first" };
     const revised = { id: 2, subject: "Revised step", status: "pending", planId: "second" };

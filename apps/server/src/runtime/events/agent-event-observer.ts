@@ -88,7 +88,11 @@ export async function observeAgentEvent(
           kind: "tool",
           surface: "pi",
           producer: "agent-event-observer",
-          correlation: { session_id: sessionId, tool_call_id: toolCallId },
+          correlation: {
+            session_id: sessionId,
+            tool_call_id: toolCallId,
+            ...(event.runId ? { operation_id: String(event.runId) } : {}),
+          },
           request: { tool, input: redactValue(event.args ?? {}) },
           runtime: model ? { model } : {},
           files: explicitToolFiles(tool, event.args),

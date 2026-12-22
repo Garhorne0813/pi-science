@@ -9,6 +9,7 @@ import {
 } from "../runtime/executions/execution-repository.js";
 import { SqliteStateStore } from "../storage/sqlite/state-store.js";
 import type { ConversationExcerpt } from "./types.js";
+import { observeAgentEvent } from "../runtime/events/agent-event-observer.js";
 
 const workspaces: string[] = [];
 
@@ -48,6 +49,28 @@ describe("isReportTurn", () => {
 });
 
 describe("buildScienceEvidence", () => {
+  it("finds real observed tool records by operation and discloses legacy gaps", async () => {
+    const cwd = await makeWorkspace();
+    const store = new SqliteStateStore({ path: ":memory:" });
+    await store.start();
+    try {
+      const executions = new ExecutionRepository(store);
+      await observeAgentEvent(
+        cwd,
+        null,
+        { type: "tool.started", runId: "run-1", toolCallId: "call-1", toolName: "read", args: {} },
+        "s1",
+        async () => {},
+        executions,
+      );
+      const evidence = await buildScienceEvidence(cwd, "report", "s1", executions, "run-1");
+      expect(evidence.executionIds).toHaveLength(1);
+      expect(evidence.text).toContain("tool/pi");
+      expect(evidence.text).toContain("older records without a run identifier");
+    } finally {
+      await store.close();
+    }
+  });
   it("reports every citation in the text, including the ones with no snapshot", async () => {
     const cwd = await makeWorkspace();
     await writeFile(

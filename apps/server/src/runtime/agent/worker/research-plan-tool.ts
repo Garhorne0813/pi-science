@@ -142,7 +142,12 @@ export function researchPlanTool(
           status: "pending",
           planId,
         }));
-        const next = { nextId: state.nextId + tasks.length, tasks: [...state.tasks, ...tasks] };
+        // Earlier plan snapshots remain in history; only retain ordinary tasks
+        // and the newly approved plan in the mutable working snapshot.
+        const next = {
+          nextId: state.nextId + tasks.length,
+          tasks: [...state.tasks.filter((task) => !task.planId), ...tasks],
+        };
         const response = result(
           `Research plan v${revision} approved. Use todo.update on these step IDs:\n${tasks.map((task) => `#${task.id} ${task.subject}`).join("\n")}`,
           { action: "create", ...next, planId, revision },

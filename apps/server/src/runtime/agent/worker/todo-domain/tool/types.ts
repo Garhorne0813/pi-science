@@ -77,6 +77,7 @@ export interface Task {
  * cross-version replay compatibility.
  */
 export interface TaskDetails {
+  planId?: string;
   action: TaskAction;
   params: Record<string, unknown>;
   tasks: Task[];

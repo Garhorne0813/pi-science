@@ -40,13 +40,13 @@ export function ComposerTodo() {
   const lastPointerTypeRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!vm || vm.allCompleted) setPreviewOpen(false);
+    if (!vm || (vm.allCompleted && !vm.researchPlan)) setPreviewOpen(false);
   }, [vm]);
 
-  if (!vm || vm.allCompleted || !vm.activeTask || vm.activeIndex === null) return null;
+  if (!vm || (vm.allCompleted && !vm.researchPlan)) return null;
 
-  const activeLabel = vm.activeTask.activeForm || vm.activeTask.subject;
   const listLabel = t(vm.researchPlan ? "researchPlan.review" : "todo.title");
+  const activeLabel = vm.activeTask ? (vm.activeTask.activeForm || vm.activeTask.subject) : listLabel;
 
   return (
     <div className="relative z-40 mx-auto flex max-w-[var(--conversation-composer-width)] justify-center pb-2">
@@ -112,7 +112,7 @@ export function ComposerTodo() {
             <ProgressRing percent={vm.percent} />
           </span>
           <span className="shrink-0 text-xs font-semibold text-text">
-            {t("todo.position", { current: vm.activeIndex, total: vm.total })}
+            {vm.activeIndex === null ? t("todo.summary", { completed: vm.completed, total: vm.total }) : t("todo.position", { current: vm.activeIndex, total: vm.total })}
           </span>
           <span aria-hidden className="text-xs text-muted">·</span>
           <span className="min-w-0 truncate text-xs text-muted" title={activeLabel}>{activeLabel}</span>

@@ -13,6 +13,7 @@ export const executeCellRequestSchema = z.object({
   code: z.string(),
   notebook_id: z.string().optional().nullable(),
   session_id: z.string().min(1).optional().nullable(),
+  operation_id: z.string().min(1).optional().nullable(),
   environment_revision_id: z.string().min(1).optional().nullable(),
   observe_workspace_changes: z.boolean().optional(),
   kernel_instance_id: z.string().min(1).optional().nullable(),
@@ -45,6 +46,7 @@ export async function startKernelExecution(
       correlation: {
         request_id: requestId,
         ...(body.session_id ? { session_id: body.session_id } : {}),
+        ...(body.operation_id ? { operation_id: body.operation_id } : {}),
       },
       request: {
         language: body.language,

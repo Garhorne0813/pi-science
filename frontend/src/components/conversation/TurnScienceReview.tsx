@@ -4,10 +4,7 @@ import { useTranslation } from "react-i18next";
 import { queryClient } from "../../lib/client/query-client";
 import { readScienceReview, requestScienceReview } from "../../lib/client/rest";
 
-type Props = { cwd: string; sessionId: string } & (
-  | { turnId: string; messageId?: never }
-  | { messageId: string; turnId?: never }
-);
+type Props = { cwd: string; sessionId: string; turnId?: string; messageId?: string };
 
 export function TurnScienceReview({ cwd, sessionId, turnId, messageId }: Props) {
   const { t } = useTranslation();

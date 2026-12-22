@@ -125,3 +125,64 @@ it("validates a completed report and queues independent Science Review", async (
     await app.close();
   }
 });
+
+it("selects the exact message in a shared run and extracts citations beyond the excerpt", async () => {
+  const app = Fastify();
+  const context = {
+    ownerId: "owner",
+    projectId: "project",
+    actor: "user" as const,
+    sessionId: "session",
+  };
+  const report = `${"Analysis ".repeat(600)} 10.9999/late-reference`;
+  const memory = {
+    context: vi.fn(async () => ({ cwd: "/workspace", context })),
+    sessions: {
+      messages: vi.fn(async () => [
+        {
+          id: "first",
+          role: "assistant",
+          content: [{ text: report }],
+          turnStatus: "completed",
+          turnId: "run",
+        },
+        {
+          id: "second",
+          role: "assistant",
+          content: [{ text: "Later report" }],
+          turnStatus: "completed",
+          turnId: "run",
+        },
+      ]),
+    },
+    executions: { list: vi.fn(async () => []) },
+  };
+  const background = {
+    enqueueScienceReview: vi.fn(async () => ({ id: "review", status: "queued" })),
+  };
+  registerProjectRoutes(
+    app,
+    memory as unknown as MemoryService,
+    background as unknown as MemoryBackground,
+  );
+  try {
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/project-knowledge/science-review",
+      payload: {
+        cwd: "/workspace",
+        session_id: "session",
+        turn_id: "run",
+        message_id: "first",
+        trigger: "manual",
+      },
+    });
+    expect(response.statusCode).toBe(200);
+    const args = background.enqueueScienceReview.mock.calls[0] as unknown as unknown[];
+    expect(args[2]).toMatchObject({ id: "first" });
+    expect((args[2] as { text: string }).text).not.toContain("late-reference");
+    expect(args[3]).toEqual(expect.stringContaining("10.9999/late-reference"));
+  } finally {
+    await app.close();
+  }
+});

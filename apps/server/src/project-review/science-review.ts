@@ -128,6 +128,10 @@ export async function buildScienceEvidence(
     ...(operationId ? { operation_id: operationId } : {}),
     limit: MAX_EVIDENCE_EXECUTIONS,
   });
+  if (operationId)
+    sections.push(
+      "Execution provenance may be incomplete: older records without a run identifier cannot be attributed to this report.",
+    );
   if (executions.length) {
     const lines = executions.map((execution) => {
       const result = execution.result as Record<string, unknown>;
@@ -239,7 +243,7 @@ export async function queueScienceReview(
   const report = excerpt(text, REPORT_LIMIT);
   const evidence = await buildScienceEvidence(
     bound.cwd,
-    report,
+    text,
     sessionId,
     memory.executions,
     message.runId ?? message.turnId,
