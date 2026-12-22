@@ -2,7 +2,15 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildScienceEvidence, isReportTurn, scienceReviewPrompt } from "./science-review.js";
+import {
+  buildScienceEvidence,
+  isReportTurn,
+  scienceReviewPrompt,
+  queueScienceReview,
+} from "./science-review.js";
+import type { MemoryService } from "../memory/service.js";
+import type { MemoryBackground } from "../memory/background.js";
+import { vi } from "vitest";
 import {
   ExecutionRepository,
   executionRepository,
@@ -49,6 +57,84 @@ describe("isReportTurn", () => {
 });
 
 describe("buildScienceEvidence", () => {
+  it("bounds shared-run execution evidence to the selected report before applying the limit", async () => {
+    const cwd = await makeWorkspace();
+    const store = new SqliteStateStore({ path: ":memory:" });
+    await store.start();
+    try {
+      const executions = new ExecutionRepository(store);
+      const before = await executions.start(cwd, {
+        kind: "kernel_cell",
+        surface: "python",
+        producer: "test",
+        created_at: "2026-01-01T00:00:00.000Z",
+        correlation: { session_id: "s1", operation_id: "shared" },
+      });
+      await executions.finish(cwd, before.execution_id, {
+        status: "succeeded",
+        producer: "test",
+        ended_at: "2026-01-01T00:00:01.000Z",
+        result: { stdout_preview: "value=10" },
+      });
+      for (let i = 0; i < 25; i++) {
+        const later = await executions.start(cwd, {
+          kind: "kernel_cell",
+          surface: "python",
+          producer: "test",
+          created_at: "2026-01-01T00:00:03.000Z",
+          correlation: { session_id: "s1", operation_id: "shared" },
+        });
+        await executions.finish(cwd, later.execution_id, {
+          status: "succeeded",
+          producer: "test",
+          ended_at: "2026-01-01T00:00:04.000Z",
+          result: { stdout_preview: "value=99" },
+        });
+      }
+      const memory = {
+        context: async () => ({ cwd, context: {} }),
+        sessions: {
+          messages: async () => [
+            {
+              id: "first",
+              role: "assistant",
+              turnId: "shared",
+              turnStatus: "completed",
+              timestamp: "2026-01-01T00:00:02.000Z",
+              content: [{ text: "First report" }],
+            },
+            {
+              id: "second",
+              role: "assistant",
+              turnId: "shared",
+              turnStatus: "completed",
+              timestamp: "2026-01-01T00:00:05.000Z",
+              content: [{ text: "Second report" }],
+            },
+          ],
+        },
+        executions,
+      };
+      const enqueueScienceReview = vi.fn(async () => ({ id: "review", status: "queued" }));
+      await queueScienceReview(
+        memory as unknown as MemoryService,
+        { enqueueScienceReview } as unknown as MemoryBackground,
+        cwd,
+        "s1",
+        { turnId: "shared", messageId: "first", manual: true },
+      );
+      const args = enqueueScienceReview.mock.calls[0] as unknown as unknown[];
+      expect(args[2]).toMatchObject({ id: "first" });
+      expect(args[3]).toEqual(expect.stringContaining("value=10"));
+      expect(args[3]).not.toEqual(expect.stringContaining("value=99"));
+      expect(args[4]).toEqual([before.execution_id]);
+      const missing = await buildScienceEvidence(cwd, "report", "s1", executions, "shared", null);
+      expect(missing.executionIds).toEqual([]);
+      expect(missing.text).toContain("no reliable timestamp");
+    } finally {
+      await store.close();
+    }
+  });
   it("finds real observed tool records by operation and discloses legacy gaps", async () => {
     const cwd = await makeWorkspace();
     const store = new SqliteStateStore({ path: ":memory:" });

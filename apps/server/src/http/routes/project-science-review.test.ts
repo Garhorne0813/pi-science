@@ -25,6 +25,7 @@ it("validates a completed report and queues independent Science Review", async (
           content: [{ text: report }],
           turnStatus: "completed",
           turnId: "turn",
+          timestamp: "2026-01-01T00:00:00.000Z",
         },
         {
           id: "other",
@@ -95,6 +96,7 @@ it("validates a completed report and queues independent Science Review", async (
     expect(memory.executions.list).toHaveBeenLastCalledWith("/workspace", {
       session_id: "session",
       operation_id: "turn",
+      ended_before: "2026-01-01T00:00:00.000Z",
       limit: 20,
     });
     const previous = await app.inject({

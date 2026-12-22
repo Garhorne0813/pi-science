@@ -51,6 +51,8 @@ export interface UserMessageBlock extends ConversationBlockIdentity {
 export interface AgentMessageBlock extends ConversationBlockIdentity {
   kind: "agent";
   id: string;
+  /** Durable session entry ID, available after authoritative history is loaded. */
+  durableMessageId?: string;
   parts: AgentMessagePart[];
   partial?: boolean;
   presentationRole?: "intermediate" | "final";

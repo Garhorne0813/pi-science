@@ -40,6 +40,22 @@ function singleLine(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
+/** Keep dependencies of retained non-plan tasks, including transitive edges. */
+function compactPlanTasks(tasks: Task[]): Task[] {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const retained = new Set(tasks.filter((task) => !task.planId).map((task) => task.id));
+  const queue = [...retained];
+  for (let i = 0; i < queue.length; i++) {
+    for (const id of byId.get(queue[i]!)?.blockedBy ?? []) {
+      if (byId.has(id) && !retained.has(id)) {
+        retained.add(id);
+        queue.push(id);
+      }
+    }
+  }
+  return tasks.filter((task) => retained.has(task.id));
+}
+
 export function researchPlanTool(
   session: Session,
   interactions: InteractionBridge,
@@ -80,9 +96,20 @@ export function researchPlanTool(
           return saved;
         }
         const revision = state.revision + 1;
+        const activePlanId =
+          state.status === "approved"
+            ? state.planId
+            : state.status === "changes_requested"
+              ? state.activePlanId
+              : undefined;
         await mutator.commit(
           [
-            setValue(address, { status: "pending", revision, invocationId }),
+            setValue(address, {
+              status: "pending",
+              revision,
+              invocationId,
+              ...(activePlanId ? { activePlanId } : {}),
+            }),
             setValue(draft, { revision, proposal }),
           ],
           ctx,
@@ -121,14 +148,40 @@ export function researchPlanTool(
         if (answer !== "true") {
           const feedback = answer?.startsWith("revise:") ? answer.slice(7, 2007).trim() : "";
           const status = feedback ? "changes_requested" : "cancelled";
+          const planId = current.activePlanId;
+          const state =
+            status === "cancelled" && planId
+              ? await loadTodoState("main", operationId, mutator, ctx)
+              : undefined;
+          const next = state && {
+            ...state,
+            tasks: state.tasks.map((task) =>
+              task.planId === planId && (task.status === "pending" || task.status === "in_progress")
+                ? {
+                    ...task,
+                    status: "skipped" as const,
+                    note: [task.note, "Plan cancelled by user."].filter(Boolean).join("\n"),
+                  }
+                : task,
+            ),
+          };
           const response = result(
             feedback
               ? `The user requested changes. Submit a revised plan before executing. Feedback: ${feedback}`
               : "The user cancelled plan review. Stop this task.",
-            { status, revision },
+            { status, revision, ...(next ? { action: "update", ...next, planId } : {}) },
           );
           await mutator.commit(
-            [setValue(address, { status, revision, invocationId }), setValue(receipt, response)],
+            [
+              setValue(address, {
+                status,
+                revision,
+                invocationId,
+                ...(planId ? { activePlanId: planId } : {}),
+              }),
+              ...(next ? [setValue(todoStateAddress("main"), { operationId, state: next })] : []),
+              setValue(receipt, response),
+            ],
             ctx,
           );
           return response;
@@ -142,11 +195,11 @@ export function researchPlanTool(
           status: "pending",
           planId,
         }));
-        // Earlier plan snapshots remain in history; only retain ordinary tasks
-        // and the newly approved plan in the mutable working snapshot.
+        // Earlier snapshots remain in history; retain ordinary tasks and their
+        // dependency closure along with the newly approved plan.
         const next = {
           nextId: state.nextId + tasks.length,
-          tasks: [...state.tasks.filter((task) => !task.planId), ...tasks],
+          tasks: [...compactPlanTasks(state.tasks), ...tasks],
         };
         const response = result(
           `Research plan v${revision} approved. Use todo.update on these step IDs:\n${tasks.map((task) => `#${task.id} ${task.subject}`).join("\n")}`,
@@ -158,7 +211,12 @@ export function researchPlanTool(
           );
           await mutator.commit(
             [
-              setValue(address, { status: "changes_requested", revision, invocationId }),
+              setValue(address, {
+                status: "changes_requested",
+                revision,
+                invocationId,
+                ...(current.activePlanId ? { activePlanId: current.activePlanId } : {}),
+              }),
               setValue(receipt, failure),
             ],
             ctx,

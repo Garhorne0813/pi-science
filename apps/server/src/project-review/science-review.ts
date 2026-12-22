@@ -95,6 +95,7 @@ export async function buildScienceEvidence(
   sessionId: string,
   executionRepository: Pick<ExecutionRepository, "list">,
   operationId?: string,
+  reportTimestamp?: string | null,
 ) {
   const sections: string[] = [];
 
@@ -123,11 +124,25 @@ export async function buildScienceEvidence(
     );
   }
 
-  const executions = await executionRepository.list(cwd, {
-    session_id: sessionId,
-    ...(operationId ? { operation_id: operationId } : {}),
-    limit: MAX_EVIDENCE_EXECUTIONS,
-  });
+  const validBoundary =
+    typeof reportTimestamp === "string" && Number.isFinite(Date.parse(reportTimestamp));
+  const executions =
+    reportTimestamp === null || (reportTimestamp !== undefined && !validBoundary)
+      ? []
+      : await executionRepository.list(cwd, {
+          session_id: sessionId,
+          ...(operationId ? { operation_id: operationId } : {}),
+          ...(validBoundary ? { ended_before: new Date(reportTimestamp!).toISOString() } : {}),
+          limit: MAX_EVIDENCE_EXECUTIONS,
+        });
+  if (reportTimestamp === null || (reportTimestamp !== undefined && !validBoundary))
+    sections.push(
+      "Execution evidence omitted: the report has no reliable timestamp to bound its provenance.",
+    );
+  else if (validBoundary)
+    sections.push(
+      "Only executions finished before the report are included; later or still-running work is excluded.",
+    );
   if (operationId)
     sections.push(
       "Execution provenance may be incomplete: older records without a run identifier cannot be attributed to this report.",
@@ -145,7 +160,7 @@ export async function buildScienceEvidence(
     });
     const scope = operationId ? "this report's run" : "this session (unscoped legacy evidence)";
     sections.push(excerpt(`Execution records for ${scope}:\n${lines.join("\n")}`, EXECUTION_LIMIT));
-  } else {
+  } else if (reportTimestamp !== null && (reportTimestamp === undefined || validBoundary)) {
     sections.push(
       operationId
         ? "Execution records: no executions matched this report's run."
@@ -247,6 +262,7 @@ export async function queueScienceReview(
     sessionId,
     memory.executions,
     message.runId ?? message.turnId,
+    message.timestamp ?? null,
   );
   return background.enqueueScienceReview(
     bound.context,

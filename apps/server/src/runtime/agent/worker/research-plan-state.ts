@@ -6,6 +6,7 @@ type PlanState =
       status: "pending" | "changes_requested" | "cancelled";
       revision: number;
       invocationId: string;
+      activePlanId?: string;
     }
   | { status: "approved"; revision: number; invocationId: string; planId: string };
 

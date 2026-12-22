@@ -3,7 +3,7 @@
  *  snapshot recovery, live/history parity) through the same path the UI uses. */
 
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { renderBlocks, renderTurn } from "./ConversationBlocks";
 import { buildTurnPresentations } from "../../lib/conversation/turn-presentation";
 import { useRuntimeStore } from "../../lib/agent-runtime";
@@ -76,6 +76,30 @@ afterEach(() => {
 });
 
 describe("turn-level activity through the live event path", () => {
+  it("defers review until delayed history supplies a durable assistant entry ID", async () => {
+    stubWorkspace();
+    await useRuntimeStore.getState().connect("/workspace", SESSION);
+    const report = "A detailed report. ".repeat(80);
+    let release!: (value: Response) => void;
+    const delayed = new Promise<Response>((resolve) => { release = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/messages")) return delayed;
+      if (url.includes("/state")) return jsonResponse(state(SESSION));
+      if (url.startsWith("/api/sessions?")) return jsonResponse([]);
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const source = FakeEventSource.instances[0];
+    source.emit("operation.started", { type: "operation.started", sessionId: SESSION, runId: "run", turnId: "turn" });
+    source.emit("message.delta", { type: "message.delta", sessionId: SESSION, runId: "run", turnId: "turn", itemId: "item", text: report, presentationRole: "final" });
+    source.emit("operation.settled", { type: "operation.settled", sessionId: SESSION, runId: "run", turnId: "turn", status: "completed" });
+    const view = render(<>{renderBlocks(useRuntimeStore.getState().thread.blocks, codeRunner)}</>);
+    expect(screen.queryByText("Review findings")).not.toBeInTheDocument();
+    release(jsonResponse({ messages: [{ id: "durable-answer", role: "assistant", content: [{ type: "text", text: report }], turnId: "run", runId: "run", turnStatus: "completed", presentationRole: "final" }], next_cursor: null, has_more: false, snapshot_version: "v1" }));
+    await waitFor(() => expect(useRuntimeStore.getState().thread.blocks).toContainEqual(expect.objectContaining({ kind: "agent", durableMessageId: "durable-answer" })));
+    view.rerender(<>{renderBlocks(useRuntimeStore.getState().thread.blocks, codeRunner)}</>);
+    expect(screen.getByText("Review findings")).toBeInTheDocument();
+  });
   it("restores the elapsed status from the turn's user timestamp", () => {
     vi.useFakeTimers();
     try {

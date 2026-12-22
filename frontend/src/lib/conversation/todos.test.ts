@@ -90,6 +90,18 @@ describe("visibleTasks", () => {
 });
 
 describe("extractLatestTodoBatchSnapshot", () => {
+  it("shows a cancelled revision as terminal while preserving completed outcomes", () => {
+    const original = [
+      { id: 1, subject: "Done", status: "completed", planId: "v1" },
+      { id: 2, subject: "Active", status: "in_progress", planId: "v1" },
+    ];
+    const cancelled = [original[0], { ...original[1], status: "skipped", note: "Plan cancelled by user." }];
+    const blocks = [
+      todoBlock({ action: "create", tasks: original, nextId: 3, planId: "v1" }, { tool: "propose_plan" }),
+      todoBlock({ status: "cancelled", action: "update", tasks: cancelled, nextId: 3, planId: "v1" }, { tool: "propose_plan", callId: "v2" }),
+    ];
+    expect(todoViewModel(blocks)).toMatchObject({ allCompleted: true, activeTask: null, completed: 1, tasks: cancelled });
+  });
   it("restores the active plan from a later update alone", () => {
     const older = { id: 1, subject: "Old", status: "pending", planId: "first" };
     const current = { id: 2, subject: "Current", status: "blocked", planId: "second" };

@@ -210,13 +210,17 @@ it("compacts superseded plan tasks when approving a revision near the snapshot l
     subject: "x".repeat(700),
     status: "completed" as const,
     planId: "old",
+    ...(i === 0 ? { blockedBy: [2] } : {}),
   }));
   await session.mutate(async (mutator, ctx) => {
     await mutator.commit(
       [
         setValue(todoStateAddress("main"), {
           operationId: String(admitted.operationId),
-          state: { tasks, nextId: 151 },
+          state: {
+            tasks: [...tasks, { id: 151, subject: "ordinary", status: "pending", blockedBy: [1] }],
+            nextId: 152,
+          },
         }),
       ],
       ctx,
@@ -234,7 +238,12 @@ it("compacts superseded plan tasks when approving a revision near the snapshot l
       message: expect.objectContaining({
         toolCallId: "compact",
         details: expect.objectContaining({
-          tasks: [expect.objectContaining({ id: 151, subject: "Inspect" })],
+          tasks: [
+            expect.objectContaining({ id: 1, blockedBy: [2] }),
+            expect.objectContaining({ id: 2 }),
+            expect.objectContaining({ id: 151, blockedBy: [1] }),
+            expect.objectContaining({ id: 152, subject: "Inspect" }),
+          ],
         }),
       }),
     }),
@@ -245,12 +254,32 @@ it("does not wait for outstanding background work after cancelling a revision", 
   const background = vi.fn(async () => []) as unknown as RequestBackgroundExecution;
   const { instance, events, parts } = await runtime(
     undefined,
-    { allowedTools: ["propose_plan"] },
+    { allowedTools: ["todo", "propose_plan"] },
     background,
   );
-  const plan = { goal: "Investigate", steps: [{ subject: "Inspect" }], deliverables: ["Report"] };
+  const plan = {
+    goal: "Investigate",
+    steps: [{ subject: "Done" }, { subject: "Active" }, { subject: "Pending" }],
+    deliverables: ["Report"],
+  };
   captureRequests(parts, [
     [{ type: "toolCall", id: "cancel-v1", name: "propose_plan", arguments: plan }],
+    [
+      {
+        type: "toolCall",
+        id: "done-step",
+        name: "todo",
+        arguments: { action: "update", id: 1, status: "completed" },
+      },
+    ],
+    [
+      {
+        type: "toolCall",
+        id: "active-step",
+        name: "todo",
+        arguments: { action: "update", id: 2, status: "in_progress" },
+      },
+    ],
     [{ type: "toolCall", id: "cancel-v2", name: "propose_plan", arguments: plan }],
   ]);
   await instance.command("prompt", { message: "/plan\nInvestigate" });
@@ -276,6 +305,31 @@ it("does not wait for outstanding background work after cancelling a revision", 
     { timeout: 10000 },
   );
   expect(background).not.toHaveBeenCalled();
+  const entries = await parts.lane.findEntries({ order: "newestFirst" }, context);
+  expect(entries).toContainEqual(
+    expect.objectContaining({
+      message: expect.objectContaining({
+        toolCallId: "cancel-v2",
+        details: expect.objectContaining({
+          status: "cancelled",
+          planId: expect.any(String),
+          tasks: [
+            expect.objectContaining({ id: 1, status: "completed" }),
+            expect.objectContaining({
+              id: 2,
+              status: "skipped",
+              note: expect.stringContaining("cancelled"),
+            }),
+            expect.objectContaining({
+              id: 3,
+              status: "skipped",
+              note: expect.stringContaining("cancelled"),
+            }),
+          ],
+        }),
+      }),
+    }),
+  );
 });
 
 it("gates research work until the current plan is approved and imports its steps once", async () => {
