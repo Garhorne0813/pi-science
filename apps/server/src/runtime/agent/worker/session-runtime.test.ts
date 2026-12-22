@@ -28,12 +28,15 @@ import {
   createAssistantMessageEventStream,
   getSystemMessageText,
   normalizeContext,
+  Type,
   type AssistantMessage,
 } from "@earendil-works/pi-ai";
 import type { AgentRuntimeStartOptions } from "./protocol.js";
 import type { RequestBackgroundExecution } from "./background-bash-contract.js";
 import type { agentModels } from "./agent-models.js";
 import * as discoveryBackend from "./workspace-discovery-contract.js";
+import * as discoveryRunner from "./workspace-discovery-runner.js";
+import { discover } from "./workspace-discovery.js";
 import { SessionRuntime } from "./session-runtime.js";
 import { AgentMcpTools } from "./mcp-tools.js";
 import { networkGrantsPath, readNetworkGrants } from "../../sandbox/network-grants.js";
@@ -148,15 +151,17 @@ it("blocks a side effect batched with a revised proposal after approval", async 
   const { instance, events, parts } = await runtime(
     async (path) => {
       cwd = path;
+      await writeFile(join(cwd, "sample.txt"), "workspace sample");
     },
     {
-      allowedTools: ["write", "propose_plan"],
+      allowedTools: ["read", "write", "propose_plan"],
     },
   );
   const plan = { goal: "Investigate", steps: [{ subject: "Inspect" }], deliverables: ["Report"] };
   captureRequests(parts, [
     [{ type: "toolCall", id: "v1", name: "propose_plan", arguments: plan }],
     [
+      { type: "toolCall", id: "mixed-read", name: "read", arguments: { path: "sample.txt" } },
       { type: "toolCall", id: "v2", name: "propose_plan", arguments: plan },
       {
         type: "toolCall",
@@ -189,6 +194,19 @@ it("blocks a side effect batched with a revised proposal after approval", async 
     { timeout: 10000 },
   );
   await expect(readFile(join(cwd, "side-effect.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  const entries = await parts.lane.findEntries({ order: "newestFirst" }, context);
+  for (const toolCallId of ["mixed-read", "side-effect"]) {
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        message: expect.objectContaining({
+          toolCallId,
+          content: expect.arrayContaining([
+            expect.objectContaining({ text: expect.stringContaining("in its own response") }),
+          ]),
+        }),
+      }),
+    );
+  }
 });
 
 it("compacts superseded plan tasks when approving a revision near the snapshot limit", async () => {
@@ -443,15 +461,88 @@ it("projects a bounded cancelled plan and replays the full dependency graph near
 });
 
 it("gates research work until the current plan is approved and imports its steps once", async () => {
-  const { instance, events, parts } = await runtime(undefined, {
-    allowedTools: ["todo", "propose_plan"],
-  });
+  let cwd = "";
+  const { instance, events, parts } = await runtime(
+    async (path) => {
+      cwd = path;
+      await writeFile(join(cwd, "sample.csv"), "temperature,humidity\n10,20\n");
+    },
+    { allowedTools: ["read", "glob", "grep", "write", "todo", "propose_plan"] },
+  );
+  const discovery = [
+    { name: "read", arguments: { path: "sample.csv" }, expected: "temperature,humidity" },
+  ];
+  const nativeDiscovery = [
+    { name: "glob", arguments: { pattern: "*.csv" }, expected: "sample.csv" },
+    { name: "grep", arguments: { pattern: "temperature" }, expected: "temperature,humidity" },
+  ];
+  const tools = discoveryBackend.discoveryBackendAvailable()
+    ? [...discovery, ...nativeDiscovery]
+    : discovery;
+  // Exercise the real discovery implementation without the worker startup deadline.
+  vi.spyOn(discoveryRunner, "runDiscovery").mockImplementation(discover);
+  const planningTools = [
+    "web_search",
+    "web_fetch",
+    "notebook_read",
+    "ask_user_question",
+    "search_memory",
+    "read_memory",
+    "workbench_catalog",
+    "workbench_list",
+    "workbench_get",
+  ];
+  const mcpTool = "mcp__paper-search__search_pubmed";
+  const toolStubs = [...planningTools, "execution_control", mcpTool].map((name) => ({
+    name,
+    label: name,
+    description: "Stub for testing the plan approval gate",
+    parameters: Type.Object({ action: Type.Optional(Type.String()) }),
+    async execute() {
+      return { content: [{ type: "text" as const, text: `${name} ran` }], details: undefined };
+    },
+  }));
+  await parts.harness.setTools([...(await parts.harness.getTools(context)), ...toolStubs], context);
+  await parts.lane.setActiveTools(
+    [...(await parts.lane.getActiveTools(context)), ...toolStubs.map(({ name }) => name)],
+    context,
+  );
+  const executionReads = ["list", "status", "observations"];
+  const blockedExecutionActions = ["cancel", "collect"];
+  const draftCalls = (phase: string): AssistantMessage["content"] => [
+    ...tools.map(({ name, arguments: args }) => ({
+      type: "toolCall" as const,
+      id: `${phase}-${name}`,
+      name,
+      arguments: args,
+    })),
+    ...planningTools.map((name) => ({
+      type: "toolCall" as const,
+      id: `${phase}-${name}`,
+      name,
+      arguments: {},
+    })),
+    ...[...executionReads, ...blockedExecutionActions].map((action) => ({
+      type: "toolCall" as const,
+      id: `${phase}-execution-${action}`,
+      name: "execution_control",
+      arguments: { action },
+    })),
+    { type: "toolCall", id: `${phase}-mcp`, name: mcpTool, arguments: {} },
+    {
+      type: "toolCall",
+      id: `${phase}-write`,
+      name: "write",
+      arguments: { path: `${phase}.txt`, content: "premature" },
+    },
+  ];
   const plan = {
     goal: "Compare two groups",
     steps: [{ subject: "Check the samples" }],
     deliverables: ["Comparison table"],
   };
   const requests = captureRequests(parts, [
+    draftCalls("initial"),
     [
       {
         type: "toolCall",
@@ -461,6 +552,7 @@ it("gates research work until the current plan is approved and imports its steps
       },
     ],
     [{ type: "toolCall", id: "first-plan", name: "propose_plan", arguments: plan }],
+    draftCalls("revision"),
     [
       {
         type: "toolCall",
@@ -493,12 +585,44 @@ it("gates research work until the current plan is approved and imports its steps
       { timeout: 10000 },
     );
   const first = await decision("first-plan");
-  expect(JSON.stringify(requests[1]?.messages)).toContain("requires user approval");
+  expect(JSON.stringify(requests.at(-1)?.messages)).toContain("requires user approval");
   expect(
     instance.notify("extension_ui_response", { id: first.id, value: "revise:Use matched samples" }),
   ).toMatchObject({ success: true });
 
   const revised = await decision("revised-plan");
+  const results = requests.at(-1)?.messages.filter((message) => message.role === "toolResult");
+  const permitted = [
+    ...tools,
+    ...planningTools.map((name) => ({ name, expected: `${name} ran` })),
+    ...executionReads.map((action) => ({
+      name: `execution-${action}`,
+      expected: "execution_control ran",
+    })),
+  ];
+  const blocked = [
+    "write",
+    "mcp",
+    ...blockedExecutionActions.map((action) => `execution-${action}`),
+  ];
+  for (const phase of ["initial", "revision"]) {
+    for (const { name, expected } of permitted) {
+      expect(results?.find((message) => message.toolCallId === `${phase}-${name}`)).toMatchObject({
+        isError: false,
+        content: expect.arrayContaining([
+          expect.objectContaining({ text: expect.stringContaining(expected) }),
+        ]),
+      });
+    }
+    for (const name of blocked) {
+      expect(results?.find((message) => message.toolCallId === `${phase}-${name}`)).toMatchObject({
+        content: expect.arrayContaining([
+          expect.objectContaining({ text: expect.stringContaining("requires user approval") }),
+        ]),
+      });
+    }
+    await expect(readFile(join(cwd, `${phase}.txt`))).rejects.toMatchObject({ code: "ENOENT" });
+  }
   expect(revised).toMatchObject({ presentation: { titleParams: { revision: 2 } } });
   expect(await instance.command("get_state", {})).toMatchObject({
     data: { busy: true, pendingInteraction: true },

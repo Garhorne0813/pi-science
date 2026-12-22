@@ -105,6 +105,20 @@ import {
 
 const context = BACKGROUND_CONTEXT;
 const initialMcpDiscovery = value<boolean>("pi-science", "initial-mcp-discovery");
+const researchPlanDraftTools = new Set([
+  "read",
+  "glob",
+  "grep",
+  "web_search",
+  "web_fetch",
+  "notebook_read",
+  "ask_user_question",
+  "search_memory",
+  "read_memory",
+  "workbench_catalog",
+  "workbench_list",
+  "workbench_get",
+]);
 
 function failure(error: unknown): RuntimeResult {
   return {
@@ -602,28 +616,45 @@ export class SessionRuntime {
           }, requestContext);
           return undefined;
         });
-        harness.hooks.on("before_tool", async ({ runId, toolName, toolCallId }, requestContext) => {
-          const plan = (await session.getValue(researchPlanAddress(runId), requestContext))?.value;
-          if (!plan || toolName === "propose_plan") return;
-          if (
-            (await session.getValue(batchAddress(runId), requestContext))?.value.includes(
-              toolCallId,
+        harness.hooks.on(
+          "before_tool",
+          async ({ runId, toolName, toolCallId, args }, requestContext) => {
+            const plan = (await session.getValue(researchPlanAddress(runId), requestContext))
+              ?.value;
+            if (!plan) return;
+            if (plan.status === "cancelled")
+              return { block: { reason: "The user cancelled plan review. Stop this task." } };
+            if (toolName === "propose_plan") return;
+            if (
+              (await session.getValue(batchAddress(runId), requestContext))?.value.includes(
+                toolCallId,
+              )
             )
-          )
+              return {
+                block: {
+                  reason:
+                    "Submit a plan proposal in its own response. Wait for the user's decision before using other tools.",
+                },
+              };
+            if (plan.status === "approved") return;
+            const inspectsExecution =
+              toolName === "execution_control" &&
+              (args.action === "list" ||
+                args.action === "status" ||
+                args.action === "observations");
+            if (
+              (plan.status === "required" || plan.status === "changes_requested") &&
+              (researchPlanDraftTools.has(toolName) || inspectsExecution)
+            )
+              return;
             return {
               block: {
                 reason:
-                  "Task tools cannot run in the same response as a plan proposal. Wait for the user's decision.",
+                  "This turn requires user approval of a research plan before execution. Use the planning tools described in your role instructions, then submit the plan with propose_plan.",
               },
             };
-          if (plan.status !== "approved")
-            return {
-              block: {
-                reason:
-                  "This turn requires user approval of a research plan. Use propose_plan before executing.",
-              },
-            };
-        });
+          },
+        );
       }
       if (interactive) {
         harness.hooks.on(
