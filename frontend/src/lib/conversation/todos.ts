@@ -37,6 +37,7 @@ interface TodoToolDetails {
   nextId?: unknown;
   error?: unknown;
   planId?: unknown;
+  partial?: unknown;
 }
 
 function snapshotFromDetails(details: TodoToolDetails): TodoSnapshot {
@@ -55,7 +56,17 @@ export function extractTodoSnapshot(blocks: ThreadBlock[]): TodoSnapshot | null 
     if (block.kind !== "tool" || (block.tool !== "todo" && block.tool !== "propose_plan")) continue;
     const details = block.details as TodoToolDetails | undefined;
     if (!details || !Array.isArray(details.tasks)) continue;
-    snapshot = snapshotFromDetails(details);
+    const current = snapshotFromDetails(details);
+    if (details.partial === true && snapshot) {
+      const updates = new Map(current.tasks.map((task) => [task.id, task]));
+      snapshot = {
+        nextId: current.nextId,
+        tasks: snapshot.tasks.map((task) => {
+          const update = updates.get(task.id);
+          return update && update.planId === task.planId ? { ...task, ...update } : task;
+        }),
+      };
+    } else snapshot = current;
   }
   return snapshot;
 }

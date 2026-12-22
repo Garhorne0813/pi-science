@@ -141,11 +141,11 @@ export async function buildScienceEvidence(
     );
   else if (validBoundary)
     sections.push(
-      "Only executions finished before the report are included; later or still-running work is excluded.",
+      "Only executions finished before the report are included; later, still-running, or same-millisecond work is excluded because its ordering is uncertain.",
     );
   if (operationId)
     sections.push(
-      "Execution provenance may be incomplete: older records without a run identifier cannot be attributed to this report.",
+      "Execution provenance may be incomplete: older records without a run identifier cannot be attributed to this report, and older tool records may use delayed observation times.",
     );
   if (executions.length) {
     const lines = executions.map((execution) => {

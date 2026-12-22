@@ -57,6 +57,64 @@ describe("isReportTurn", () => {
 });
 
 describe("buildScienceEvidence", () => {
+  it("keeps a tool completed before the report when artifact observation finishes afterward", async () => {
+    const cwd = await makeWorkspace();
+    const store = new SqliteStateStore({ path: ":memory:" });
+    await store.start();
+    try {
+      const executions = new ExecutionRepository(store);
+      const startedAt = new Date(Date.now() - 2000).toISOString();
+      const started = {
+        type: "tool.started" as const,
+        runId: "run",
+        toolCallId: "call",
+        toolName: "write",
+        startedAt,
+        args: { path: "report.txt" },
+      };
+      await observeAgentEvent(cwd, null, started, "s1", async () => {}, executions);
+      await writeFile(join(cwd, "report.txt"), "result");
+      const completedAt = new Date(Date.now() - 1000).toISOString();
+      let release!: () => void;
+      let entered!: () => void;
+      const blocked = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const awaitingPublish = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const observing = observeAgentEvent(
+        cwd,
+        null,
+        { ...started, type: "tool.completed", completedAt, isError: false, result: "value=10" },
+        "s1",
+        async () => {
+          entered();
+          await blocked;
+        },
+        executions,
+      );
+      await awaitingPublish;
+      const reportTimestamp = new Date().toISOString();
+      release();
+      await observing;
+      const evidence = await buildScienceEvidence(
+        cwd,
+        "report",
+        "s1",
+        executions,
+        "run",
+        reportTimestamp,
+      );
+      expect(evidence.text).toContain("value=10");
+      expect(evidence.executionIds).toHaveLength(1);
+      const record = await executions.get(cwd, evidence.executionIds[0]!);
+      expect(record?.ended_at).toBe(completedAt);
+      expect(record?.started_at).toBe(startedAt);
+    } finally {
+      await store.close();
+    }
+  });
   it("bounds shared-run execution evidence to the selected report before applying the limit", async () => {
     const cwd = await makeWorkspace();
     const store = new SqliteStateStore({ path: ":memory:" });

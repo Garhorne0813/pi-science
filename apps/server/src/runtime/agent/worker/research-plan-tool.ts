@@ -165,11 +165,37 @@ export function researchPlanTool(
                 : task,
             ),
           };
+          let details: Record<string, unknown> = {
+            status,
+            revision,
+            ...(next ? { action: "update", ...next, planId } : {}),
+          };
+          if (next && planId && boundedToolDetails(details) === undefined) {
+            // Keep the complete state in the session. A compact projection of
+            // this plan remains visible even if unrelated tasks fill history.
+            details = {
+              status,
+              revision,
+              action: "update",
+              planId,
+              partial: true,
+              nextId: next.nextId,
+              tasks: next.tasks
+                .filter((task) => task.planId === planId)
+                .map((task) => ({
+                  id: task.id,
+                  planId,
+                  subject: task.subject.slice(0, 160),
+                  status: task.status,
+                  ...(task.note ? { note: task.note.slice(0, 600) } : {}),
+                })),
+            };
+          }
           const response = result(
             feedback
               ? `The user requested changes. Submit a revised plan before executing. Feedback: ${feedback}`
               : "The user cancelled plan review. Stop this task.",
-            { status, revision, ...(next ? { action: "update", ...next, planId } : {}) },
+            details,
           );
           await mutator.commit(
             [

@@ -27,6 +27,16 @@ const tasksV2 = [
 ];
 
 describe("extractTodoSnapshot", () => {
+  it("merges a compact cancellation into an earlier complete dependency graph", () => {
+    const old = { id: 1, subject: "Old", status: "pending", planId: "old" };
+    const ordinary = { id: 2, subject: "Ordinary", status: "pending", blockedBy: [1] };
+    const active = { id: 3, subject: "Plan", status: "in_progress", planId: "new", description: "Keep details" };
+    const blocks = [
+      todoBlock({ tasks: [old, ordinary, active], nextId: 4 }),
+      todoBlock({ partial: true, planId: "new", nextId: 4, tasks: [{ id: 3, subject: "Plan", status: "skipped", planId: "new", note: "Plan cancelled" }] }, { tool: "propose_plan", callId: "cancel" }),
+    ];
+    expect(extractTodoSnapshot(blocks)?.tasks).toEqual([old, ordinary, { ...active, status: "skipped", note: "Plan cancelled" }]);
+  });
   it("returns null when no todo tool result exists", () => {
     const blocks: ThreadBlock[] = [
       { kind: "user", id: "u1", text: "hello" },

@@ -574,6 +574,19 @@ export class SessionRuntime {
         },
         context,
       );
+      // Record completion on the worker before event delivery or observation
+      // queues can delay it past an assistant report using the tool result.
+      const toolCompletionTimes = new Map<string, string>();
+      const toolStartTimes = new Map<string, string>();
+      const toolKey = (runId: string, toolCallId: string) => JSON.stringify([runId, toolCallId]);
+      harness.hooks.on("before_tool", ({ runId, toolCallId }) => {
+        toolStartTimes.set(toolKey(runId, toolCallId), new Date().toISOString());
+        return undefined;
+      });
+      harness.hooks.on("after_tool", ({ runId, toolCallId }) => {
+        toolCompletionTimes.set(toolKey(runId, toolCallId), new Date().toISOString());
+        return undefined;
+      });
       if (interactive && !candidateScoped && !options.delegatedAgent) {
         // Capture the whole assistant response before the harness dispatches
         // parallel calls, so a sibling cannot race a revised plan's admission.
@@ -848,7 +861,27 @@ export class SessionRuntime {
       const adapter = new AgentCoreEventAdapter();
       runtime.activateWatch = () => {
         watch.start((event) => {
-          for (const mapped of adapter.adapt(event)) {
+          const key =
+            event.type === "tool_end" || event.type === "tool_start"
+              ? toolKey(event.runId, event.toolCallId)
+              : undefined;
+          const startedAt =
+            key && event.type === "tool_start" ? toolStartTimes.get(key) : undefined;
+          const completedAt =
+            key && event.type === "tool_end" ? toolCompletionTimes.get(key) : undefined;
+          if (key && event.type === "tool_start") toolStartTimes.delete(key);
+          if (key && event.type === "tool_end") {
+            toolCompletionTimes.delete(key);
+            toolStartTimes.delete(key);
+          }
+          if (event.type === "run_end") {
+            const prefix = `[${JSON.stringify(event.runId)},`;
+            for (const pending of toolStartTimes.keys())
+              if (pending.startsWith(prefix)) toolStartTimes.delete(pending);
+            for (const pending of toolCompletionTimes.keys())
+              if (pending.startsWith(prefix)) toolCompletionTimes.delete(pending);
+          }
+          for (const mapped of adapter.adapt(event, { startedAt, completedAt })) {
             if (
               mapped.type === "operation.settled" &&
               mapped.runId === runtime.watchedBudgetOperation

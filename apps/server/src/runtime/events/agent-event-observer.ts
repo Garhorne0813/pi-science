@@ -88,6 +88,7 @@ export async function observeAgentEvent(
           kind: "tool",
           surface: "pi",
           producer: "agent-event-observer",
+          ...(event.startedAt ? { created_at: event.startedAt } : {}),
           correlation: {
             session_id: sessionId,
             tool_call_id: toolCallId,
@@ -120,6 +121,7 @@ export async function observeAgentEvent(
         .finish(cwd, executionIdFor("agent-tool", sessionId, toolCallId), {
           status: event.isError ? "failed" : "succeeded",
           producer: "agent-event-observer",
+          ...(event.completedAt ? { ended_at: event.completedAt } : {}),
           result: event.isError
             ? { error: cappedText(event.result ?? event.error ?? "Tool execution failed") }
             : { output_preview: cappedText(redactValue(event.result ?? "")) },

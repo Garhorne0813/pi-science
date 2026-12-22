@@ -19,7 +19,11 @@ import {
   type NodeExecutionEnv,
   type Session,
 } from "@earendil-works/pi-agent-core/node";
-import { todoStateAddress } from "./todo-tool.js";
+import { loadTodoState, todoStateAddress } from "./todo-tool.js";
+import { researchPlanAddress } from "./research-plan-state.js";
+import { AgentSessionRepository } from "../agent-session-repository.js";
+import { ConversationProjection } from "../../events/conversation/projection.js";
+import { ConversationStreams } from "../../events/conversation/streams.js";
 import {
   createAssistantMessageEventStream,
   getSystemMessageText,
@@ -330,6 +334,112 @@ it("does not wait for outstanding background work after cancelling a revision", 
       }),
     }),
   );
+});
+
+it("projects a bounded cancelled plan and replays the full dependency graph near the history limit", async () => {
+  let cwd = "";
+  const { instance, events, parts } = await runtime(
+    async (path) => {
+      cwd = path;
+    },
+    { allowedTools: ["propose_plan"] },
+  );
+  const plan = { goal: "Investigate", steps: [{ subject: "Inspect" }], deliverables: ["Report"] };
+  captureRequests(parts, [
+    [{ type: "toolCall", id: "near-v1", name: "propose_plan", arguments: plan }],
+    [{ type: "toolCall", id: "near-v2", name: "propose_plan", arguments: plan }],
+  ]);
+  const admitted = await instance.command("prompt", { message: "/plan\nInvestigate" });
+  const runId = String(admitted.operationId);
+  const decision = async (id: string) =>
+    vi.waitFor(
+      () => {
+        const found = events.find(
+          (item) => item.type === "interaction.requested" && item.toolCallId === id,
+        );
+        expect(found).toBeDefined();
+        return found!;
+      },
+      { timeout: 10000 },
+    );
+  const first = await decision("near-v1");
+  const session = (instance as unknown as { session: Session }).session;
+  const planState = (await session.getValue(researchPlanAddress(runId), context))!.value;
+  if (planState.status !== "pending") throw new Error("Expected pending plan");
+  const planId = planState.invocationId;
+  const old = { id: 1, subject: "Old dependency", status: "pending" as const, planId: "old" };
+  const ordinary = {
+    id: 2,
+    subject: "Ordinary",
+    status: "pending" as const,
+    blockedBy: [1],
+    description: "",
+  };
+  const newTask = { id: 3, subject: "Inspect", status: "pending" as const, planId };
+  const template = {
+    action: "create",
+    nextId: 4,
+    tasks: [old, ordinary, newTask],
+    planId,
+    revision: 1,
+  };
+  ordinary.description = "x".repeat(99_990 - JSON.stringify(template).length);
+  await session.mutate(async (mutator, ctx) => {
+    await mutator.commit(
+      [
+        setValue(todoStateAddress("main"), {
+          operationId: runId,
+          state: { nextId: 3, tasks: [old, ordinary] },
+        }),
+      ],
+      ctx,
+    );
+  }, context);
+  instance.notify("extension_ui_response", { id: first.id, confirmed: true });
+  const revised = await decision("near-v2");
+  instance.notify("extension_ui_response", { id: revised.id, confirmed: false });
+  await vi.waitFor(
+    async () =>
+      expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } }),
+    { timeout: 10000 },
+  );
+  const event = events.find(
+    (item) => item.type === "tool.completed" && item.toolCallId === "near-v2",
+  )!;
+  expect(event.completedAt).toEqual(expect.any(String));
+  const startEvent = events.find(
+    (item) => item.type === "tool.started" && item.toolCallId === "near-v2",
+  )!;
+  expect(startEvent.startedAt).toEqual(expect.any(String));
+  expect(Date.parse(String(startEvent.startedAt))).toBeLessThanOrEqual(
+    Date.parse(String(event.completedAt)),
+  );
+  expect(event.details).toMatchObject({
+    status: "cancelled",
+    partial: true,
+    planId,
+    tasks: [expect.objectContaining({ id: 3, status: "skipped" })],
+  });
+  const projected = new ConversationProjection(new ConversationStreams({})).normalize(
+    cwd,
+    instance.sessionId,
+    event as never,
+  );
+  expect(projected.find((item) => item.type === "tool.completed")?.details).toEqual(event.details);
+  const history = await new AgentSessionRepository().messages(cwd, instance.sessionId);
+  expect(history.find((message) => message.toolCallId === "near-v2")?.details).toEqual(
+    event.details,
+  );
+  const restored = await session.mutate(
+    (mutator, ctx) => loadTodoState("main", "next-operation", mutator, ctx),
+    context,
+  );
+  expect(restored.tasks).toEqual([
+    old,
+    ordinary,
+    expect.objectContaining({ id: 3, status: "skipped" }),
+  ]);
+  expect(restored.tasks[1]?.blockedBy).toEqual([1]);
 });
 
 it("gates research work until the current plan is approved and imports its steps once", async () => {

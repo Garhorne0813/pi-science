@@ -62,6 +62,7 @@ export async function loadTodoState(
   if (saved?.operationId === operationId) return saved.state;
   const tip = (await mutator.getValue(branchTip(branch), context))?.value;
   if (tip) {
+    const partials: TaskState[] = [];
     for (const entry of await mutator.scanBranch(
       { start: tip, order: "newestFirst", type: "message" },
       context,
@@ -73,7 +74,32 @@ export async function loadTodoState(
       )
         continue;
       const recovered = snapshot(entry.message.details);
-      if (recovered) return recovered;
+      if (!recovered) continue;
+      const details = entry.message.details as { partial?: unknown; status?: unknown } | undefined;
+      if (details?.partial === true && details.status === "cancelled") {
+        partials.unshift(recovered);
+        continue;
+      }
+      // Partial cancellation projections carry only the active plan. Replay
+      // their terminal outcomes over the last complete state, preserving all
+      // other tasks and dependency edges.
+      for (const partial of partials) {
+        const updates = new Map(partial.tasks.map((task) => [task.id, task]));
+        recovered.tasks = recovered.tasks.map((task) => {
+          const update = updates.get(task.id);
+          return update &&
+            update.planId === task.planId &&
+            update.status === "skipped" &&
+            (task.status === "pending" || task.status === "in_progress")
+            ? {
+                ...task,
+                status: "skipped" as const,
+                note: [task.note, "Plan cancelled by user."].filter(Boolean).join("\n"),
+              }
+            : task;
+        });
+      }
+      return recovered;
     }
   }
   return EMPTY_STATE;
