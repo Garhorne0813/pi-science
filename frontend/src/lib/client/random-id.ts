@@ -94,7 +94,8 @@ export async function sha256Hex(value: string | Uint8Array | ArrayBuffer): Promi
       : new Uint8Array(value);
   const subtle = globalThis.crypto?.subtle;
   if (subtle && typeof subtle.digest === "function") {
-    const digest = await subtle.digest("SHA-256", bytes);
+    const digestInput = new Uint8Array(bytes);
+    const digest = await subtle.digest("SHA-256", digestInput.buffer);
     return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
   }
   return fallbackSha256(bytes);
