@@ -293,7 +293,8 @@ export default function ScientificWorkbench({
     setDirty(true);
   }, []);
   const clean = () => { dirtyRef.current = false; setDirty(false); };
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; editEpoch.current++; }; }, []);
+  const invalidateLoad = useCallback(() => { mounted.current = false; editEpoch.current++; }, []);
+  useEffect(() => { mounted.current = true; return invalidateLoad; }, [invalidateLoad]);
 
   const onTableMismatch = useCallback((table: Panel) => {
     markDirty();

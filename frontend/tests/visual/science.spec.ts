@@ -266,3 +266,56 @@ test("SeqLoom worker, linked table and Mol* survive layout changes", async ({ pa
   await expect(board.getByText(/\d+ atoms/).filter({ visible: true })).toBeVisible();
   await expect(board.locator(".msp-plugin")).toHaveCount(3);
 });
+
+test("full-page workbench creation and save-and-leave protect drafts", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop-light");
+  const path = "workbench-review.csv";
+  const contents = "pos,label\n1,example\n";
+  const hash = createHash("sha256").update(contents).digest("hex");
+  let saved: { id: string; revision: number; spec: { title: string; panels: Array<{ id: string; source: { path: string; binding: string; sha256?: string } }> } } | undefined;
+  await page.route("**/api/workbenches**", async (route) => {
+    const url = new URL(route.request().url());
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON();
+      const panels = body.spec.panels.map((panel: { id: string; source: { path: string } }) => ({
+        ...panel, source: { path: panel.source.path, binding: "snapshot", sha256: hash },
+      }));
+      saved = { id: body.id, revision: body.expected_revision + 1, spec: { ...body.spec, panels } };
+      return route.fulfill({ json: saved });
+    }
+    if (url.pathname.includes("/content/")) return route.fulfill({ body: contents, headers: { ETag: hash } });
+    if (url.pathname === "/api/workbenches") return route.fulfill({
+      json: saved ? [{ id: saved.id, revision: saved.revision, title: saved.spec.title }] : [],
+    });
+    return saved ? route.fulfill({ json: saved }) : route.fulfill({ status: 404 });
+  });
+  await page.route("**/api/files**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/files/serve/" + path) return route.fulfill({ body: contents, headers: { ETag: hash } });
+    if (url.pathname === "/api/files") return route.fulfill({
+      json: [{ path, name: path, isDir: false, size: contents.length, modified: 1755268800000 }],
+    });
+    await route.continue();
+  });
+  const list = workspaceRoute(VISUAL_CWD, "/workbench");
+  await page.goto(list);
+  await page.getByRole("link", { name: "New workbench", exact: true }).click();
+  const board = page.locator('[data-variant="workbench"]');
+  await board.getByRole("button", { name: "Choose project files", exact: true }).click();
+  await page.getByRole("checkbox", { name: path }).check();
+  await page.getByRole("button", { name: "Add selected (1)" }).click();
+  await page.locator("dialog").getByRole("button", { name: "Close", exact: true }).click();
+  await expect(board.getByText("example", { exact: true })).toBeVisible();
+  await board.getByRole("button", { name: "Save & pin", exact: true }).click();
+  await expect.poll(() => Boolean(saved && page.url().endsWith(saved.id))).toBe(true);
+  await expect(board.getByRole("heading", { level: 1 })).toHaveText("Workbench");
+  await board.getByRole("textbox", { name: "Workbench", exact: true }).fill("updated title");
+  await page.getByRole("link", { name: "All workbenches", exact: true }).click();
+  await expect(page.getByRole("alertdialog")).toBeVisible();
+  await page.getByRole("button", { name: "Continue editing", exact: true }).click();
+  await expect(board.getByRole("textbox", { name: "Workbench", exact: true })).toHaveValue("updated title");
+  await page.getByRole("link", { name: "All workbenches", exact: true }).click();
+  await page.getByRole("button", { name: "Save and leave", exact: true }).click();
+  await expect(page.getByRole("link", { name: /updated title/ })).toBeVisible();
+  expect(saved?.revision).toBe(2);
+});
