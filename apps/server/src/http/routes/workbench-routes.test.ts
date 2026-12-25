@@ -23,7 +23,7 @@ it("classifies all supported scientific text formats for Agent snapshot reads", 
     stl obj ply gltf glb fits fit fts dos doscar eigenval
   `
     .trim()
-    .split(/\\s+/);
+    .split(/\s+/);
   for (const extension of readable) {
     expect(isSnapshotReadableText("input." + extension), extension).toBe(true);
   }
