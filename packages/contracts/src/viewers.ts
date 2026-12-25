@@ -55,3 +55,11 @@ export function inputKind(kind: ScienceKind) {
   const load = viewerInput[kind];
   return load === "url" ? "msa" : load;
 }
+
+/** Whether a scientific viewer input has a bounded UTF-8 representation that
+ *  the Agent snapshot reader may expose. MSA inputs are URL-backed in viewers,
+ *  but their alignment formats are text and are safe to read as snapshots. */
+export function isSnapshotReadableText(path: string) {
+  const kind = scienceKind(path);
+  return kind !== undefined && (viewerInput[kind] === "text" || kind === "msa");
+}
