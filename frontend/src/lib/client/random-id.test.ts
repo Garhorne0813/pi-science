@@ -1,6 +1,7 @@
 import { createHash, webcrypto } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { saveSchema, workbenchSchema } from "@pi-science/contracts/workbench";
 import { contentDigest, randomIdSuffix, randomUUID, sha256Hex } from "./random-id";
 
 afterEach(() => {
@@ -26,6 +27,25 @@ describe("research identity helpers", () => {
     }
     expect(new Set(ids).size).toBe(ids.length);
     expect(randomIdSuffix()).toMatch(/^[0-9a-f]{12}$/);
+    expect(randomIdSuffix(40)).toMatch(/^[0-9a-f]{40}$/);
+    const panelId = randomUUID();
+    const spec = workbenchSchema.parse({
+      title: "HTTP workbench",
+      template: "single",
+      panels: [{
+        id: panelId,
+        source: { path: "example.a3m", binding: "live" },
+        viewerId: "science.msa",
+        settingsVersion: 1,
+      }],
+    });
+    expect(saveSchema.parse({
+      id: randomUUID(),
+      request_id: randomUUID(),
+      expected_revision: 0,
+      observed: { [panelId]: {} },
+      spec,
+    }).spec.panels[0]?.id).toBe(panelId);
   });
 
   it("computes standard SHA-256 digests through SubtleCrypto", async () => {
