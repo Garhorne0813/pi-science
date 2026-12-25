@@ -1,3 +1,21 @@
+it("classifies all supported scientific text formats for Agent snapshot reads", () => {
+  for (const extension of [
+    "a3m", "afa", "aln", "clustal", "clw", "sto", "stockholm", "msa",
+    "mol", "mol2", "sdf", "smi", "smiles", "cif", "mcif", "mmcif",
+    "pdb", "pqr", "xyz", "cube", "csv", "tsv",
+    "bed", "bedgraph", "bdg", "gff", "gff3", "gtf", "vcf",
+    "qcode", "anom", "phase",
+  ]) {
+    expect(isSnapshotReadableText("input." + extension), extension).toBe(true);
+  }
+  for (const extension of [
+    "stl", "obj", "ply", "gltf", "glb", "fits", "fit", "fts", "dos", "doscar", "eigenval",
+  ]) {
+    expect(isSnapshotReadableText("input." + extension), extension).toBe(false);
+  }
+  expect(isSnapshotReadableText("INPUT.STOCKHOLM")).toBe(true);
+});
+
 import { AgentSessionRegistry } from "../../runtime/agent/agent-session-registry.js";
 import { signWorkbench } from "../../runtime/agent/workbench-grant.js";
 import { expect, it, vi } from "vitest";
@@ -8,6 +26,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { WorkspaceRepository } from "../../storage/sqlite/repositories/workspace-repository.js";
+import { isSnapshotReadableText } from "@pi-science/contracts/viewers";
 import { registerWorkbenchRoutes } from "./workbench-routes.js";
 
 it("pins project bytes across restart, serializes retries and guards revisions and ranges", async () => {
