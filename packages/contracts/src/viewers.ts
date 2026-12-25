@@ -60,6 +60,10 @@ export function inputKind(kind: ScienceKind) {
  *  the Agent snapshot reader may expose. MSA inputs are URL-backed in viewers,
  *  but their alignment formats are text and are safe to read as snapshots. */
 export function isSnapshotReadableText(path: string) {
+  const extension = path.split("/").pop()?.toLowerCase().split(".").pop() ?? "";
+  // Preserve the explicit FASTA aliases and generic text/mapping inputs accepted
+  // by the Agent reader before viewer formats were centralized here.
+  if (["fa", "faa", "fasta", "fna", "json", "txt"].includes(extension)) return true;
   const kind = scienceKind(path);
   return kind !== undefined && (viewerInput[kind] === "text" || kind === "msa");
 }
