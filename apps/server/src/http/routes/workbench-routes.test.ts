@@ -18,7 +18,7 @@ it("classifies all supported scientific text formats for Agent snapshot reads", 
     vcf qcode anom phase fa faa fasta fna json txt
   `
     .trim()
-    .split(/\\s+/);
+    .split(/\s+/);
   const binary = `
     stl obj ply gltf glb fits fit fts dos doscar eigenval
   `
