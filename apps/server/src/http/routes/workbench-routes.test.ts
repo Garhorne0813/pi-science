@@ -1,3 +1,16 @@
+import { AgentSessionRegistry } from "../../runtime/agent/agent-session-registry.js";
+import { signWorkbench } from "../../runtime/agent/workbench-grant.js";
+import { expect, it, vi } from "vitest";
+import fastify from "fastify";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, writeFile, rm, mkdir, truncate, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SqliteStateStore } from "../../storage/sqlite/state-store.js";
+import { WorkspaceRepository } from "../../storage/sqlite/repositories/workspace-repository.js";
+import { isSnapshotReadableText } from "@pi-science/contracts/viewers";
+import { registerWorkbenchRoutes } from "./workbench-routes.js";
+
 it("classifies all supported scientific text formats for Agent snapshot reads", () => {
   for (const extension of [
     "a3m", "afa", "aln", "clustal", "clw", "sto", "stockholm", "msa",
@@ -15,19 +28,6 @@ it("classifies all supported scientific text formats for Agent snapshot reads", 
   }
   expect(isSnapshotReadableText("INPUT.STOCKHOLM")).toBe(true);
 });
-
-import { AgentSessionRegistry } from "../../runtime/agent/agent-session-registry.js";
-import { signWorkbench } from "../../runtime/agent/workbench-grant.js";
-import { expect, it, vi } from "vitest";
-import fastify from "fastify";
-import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, writeFile, rm, mkdir, truncate, symlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { SqliteStateStore } from "../../storage/sqlite/state-store.js";
-import { WorkspaceRepository } from "../../storage/sqlite/repositories/workspace-repository.js";
-import { isSnapshotReadableText } from "@pi-science/contracts/viewers";
-import { registerWorkbenchRoutes } from "./workbench-routes.js";
 
 it("pins project bytes across restart, serializes retries and guards revisions and ranges", async () => {
   const dir = await mkdtemp(join(tmpdir(), "workbench-"));
