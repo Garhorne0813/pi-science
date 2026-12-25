@@ -4,7 +4,7 @@ it("classifies all supported scientific text formats for Agent snapshot reads", 
     "mol", "mol2", "sdf", "smi", "smiles", "cif", "mcif", "mmcif",
     "pdb", "pqr", "xyz", "cube", "csv", "tsv",
     "bed", "bedgraph", "bdg", "gff", "gff3", "gtf", "vcf",
-    "qcode", "anom", "phase",
+    "qcode", "anom", "phase", "fa", "faa", "fasta", "fna", "json", "txt",
   ]) {
     expect(isSnapshotReadableText("input." + extension), extension).toBe(true);
   }
