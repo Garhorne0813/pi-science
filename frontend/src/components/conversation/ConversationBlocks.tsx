@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowRight, Atom, ChevronDown, ChevronUp, Loader2, File, FolderOpen, PanelsTopLeft } from "lucide-react";
 import { cn } from "../../lib/ui";
+import { randomUUID } from "../../lib/client/random-id";
 import { useUiStore } from "../../lib/ui";
 import { useRuntimeStore } from "../../lib/agent-runtime";
 import type { AgentMessageBlock, StatusLineBlock, ThreadBlock, UserMessageBlock } from "../../types/thread";
@@ -32,7 +33,7 @@ function WorkbenchCard({ cwd, input, output }: { cwd: string; input?: Record<str
   return (
     <button
       type="button"
-      onClick={() => useUiStore.getState().openInspector({ variant: "workbench", boardId, cwd, title, token: crypto.randomUUID() })}
+      onClick={() => useUiStore.getState().openInspector({ variant: "workbench", boardId, cwd, title, token: randomUUID() })}
       className="group my-2 flex w-full min-w-0 items-center gap-3 rounded-card border border-border bg-surface-raised px-3.5 py-3 text-left transition-[border-color,background-color] duration-fast ease-standard hover:border-strong hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
     >
       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-input bg-surface-2 text-muted ring-1 ring-inset ring-border">
