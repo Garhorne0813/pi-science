@@ -32,9 +32,10 @@ permissions:
 jobs:
   sandbox:
     name: ${{ matrix.os == 'macos-latest' && 'macOS Seatbelt acceptance' || 'Linux Bubblewrap acceptance' }}
-    # Use the Intel pool after repeated macOS ARM64 runner acquisition failures.
+    # Pin the macOS 15 ARM64 image after runner acquisition failures on macOS 26.
+    # ARM64 has Homebrew bottles for the Seatbelt test dependencies.
     # Keep the matrix label stable for the check and artifact names.
-    runs-on: ${{ matrix.os == 'macos-latest' && 'macos-26-intel' || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && 'macos-15' || matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
