@@ -12,18 +12,22 @@ import { isSnapshotReadableText } from "@pi-science/contracts/viewers";
 import { registerWorkbenchRoutes } from "./workbench-routes.js";
 
 it("classifies all supported scientific text formats for Agent snapshot reads", () => {
-  for (const extension of [
-    "a3m", "afa", "aln", "clustal", "clw", "sto", "stockholm", "msa",
-    "mol", "mol2", "sdf", "smi", "smiles", "cif", "mcif", "mmcif",
-    "pdb", "pqr", "xyz", "cube", "csv", "tsv",
-    "bed", "bedgraph", "bdg", "gff", "gff3", "gtf", "vcf",
-    "qcode", "anom", "phase", "fa", "faa", "fasta", "fna", "json", "txt",
-  ]) {
+  const readable = `
+    a3m afa aln clustal clw sto stockholm msa mol mol2 sdf smi smiles
+    cif mcif mmcif pdb pqr xyz cube csv tsv bed bedgraph bdg gff gff3 gtf
+    vcf qcode anom phase fa faa fasta fna json txt
+  `
+    .trim()
+    .split(/\\s+/);
+  const binary = `
+    stl obj ply gltf glb fits fit fts dos doscar eigenval
+  `
+    .trim()
+    .split(/\\s+/);
+  for (const extension of readable) {
     expect(isSnapshotReadableText("input." + extension), extension).toBe(true);
   }
-  for (const extension of [
-    "stl", "obj", "ply", "gltf", "glb", "fits", "fit", "fts", "dos", "doscar", "eigenval",
-  ]) {
+  for (const extension of binary) {
     expect(isSnapshotReadableText("input." + extension), extension).toBe(false);
   }
   expect(isSnapshotReadableText("INPUT.STOCKHOLM")).toBe(true);
