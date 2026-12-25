@@ -330,13 +330,20 @@ export default function ScientificWorkbench({
   const dirtyRef = useRef(false);
   const mounted = useRef(true);
   const operation = useRef(false);
+  // A StrictMode effect replay invalidates the first request but preserves refs.
+  // Clear the token so the same inspector intent can be retried after it settles.
+  const processed = useRef("");
   const markDirty = useCallback(() => {
     dirtyRef.current = true;
     editEpoch.current++;
     setDirty(true);
   }, []);
   const clean = () => { dirtyRef.current = false; setDirty(false); };
-  const invalidateLoad = useCallback(() => { mounted.current = false; editEpoch.current++; }, []);
+  const invalidateLoad = useCallback(() => {
+    mounted.current = false;
+    editEpoch.current++;
+    processed.current = "";
+  }, []);
   useEffect(() => { mounted.current = true; return invalidateLoad; }, [invalidateLoad]);
 
   const onTableMismatch = useCallback((table: Panel) => {
@@ -417,7 +424,6 @@ export default function ScientificWorkbench({
     window.addEventListener("workbench.synced", listener);
     return () => window.removeEventListener("workbench.synced", listener);
   }, []);
-  const processed = useRef("");
   const pending = useRef<{ board: SavedBoard; request: string } | null>(null);
   const api = (suffix = "") => "/api/workbenches" + suffix + "?" + new URLSearchParams({ cwd });
   const refresh = () => apiRequest<Summary[]>(api()).then(setList);
@@ -515,7 +521,10 @@ export default function ScientificWorkbench({
         if (detail.panelId) setActive(detail.panelId);
         setSettingsOpen(true);
       }
-      else if (!(e instanceof Error && e.message === "saved_superseded")) setError(t("science.failed"));
+      else if (e instanceof Error && e.message === "draft_changed") {
+        // A newer edit or StrictMode's simulated unmount invalidated this read.
+        // It is not a project-file failure; the current intent remains retryable.
+      } else if (!(e instanceof Error && e.message === "saved_superseded")) setError(t("science.failed"));
       return false;
     } finally {
       operation.current = false;
