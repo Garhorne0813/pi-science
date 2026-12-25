@@ -44,23 +44,33 @@ it("does not fetch over supplied preview text", () => {
   render(<ViewerHost kind="table" filename="demo.csv" url="/unavailable" text="a,b" />);
   expect(request).not.toHaveBeenCalled();
 });
-
-
 it("retries the initial board load after StrictMode replays effects", async () => {
   const id = crypto.randomUUID();
+  const panels = [
+    {
+      id: crypto.randomUUID(),
+      source: { path: "demo.csv", sha256: "a".repeat(64), binding: "artifact" },
+      viewerId: "science.table",
+      settingsVersion: 1,
+    },
+  ];
   const api = vi.mocked(apiRequest);
+  const read = vi.mocked(readBytes);
+  read.mockResolvedValue(new TextEncoder().encode("value\n1").buffer);
   let resolveFirst!: (value: unknown) => void;
   let boardReads = 0;
   api.mockImplementation(async (url) => {
     if (!url.includes(id)) return [];
     boardReads++;
     if (boardReads === 1) {
-      return await new Promise((resolve) => { resolveFirst = resolve; });
+      return await new Promise((resolve) => {
+        resolveFirst = resolve;
+      });
     }
     return {
       id,
       revision: 1,
-      spec: { title: "strict mode board", template: "auto", panels: [] },
+      spec: { title: "strict mode board", template: "auto", panels },
     };
   });
   const data = {
@@ -81,7 +91,7 @@ it("retries the initial board load after StrictMode replays effects", async () =
       resolveFirst({
         id,
         revision: 1,
-        spec: { title: "stale strict mode response", template: "auto", panels: [] },
+        spec: { title: "stale strict mode response", template: "auto", panels },
       });
     });
     await view.findByDisplayValue("strict mode board");
@@ -90,6 +100,7 @@ it("retries the initial board load after StrictMode replays effects", async () =
   } finally {
     cleanup();
     api.mockReset();
+    read.mockReset();
   }
 });
 
