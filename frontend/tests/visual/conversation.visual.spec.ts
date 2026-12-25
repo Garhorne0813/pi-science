@@ -71,6 +71,36 @@ test("conversation renders with the user message first and the artifact strip an
   await expect(strip).toBeVisible();
 });
 
+test("quoting selected text in a user bubble does not widen the transcript", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-light", "Check the animated bubble in one browser");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await openSettledConversation(page);
+  const bubble = page.locator(".ui-user-message").first();
+  await bubble.scrollIntoViewIfNeeded();
+  const scroller = page.locator(".conversation-scroller");
+  const horizontalOverflow = () => scroller.evaluate((element) => element.scrollWidth - element.clientWidth);
+  expect(await horizontalOverflow()).toBe(0);
+
+  const selectedText = await bubble.evaluate((element) => {
+    const text = element.firstChild!;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 12);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return selection.toString();
+  });
+  const quote = page.getByRole("button", { name: "Quote selection" });
+  await expect(quote).toBeVisible();
+  expect(await horizontalOverflow()).toBe(0);
+  await expect(quote).toBeInViewport();
+
+  await quote.click();
+  await expect(page.locator(".composer-container").getByText(selectedText, { exact: true })).toBeVisible();
+  await expect(quote).toHaveCount(0);
+});
+
 test("running composer replaces stop with queue send for a follow-up draft", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "mobile", "phone and tablet widths are checked once");
   // The run this test starts never settles on the mock stream, so the composer

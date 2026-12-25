@@ -1,5 +1,6 @@
 import { Check, Copy, Quote } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import { cn } from "../../lib/ui";
@@ -107,7 +108,9 @@ export function MessageSelectionQuoteMenu({ selection, onQuote }: { selection: M
     };
   }, [key]);
   if (dismissed === key) return null;
-  return (
+  // The anchor uses viewport coordinates. A message's transform animation
+  // otherwise makes its bubble the containing block for the fixed button.
+  return createPortal(
     <button
       ref={ref}
       type="button"
@@ -119,7 +122,8 @@ export function MessageSelectionQuoteMenu({ selection, onQuote }: { selection: M
       aria-label={t("conversation.quoteSelection")}
     >
       {t("conversation.quoteSelection")}
-    </button>
+    </button>,
+    document.body,
   );
 }
 
