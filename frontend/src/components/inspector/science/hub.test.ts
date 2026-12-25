@@ -274,3 +274,15 @@ it("disables multi-chain mode with a reason for non-homomers and single mapped c
     homomerReason: { key: "science.reason.multiNeedsCopies" },
   });
 });
+
+it("restores a persisted selection only for its exact reference hash", () => {
+  const hub = new CoordinateHub(() => {});
+  hub.restoreSelection({ hash: "matching", pos: 219, mode: "single", chain: "A" });
+  const receive = vi.fn();
+  hub.bind("structure", receive, "matching");
+  expect(receive).toHaveBeenCalledWith(expect.objectContaining({ intent: "select", keys: [219] }));
+  const mismatched = vi.fn();
+  hub.bind("other", mismatched, "different");
+  expect(mismatched).not.toHaveBeenCalledWith(expect.objectContaining({ keys: [219] }));
+  expect(hub.currentEvent()).toBeUndefined();
+});

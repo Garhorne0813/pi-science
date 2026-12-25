@@ -31,10 +31,14 @@ const definitions = [
   },
   {
     name: "workbench_read_snapshot",
-    description: "Read bounded UTF-8 text from a user-referenced workbench input, authorized by exact workbench ID, revision, path and SHA-256. Follow next_offset until null. Do not use latest files as substitutes. Binary inputs are not supported.",
+    description:
+      "Read bounded UTF-8 text from a user-referenced workbench input, authorized by exact workbench ID, revision, path and SHA-256. Follow next_offset until null. Do not use latest files as substitutes. Binary inputs are not supported.",
     parameters: Type.Object({
-      workbench_id: id, revision: Type.Integer(), path: Type.String(),
-      sha256: Type.String(), offset: Type.Optional(Type.Integer()),
+      workbench_id: id,
+      revision: Type.Integer(),
+      path: Type.String(),
+      sha256: Type.String(),
+      offset: Type.Optional(Type.Integer()),
     }),
   },
   {

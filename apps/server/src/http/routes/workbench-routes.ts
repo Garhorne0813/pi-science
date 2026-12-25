@@ -213,7 +213,8 @@ export function registerWorkbenchRoutes(
         "SELECT i.path FROM workbench_snapshot_inputs i JOIN scientific_workbenches b ON b.project_id=i.project_id AND b.id=i.board_id WHERE i.project_id=? AND i.board_id=? AND i.revision=? AND i.path=? AND i.sha256=?",
         [projectId, workbench_id, revision, path, sha256],
       );
-      if (!authorized) return reply.code(404).send({ error: "Snapshot is not authorized for this revision" });
+      if (!authorized)
+        return reply.code(404).send({ error: "Snapshot is not authorized for this revision" });
       const file = await resolveSnapshot(cwd, path, sha256);
       try {
         if (offset > file.size) return reply.code(416).send();
@@ -229,11 +230,26 @@ export function registerWorkbenchRoutes(
           if (end - start < width) end = start;
         }
         let text: string;
-        try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, end)); }
-        catch { return reply.code(422).send({ error: "Snapshot is not valid UTF-8 text" }); }
-        if (end === 0 && offset < file.size) return reply.code(422).send({ error: "Invalid text offset" });
-        return { path, sha256, revision, offset, text, next_offset: offset + end < file.size ? offset + end : null };
-      } finally { await file.handle.close(); }
+        try {
+          text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+            buffer.subarray(0, end),
+          );
+        } catch {
+          return reply.code(422).send({ error: "Snapshot is not valid UTF-8 text" });
+        }
+        if (end === 0 && offset < file.size)
+          return reply.code(422).send({ error: "Invalid text offset" });
+        return {
+          path,
+          sha256,
+          revision,
+          offset,
+          text,
+          next_offset: offset + end < file.size ? offset + end : null,
+        };
+      } finally {
+        await file.handle.close();
+      }
     }
     const input = action.input;
     const id = "workbench_id" in input ? input.workbench_id : input.request_id;
@@ -269,14 +285,18 @@ export function registerWorkbenchRoutes(
         [projectId, request_id],
       );
       if (replay) {
-          if (replay.digest !== digest) return reply.code(409).send();
-          if (!options) return { id, revision: replay.revision };
-          const row = await get(projectId, id);
-          return row?.revision === replay.revision ? decode(row) : { id, revision: replay.revision, superseded: true };
+        if (replay.digest !== digest) return reply.code(409).send();
+        if (!options) return { id, revision: replay.revision };
+        const row = await get(projectId, id);
+        return row?.revision === replay.revision
+          ? decode(row)
+          : { id, revision: replay.revision, superseded: true };
       }
       const previous = await get(projectId, id);
       if ((previous?.revision ?? 0) !== expected_revision)
-        return reply.code(409).send({ error: "revision_conflict", revision: previous?.revision ?? 0 });
+        return reply
+          .code(409)
+          .send({ error: "revision_conflict", revision: previous?.revision ?? 0 });
       const parsed = workbenchSchema.safeParse(compile(previous));
       if (!parsed.success) return reply.code(400).send();
       const spec = parsed.data;
@@ -315,11 +335,13 @@ export function registerWorkbenchRoutes(
             await pin(cwd, p.mapping, authorized, seen?.mapping, options ? "mapping" : undefined);
             if (!p.mapping.sha256) throw new Error("Mapping must be pinned");
             {
-              const file = p.mapping.binding === "artifact"
-                ? await resolveArtifactContent(cwd, p.mapping.path, p.mapping.sha256)
-                : await resolveSnapshot(cwd, p.mapping.path, p.mapping.sha256);
+              const file =
+                p.mapping.binding === "artifact"
+                  ? await resolveArtifactContent(cwd, p.mapping.path, p.mapping.sha256)
+                  : await resolveSnapshot(cwd, p.mapping.path, p.mapping.sha256);
               try {
-                if (file.size > inputLimitMiB.mapping * 1024 * 1024) throw new Error("Mapping exceeds size limit");
+                if (file.size > inputLimitMiB.mapping * 1024 * 1024)
+                  throw new Error("Mapping exceeds size limit");
                 const mapping = residueMapSchema.parse(
                   JSON.parse(await file.handle.readFile("utf8")),
                 );

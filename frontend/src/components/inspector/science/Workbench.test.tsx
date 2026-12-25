@@ -190,3 +190,38 @@ it("evicts large hidden tabs, keeps the draft and saves a corrected table bindin
     read.mockReset();
   }
 });
+
+it("accepts the committed save response without re-reading a newer board", async () => {
+  const id = crypto.randomUUID();
+  const panel = { id: crypto.randomUUID(), source: { path: "scores.csv", binding: "artifact", sha256: "a".repeat(64) },
+    viewerId: "science.table", settingsVersion: 1 };
+  const api = vi.mocked(apiRequest);
+  let committed = false;
+  const spec = { title: "original", template: "auto", panels: [panel] };
+  api.mockImplementation(async (url, options) => {
+    if (options?.method === "POST") {
+      committed = true;
+      return { id, revision: 2, spec: JSON.parse(String(options.body)).spec };
+    }
+    if (url.includes(id)) {
+      if (committed) throw new Error("Unexpected GET after commit");
+      return { id, revision: 1, spec };
+    }
+    return [{ id, revision: committed ? 2 : 1, title: "original" }];
+  });
+  const data = { variant: "workbench" as const, title: "test", token: "saved", boardId: id, cwd: "project" };
+  const tabId = inspectorTabId(data);
+  useUiStore.getState().openInspector(data);
+  const view = render(<ScientificWorkbench data={data} tabId={tabId} />);
+  const input = await view.findByDisplayValue("original");
+  fireEvent.change(input, { target: { value: "updated" } });
+  await act(async () => {
+    expect(await useUiStore.getState().inspectorEdits[tabId]!.save()).toBe(true);
+  });
+  expect(view.getByDisplayValue("updated")).toBeTruthy();
+  expect(useUiStore.getState().inspectorEdits[tabId]?.dirty).toBe(false);
+  expect(api.mock.calls.filter(([url, options]) => url.includes(id) && options?.method !== "POST")).toHaveLength(1);
+  cleanup();
+  useUiStore.getState().closeInspectorTab(tabId);
+  api.mockReset();
+});
