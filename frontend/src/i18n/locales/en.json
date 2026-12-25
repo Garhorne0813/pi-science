@@ -2089,7 +2089,7 @@
   "settings.webSearch.saved": "Settings saved",
   "settings.webSearch.saveError": "Could not save web search settings",
   "settings.webSearch.exaHelp": "Exa offers public search without an API key.",
-  "settings.webSearch.deepseekHelp": "Uses one key for DeepSeek Search and Fetch. Fetch returns Markdown. Queries, including filters, are limited to 128 Unicode characters.",
+  "settings.webSearch.deepseekHelp": "Uses a DeepSeek API key for search. Queries, including filters, are limited to 128 Unicode characters.",
   "settings.native.scope": "Defaults and current conversations are managed separately.",
   "settings.native.capabilitySource": "Hover for the source. Manual corrections survive refresh.",
   "settings.native.clearSearch": "Clear search",

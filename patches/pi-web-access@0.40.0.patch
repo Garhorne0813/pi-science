@@ -1,0 +1,32 @@
+diff --git a/extract.ts b/extract.ts
+--- a/extract.ts
++++ b/extract.ts
+@@ -382,6 +382,8 @@
+ 	rejectDirectImages?: string;
+ 	/** Custom DNS resolver used for SSRF validation. Primarily a test seam. */
+ 	lookup?: Lookup;
++	/** Host transport for direct HTTP requests. Redirect validation remains in fetchRemoteUrl. */
++	httpFetch?: typeof fetch;
+ 	/** "same-origin" refuses cross-origin redirects and extraction paths whose redirect
+ 	 * chain cannot be observed. fetchContent.redirects in config is a floor. */
+ 	redirects?: RedirectPolicy;
+@@ -1272,6 +1274,7 @@
+ 					trustEnvProxy: ssrf.trustEnvProxy,
+ 					domainPolicy,
+ 					redirects,
++					fetch: options?.httpFetch,
+ 					proxy: options?.proxy,
+ 					...(options?.lookup ? { lookup: options.lookup } : {}),
+ 				},
+diff --git a/web-tool-core.ts b/web-tool-core.ts
+--- a/web-tool-core.ts
++++ b/web-tool-core.ts
+@@ -521,7 +521,7 @@
+ 	/** Answers fetch_content mode "answer"; requires the host's model access. */
+ 	answerFromPage?(request: PageAnswerRequest, extensionContext: ExtensionContext | undefined, signal?: AbortSignal): Promise<{ text: string }>;
+ 	/** Extraction options every fetch in this host adds (for example direct-image policy). */
+-	extractOptions?: Pick<ExtractOptions, "rejectDirectImages">;
++	extractOptions?: Pick<ExtractOptions, "rejectDirectImages" | "httpFetch">;
+ }
+ 
+ export type WebToolUpdate = (update: { content: Array<{ type: "text"; text: string }>; details: Record<string, unknown> }) => void;

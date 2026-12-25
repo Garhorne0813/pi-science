@@ -123,6 +123,7 @@ export async function prepareNativeWebConfig(settings: WebSettings): Promise<str
       allowBrowserCookies: false,
       youtube: { enabled: false },
       ssrf: { allowRanges: [], trustEnvProxy: false },
+      fetchRouting: { providers: ["http"], allowRemoteHostedProviders: false },
       fetch: { defaultMode: "readable", allowedModes: ["readable", "raw"] },
       tools: {
         webSearch: { enabled: settings.search_enabled },

@@ -25,20 +25,20 @@ GET/PUT `/api/settings/web-access` 提供配置接口。GET 只返回 Key 是否
 
 ### DeepSeek
 
-在搜索服务中显式选择 **DeepSeek** 并填写 API Key。两个工具使用同一份独立配置的 Key：
+在搜索服务中显式选择 **DeepSeek** 并填写 API Key。该密钥用于 `web_search`。
 
 - `web_search` 调用 `POST https://api.deepseek.com/v1/tools/search`，映射 `query`、`numResults → count`，固定 `need_content=false`，输出链接和长摘要。
-- `web_fetch(url=...)` 调用 `POST https://api.deepseek.com/v1/tools/fetch`，返回 Markdown；选择该服务时 `raw` 参数也不会改为下载原始 HTML。缓存分页在本地 Worker 完成，不会重复请求服务。
+- `web_fetch(url=...)` 由 Worker 直接抓取公网网页或 PDF，使用请求指定的 `readable` 或 `raw` 模式。缓存分页在 Worker 完成，无需网络请求。
 
 站点过滤映射为 `site:` / `-site:` / `OR`，时间过滤映射为 `after:`。组合后的查询必须为 1～128 个 Unicode 字符；超过限制会提示缩短，不静默截断。请求固定使用官方地址和 Bearer 鉴权，禁止自动重定向；限制响应体为 5 MiB，并传递取消信号、设置 30 秒超时。HTTP 鉴权、余额、限速等错误会明确返回，不自动换用其他服务。
 
-DeepSeek 缓存单独保留最近 50 个结果；切换服务后，在同一个 Worker 中仍能通过旧 responseId 读取。自动模式沿用原有服务选择；添加 DeepSeek Key 不会自动切换服务。DeepSeek Fetch 的内容类型支持以官方服务响应为准，失败时不静默改成本地抓取。
+DeepSeek 搜索缓存单独保留最近 50 个结果；切换服务后，在同一个 Worker 中仍能通过旧 responseId 读取。添加 DeepSeek Key 不会自动切换搜索服务。
 
-接口依据：[Search 文档](https://api-docs.deepseek.com/zh-cn/api/search/)、[Fetch 文档](https://api-docs.deepseek.com/zh-cn/api/fetch/)、[使用指南](https://api-docs.deepseek.com/zh-cn/guides/search/)。
+接口依据：[Search 文档](https://api-docs.deepseek.com/zh-cn/api/search/)、[使用指南](https://api-docs.deepseek.com/zh-cn/guides/search/)。
 
 ## 执行边界
 
-工具在可信 Worker 中执行 HTTP，不经过 Bash/Python 的 OS sandbox、MCP 连接器审批或 MCP 网络 allowlist。保留上游公共地址检查、逐跳重定向验证、响应体大小限制、取消信号与超时处理。URL 输入限制为不带凭据的 HTTP(S)，不接受本地文件路径。网页内容始终是不可信外部材料。
+工具在可信 Worker 中执行 HTTP，不经过 Bash/Python 的 OS sandbox、MCP 连接器审批或 MCP 网络 allowlist。`web_fetch` 仅抓取公网 HTTP(S) 地址。每次重定向都会重新检查目标，建立连接时也会校验实际使用的 DNS 结果。私网、回环、链路本地和其他保留地址均会被拒绝。URL 不能包含凭据。网页内容始终是不可信外部材料。
 
 内置配置固定关闭 GitHub Clone / PR Issue 处理，固定 `ssrf.allowRanges=[]`、`ssrf.trustEnvProxy=false`。不开放浏览器 Cookie、代理或 SSRF 例外等工具参数。精确能力列表继续约束委派；confined/candidate 执行不获得这两个联网工具。
 

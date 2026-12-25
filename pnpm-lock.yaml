@@ -7,6 +7,7 @@ settings:
 patchedDependencies:
   '@anthropic-ai/sandbox-runtime@0.0.79': f15ddb61c3b9f687fc820a338d45f723fac4e0261242fed9db25a1f605fcd740
   '@astryxdesign/core@0.7.17': 0d985e608f589d6ed5852ccd76e29935336299a252e62cad7458fcaba71aa436
+  pi-web-access@0.40.0: dfa43bfcac1dde11e8868be3f386326147119c3d1682f521e1b4e8c646237a02
 
 importers:
 
@@ -59,7 +60,7 @@ importers:
         version: 3.10.1
       pi-web-access:
         specifier: 0.40.0
-        version: 0.40.0(@earendil-works/pi-ai@0.99.2(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.30.0(zod@4.4.3))(@smithy/signature-v4@5.7.4)(undici@7.29.0)(ws@8.21.1)(zod@4.4.3))(typebox@1.3.27)(zod@4.4.3)
+        version: 0.40.0(patch_hash=dfa43bfcac1dde11e8868be3f386326147119c3d1682f521e1b4e8c646237a02)(@earendil-works/pi-ai@0.99.2(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.30.0(zod@4.4.3))(@smithy/signature-v4@5.7.4)(undici@7.29.0)(ws@8.21.1)(zod@4.4.3))(typebox@1.3.27)(zod@4.4.3)
       picomatch:
         specifier: ^4.0.7
         version: 4.0.7
@@ -8764,7 +8765,7 @@ snapshots:
 
   pathe@2.0.3: {}
 
-  pi-web-access@0.40.0(@earendil-works/pi-ai@0.99.2(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.30.0(zod@4.4.3))(@smithy/signature-v4@5.7.4)(undici@7.29.0)(ws@8.21.1)(zod@4.4.3))(typebox@1.3.27)(zod@4.4.3):
+  pi-web-access@0.40.0(patch_hash=dfa43bfcac1dde11e8868be3f386326147119c3d1682f521e1b4e8c646237a02)(@earendil-works/pi-ai@0.99.2(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.30.0(zod@4.4.3))(@smithy/signature-v4@5.7.4)(undici@7.29.0)(ws@8.21.1)(zod@4.4.3))(typebox@1.3.27)(zod@4.4.3):
     dependencies:
       '@modelcontextprotocol/sdk': 1.32.1(zod@4.4.3)
       '@mozilla/readability': 0.6.0
