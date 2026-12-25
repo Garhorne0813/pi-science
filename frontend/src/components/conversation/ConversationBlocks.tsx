@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Loader2, File, FolderOpen } from "lucide-react";
+import { ArrowRight, Atom, ChevronDown, ChevronUp, Loader2, File, FolderOpen, PanelsTopLeft } from "lucide-react";
 import { cn } from "../../lib/ui";
 import { useUiStore } from "../../lib/ui";
 import { useRuntimeStore } from "../../lib/agent-runtime";
@@ -19,17 +19,64 @@ import { messageAnchorId, quotedMessagesFromMessage } from "../../lib/conversati
 import { buildTurnPresentations, turnBlockIds, type TurnPresentation } from "../../lib/conversation/turn-presentation";
 import { AgentActivity } from "./AgentActivity";
 import { isLiveLifecycle } from "../../lib/conversation/turn-presentation";
+import { parseWorkbenchQuote } from "../../lib/conversation/workbench-quote";
+import { WorkbenchQuoteSummary } from "./WorkbenchQuoteSummary";
 
-function WorkbenchCard({cwd,input,output}:{cwd:string;input?:Record<string,unknown>;output?:string}){
- const {t}=useTranslation();
- let id:unknown;
- try{id=JSON.parse(output??"").id}catch{return null}
- if(typeof id!=="string"||!/^([0-9a-f]{8}-)([0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))return null;
- const boardId=id;
- const title=typeof input?.title==="string"?input.title:t("science.title");
- return <button type="button" className="my-2 flex items-center justify-between gap-2 rounded border border-border p-3 text-sm" onClick={()=>useUiStore.getState().openInspector({variant:"workbench",boardId,cwd,title:t("science.title"),token:crypto.randomUUID()})}>
- <span className="truncate">{title}</span><span>{t("science.latest")}</span>
- </button>
+function WorkbenchCard({ cwd, input, output }: { cwd: string; input?: Record<string, unknown>; output?: string }) {
+  const { t } = useTranslation();
+  let id: unknown;
+  try { id = JSON.parse(output ?? "").id; } catch { return null; }
+  if (typeof id !== "string" || !/^([0-9a-f]{8}-)([0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) return null;
+  const boardId = id;
+  const title = typeof input?.title === "string" && input.title.trim() ? input.title : t("science.title");
+  return (
+    <button
+      type="button"
+      onClick={() => useUiStore.getState().openInspector({ variant: "workbench", boardId, cwd, title, token: crypto.randomUUID() })}
+      className="group my-2 flex w-full min-w-0 items-center gap-3 rounded-card border border-border bg-surface-raised px-3.5 py-3 text-left transition-[border-color,background-color] duration-fast ease-standard hover:border-strong hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+    >
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-input bg-surface-2 text-muted ring-1 ring-inset ring-border">
+        <PanelsTopLeft size={17} strokeWidth={1.75} aria-hidden="true" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-ui-label font-semibold text-text">{title}</span>
+        <span className="mt-0.5 block truncate text-ui-caption text-muted">{t("science.latest")}</span>
+      </span>
+      <ArrowRight size={15} aria-hidden="true" className="shrink-0 text-muted transition-transform duration-fast group-hover:translate-x-0.5 group-hover:text-text" />
+    </button>
+  );
+}
+
+function WorkbenchQuotedMessage({ text }: { text: string }) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const summary = useMemo(() => parseWorkbenchQuote(text), [text]);
+  return (
+    <div className="max-w-full rounded-input border-l-2 border-accent/40 bg-surface-2/60 px-2.5 py-1.5 text-left">
+      <div className="flex items-center gap-1.5">
+        <Atom size={11} className="shrink-0 text-accent" aria-hidden="true" />
+        <span className="text-[10px] font-medium text-accent">{t("science.title")}</span>
+        {summary && (
+          <button
+            type="button"
+            onClick={() => setExpanded((value) => !value)}
+            aria-expanded={expanded}
+            className="ml-auto flex items-center rounded-input p-0.5 text-muted transition-colors hover:bg-surface-hover hover:text-text"
+          >
+            {expanded ? <ChevronUp size={11} aria-hidden="true" /> : <ChevronDown size={11} aria-hidden="true" />}
+            <span className="sr-only">{expanded ? t("conversation.quoteCardCollapse") : t("conversation.quoteCardExpand")}</span>
+          </button>
+        )}
+      </div>
+      {summary ? (
+        <div className="mt-1">
+          <WorkbenchQuoteSummary summary={summary} expanded={expanded} />
+        </div>
+      ) : (
+        <div className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-muted">{text}</div>
+      )}
+    </div>
+  );
 }
 
 export function renderTurn(turn: TurnPresentation, codeRunner: CodeRunner, actionTextByBlock?: Map<string, string>) {
@@ -94,14 +141,18 @@ function UserMessage({ block, scope }: { block: UserMessageBlock; scope: Message
     <div id={messageAnchorId({ blockId: block.id, role: "user" })} className="msg-enter group/message ml-auto flex max-w-[min(var(--user-message-width),82%)] scroll-mt-4 flex-col items-end gap-1">
       {/* The quote is part of the sent message, so it stays readable here: what
           the model received is what the transcript shows. */}
-      {quoted.map((item, index) => <div key={index} className="max-w-full rounded-input border-l-2 border-accent/40 bg-surface-2/60 px-2 py-1 text-left">
-        <div className="text-[10px] text-accent">
-          {item.role === "workbench" ? t("science.quoteSelection") : item.role === "user" ? t("conversation.quoteCardFromUser") : t("conversation.quoteCardFromAgent")}
-          {" · "}
-          {item.kind === "selection" ? t("conversation.quoteCardSelection") : t("conversation.quoteCardMessage")}
+      {quoted.map((item, index) => item.role === "workbench" ? (
+        <WorkbenchQuotedMessage key={index} text={item.text} />
+      ) : (
+        <div key={index} className="max-w-full rounded-input border-l-2 border-accent/40 bg-surface-2/60 px-2 py-1 text-left">
+          <div className="text-[10px] text-accent">
+            {item.role === "user" ? t("conversation.quoteCardFromUser") : t("conversation.quoteCardFromAgent")}
+            {" · "}
+            {item.kind === "selection" ? t("conversation.quoteCardSelection") : t("conversation.quoteCardMessage")}
+          </div>
+          <div className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-muted">{item.text}</div>
         </div>
-        <div className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-muted">{item.text}</div>
-      </div>)}
+      ))}
       {block.images && block.images.length > 0 && <div className="flex max-w-full flex-wrap justify-end gap-2" aria-label={t("conversation.attachment")}>
         {block.images.map((image, index) => <img key={`${image.mimeType}-${index}`} src={`data:${image.mimeType};base64,${image.data}`} alt={`Attachment ${index + 1}`} className="max-h-64 max-w-full rounded-input border border-border object-contain" />)}
       </div>}

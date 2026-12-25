@@ -218,6 +218,23 @@ describe("InspectorTabs", () => {
     expect(document.activeElement).toBe(maximize);
   });
 
+  it("leaves Escape inside a nested native dialog without an explicit role to that dialog", () => {
+    useUiStore.getState().openInspector(file("two.txt"));
+    render(<Harness />);
+    openFocus();
+    const panel = screen.getByRole("dialog", { name: "two.txt" });
+    const nested = document.createElement("dialog");
+    nested.open = true;
+    const input = document.createElement("input");
+    nested.appendChild(input);
+    panel.appendChild(nested);
+    input.focus();
+
+    expect(fireEvent.keyDown(input, { key: "Escape", cancelable: true })).toBe(true);
+    expect(screen.getByRole("dialog", { name: "two.txt" })).toBe(panel);
+    nested.remove();
+  });
+
   it("traps Tab inside the expanded dialog", () => {
     useUiStore.getState().openInspector(file("two.txt"));
     render(<Harness />);

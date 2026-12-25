@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, render, waitFor, cleanup, fireEvent } from "@testing-library/react";
+import { act, render, waitFor, cleanup, fireEvent, within } from "@testing-library/react";
 import { afterEach, it, vi, expect } from "vitest";
 import { inspectorTabId, useUiStore } from "@/lib/ui/store";
 import ScientificWorkbench from "./Workbench";
@@ -82,7 +82,7 @@ it("refreshes clean boards on focus and protects drafts from remote revisions", 
   fireEvent.change(input, { target: { value: "draft" } });
   revision++;
   fireEvent.focus(window);
-  await view.findByRole("alert");
+  await within(view.container).findByRole("alert");
   expect(view.getByDisplayValue("draft")).toBeTruthy();
   api.mockReset();
 });
@@ -109,7 +109,7 @@ it("rejects oversized supplied text without a request", () => {
       url="/unused"
     />,
   );
-  expect(view.getByRole("alert")).toBeTruthy();
+  expect(within(view.container).getByRole("alert")).toBeTruthy();
   expect(request).not.toHaveBeenCalled();
 });
 

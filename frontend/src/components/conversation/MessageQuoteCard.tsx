@@ -1,9 +1,11 @@
-import { ChevronDown, ChevronUp, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Atom, ChevronDown, ChevronUp, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { cn } from "../../lib/ui";
+import { cn, useUiStore } from "../../lib/ui";
 import { messageAnchorId } from "../../lib/conversation/quoted-message";
 import type { MessageQuote } from "../../lib/conversation/message-quote";
+import { parseWorkbenchQuote } from "../../lib/conversation/workbench-quote";
+import { WorkbenchQuoteSummary } from "./WorkbenchQuoteSummary";
 
 /** Above this, the collapsed card cannot show the whole quote, so it offers to
  *  expand. The stored text is always complete; only the preview is clipped. */
@@ -17,8 +19,15 @@ export function MessageQuoteCard({ quote, onRemove }: { quote: MessageQuote; onR
   const [expanded, setExpanded] = useState(false);
   const [missing, setMissing] = useState(false);
   const anchor = messageAnchorId(quote.source);
-  const foldable = quote.text.length > PREVIEW_LIMIT || quote.text.includes("\n");
-  const hasFullMessage = quote.kind === "selection" && quote.messageText !== quote.text;
+  const isWorkbench = quote.source.role === "workbench";
+  const workbenchSummary = useMemo(
+    () => (isWorkbench ? parseWorkbenchQuote(quote.text) : null),
+    [isWorkbench, quote.text],
+  );
+  const foldable = workbenchSummary
+    ? true
+    : quote.text.length > PREVIEW_LIMIT || quote.text.includes("\n");
+  const hasFullMessage = !isWorkbench && quote.kind === "selection" && quote.messageText !== quote.text;
 
   // A new quote starts folded and without the previous quote's missing-source
   // notice, which described a message this card no longer refers to.
@@ -38,33 +47,67 @@ export function MessageQuoteCard({ quote, onRemove }: { quote: MessageQuote; onR
       <div className="flex min-w-0 items-start gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            {quote.source.role === "workbench" ? <span className="text-accent text-[10px]">{t("science.quoteSelection")}</span> : <button
-              type="button"
-              onClick={locate}
-              className="flex items-center gap-1 rounded-input bg-accent/5 px-1.5 py-0.5 text-[10px] text-accent ring-1 ring-accent/20 hover:bg-accent/10"
-              aria-label={t("conversation.quoteCardLocate")}
-              title={t("conversation.quoteCardLocate")}
-            >
-              {quote.source.role === "user" ? t("conversation.quoteCardFromUser") : t("conversation.quoteCardFromAgent")}
-            </button>}
-            <span className="text-[10px] text-muted">
-              {quote.kind === "selection" ? t("conversation.quoteCardSelection") : t("conversation.quoteCardMessage")}
-            </span>
+            {isWorkbench ? (
+              workbenchSummary ? (
+                <button
+                  type="button"
+                  onClick={() => useUiStore.getState().openInspector({
+                    variant: "workbench",
+                    boardId: workbenchSummary.workbenchId,
+                    cwd: quote.source.workspaceCwd,
+                    title: t("science.title"),
+                    token: crypto.randomUUID(),
+                  })}
+                  className="inline-flex items-center gap-1 rounded-input bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent ring-1 ring-accent/20 transition-colors hover:bg-accent/10"
+                  title={t("science.openQuotedWorkbench")}
+                  aria-label={t("science.openQuotedWorkbench")}
+                >
+                  <Atom size={10} aria-hidden="true" />
+                  <span>{t("science.title")}</span>
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-input bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                  <Atom size={10} aria-hidden="true" />
+                  {t("science.title")}
+                </span>
+              )
+            ) : (
+              <button
+                type="button"
+                onClick={locate}
+                className="flex items-center gap-1 rounded-input bg-accent/5 px-1.5 py-0.5 text-[10px] text-accent ring-1 ring-accent/20 hover:bg-accent/10"
+                aria-label={t("conversation.quoteCardLocate")}
+                title={t("conversation.quoteCardLocate")}
+              >
+                {quote.source.role === "user" ? t("conversation.quoteCardFromUser") : t("conversation.quoteCardFromAgent")}
+              </button>
+            )}
+            {!isWorkbench && (
+              <span className="text-[10px] text-muted">
+                {quote.kind === "selection" ? t("conversation.quoteCardSelection") : t("conversation.quoteCardMessage")}
+              </span>
+            )}
             {foldable && (
               <button
                 type="button"
                 onClick={() => setExpanded((value) => !value)}
-                className="flex items-center gap-0.5 text-[10px] text-muted hover:text-text"
+                className="flex items-center gap-0.5 rounded-input px-1 py-0.5 text-[10px] text-muted hover:bg-surface-hover hover:text-text"
                 aria-expanded={expanded}
               >
-                {expanded ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
+                {expanded ? <ChevronUp size={10} aria-hidden="true" /> : <ChevronDown size={10} aria-hidden="true" />}
                 <span className="sr-only">{expanded ? t("conversation.quoteCardCollapse") : t("conversation.quoteCardExpand")}</span>
               </button>
             )}
           </div>
-          <div className={cn("mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-text", !expanded && "line-clamp-2")}>
-            {quote.text}
-          </div>
+          {workbenchSummary ? (
+            <div className="mt-1">
+              <WorkbenchQuoteSummary summary={workbenchSummary} expanded={expanded} />
+            </div>
+          ) : (
+            <div className={cn("mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-text", !expanded && "line-clamp-2")}>
+              {quote.text}
+            </div>
+          )}
           {expanded && hasFullMessage && (
             <div className="mt-1 border-t border-faint pt-1">
               <div className="text-[10px] text-muted">{t("conversation.quoteCardMessage")}</div>
@@ -78,9 +121,9 @@ export function MessageQuoteCard({ quote, onRemove }: { quote: MessageQuote; onR
           onClick={onRemove}
           aria-label={t("conversation.quoteCardRemove")}
           title={t("conversation.quoteCardRemove")}
-          className="shrink-0 text-muted hover:text-error-text"
+          className="shrink-0 rounded-input p-1 text-muted transition-colors hover:bg-surface-hover hover:text-error-text"
         >
-          <X size={12} />
+          <X size={12} aria-hidden="true" />
         </button>
       </div>
     </div>

@@ -52,7 +52,7 @@ export function InspectorShell({
 
   return (
     <div className="h-full bg-surface" data-variant={inspector.variant}>
-      {inspector.variant==="workbench"&&<Suspense fallback={null}><Workbench visible={visible} tabId={tabId} data={inspector} controls={controls}/></Suspense>}
+      {inspector.variant==="workbench"&&<Suspense fallback={null}><Workbench visible={visible} tabId={tabId} data={inspector} controls={controls} quoteSessionId={sessionId}/></Suspense>}
       {inspector.variant === "file" && (
         <FilePreviewInspector
           data={inspector}

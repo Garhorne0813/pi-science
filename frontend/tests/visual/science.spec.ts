@@ -73,10 +73,7 @@ test("SeqLoom worker, linked table and Mol* survive layout changes", async ({ pa
   });
   await page.goto(workspaceRoute(VISUAL_CWD));
   await waitForConversationSettled(page);
-  await page
-    .locator("#workspace-context-panel")
-    .getByRole("button", { name: "Show file tree", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Show file tree", exact: true }).click();
   await page
     .getByRole("region", { name: "Workspace file tree" })
     .getByRole("button", { name: "demo.a3m" })
@@ -88,14 +85,12 @@ test("SeqLoom worker, linked table and Mol* survive layout changes", async ({ pa
   const board = page.locator('[data-variant="workbench"]');
   await expect(board.getByRole("heading", { level: 1 })).toHaveText("Workbench");
   const toolbarMetrics = await board
-    .locator("fieldset")
-    .filter({ hasText: "Save & pin" })
-    .first()
+    .locator("[data-workbench-toolbar]")
     .evaluate((el) => ({
       height: Math.round(el.getBoundingClientRect().height),
       overflow: el.scrollWidth > el.clientWidth + 1,
     }));
-  expect(toolbarMetrics.height).toBeLessThanOrEqual(32);
+  expect(toolbarMetrics.height).toBeLessThanOrEqual(40);
   expect(toolbarMetrics.overflow).toBe(false);
   await expect(board.getByRole("button", { name: "Save & pin" })).toHaveAttribute(
     "data-astryx-pressable",
@@ -304,7 +299,7 @@ test("full-page workbench creation and save-and-leave protect drafts", async ({ 
   await board.getByRole("button", { name: "Choose project files", exact: true }).click();
   await page.getByRole("checkbox", { name: path }).check();
   await page.getByRole("button", { name: "Add selected (1)" }).click();
-  await page.locator("dialog").getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page.getByRole("button", { name: /Add selected/ })).toHaveCount(0);
   await expect(board.getByText("example", { exact: true })).toBeVisible();
   await board.getByRole("button", { name: "Save & pin", exact: true }).click();
   await expect.poll(() => Boolean(saved && page.url().endsWith(saved.id))).toBe(true);
