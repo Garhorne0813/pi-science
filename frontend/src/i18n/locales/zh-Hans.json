@@ -2642,6 +2642,8 @@
   "science.projectFiles": "项目文件",
   "science.parentFolder": "上级文件夹",
   "science.addSelected": "添加选中文件（{{count}}）",
+  "science.addSelected_one": "添加选中文件（{{count}}）",
+  "science.addSelected_other": "添加选中文件（{{count}}）",
   "science.confirmAnchor": "确认参考序列 {{source}} · {{hash}}",
   "science.confirmProvenance": "仅在确认此表格基于该确切参考序列生成时继续。",
   "science.quoteSelection": "引用选中残基",

@@ -2642,6 +2642,8 @@
   "science.projectFiles": "Project files",
   "science.parentFolder": "Parent folder",
   "science.addSelected": "Add selected ({{count}})",
+  "science.addSelected_one": "Add selected ({{count}})",
+  "science.addSelected_other": "Add selected ({{count}})",
   "science.confirmAnchor": "Confirm reference {{source}} · {{hash}}",
   "science.confirmProvenance": "Confirm only if this table was generated against this exact reference sequence.",
   "science.quoteSelection": "Quote selected residue",
