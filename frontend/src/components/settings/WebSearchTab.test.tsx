@@ -89,7 +89,7 @@ it("clears only the credential draft that was submitted", async () => {
   expect(key).toHaveValue("newer-key");
 });
 
-it("offers DeepSeek with Search/Fetch guidance and saves its own API key", async () => {
+it("offers DeepSeek with search guidance and saves its own API key", async () => {
   render(<SettingsDraftProvider><WebSearchTab /></SettingsDraftProvider>);
   const provider = await screen.findByRole("button", { name: /^Search provider:/ });
   fireEvent.pointerDown(provider); fireEvent.click(provider);

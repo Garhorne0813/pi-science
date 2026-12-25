@@ -2089,7 +2089,7 @@
   "settings.webSearch.saved": "设置已保存",
   "settings.webSearch.saveError": "无法保存联网搜索设置",
   "settings.webSearch.exaHelp": "Exa 支持免 API 密钥的公共搜索。",
-  "settings.webSearch.deepseekHelp": "DeepSeek 搜索和抓取共用一个密钥。抓取返回 Markdown，查询连同筛选条件最多 128 个 Unicode 字符。",
+  "settings.webSearch.deepseekHelp": "搜索使用 DeepSeek API Key。查询连同筛选条件最多 128 个 Unicode 字符。",
   "settings.native.scope": "新会话默认模型和当前会话模型分开管理。",
   "settings.native.capabilitySource": "悬停查看数据来源。刷新会保留人工修正。",
   "settings.native.clearSearch": "清除搜索",
