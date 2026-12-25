@@ -5,6 +5,7 @@ import { residueMapSchema } from "@pi-science/contracts/workbench";
 import { NEIGHBOR_RADIUS, type CoordinateHub, type SiteCopy } from "./hub";
 import { readBytes, type Observe } from "./data";
 import { trace } from "./trace";
+import { sha256Hex } from "@/lib/client/random-id";
 import { detectHomomer, type ChainResidue } from "./chains";
 
 type ResidueGroup = {
@@ -35,10 +36,7 @@ export async function linkStructure(
 ) {
   const input = await readBytes(url, signal, "mapping", observe);
   const mapping = residueMapSchema.parse(JSON.parse(new TextDecoder().decode(input)));
-  const hash = Array.from(
-    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))),
-    (n) => n.toString(16).padStart(2, "0"),
-  ).join("");
+  const hash = await sha256Hex(text);
   signal.throwIfAborted();
   if (hash !== mapping.sourceSha256) {
     hub.report(id, "stale", { key: "science.reason.mappingMismatch" });
