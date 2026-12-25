@@ -48,6 +48,7 @@ import { useRuntimeStore } from "@/lib/agent-runtime";
 import { useMessageQuoteStore } from "@/lib/conversation/message-quote";
 import { loadWorkbenchView, storeWorkbenchView, workbenchViewKey, cameraStorageKey } from "./view-state";
 import { sourceUrl, probe } from "./data";
+import { randomUUID } from "@/lib/client/random-id";
 
 type Entry = Extract<Inspector, { variant: "workbench" }>;
 type Summary = { id: string; revision: number; title: string };
@@ -55,7 +56,7 @@ export type WorkbenchEditState = { dirty: boolean; busy: boolean; canSave: boole
 
 function makePanel(path: string, sha256?: string) {
   return panelSchema.safeParse({
-    id: crypto.randomUUID(),
+    id: randomUUID(),
     source: { path, sha256, binding: sha256 ? "artifact" : "live" },
     viewerId: "science." + (scienceKind(path) ?? "msa"),
     settingsVersion: 1,
@@ -310,7 +311,7 @@ export default function ScientificWorkbench({
     return () => document.removeEventListener("visibilitychange", update);
   }, []);
   const [board, setBoard] = useState<SavedBoard>(() => ({
-    id: crypto.randomUUID(),
+    id: randomUUID(),
     revision: 0,
     spec: { title: data.title, template: "auto", panels: [] },
   }));
@@ -564,7 +565,7 @@ export default function ScientificWorkbench({
         ),
       ]),
     );
-    if (pending.current?.board !== board) pending.current = { board, request: crypto.randomUUID() };
+    if (pending.current?.board !== board) pending.current = { board, request: randomUUID() };
     const epoch = editEpoch.current;
     const saved = await apiRequest<SavedBoard | { id: string; revision: number; superseded?: boolean }>(api(), {
       method: "POST",
@@ -609,7 +610,7 @@ export default function ScientificWorkbench({
     setActive("");
     setError("");
     setBoard({
-      id: crypto.randomUUID(),
+      id: randomUUID(),
       revision: 0,
       spec: { title: data.title, template: "auto", panels: [] },
     });
@@ -730,7 +731,7 @@ export default function ScientificWorkbench({
   };
   const saveConflictCopy = () => {
     setCopyFrom({ id, revision });
-    setBoard({ ...board, id: crypto.randomUUID(), revision: 0 });
+    setBoard({ ...board, id: randomUUID(), revision: 0 });
     setConflict(false);
     markDirty();
   };
