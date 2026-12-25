@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, render, waitFor, cleanup, fireEvent } from "@testing-library/react";
+import { act, render, waitFor, cleanup, fireEvent, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, it, vi, expect } from "vitest";
 import { inspectorTabId, useUiStore } from "@/lib/ui/store";
 import ScientificWorkbench from "./Workbench";
@@ -43,6 +44,65 @@ it("does not fetch over supplied preview text", () => {
   render(<ViewerHost kind="table" filename="demo.csv" url="/unavailable" text="a,b" />);
   expect(request).not.toHaveBeenCalled();
 });
+it("retries the initial board load after StrictMode replays effects", async () => {
+  const id = crypto.randomUUID();
+  const panels = [
+    {
+      id: crypto.randomUUID(),
+      source: { path: "demo.csv", sha256: "a".repeat(64), binding: "artifact" },
+      viewerId: "science.table",
+      settingsVersion: 1,
+    },
+  ];
+  const api = vi.mocked(apiRequest);
+  const read = vi.mocked(readBytes);
+  read.mockResolvedValue(new TextEncoder().encode("value\n1").buffer);
+  let resolveFirst!: (value: unknown) => void;
+  let boardReads = 0;
+  api.mockImplementation(async (url) => {
+    if (!url.includes(id)) return [];
+    boardReads++;
+    if (boardReads === 1) {
+      return await new Promise((resolve) => {
+        resolveFirst = resolve;
+      });
+    }
+    return {
+      id,
+      revision: 1,
+      spec: { title: "strict mode board", template: "auto", panels },
+    };
+  });
+  const data = {
+    variant: "workbench" as const,
+    title: "test",
+    token: "strict-mode-load",
+    cwd: "project",
+    boardId: id,
+  };
+  try {
+    const view = render(
+      <StrictMode>
+        <ScientificWorkbench data={data} />
+      </StrictMode>,
+    );
+    await waitFor(() => expect(resolveFirst).toBeTypeOf("function"));
+    await act(async () => {
+      resolveFirst({
+        id,
+        revision: 1,
+        spec: { title: "stale strict mode response", template: "auto", panels },
+      });
+    });
+    await view.findByDisplayValue("strict mode board");
+    expect(boardReads).toBeGreaterThanOrEqual(2);
+    expect(within(view.container).queryByRole("alert")).toBeNull();
+  } finally {
+    cleanup();
+    api.mockReset();
+    read.mockReset();
+  }
+});
 
 it("refreshes clean boards on focus and protects drafts from remote revisions", async () => {
   const id = crypto.randomUUID(),
@@ -82,7 +142,7 @@ it("refreshes clean boards on focus and protects drafts from remote revisions", 
   fireEvent.change(input, { target: { value: "draft" } });
   revision++;
   fireEvent.focus(window);
-  await view.findByRole("alert");
+  await within(view.container).findByRole("alert");
   expect(view.getByDisplayValue("draft")).toBeTruthy();
   api.mockReset();
 });
@@ -109,7 +169,7 @@ it("rejects oversized supplied text without a request", () => {
       url="/unused"
     />,
   );
-  expect(view.getByRole("alert")).toBeTruthy();
+  expect(within(view.container).getByRole("alert")).toBeTruthy();
   expect(request).not.toHaveBeenCalled();
 });
 
@@ -148,7 +208,7 @@ it("evicts large hidden tabs, keeps the draft and saves a corrected table bindin
   api.mockImplementation(async (url, opts) => {
     if (opts?.method === "POST") {
       spec = JSON.parse(String(opts.body)).spec;
-      return { id, revision: ++revision };
+      return { id, revision: ++revision, spec };
     }
     return url.includes(id) ? { id, revision, spec } : [{ id, title: spec.title, revision }];
   });
@@ -189,4 +249,39 @@ it("evicts large hidden tabs, keeps the draft and saves a corrected table bindin
     api.mockReset();
     read.mockReset();
   }
+});
+
+it("accepts the committed save response without re-reading a newer board", async () => {
+  const id = crypto.randomUUID();
+  const panel = { id: crypto.randomUUID(), source: { path: "scores.csv", binding: "artifact", sha256: "a".repeat(64) },
+    viewerId: "science.table", settingsVersion: 1 };
+  const api = vi.mocked(apiRequest);
+  let committed = false;
+  const spec = { title: "original", template: "auto", panels: [panel] };
+  api.mockImplementation(async (url, options) => {
+    if (options?.method === "POST") {
+      committed = true;
+      return { id, revision: 2, spec: JSON.parse(String(options.body)).spec };
+    }
+    if (url.includes(id)) {
+      if (committed) throw new Error("Unexpected GET after commit");
+      return { id, revision: 1, spec };
+    }
+    return [{ id, revision: committed ? 2 : 1, title: "original" }];
+  });
+  const data = { variant: "workbench" as const, title: "test", token: "saved", boardId: id, cwd: "project" };
+  const tabId = inspectorTabId(data);
+  useUiStore.getState().openInspector(data);
+  const view = render(<ScientificWorkbench data={data} tabId={tabId} />);
+  const input = await view.findByDisplayValue("original");
+  fireEvent.change(input, { target: { value: "updated" } });
+  await act(async () => {
+    expect(await useUiStore.getState().inspectorEdits[tabId]!.save()).toBe(true);
+  });
+  expect(view.getByDisplayValue("updated")).toBeTruthy();
+  expect(useUiStore.getState().inspectorEdits[tabId]?.dirty).toBe(false);
+  expect(api.mock.calls.filter(([url, options]) => url.includes(id) && options?.method !== "POST")).toHaveLength(1);
+  cleanup();
+  useUiStore.getState().closeInspectorTab(tabId);
+  api.mockReset();
 });

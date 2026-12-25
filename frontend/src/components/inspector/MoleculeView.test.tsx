@@ -11,6 +11,8 @@ const viewerMocks = vi.hoisted(() => ({
   resize: vi.fn(),
   fitToViewport: vi.fn(),
   dispose: vi.fn(),
+  subscribe: vi.fn(),
+  unsubscribe: vi.fn(),
 }));
 
 vi.mock("@/lib/viewers/molstar", () => ({
@@ -22,10 +24,12 @@ describe("MoleculeView", () => {
     vi.clearAllMocks();
     viewerMocks.load.mockResolvedValue({ atomCount: 42, hasSequence: true, format: "pdb" });
     viewerMocks.applyStylePreset.mockResolvedValue(undefined);
+    viewerMocks.subscribe.mockReturnValue({ unsubscribe: viewerMocks.unsubscribe });
     viewerMocks.create.mockImplementation(async (target: HTMLElement) => {
       // Mol* creates the WebGL canvas inside the host element it is given.
       target.append(document.createElement("canvas"));
       return {
+        viewer: { plugin: { behaviors: { interaction: { click: { subscribe: viewerMocks.subscribe } } } } },
         load: viewerMocks.load,
         applyStylePreset: viewerMocks.applyStylePreset,
         resize: viewerMocks.resize,
@@ -79,7 +83,7 @@ describe("MoleculeView", () => {
       <MoleculeView
         filename="protein.pdb"
         text="ATOM"
-        hub={{ report } as never}
+        hub={{ report, recordPick: vi.fn(), pickedResidue: vi.fn() } as never}
         id="panel-1"
       />,
     );
@@ -89,8 +93,11 @@ describe("MoleculeView", () => {
         key: "science.reason.noMapping",
       }),
     );
+    expect(viewerMocks.subscribe).toHaveBeenCalledOnce();
+    expect(screen.queryByText(/Failed to load structure/)).not.toBeInTheDocument();
     report.mockClear();
     unmount();
+    expect(viewerMocks.unsubscribe).toHaveBeenCalledOnce();
     expect(report).toHaveBeenCalledWith("panel-1", undefined);
   });
 

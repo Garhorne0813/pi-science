@@ -4,6 +4,7 @@ import { AtSign, MoreHorizontal, Folder, FolderOpen, ChevronRight, ChevronDown, 
 import { useTranslation } from "react-i18next";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { cn, copyTextToClipboard, useUiStore } from "../../lib/ui";
+import { randomUUID } from "../../lib/client/random-id";
 import { pinnedFileInspector, previewKindForName } from "../../lib/artifacts";
 import { preloadTablePreview } from "../inspector/table-preview-loader";
 import { useLightweightPreview } from "../inspector/use-lightweight-preview";
@@ -1489,7 +1490,7 @@ export function FileBrowser({
       </div>
 
       {/* Context menu */}
-      {contextMenu && <FileContextMenu onWorkbench={()=>{openInspector({variant:"workbench",cwd,path:contextMenu.entry.path,title:t("science.title"),token:crypto.randomUUID()});setContextMenu(null)}} entry={contextMenu.entry} referenced={referencedPaths.has(contextMenu.entry.path)} point={contextMenu.point} onClose={() => setContextMenu(null)} onToggleReference={canReference ? () => toggleReferenceEntry(contextMenu.entry) : undefined} onCopy={(text) => void copyToClipboard(text)} onCopyAbsolutePath={() => void copyToClipboard(absoluteWorkspacePath(cwd, contextMenu.entry.path))} onDownload={() => void downloadEntry(contextMenu.entry)} onReveal={() => void revealEntry(contextMenu.entry)} onCreateFile={() => startCreate("file", contextMenu.entry)} onCreateFolder={() => startCreate("dir", contextMenu.entry)} onRename={() => startRename(contextMenu.entry)} onDelete={() => void deleteEntry(contextMenu.entry)} />}
+      {contextMenu && <FileContextMenu onWorkbench={()=>{openInspector({variant:"workbench",cwd,path:contextMenu.entry.path,title:t("science.title"),token:randomUUID()});setContextMenu(null)}} entry={contextMenu.entry} referenced={referencedPaths.has(contextMenu.entry.path)} point={contextMenu.point} onClose={() => setContextMenu(null)} onToggleReference={canReference ? () => toggleReferenceEntry(contextMenu.entry) : undefined} onCopy={(text) => void copyToClipboard(text)} onCopyAbsolutePath={() => void copyToClipboard(absoluteWorkspacePath(cwd, contextMenu.entry.path))} onDownload={() => void downloadEntry(contextMenu.entry)} onReveal={() => void revealEntry(contextMenu.entry)} onCreateFile={() => startCreate("file", contextMenu.entry)} onCreateFolder={() => startCreate("dir", contextMenu.entry)} onRename={() => startRename(contextMenu.entry)} onDelete={() => void deleteEntry(contextMenu.entry)} />}
     </div>
   );
 }

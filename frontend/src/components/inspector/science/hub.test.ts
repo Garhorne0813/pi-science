@@ -185,7 +185,7 @@ it("broadcasts an explicit clear even when no shared selection is current", () =
   expect(status).toHaveBeenCalledWith("target", undefined);
 });
 
-it("aggregates and deduplicates site copies from described providers", () => {
+it("keeps same numbered residues in different structure panels distinct", () => {
   const hub = new CoordinateHub(() => {});
   const onSites = vi.fn();
   const off = hub.subscribeSites(onSites);
@@ -200,8 +200,10 @@ it("aggregates and deduplicates site copies from described providers", () => {
   hub.describe("molecule", (ref) => (ref === 219 ? [copyA, { ...copyA, chain: "B" }] : []));
   expect(hub.sites(219)).toHaveLength(2);
   expect(onSites).toHaveBeenCalledTimes(1);
-  hub.describe("table", (ref) => (ref === 219 ? [copyA] : []));
-  expect(hub.sites(219).map((copy) => copy.chain)).toEqual(["A", "B"]);
+  hub.describe("table", (ref) => (ref === 219 ? [{ ...copyA, residueName: "ALA" }] : []));
+  expect(hub.sites(219).map((copy) => [copy.panelId, copy.chain, copy.residueName])).toEqual([
+    ["molecule", "A", "ASP"], ["molecule", "B", "ASP"], ["table", "A", "ALA"],
+  ]);
   hub.describe("molecule", undefined);
   hub.describe("table", undefined);
   expect(hub.sites(219)).toEqual([]);
@@ -271,4 +273,16 @@ it("disables multi-chain mode with a reason for non-homomers and single mapped c
     homomerEligible: false,
     homomerReason: { key: "science.reason.multiNeedsCopies" },
   });
+});
+
+it("restores a persisted selection only for its exact reference hash", () => {
+  const hub = new CoordinateHub(() => {});
+  hub.restoreSelection({ hash: "matching", pos: 219, mode: "single", chain: "A" });
+  const receive = vi.fn();
+  hub.bind("structure", receive, "matching");
+  expect(receive).toHaveBeenCalledWith(expect.objectContaining({ intent: "select", keys: [219] }));
+  const mismatched = vi.fn();
+  hub.bind("other", mismatched, "different");
+  expect(mismatched).not.toHaveBeenCalledWith(expect.objectContaining({ keys: [219] }));
+  expect(hub.currentEvent()).toBeUndefined();
 });

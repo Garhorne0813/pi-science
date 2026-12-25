@@ -1,4 +1,4 @@
-import { Suspense, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { parseTableFile, canChart } from "@/lib/shared";
 import { getLoadedTablePreview, LazyTablePreview } from "./table-preview-loader";
@@ -18,6 +18,11 @@ export function TableView({
 }: ViewerProps & { text: string }) {
   const { t } = useTranslation();
   const table = useMemo(() => parseTableFile(filename, text), [filename, text]);
+  useEffect(() => {
+    if (!hub || !id) return;
+    hub.describeTable(id, table.columns.filter((column, index, all) => all.indexOf(column) === index && all.lastIndexOf(column) === index));
+    return () => hub.describeTable(id);
+  }, [table, hub, id]);
   const [view, setView] = useState<"table" | "chart">("table");
   const chartable = canChart(table);
   // Lock the component reference for this TableView instance inside a stable
