@@ -3,7 +3,7 @@ import { stat } from "node:fs/promises";
 import { verifyWorkbench } from "../../runtime/agent/workbench-grant.js";
 import { AgentSessionRegistry } from "../../runtime/agent/agent-session-registry.js";
 import type { ConversationEventHub } from "../../runtime/events/conversation-event-hub.js";
-import { viewers, inputKind, inputLimitMiB, type ScienceKind } from "@pi-science/contracts/viewers";
+import { viewers, inputKind, inputLimitMiB, isSnapshotReadableText, type ScienceKind } from "@pi-science/contracts/viewers";
 import { command, compileWorkbench } from "./workbench-compiler.js";
 import type { FastifyReply, FastifyInstance } from "fastify";
 import {
@@ -207,7 +207,7 @@ export function registerWorkbenchRoutes(
     if (action.name === "workbench_read_snapshot") {
       const { workbench_id, revision, path, sha256, offset } = action.input;
       // Only text-based scientific inputs; do not expose binary or unbounded content.
-      if (!/\.(pdb|cif|mmcif|a3m|aln|fa|faa|fasta|fna|csv|tsv|json|txt)$/i.test(path))
+      if (!isSnapshotReadableText(path))
         return reply.code(422).send({ error: "Snapshot is not a supported text input" });
       const authorized = await db.get<{ path: string }>(
         "SELECT i.path FROM workbench_snapshot_inputs i JOIN scientific_workbenches b ON b.project_id=i.project_id AND b.id=i.board_id WHERE i.project_id=? AND i.board_id=? AND i.revision=? AND i.path=? AND i.sha256=?",
