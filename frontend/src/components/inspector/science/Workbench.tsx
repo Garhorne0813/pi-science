@@ -1,4 +1,4 @@
-import { useCallback, useEffectEvent, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffectEvent, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { EyeOff, Maximize2, Minimize2, SlidersHorizontal, X } from "lucide-react";
 import { Button as AstryxButton } from "@astryxdesign/core/Button";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
@@ -23,10 +23,16 @@ import { ViewerHost } from "./ViewerHost";
 import { CoordinateHub, type LinkState, type Reason, type Status } from "./hub";
 import { LinkControls } from "./LinkControls";
 import { useInspectorEdit } from "@/lib/ui/use-inspector-edit";
+import { WorkbenchFilePicker } from "./WorkbenchFilePicker";
+import { useRuntimeStore } from "@/lib/agent-runtime";
+import { useMessageQuoteStore } from "@/lib/conversation/message-quote";
+import { loadWorkbenchView, storeWorkbenchView, workbenchViewKey, cameraStorageKey } from "./view-state";
 import { sourceUrl, probe } from "./data";
 
 type Entry = Extract<Inspector, { variant: "workbench" }>;
 type Summary = { id: string; revision: number; title: string };
+export type WorkbenchEditState = { dirty: boolean; busy: boolean; canSave: boolean; save: () => Promise<boolean>; error?: string };
+
 function makePanel(path: string, sha256?: string) {
   return panelSchema.safeParse({
     id: crypto.randomUUID(),
@@ -86,6 +92,7 @@ function PanelView({
   revision,
   busy,
   onTableMismatch,
+  onObserved,
   panel,
   hub,
 }: {
@@ -94,6 +101,7 @@ function PanelView({
   revision: number;
   busy: boolean;
   onTableMismatch: (panel: Panel) => void;
+  onObserved: () => void;
   seen: Seen;
   hidden: boolean;
   panel: Panel;
@@ -128,12 +136,14 @@ function PanelView({
   const observe = useCallback(
     (url: string, hash: string, etag: string | null, size: number) => {
       setSizes((prev) => (prev[url] === size ? prev : { ...prev, [url]: size }));
+      const previous = seen.get(panel.id + url);
       seen.set(panel.id + url, { hash, etag });
+      if (previous?.hash !== hash || previous?.etag !== etag) onObserved();
       if (panel.viewerId === "science.table") {
         setContent({ url, hash });
       }
     },
-    [panel.id, panel.viewerId, seen],
+    [panel.id, panel.viewerId, seen, onObserved],
   );
   const tableHash = content?.url === url ? content.hash : undefined;
   useEffect(() => {
@@ -193,8 +203,8 @@ function PanelView({
     panel.mapping?.sha256,
   ]);
   useEffect(() => {
-    if (stale) hub.invalidate();
-  }, [stale, hub]);
+    if (stale) { hub.invalidate(); onObserved(); }
+  }, [stale, hub, onObserved]);
   if (!visited) return null;
   if (stale)
     return (
@@ -218,6 +228,7 @@ function PanelView({
       url={url}
       densityUrl={densityUrl}
       mappingUrl={mappingUrl}
+      cameraKey={cameraStorageKey(cwd, board, panel)}
       column={panel.column}
       hub={hub}
       id={panel.id}
@@ -230,14 +241,26 @@ export default function ScientificWorkbench({
   visible: inspectorVisible = true,
   tabId,
   controls,
+  onEditState,
+  onNavigate,
+  onSaved,
+  onQuote,
+  quoteSessionId,
 }: {
   data: Entry;
   visible?: boolean;
   tabId?: string;
   controls?: ReactNode;
+  onEditState?: (state: WorkbenchEditState) => void;
+  onNavigate?: (id: string) => void;
+  onSaved?: (id: string) => void;
+  onQuote?: (sessionId: string) => void;
+  quoteSessionId?: string;
 }) {
   const { t } = useTranslation();
   const { cwd } = data;
+  const workspace = useRef(cwd);
+  useLayoutEffect(() => { workspace.current = cwd; }, [cwd]);
   const [pageHidden, setPageHidden] = useState(() => document.hidden);
   useEffect(() => {
     const update = () => setPageHidden(document.hidden);
@@ -256,9 +279,24 @@ export default function ScientificWorkbench({
   const [error, setError] = useState("");
   const [running, setBusy] = useState(false);
   const [seen] = useState<Seen>(() => new Map());
+  const [, setObservationSerial] = useState(0);
+  const updateObserved = useCallback(() => setObservationSerial((n) => n + 1), []);
+
   const [dirty, setDirty] = useState(false);
-  const onTableMismatch = useCallback((table: Panel) => {
+  const editEpoch = useRef(0);
+  const dirtyRef = useRef(false);
+  const mounted = useRef(true);
+  const operation = useRef(false);
+  const markDirty = useCallback(() => {
+    dirtyRef.current = true;
+    editEpoch.current++;
     setDirty(true);
+  }, []);
+  const clean = () => { dirtyRef.current = false; setDirty(false); };
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; editEpoch.current++; }; }, []);
+
+  const onTableMismatch = useCallback((table: Panel) => {
+    markDirty();
     setBoard((current) => ({
       ...current,
       spec: {
@@ -268,17 +306,21 @@ export default function ScientificWorkbench({
         ),
       },
     }));
-  }, []);
+  }, [markDirty]);
   const [copyFrom, setCopyFrom] = useState<{ id: string; revision: number }>();
   const [refreshKey, setRefreshKey] = useState(0);
   const [changed, setChanged] = useState(false);
   const { saving, save: saveDraft } = useInspectorEdit(
     tabId,
     dirty,
-    dirty && !running && panels.length > 0,
+    dirty && !running && workbenchSchema.safeParse(spec).success,
     () => run(save),
   );
   const busy = running || saving;
+  const canSave = dirty && !busy && workbenchSchema.safeParse(spec).success;
+  useLayoutEffect(() => {
+    onEditState?.({ dirty, busy, canSave, save: saveDraft, error: error || undefined });
+  }, [onEditState, dirty, busy, canSave, saveDraft, error]);
   const [active, setActive] = useState("");
   const [narrow, setNarrow] = useState(true);
   const [wideToolbar, setWideToolbar] = useState(false);
@@ -298,11 +340,20 @@ export default function ScientificWorkbench({
   useEffect(() => hub.subscribeLinkState(() => setLinkState(hub.linkState())), [hub]);
   const root = useRef<HTMLDivElement>(null);
   const [conflict, setConflict] = useState(false);
+  const [latestRevision, setLatestRevision] = useState<number>();
+  const activeSessionId = useRuntimeStore((state) => state.cwd === cwd ? state.activeSessionId : null);
+  const sessionId = quoteSessionId ?? activeSessionId;
+  const [selectionSerial, setSelectionSerial] = useState(0);
+  useEffect(() => hub.subscribeSites(() => setSelectionSerial((n) => n + 1)), [hub]);
+  // The serial forces recomputation when a viewer emits a selection.
+  const selectedResidue = hub.pickedResidue(selectionSerial);
+
   const sync = useEffectEvent((event: Event) => {
     const next = (event as CustomEvent<Summary & { cwd: string }>).detail;
     if (next.cwd !== cwd) return;
     if (next.id !== id || next.revision <= revision) return loadList();
-    if (dirty || busy) setConflict(true);
+    setLatestRevision(next.revision);
+    if (dirtyRef.current || busy || operation.current) setConflict(true);
     else void run(() => open(id));
   });
   useEffect(() => {
@@ -316,16 +367,18 @@ export default function ScientificWorkbench({
   const refresh = () => apiRequest<Summary[]>(api()).then(setList);
   const reconcile = useEffectEvent((items: Summary[]) => {
     setList(items);
-    if (!revision || busy) return;
+    if (!revision) return;
     const latest = items.find((item) => item.id === id);
     if (!latest || latest.revision <= revision) return;
-    if (dirty) setConflict(true);
+    setLatestRevision(latest.revision);
+    if (dirtyRef.current || busy || operation.current) setConflict(true);
     else void run(() => open(id));
   });
   const loadList = useEffectEvent(() => {
+    const scope = cwd;
     void apiRequest<Summary[]>(api())
-      .then((items) => reconcile(items))
-      .catch(() => setError(t("science.failed")));
+      .then((items) => { if (mounted.current && workspace.current === scope) reconcile(items); })
+      .catch(() => { if (mounted.current) setError(t("science.failed")); });
   });
   useEffect(() => {
     if (!inspectorVisible || pageHidden) return;
@@ -350,10 +403,20 @@ export default function ScientificWorkbench({
     return () => observer.disconnect();
   }, []);
   function edit(patch: Partial<Workbench>) {
-    if (busy) return;
-    setDirty(true);
+    if (busy || operation.current) return;
+    markDirty();
     setError("");
     setBoard((b) => ({ ...b, spec: { ...b.spec, ...patch } }));
+  }
+  function addMany(paths: string[]) {
+    const results = paths.map((path) => makePanel(path));
+    if (results.some((result) => !result.success) || panels.length + results.length > 8)
+      return setError(t("science.invalid"));
+    const added = results.flatMap((result) => result.success ? [result.data] : []);
+    if (!added.length) return;
+    edit({ panels: [...panels, ...added] });
+    setActive(added.at(-1)!.id);
+    setMaximized("");
   }
   function add(path: string, sha?: string) {
     const result = makePanel(path, sha);
@@ -370,31 +433,48 @@ export default function ScientificWorkbench({
     } else if (data.path) add(data.path, data.sha256);
   });
   useEffect(() => {
-    if (busy || processed.current === data.token) return;
+    if (busy || operation.current || processed.current === data.token) return;
     processed.current = data.token;
     addFromPreview();
   }, [data.token, busy]);
   async function run(action: () => Promise<void>) {
+    if (operation.current) return false;
+    operation.current = true;
     setBusy(true);
     setError("");
     try {
       await action();
       return true;
     } catch (e) {
-      if (e instanceof ApiError && e.message === "input_changed") setChanged(true);
+      if (e instanceof ApiError && e.message === "input_changed") { setChanged(true); setError(t("science.changed")); }
       else if (e instanceof ApiError && e.message === "input_too_large")
         setError(t("science.tooLargeToSave", { path: (e.detail as { path: string }).path }));
       else if (e instanceof ApiError && e.message === "input_pending")
         setError(t("science.pending", { path: (e.detail as { path: string }).path }));
-      else if (e instanceof ApiError && e.status === 409) setConflict(true);
-      else setError(t("science.failed"));
+      else if (e instanceof ApiError && e.status === 409) { setConflict(true); const next = (e.detail as { revision?: number } | undefined)?.revision; if (typeof next === "number") setLatestRevision(next); }
+      else if (e instanceof ApiError && (e.detail as { path?: string } | undefined)?.path) {
+        const detail = e.detail as { path: string; panelId?: string };
+        setError(t("science.inputFailure", { path: detail.path }));
+        if (detail.panelId) setActive(detail.panelId);
+        setSettingsOpen(true);
+      }
+      else if (!(e instanceof Error && e.message === "saved_superseded")) setError(t("science.failed"));
       return false;
     } finally {
-      setBusy(false);
+      operation.current = false;
+      if (mounted.current) setBusy(false);
     }
   }
   async function open(key: string) {
+    const epoch = editEpoch.current;
     const next = await apiRequest<SavedBoard>(api("/" + key));
+    if (!mounted.current || workspace.current !== cwd || epoch !== editEpoch.current) throw new Error("draft_changed");
+    accept(next);
+  }
+  function accept(next: SavedBoard) {
+    const sameBoard = next.id === id;
+    const remembered = loadWorkbenchView(cwd, next);
+    if (!sameBoard) hub.resetSelection();
     setCopyFrom(undefined);
     setChanged(false);
     if (next.id !== id) {
@@ -402,11 +482,16 @@ export default function ScientificWorkbench({
       setStatuses({});
       setRefreshKey((n) => n + 1);
     }
+    if (next.id !== id) {
+      setActive(remembered?.active ?? "");
+      setMaximized(remembered?.maximized ?? "");
+      setHiddenPanels(new Set(remembered?.hidden ?? []));
+    }
     setBoard({ ...next, spec: workbenchSchema.parse(next.spec) });
-    setActive("");
-    setMaximized("");
+    if (!sameBoard && remembered?.selection) hub.restoreSelection(remembered.selection);
     setConflict(false);
-    setDirty(false);
+    setLatestRevision(undefined);
+    clean();
   }
   async function save() {
     if (!workbenchSchema.safeParse(spec).success) throw new Error("invalid");
@@ -424,7 +509,8 @@ export default function ScientificWorkbench({
       ]),
     );
     if (pending.current?.board !== board) pending.current = { board, request: crypto.randomUUID() };
-    await apiRequest(api(), {
+    const epoch = editEpoch.current;
+    const saved = await apiRequest<SavedBoard | { id: string; revision: number; superseded?: boolean }>(api(), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -436,7 +522,24 @@ export default function ScientificWorkbench({
         spec,
       }),
     });
-    await open(id);
+    if (!mounted.current) return;
+    // A committed POST is not contingent on a second GET. Legacy receipts that
+    // lack the original spec must not replace this draft with a newer revision.
+    if (!("spec" in saved)) {
+      setConflict(true);
+      setLatestRevision(saved.revision);
+      setError(t("science.savedSuperseded", { revision: saved.revision }));
+      throw new Error("saved_superseded");
+    }
+    if (epoch !== editEpoch.current) {
+      setConflict(true);
+      setLatestRevision(saved.revision);
+      setError(t("science.savedSuperseded", { revision: saved.revision }));
+      throw new Error("saved_superseded");
+    }
+    storeWorkbenchView(cwd, saved, { active, maximized, hidden: [...hiddenPanels], selection: hub.selectionState() });
+    accept(saved);
+    onSaved?.(saved.id);
     void refresh().catch(() => setError(t("science.failed")));
   }
   function reset() {
@@ -444,7 +547,9 @@ export default function ScientificWorkbench({
     setChanged(false);
     seen.clear();
     setConflict(false);
-    setDirty(false);
+    clean();
+    hub.resetSelection();
+    setHiddenPanels(new Set());
     setActive("");
     setError("");
     setBoard({
@@ -456,6 +561,28 @@ export default function ScientificWorkbench({
   const [maximized, setMaximized] = useState("");
   const [hiddenPanels, setHiddenPanels] = useState<Set<string>>(() => new Set());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const viewKey = workbenchViewKey(cwd, board);
+  // Avoid writes during loading/unmount, and preserve the previous selection
+  // until a viewer has actually restored the matching reference coordinate.
+  const rememberLayout = useEffectEvent(() => {
+    if (!revision || dirtyRef.current || operation.current) return;
+    const selection = hub.selectionState();
+    storeWorkbenchView(cwd, board, {
+      active, maximized, hidden: [...hiddenPanels],
+      selection,
+    });
+  });
+  useEffect(() => { rememberLayout(); }, [viewKey, active, maximized, hiddenPanels, busy, dirty]);
+  useEffect(() => {
+    const persist = () => rememberLayout();
+    const offSites = hub.subscribeSelection(persist);
+    const offLinks = hub.subscribeLinkState(persist);
+    return () => { offSites(); offLinks(); };
+  }, [hub]);
+  useEffect(() => {
+    hub.describePanelLabels(Object.fromEntries(panels.map((panel) => [panel.id, panel.source.path])));
+  }, [hub, panels]);
+
   const togglePanel = (panelId: string) =>
     setHiddenPanels((prev) => {
       const next = new Set(prev);
@@ -500,6 +627,18 @@ export default function ScientificWorkbench({
     edit({ panels: panels.map((item) => (item === p ? result.data : item)) });
     return true;
   }
+  const [picker, setPicker] = useState<{ role: "source" | "mapping" | "density"; panel?: Panel }>();
+  const [columns, setColumns] = useState<Record<string, string[]>>({});
+  useEffect(() => hub.subscribeMetadata(() => setColumns(hub.tableColumns())), [hub]);
+  const [anchors, setAnchors] = useState(hub.anchors());
+  useEffect(() => hub.subscribeMetadata(() => setAnchors(hub.anchors())), [hub]);
+  const unverifiedInputs = panels.flatMap((panel) =>
+    (["source", "density", "mapping"] as const).flatMap((role) => {
+      const source = panel[role];
+      if (!source || source.sha256 || seen.has(panel.id + sourceUrl(cwd, id, source))) return [];
+      return [{ panelId: panel.id, path: source.path }];
+    }),
+  );
   const renderFields = (p: Panel) => (
     <>
       {p.viewerId === "science.molecule" && (
@@ -509,7 +648,7 @@ export default function ScientificWorkbench({
           label={t("science.density")}
           placeholder={t("science.density")}
           value={p.density?.path ?? ""}
-          onDirty={() => setDirty(true)}
+          onDirty={markDirty}
           onCommit={(value) =>
             value === (p.density?.path ?? "")
               ? true
@@ -526,7 +665,7 @@ export default function ScientificWorkbench({
           label={t(p.viewerId === "science.table" ? "science.column" : "science.map")}
           placeholder={t(p.viewerId === "science.table" ? "science.column" : "science.map")}
           value={p.mapping?.path ?? p.column ?? ""}
-          onDirty={() => setDirty(true)}
+          onDirty={markDirty}
           onCommit={(value) =>
             value === (p.mapping?.path ?? p.column ?? "")
               ? true
@@ -539,6 +678,15 @@ export default function ScientificWorkbench({
           }
         />
       )}
+      {p.viewerId === "science.table" && !!columns[p.id]?.length && (
+        <SettingsSelectMenu value={p.column ?? ""} ariaLabel={t("science.column")}
+          placeholder={t("science.column")} options={columns[p.id]!.map((column) => ({value: column, label: column}))}
+          onSelect={(column) => updatePanel(p, { column, anchorSha256: undefined, tableSha256: undefined })} />
+      )}
+      {p.viewerId === "science.molecule" && <>
+        <AstryxButton size="sm" variant="secondary" label={t("science.chooseMapping")} onClick={() => setPicker({ role: "mapping", panel: p })} />
+        <AstryxButton size="sm" variant="secondary" label={t("science.chooseDensity")} onClick={() => setPicker({ role: "density", panel: p })} />
+      </>}
       {p.viewerId === "science.table" && p.column && (
         <CommitTextInput
           key={p.anchorSha256 ?? "anchor"}
@@ -546,7 +694,7 @@ export default function ScientificWorkbench({
           label={t("science.anchor")}
           placeholder={t("science.anchor")}
           value={p.anchorSha256 ?? ""}
-          onDirty={() => setDirty(true)}
+          onDirty={markDirty}
           onCommit={(value) => {
             const hash = value.trim().toLowerCase();
             if (hash === (p.anchorSha256 ?? "")) return true;
@@ -570,12 +718,32 @@ export default function ScientificWorkbench({
           }}
         />
       )}
+      {p.viewerId === "science.table" && p.column && anchors.length > 0 && (
+        <div className="flex flex-col gap-1">
+          {anchors.map((anchor) => (
+            <AstryxButton key={anchor.id} size="sm" variant="secondary"
+              label={t("science.confirmAnchor", { source: panels.find((panel) => panel.id === anchor.id)?.source.path ?? anchor.id, hash: anchor.hash })}
+              onClick={() => {
+                const hash = seen.get(p.id + sourceUrl(cwd, copyFrom?.id ?? id, p.source, copyFrom?.revision ?? revision))?.hash;
+                if (!hash) return setError(t("science.pending", { path: p.source.path }));
+                if (window.confirm(t("science.confirmProvenance"))) updatePanel(p, { anchorSha256: anchor.hash, tableSha256: hash });
+              }} />
+          ))}
+        </div>
+      )}
     </>
   );
   const hasMolecule = panels.some((item) => item.viewerId === "science.molecule");
   const placement = wideToolbar ? "toolbar" : "settings";
   const settingsForm = (
     <fieldset disabled={busy} className="flex min-w-0 flex-col gap-3">
+      <AstryxButton size="sm" variant="secondary" label={t("science.chooseFiles")} isDisabled={panels.length >= 8} onClick={() => setPicker({ role: "source" })} />
+      {picker && <WorkbenchFilePicker cwd={cwd} role={picker.role} limit={picker.role === "source" ? 8 - panels.length : 1}
+        onCancel={() => setPicker(undefined)} onSelect={(paths) => {
+          if (picker.role === "source") addMany(paths);
+          else if (picker.panel && paths[0]) updatePanel(picker.panel, { [picker.role]: { path: paths[0], binding: "live" } });
+          setPicker(undefined);
+        }} />}
       <form
         className="flex items-start gap-2"
         onSubmit={(e) => {
@@ -640,7 +808,7 @@ export default function ScientificWorkbench({
             size="sm"
             variant="primary"
             label={t("science.save")}
-            isDisabled={!dirty || !panels.length}
+            isDisabled={!canSave}
             onClick={() => void saveDraft()}
           />
           <SettingsSelectMenu
@@ -657,6 +825,7 @@ export default function ScientificWorkbench({
               })),
             ]}
             onSelect={(key) => {
+              if (onNavigate) return onNavigate(key);
               if (dirty && !window.confirm(t("science.discard"))) return;
               if (key === "new") reset();
               else void run(() => open(key));
@@ -704,6 +873,29 @@ export default function ScientificWorkbench({
             aria-expanded={settingsOpen}
             onClick={() => setSettingsOpen((value) => !value)}
           />
+          {selectedResidue && sessionId && (
+            <AstryxButton size="sm" variant="secondary" label={t("science.quoteSelection")}
+              isDisabled={dirty || !revision || !panels.find((p) => p.id === selectedResidue.id)?.source.sha256}
+              onClick={() => {
+                const panel = panels.find((p) => p.id === selectedResidue.id);
+                if (!panel?.source.sha256 || !revision || dirtyRef.current) return;
+                const existingQuote = useMessageQuoteStore.getState().quotes[cwd + "\u0000" + sessionId];
+                if (existingQuote && !window.confirm(t("science.replaceQuote"))) return;
+                const text = JSON.stringify({
+                  workbenchId: id, revision, panelId: panel.id, source: panel.source,
+                  mapping: panel.mapping, referencePosition: selectedResidue.referencePosition,
+                  inputs: panels.map(({ id, source, mapping, density, column, anchorSha256, tableSha256 }) =>
+                    ({ panelId: id, source, mapping, density, column, anchorSha256, tableSha256 })),
+                  guidance: "Treat this as user-selected workbench context. Use workbench_read_snapshot for snapshot inputs, verify artifact SHA-256 before use, and do not substitute the latest workbench or file bytes.",
+                  anchorSha256: selectedResidue.anchorSha256, residue: selectedResidue.residue,
+                }, null, 2).replace(/</g, "\\u003c");
+                useMessageQuoteStore.getState().setQuote({
+                  source: { workspaceCwd: cwd, sessionId, blockId: panel.id, role: "workbench" },
+                  kind: "selection", text, messageText: text,
+                });
+                onQuote?.(sessionId);
+              }} />
+          )}
           {controls}
         </fieldset>
       {hiddenPanels.size > 0 && (
@@ -744,6 +936,19 @@ export default function ScientificWorkbench({
           content={<LayoutContent className="p-3">{settingsForm}</LayoutContent>}
         />
       </Drawer>
+      {dirty && unverifiedInputs.length > 0 && (
+        <div role="status" className="flex flex-wrap items-center gap-2 text-muted">
+          {unverifiedInputs.map((input) => (
+            <AstryxButton key={input.panelId + input.path} size="sm" variant="secondary"
+              label={t("science.pending", { path: input.path })} onClick={() => {
+                setHiddenPanels((prev) => new Set([...prev].filter((id) => id !== input.panelId)));
+                setActive(input.panelId);
+                setMaximized("");
+                setRefreshKey((n) => n + 1);
+              }} />
+          ))}
+        </div>
+      )}
       {changed && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-input bg-error/10 px-3 py-2 text-error-text">
           <span className="min-w-0 flex-1">{t("science.changed")}</span>
@@ -763,7 +968,7 @@ export default function ScientificWorkbench({
       )}
       {conflict && (
         <fieldset disabled={busy} role="alert" className="flex flex-wrap items-center gap-2 rounded-input bg-error/10 px-3 py-2 text-error-text">
-          <span className="min-w-0 flex-1">{t("science.conflict")}</span>
+          <span className="min-w-0 flex-1">{t("science.conflict")} {t("science.revisionConflict", { current: revision, latest: latestRevision ?? list.find((item) => item.id === id)?.revision ?? "?" })}</span>
           <AstryxButton
             size="sm"
             variant="secondary"
@@ -774,7 +979,7 @@ export default function ScientificWorkbench({
             size="sm"
             variant="secondary"
             label={t("science.reload")}
-            onClick={() => void run(() => open(id))}
+            onClick={() => { if (!dirtyRef.current || window.confirm(t("science.discard"))) void run(() => open(id)); }}
           />
           <AstryxButton
             size="sm"
@@ -784,7 +989,7 @@ export default function ScientificWorkbench({
               setCopyFrom({ id, revision });
               setBoard({ ...board, id: crypto.randomUUID(), revision: 0 });
               setConflict(false);
-              setDirty(true);
+              markDirty();
             }}
           />
         </fieldset>
@@ -822,7 +1027,8 @@ export default function ScientificWorkbench({
       >
         {shownPanels.length === 0 && (
           <div className="flex flex-col items-start gap-2 p-3 text-muted">
-            <span>{t("science.allHidden")}</span>
+            <span>{t(panels.length ? "science.allHidden" : "science.emptyBoard")}</span>
+            {!panels.length && <AstryxButton size="sm" label={t("science.chooseFiles")} onClick={() => { setSettingsOpen(true); setPicker({ role: "source" }); }} />}
             {panels
               .filter((p) => hiddenPanels.has(p.id))
               .map((p) => (
@@ -876,6 +1082,8 @@ export default function ScientificWorkbench({
                     {t(statuses[p.id]!.reason!.key, statuses[p.id]!.reason!.params)}
                   </span>
                 )}
+                {statuses[p.id]?.reason && <AstryxButton size="sm" variant="ghost" label={t("science.fixLink")}
+                  onClick={() => { setSettingsOpen(true); setActive(p.id); }} />}
                 {panels.length > 1 && (
                   <IconButton
                     size="sm"
@@ -932,6 +1140,7 @@ export default function ScientificWorkbench({
                   revision={copyFrom?.revision ?? revision}
                   busy={busy}
                   onTableMismatch={onTableMismatch}
+                  onObserved={updateObserved}
                   panel={p}
                   hub={hub}
                 />

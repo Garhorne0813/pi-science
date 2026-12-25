@@ -160,6 +160,15 @@ it("pins project bytes across restart, serializes retries and guards revisions a
       expect(result.statusCode).toBe(409);
       expect(result.json().error).toBe("input_changed");
     }
+    const invalidMapping = await save({
+      ...payload, id: randomUUID(), request_id: randomUUID(),
+      observed: { [panelId]: { source: digest("structure"), mapping: digest("new mapping") } },
+      spec: { ...payload.spec, panels: [{
+        ...payload.spec.panels[0], source: { path: "model.pdb" }, viewerId: "science.molecule",
+        mapping: { path: "map.json" },
+      }] },
+    });
+    expect(invalidMapping.statusCode).toBe(422);
     const pending = await save({ ...payload, observed: {} });
     expect(pending.statusCode).toBe(422);
     expect(pending.json()).toEqual({ error: "input_pending", path });
@@ -171,6 +180,13 @@ it("pins project bytes across restart, serializes retries and guards revisions a
     const [a, b] = await Promise.all([save(payload), save(payload)]);
     expect(a.statusCode, a.body).toBe(200);
     expect(a.json()).toEqual(b.json());
+    expect(a.json()).toMatchObject({ id: payload.id, revision: 1, spec: { panels: [{ source: { sha256: digest("abcdefgh"), binding: "snapshot" } }] } });
+    const snapshot = { name: "workbench_read_snapshot", input: {
+      workbench_id: payload.id, revision: 1, path, sha256: digest("abcdefgh"),
+    } };
+    expect((await agent(snapshot)).json()).toMatchObject({ text: "abcdefgh", next_offset: null });
+    expect((await agent({ ...snapshot, input: { ...snapshot.input, revision: 2 } })).statusCode).toBe(404);
+    expect((await agent(snapshot, "child")).statusCode).toBe(403);
     expect((await save({ ...payload, request_id: randomUUID() })).statusCode).toBe(409);
     expect((await save({ ...payload, expected_revision: 1 })).statusCode).toBe(409);
     await writeFile(join(cwd, path), "changed");

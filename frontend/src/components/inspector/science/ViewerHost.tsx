@@ -17,6 +17,7 @@ export interface ViewerProps {
   column?: string;
   densityUrl?: string;
   mappingUrl?: string;
+  cameraKey?: string;
 }
 type Loaded = ViewerProps & { text: string; bytes: ArrayBuffer };
 const registry: Record<ScienceKind, { View: ComponentType<Loaded>; webgl?: boolean }> = {

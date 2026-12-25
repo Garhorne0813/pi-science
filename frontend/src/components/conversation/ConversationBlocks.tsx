@@ -96,7 +96,7 @@ function UserMessage({ block, scope }: { block: UserMessageBlock; scope: Message
           the model received is what the transcript shows. */}
       {quoted.map((item, index) => <div key={index} className="max-w-full rounded-input border-l-2 border-accent/40 bg-surface-2/60 px-2 py-1 text-left">
         <div className="text-[10px] text-accent">
-          {item.role === "user" ? t("conversation.quoteCardFromUser") : t("conversation.quoteCardFromAgent")}
+          {item.role === "workbench" ? t("science.quoteSelection") : item.role === "user" ? t("conversation.quoteCardFromUser") : t("conversation.quoteCardFromAgent")}
           {" · "}
           {item.kind === "selection" ? t("conversation.quoteCardSelection") : t("conversation.quoteCardMessage")}
         </div>

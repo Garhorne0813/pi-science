@@ -148,7 +148,7 @@ it("evicts large hidden tabs, keeps the draft and saves a corrected table bindin
   api.mockImplementation(async (url, opts) => {
     if (opts?.method === "POST") {
       spec = JSON.parse(String(opts.body)).spec;
-      return { id, revision: ++revision };
+      return { id, revision: ++revision, spec };
     }
     return url.includes(id) ? { id, revision, spec } : [{ id, title: spec.title, revision }];
   });

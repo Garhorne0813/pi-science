@@ -40,8 +40,11 @@ export async function linkStructure(
     (n) => n.toString(16).padStart(2, "0"),
   ).join("");
   signal.throwIfAborted();
-  if (hash !== mapping.sourceSha256)
-    return hub.report(id, "stale", { key: "science.reason.mappingMismatch" });
+  if (hash !== mapping.sourceSha256) {
+    hub.report(id, "stale", { key: "science.reason.mappingMismatch" });
+    observeLocalStructurePick(handle, hub, id, signal);
+    return;
+  }
   const plugin = handle.viewer.plugin;
   const structure = plugin.managers.structure.hierarchy.current.structures[0]?.cell.obj?.data;
   if (!structure) return hub.report(id, "unmapped", { key: "science.reason.molMissing" });
@@ -345,6 +348,12 @@ export async function linkStructure(
         key: "science.reason.unmappedResidue",
         params: { residue: residueName(k) },
       });
+      const local = groupsByKey.get(k);
+      if (local?.length === 1) {
+        const group = local[0]!;
+        hub.recordPick({ id, residue: { chain: group.chain, authSeq: group.authSeq, insCode: group.insCode,
+          labelSeqId: group.labelSeqId, residueName: group.name } });
+      }
       return done("unmapped");
     }
     if (matchingRefs.length > 1 || duplicates.has(k)) {
@@ -383,6 +392,12 @@ export async function linkStructure(
     }
     applyRef(ref, true);
     hub.select(id, ref);
+    const group = mappedGroup.get(k);
+    if (group) hub.recordPick({
+      id, referencePosition: ref, anchorSha256: mapping.anchorSha256,
+      residue: { chain: group.chain, authSeq: group.authSeq, insCode: group.insCode,
+        labelSeqId: group.labelSeqId, residueName: group.name },
+    });
     if (res.missing.length)
       hub.report(id, "partial", {
         key: "science.reason.missingCopies",
@@ -499,4 +514,31 @@ export async function linkStructure(
     },
     { once: true },
   );
+}
+
+/** An unlinked structure still has a meaningful local residue coordinate. */
+export function observeLocalStructurePick(handle: MolstarViewerHandle, hub: CoordinateHub, id: string, signal: AbortSignal) {
+  if (signal.aborted) return;
+  const plugin = handle.viewer.plugin;
+  const clicks = plugin.behaviors.interaction.click.subscribe(({ current }) => {
+    const loci = current.loci;
+    if (!StructureElement.Loci.is(loci) || loci.elements.length !== 1) { hub.recordPick(undefined); return; }
+    const element = loci.elements[0];
+    if (!element || !Unit.isAtomic(element.unit) || !OrderedSet.size(element.indices)) { hub.recordPick(undefined); return; }
+    const loc = StructureElement.Location.create(loci.structure);
+    loc.unit = element.unit;
+    const read = (index: number) => {
+      loc.element = element.unit.elements[index]!;
+      return {
+        chain: StructureProperties.chain.auth_asym_id(loc),
+        authSeq: StructureProperties.residue.auth_seq_id(loc),
+        insCode: (StructureProperties.residue.pdbx_PDB_ins_code(loc) ?? "").trim(),
+        residueName: StructureProperties.residue.label_comp_id(loc),
+      };
+    };
+    const first = read(OrderedSet.start(element.indices));
+    const last = read(OrderedSet.max(element.indices));
+    hub.recordPick(JSON.stringify(first) === JSON.stringify(last) ? { id, residue: first } : undefined);
+  });
+  signal.addEventListener("abort", () => { clicks.unsubscribe(); if (hub.pickedResidue()?.id === id) hub.recordPick(undefined); }, { once: true });
 }

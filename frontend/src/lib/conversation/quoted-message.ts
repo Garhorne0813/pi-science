@@ -3,7 +3,7 @@
  *  transcript can show exactly what was sent. Kept free of store imports so the
  *  message-text helpers can use it without closing an import cycle. */
 
-export type MessageQuoteRole = "user" | "agent";
+export type MessageQuoteRole = "user" | "agent" | "workbench";
 export type MessageQuoteKind = "message" | "selection";
 
 export interface QuotedMessageBlock { role: MessageQuoteRole; kind: MessageQuoteKind; text: string }
@@ -13,7 +13,7 @@ export interface QuotedMessageSource { source: { role: MessageQuoteRole; blockId
 /** The closing tag must sit alone on a line. A quoted message that itself has the
  *  tag on its own line ends the block there, which shortens the transcript
  *  preview only: the model still receives the sent message verbatim. */
-const QUOTE_BLOCK = /<quoted_message role="(user|agent)" kind="(message|selection)">\n([\s\S]*?)\n<\/quoted_message>/g;
+const QUOTE_BLOCK = /<quoted_message role="(user|agent|workbench)" kind="(message|selection)">\n([\s\S]*?)\n<\/quoted_message>/g;
 
 export function quotedMessageBlock(quote: QuotedMessageSource): string {
   return `<quoted_message role="${quote.source.role}" kind="${quote.kind}">\n${quote.text}\n</quoted_message>`;

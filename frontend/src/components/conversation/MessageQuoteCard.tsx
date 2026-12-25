@@ -38,7 +38,7 @@ export function MessageQuoteCard({ quote, onRemove }: { quote: MessageQuote; onR
       <div className="flex min-w-0 items-start gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
+            {quote.source.role === "workbench" ? <span className="text-accent text-[10px]">{t("science.quoteSelection")}</span> : <button
               type="button"
               onClick={locate}
               className="flex items-center gap-1 rounded-input bg-accent/5 px-1.5 py-0.5 text-[10px] text-accent ring-1 ring-accent/20 hover:bg-accent/10"
@@ -46,7 +46,7 @@ export function MessageQuoteCard({ quote, onRemove }: { quote: MessageQuote; onR
               title={t("conversation.quoteCardLocate")}
             >
               {quote.source.role === "user" ? t("conversation.quoteCardFromUser") : t("conversation.quoteCardFromAgent")}
-            </button>
+            </button>}
             <span className="text-[10px] text-muted">
               {quote.kind === "selection" ? t("conversation.quoteCardSelection") : t("conversation.quoteCardMessage")}
             </span>

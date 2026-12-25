@@ -75,7 +75,7 @@ test("SeqLoom worker, linked table and Mol* survive layout changes", async ({ pa
   await waitForConversationSettled(page);
   await page
     .locator("#workspace-context-panel")
-    .getByRole("button", { name: "Files", exact: true })
+    .getByRole("button", { name: "Show file tree", exact: true })
     .click();
   await page
     .getByRole("region", { name: "Workspace file tree" })

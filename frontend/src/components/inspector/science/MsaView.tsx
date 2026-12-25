@@ -163,6 +163,7 @@ export function MsaView({ filename, url, text, hub, id, observe }: ViewerProps) 
         updateSite();
         if (!hub || !id) return;
         const anchorSha256 = model.getRowSequenceIdentity(0).sha256;
+        hub.describeAnchor(id, anchorSha256);
         // SeqLoom synchronously reports both local picks and incoming mappings.
         let receiving = false;
         binding = bindReference(
@@ -218,6 +219,7 @@ export function MsaView({ filename, url, text, hub, id, observe }: ViewerProps) 
                 void panel.dispatch({ type: "selection.clear" });
                 return hub.report(id, status, reason);
               }
+              if (status === "stale") hub.describeAnchor(id);
               hub.report(id, status, reason);
             },
           },
@@ -232,6 +234,7 @@ export function MsaView({ filename, url, text, hub, id, observe }: ViewerProps) 
       if (ready) snapshot.current = panel.snapshot();
       observer.disconnect();
       binding?.dispose();
+      if (hub && id) hub.describeAnchor(id);
       controller.abort();
       panel.dispose();
     };
@@ -325,8 +328,9 @@ export function MsaView({ filename, url, text, hub, id, observe }: ViewerProps) 
             </div>
             {site.copies?.length ? (
               site.copies.map((copy) => (
-                <div key={copy.chain + copy.authSeq + copy.insCode} className="mt-1">
+                <div key={JSON.stringify([copy.panelId, copy.chain, copy.authSeq, copy.insCode])} className="mt-1">
                   <div className="font-medium text-text">
+                    {copy.sourceLabel && <span className="block truncate text-muted" title={copy.sourceLabel}>{copy.sourceLabel}</span>}
                     {copy.chain}:{copy.authSeq}
                     {copy.insCode} {copy.residueName ?? ""}
                     {copy.labelSeqId != null && (

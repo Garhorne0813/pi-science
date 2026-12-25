@@ -30,6 +30,14 @@ const definitions = [
     parameters: Type.Object({ workbench_id: id }),
   },
   {
+    name: "workbench_read_snapshot",
+    description: "Read bounded UTF-8 text from a user-referenced workbench input, authorized by exact workbench ID, revision, path and SHA-256. Follow next_offset until null. Do not use latest files as substitutes. Binary inputs are not supported.",
+    parameters: Type.Object({
+      workbench_id: id, revision: Type.Integer(), path: Type.String(),
+      sha256: Type.String(), offset: Type.Optional(Type.Integer()),
+    }),
+  },
+  {
     name: "workbench_create",
     description:
       "Create a workbench of 1–8 panels. For a model and CCP4 map, list the structure first and the map second with role density. Use UUID request_id. For reference links specify an explicit one-based table column with the exact input tableSha256 and its known reference sequence anchorSha256 (never guess) and only an existing published bio.pdb-to-ref@1 mapping path and hash. Never invent mapping entries.",

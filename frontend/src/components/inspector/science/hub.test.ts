@@ -185,7 +185,7 @@ it("broadcasts an explicit clear even when no shared selection is current", () =
   expect(status).toHaveBeenCalledWith("target", undefined);
 });
 
-it("aggregates and deduplicates site copies from described providers", () => {
+it("keeps same numbered residues in different structure panels distinct", () => {
   const hub = new CoordinateHub(() => {});
   const onSites = vi.fn();
   const off = hub.subscribeSites(onSites);
@@ -200,8 +200,10 @@ it("aggregates and deduplicates site copies from described providers", () => {
   hub.describe("molecule", (ref) => (ref === 219 ? [copyA, { ...copyA, chain: "B" }] : []));
   expect(hub.sites(219)).toHaveLength(2);
   expect(onSites).toHaveBeenCalledTimes(1);
-  hub.describe("table", (ref) => (ref === 219 ? [copyA] : []));
-  expect(hub.sites(219).map((copy) => copy.chain)).toEqual(["A", "B"]);
+  hub.describe("table", (ref) => (ref === 219 ? [{ ...copyA, residueName: "ALA" }] : []));
+  expect(hub.sites(219).map((copy) => [copy.panelId, copy.chain, copy.residueName])).toEqual([
+    ["molecule", "A", "ASP"], ["molecule", "B", "ASP"], ["table", "A", "ALA"],
+  ]);
   hub.describe("molecule", undefined);
   hub.describe("table", undefined);
   expect(hub.sites(219)).toEqual([]);

@@ -204,6 +204,37 @@ export function registerWorkbenchRoutes(
       const row = await get(projectId, action.input.workbench_id);
       return row ? decode(row) : reply.code(404).send();
     }
+    if (action.name === "workbench_read_snapshot") {
+      const { workbench_id, revision, path, sha256, offset } = action.input;
+      // Only text-based scientific inputs; do not expose binary or unbounded content.
+      if (!/\.(pdb|cif|mmcif|a3m|aln|fa|faa|fasta|fna|csv|tsv|json|txt)$/i.test(path))
+        return reply.code(422).send({ error: "Snapshot is not a supported text input" });
+      const authorized = await db.get<{ path: string }>(
+        "SELECT i.path FROM workbench_snapshot_inputs i JOIN scientific_workbenches b ON b.project_id=i.project_id AND b.id=i.board_id WHERE i.project_id=? AND i.board_id=? AND i.revision=? AND i.path=? AND i.sha256=?",
+        [projectId, workbench_id, revision, path, sha256],
+      );
+      if (!authorized) return reply.code(404).send({ error: "Snapshot is not authorized for this revision" });
+      const file = await resolveSnapshot(cwd, path, sha256);
+      try {
+        if (offset > file.size) return reply.code(416).send();
+        const buffer = Buffer.alloc(Math.min(32_768, file.size - offset));
+        const { bytesRead } = await file.handle.read(buffer, 0, buffer.length, offset);
+        // Avoid splitting a UTF-8 codepoint at a chunk boundary.
+        let end = bytesRead;
+        if (offset + end < file.size && end) {
+          let start = end - 1;
+          while (start > 0 && (buffer[start]! & 0xc0) === 0x80) start--;
+          const first = buffer[start]!;
+          const width = first < 0x80 ? 1 : first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
+          if (end - start < width) end = start;
+        }
+        let text: string;
+        try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, end)); }
+        catch { return reply.code(422).send({ error: "Snapshot is not valid UTF-8 text" }); }
+        if (end === 0 && offset < file.size) return reply.code(422).send({ error: "Invalid text offset" });
+        return { path, sha256, revision, offset, text, next_offset: offset + end < file.size ? offset + end : null };
+      } finally { await file.handle.close(); }
+    }
     const input = action.input;
     const id = "workbench_id" in input ? input.workbench_id : input.request_id;
     const expected = "expected_revision" in input ? input.expected_revision : 0;
@@ -237,12 +268,15 @@ export function registerWorkbenchRoutes(
         "SELECT digest,revision FROM workbench_requests WHERE project_id=? AND request_id=?",
         [projectId, request_id],
       );
-      if (replay)
-        return replay.digest === digest
-          ? { id, revision: replay.revision }
-          : reply.code(409).send();
+      if (replay) {
+          if (replay.digest !== digest) return reply.code(409).send();
+          if (!options) return { id, revision: replay.revision };
+          const row = await get(projectId, id);
+          return row?.revision === replay.revision ? decode(row) : { id, revision: replay.revision, superseded: true };
+      }
       const previous = await get(projectId, id);
-      if ((previous?.revision ?? 0) !== expected_revision) return reply.code(409).send();
+      if ((previous?.revision ?? 0) !== expected_revision)
+        return reply.code(409).send({ error: "revision_conflict", revision: previous?.revision ?? 0 });
       const parsed = workbenchSchema.safeParse(compile(previous));
       if (!parsed.success) return reply.code(400).send();
       const spec = parsed.data;
@@ -258,8 +292,10 @@ export function registerWorkbenchRoutes(
         );
         for (const ref of refs) authorized.push({ ...ref, binding: "snapshot" });
       }
+      let validating: { panelId: string; path: string } | undefined;
       try {
         for (const p of spec.panels) {
+          validating = { panelId: p.id, path: p.source.path };
           const seen = options?.observed[p.id];
           await pin(
             cwd,
@@ -270,14 +306,20 @@ export function registerWorkbenchRoutes(
           );
           if (p.anchorSha256 && (!p.tableSha256 || p.tableSha256 !== p.source.sha256))
             throw new InputChanged();
-          if (p.density)
+          if (p.density) {
+            validating = { panelId: p.id, path: p.density.path };
             await pin(cwd, p.density, authorized, seen?.density, options ? "density" : undefined);
+          }
           if (p.mapping) {
+            validating = { panelId: p.id, path: p.mapping.path };
             await pin(cwd, p.mapping, authorized, seen?.mapping, options ? "mapping" : undefined);
-            if (p.mapping.binding === "artifact") {
-              const file = await resolveArtifactContent(cwd, p.mapping.path, p.mapping.sha256!);
+            if (!p.mapping.sha256) throw new Error("Mapping must be pinned");
+            {
+              const file = p.mapping.binding === "artifact"
+                ? await resolveArtifactContent(cwd, p.mapping.path, p.mapping.sha256)
+                : await resolveSnapshot(cwd, p.mapping.path, p.mapping.sha256);
               try {
-                if (file.size > 32 * 1024 * 1024) throw new Error("Mapping exceeds size limit");
+                if (file.size > inputLimitMiB.mapping * 1024 * 1024) throw new Error("Mapping exceeds size limit");
                 const mapping = residueMapSchema.parse(
                   JSON.parse(await file.handle.readFile("utf8")),
                 );
@@ -294,7 +336,7 @@ export function registerWorkbenchRoutes(
         if (error instanceof InputPending)
           return reply.code(422).send({ error: "input_pending", path: error.message });
         if (error instanceof InputChanged) return reply.code(409).send({ error: "input_changed" });
-        return reply.code(422).send({ error: "Unavailable workbench input" });
+        return reply.code(422).send({ error: "Unavailable workbench input", ...validating });
       }
       const json = JSON.stringify(spec);
       if (Buffer.byteLength(json) > 262144) return reply.code(413).send();
@@ -345,7 +387,7 @@ export function registerWorkbenchRoutes(
           revision,
           actor: "agent",
         });
-      return { id, revision };
+      return options ? { id, revision, spec } : { id, revision };
     });
   }
 }

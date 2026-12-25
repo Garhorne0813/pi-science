@@ -1,7 +1,8 @@
 import { Color } from "molstar/lib/mol-util/color";
 import { Button as AstryxButton } from "@astryxdesign/core/Button";
 import { ToggleButton } from "@astryxdesign/core/ToggleButton";
-import { linkStructure } from "./science/structure";
+import type { Camera } from "molstar/lib/mol-canvas3d/camera";
+import { linkStructure, observeLocalStructurePick } from "./science/structure";
 import { checkDensity, readBytes, SizeLimit } from "./science/data";
 import { LeaseContext } from "./science/WebGLSlot";
 import type { ViewerProps } from "./science/ViewerHost";
@@ -48,6 +49,7 @@ export function MoleculeView({
   id,
   mappingUrl,
   densityUrl,
+  cameraKey,
   observe,
 }: ViewerProps & { text: string }) {
   const lease = useContext(LeaseContext);
@@ -71,16 +73,19 @@ export function MoleculeView({
     active?.controller.abort();
     linkRef.current = null;
     if (!hub || !id) return;
+    const controller = new AbortController();
+    linkRef.current = { config, controller };
     if (!mappingUrl) {
       hub.report(id, "unverified", { key: "science.reason.noMapping" });
+      observeLocalStructurePick(handle, hub, id, controller.signal);
       return;
     }
     hub.report(id, "verifying");
-    const controller = new AbortController();
-    linkRef.current = { config, controller };
     void linkStructure(handle, hub, id, mappingUrl, text, controller.signal, observe).catch(() => {
-      if (!controller.signal.aborted)
+      if (!controller.signal.aborted) {
         hub.report(id, "stale", { key: "science.reason.mappingMismatch" });
+        observeLocalStructurePick(handle, hub, id, controller.signal);
+      }
     });
   });
   const stopLink = useEffectEvent(() => {
@@ -166,6 +171,14 @@ export function MoleculeView({
           lease.handle = handle;
           if (lease.camera) handle.viewer.plugin.canvas3d?.camera.setState(lease.camera, 0);
         }
+        if (cameraKey) {
+          try {
+            const camera = JSON.parse(localStorage.getItem(cameraKey) ?? "null") as Camera.Snapshot | null;
+            if (camera && Array.isArray(camera.position) && Array.isArray(camera.target) &&
+                Array.isArray(camera.up) && [...camera.position, ...camera.target, ...camera.up].every(Number.isFinite))
+              handle.viewer.plugin.canvas3d?.camera.setState(camera, 0);
+          } catch { /* Invalid or inaccessible local view state is optional. */ }
+        }
         setSummary(next);
         startLink(handle);
       } catch (cause) {
@@ -178,7 +191,18 @@ export function MoleculeView({
       }
     })();
 
+    const rememberCamera = () => {
+      const handle = viewerRef.current;
+      if (!handle || !cameraKey) return;
+      try {
+        const camera = handle.viewer.plugin.canvas3d?.camera.getSnapshot();
+        if (camera) localStorage.setItem(cameraKey, JSON.stringify(camera));
+      } catch { /* optional local camera state */ }
+    };
+    window.addEventListener("pagehide", rememberCamera);
     return () => {
+      window.removeEventListener("pagehide", rememberCamera);
+      rememberCamera();
       window.clearTimeout(timeout);
       disposed = true;
       abort.abort();
@@ -189,7 +213,7 @@ export function MoleculeView({
       if (lease) lease.handle = undefined;
       handle?.dispose();
     };
-  }, [filename, text, format, t, retry, lease, densityUrl, observe]);
+  }, [filename, text, format, t, retry, lease, densityUrl, observe, cameraKey]);
 
   useEffect(() => {
     const handle = viewerRef.current;
