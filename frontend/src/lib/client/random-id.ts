@@ -80,7 +80,9 @@ export function randomUUID(): string {
 }
 
 export function randomIdSuffix(length = 12): string {
-  return randomUUID().replace(/-/g, "").slice(0, length);
+  let output = "";
+  while (output.length < length) output += randomUUID().replace(/-/g, "");
+  return output.slice(0, length);
 }
 
 /** Return the exact 64-character SHA-256 hex digest for bytes or UTF-8 text. */
