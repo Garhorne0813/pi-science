@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, render, waitFor, cleanup, fireEvent, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, it, vi, expect } from "vitest";
 import { inspectorTabId, useUiStore } from "@/lib/ui/store";
 import ScientificWorkbench from "./Workbench";
@@ -42,6 +43,54 @@ it("does not fetch over supplied preview text", () => {
   vi.mocked(request).mockClear();
   render(<ViewerHost kind="table" filename="demo.csv" url="/unavailable" text="a,b" />);
   expect(request).not.toHaveBeenCalled();
+});
+
+
+it("retries the initial board load after StrictMode replays effects", async () => {
+  const id = crypto.randomUUID();
+  const api = vi.mocked(apiRequest);
+  let resolveFirst!: (value: unknown) => void;
+  let boardReads = 0;
+  api.mockImplementation(async (url) => {
+    if (!url.includes(id)) return [];
+    boardReads++;
+    if (boardReads === 1) {
+      return await new Promise((resolve) => { resolveFirst = resolve; });
+    }
+    return {
+      id,
+      revision: 1,
+      spec: { title: "strict mode board", template: "auto", panels: [] },
+    };
+  });
+  const data = {
+    variant: "workbench" as const,
+    title: "test",
+    token: "strict-mode-load",
+    cwd: "project",
+    boardId: id,
+  };
+  try {
+    const view = render(
+      <StrictMode>
+        <ScientificWorkbench data={data} />
+      </StrictMode>,
+    );
+    await waitFor(() => expect(resolveFirst).toBeTypeOf("function"));
+    await act(async () => {
+      resolveFirst({
+        id,
+        revision: 1,
+        spec: { title: "stale strict mode response", template: "auto", panels: [] },
+      });
+    });
+    await view.findByDisplayValue("strict mode board");
+    expect(boardReads).toBeGreaterThanOrEqual(2);
+    expect(within(view.container).queryByRole("alert")).toBeNull();
+  } finally {
+    cleanup();
+    api.mockReset();
+  }
 });
 
 it("refreshes clean boards on focus and protects drafts from remote revisions", async () => {
