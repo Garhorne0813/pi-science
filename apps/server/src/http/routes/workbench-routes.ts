@@ -3,7 +3,13 @@ import { stat } from "node:fs/promises";
 import { verifyWorkbench } from "../../runtime/agent/workbench-grant.js";
 import { AgentSessionRegistry } from "../../runtime/agent/agent-session-registry.js";
 import type { ConversationEventHub } from "../../runtime/events/conversation-event-hub.js";
-import { viewers, inputKind, inputLimitMiB, isSnapshotReadableText, type ScienceKind } from "@pi-science/contracts/viewers";
+import {
+  viewers,
+  inputKind,
+  inputLimitMiB,
+  isSnapshotReadableText,
+  type ScienceKind,
+} from "@pi-science/contracts/viewers";
 import { command, compileWorkbench } from "./workbench-compiler.js";
 import type { FastifyReply, FastifyInstance } from "fastify";
 import {
