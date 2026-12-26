@@ -134,38 +134,60 @@ export function sandboxBashTool(
         let installationTimeout: AbortSignal | undefined;
         let outcome: { exitCode?: number | null; errorCode?: string } = {};
         let before: Awaited<ReturnType<typeof snapshotSandboxOutputs>> | undefined;
+        let snapshotStartedAt: string | undefined;
+        const evidenceLock = workspaceFile(identity.cwd, "bash-output-evidence");
         const outputs = async () => {
           await env?.cleanup(context);
-          const after = before ? await snapshotSandboxOutputs(identity.cwd, policy) : null;
-          const diff =
-            before && after ? diffWorkspaceSnapshots(before, after) : { created: [], modified: [] };
-          const entries = [...diff.created, ...diff.modified];
-          const published = await publishWorkspaceArtifactsDetailed(
-            identity.cwd,
-            entries.map((entry) => entry.path),
-            {
-              tool: "bash",
-              executionId,
-              sessionId: identity.sessionId,
-              ...(policy.mode === "required"
-                ? { captureFile: sandboxArtifactCapture(identity.cwd, policy) }
-                : {}),
-            },
-          );
-          return {
-            files: {
-              written: entries.map((entry) => ({
-                path: entry.path,
-                detection: "snapshot" as const,
+          return withFileWriteLock(evidenceLock, async () => {
+            const after = before ? await snapshotSandboxOutputs(identity.cwd, policy) : null;
+            if (
+              before &&
+              after &&
+              snapshotStartedAt &&
+              (await executions.hasOverlappingFileExecution(
+                identity.cwd,
+                executionId,
+                snapshotStartedAt,
+              ))
+            )
+              return {
+                files: { written: [] },
+                artifacts: [],
+                failures: [],
+                attributionSkipped: "concurrent_execution",
+              };
+            const diff =
+              before && after
+                ? diffWorkspaceSnapshots(before, after)
+                : { created: [], modified: [] };
+            const entries = [...diff.created, ...diff.modified];
+            const published = await publishWorkspaceArtifactsDetailed(
+              identity.cwd,
+              entries.map((entry) => entry.path),
+              {
+                tool: "bash",
+                executionId,
+                sessionId: identity.sessionId,
+                ...(policy.mode === "required"
+                  ? { captureFile: sandboxArtifactCapture(identity.cwd, policy) }
+                  : {}),
+              },
+            );
+            return {
+              files: {
+                written: entries.map((entry) => ({
+                  path: entry.path,
+                  detection: "snapshot" as const,
+                })),
+              },
+              artifacts: published.artifacts.map((artifact) => ({
+                artifact_id: artifact.artifact_id,
+                version: artifact.version,
+                relation: "output" as const,
               })),
-            },
-            artifacts: published.artifacts.map((artifact) => ({
-              artifact_id: artifact.artifact_id,
-              version: artifact.version,
-              relation: "output" as const,
-            })),
-            failures: published.failures,
-          };
+              failures: published.failures,
+            };
+          });
         };
         const executions = await getExecutions();
         try {
@@ -285,7 +307,11 @@ export function sandboxBashTool(
               : { errorCode: result.error.code };
             return result;
           };
-          before = await snapshotSandboxOutputs(identity.cwd, policy);
+          await withFileWriteLock(evidenceLock, async () => {
+            context.abortSignal?.throwIfAborted();
+            snapshotStartedAt = new Date().toISOString();
+            before = await snapshotSandboxOutputs(identity.cwd, policy);
+          });
           const safeOriginal = createBashTool({
             prepare(execution) {
               execution.env = prepared?.env ?? toolEnvironment(environment);
@@ -365,6 +391,9 @@ export function sandboxBashTool(
                 .join("\n")
                 .slice(0, 16 * 1024),
               ...(evidence.failures.length ? { artifact_publish_errors: evidence.failures } : {}),
+              ...(evidence.attributionSkipped
+                ? { artifact_attribution_skipped: evidence.attributionSkipped }
+                : {}),
             },
             files: evidence.files,
             artifacts: evidence.artifacts,
@@ -373,6 +402,9 @@ export function sandboxBashTool(
           const details = {
             ...result.details,
             execution_id: executionId,
+            ...(evidence.attributionSkipped
+              ? { artifact_attribution_skipped: evidence.attributionSkipped }
+              : {}),
             // The settled row keeps its measured progress, and history restores
             // it from the persisted tool result details.
             ...(settledProgress ? { progress: settledProgress } : {}),
@@ -414,6 +446,9 @@ export function sandboxBashTool(
                 ...(outcome.exitCode !== undefined ? { exit_code: outcome.exitCode } : {}),
                 ...(outcome.errorCode ? { execution_error_code: outcome.errorCode } : {}),
                 ...(evidence.failures.length ? { artifact_publish_errors: evidence.failures } : {}),
+                ...(evidence.attributionSkipped
+                  ? { artifact_attribution_skipped: evidence.attributionSkipped }
+                  : {}),
               },
               files: evidence.files,
               artifacts: evidence.artifacts,

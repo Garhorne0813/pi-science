@@ -70,9 +70,10 @@ function approveBashOnce(
 type ModelAnswer = string | { name: string; args: unknown } | null;
 async function modelFixture(
   answer: (
-    body: { messages: Array<{ role: string; content: string }>; tools?: unknown[] },
+    body: { messages: Array<{ role: string; content: string }>; tools?: unknown[]; model?: string },
     index: number,
   ) => ModelAnswer | Promise<ModelAnswer>,
+  alternateModel = false,
 ) {
   const cwd = await workspace();
   let count = 0;
@@ -120,7 +121,11 @@ async function modelFixture(
     {
       api: "openai-completions",
       baseUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`,
-      models: [{ id: "lab", reasoning: false, contextWindow: 128000 }],
+      models: ["lab", ...(alternateModel ? ["lab-b"] : [])].map((id) => ({
+        id,
+        reasoning: false,
+        contextWindow: 128000,
+      })),
     },
     { source: "managed", secret: "local-only" },
   );
@@ -2287,6 +2292,91 @@ describe("background execution tools", () => {
     },
     35_000,
   );
+  it("does not attribute workspace changes to either of two overlapping Bash invocations", async () => {
+    const fixture = await modelFixture((body) => {
+      const lastInput = body.messages.findLastIndex((message) => message.role === "user");
+      const input = JSON.stringify(body.messages[lastInput]?.content);
+      if (input.includes("Background execution finished.")) return "Background reported.";
+      const followUp = input.includes("Run the writer");
+      if (body.messages.slice(lastInput + 1).some((message) => message.role === "tool"))
+        return followUp ? "Writer finished." : "Background started.";
+      return {
+        name: "bash",
+        args: followUp
+          ? {
+              command: "echo name,value > b.csv; while [ ! -f release-b ]; do sleep 0.02; done",
+              description: "Write a CSV",
+              timeout: 20,
+            }
+          : {
+              command: "while [ ! -f release-a ]; do sleep 0.02; done",
+              description: "Wait for a gate",
+              timeout: 20,
+              wait_seconds: 0,
+            },
+      };
+    });
+    const cwd = await realpath(fixture.cwd);
+    const manager = new AgentRuntimeManager();
+    cleanup.push(() => manager.shutdownAll());
+    const runtime = await manager.start("overlapping-bash", {
+      cwd,
+      sessionsRoot: join(cwd, ".pi-science/agent-sessions"),
+      model: fixture.model,
+      allowedTools: ["bash"],
+    });
+    expect(
+      await runHiddenPrompt(
+        runtime,
+        "Start a background wait",
+        "bg-wait",
+        Date.now() + 15_000,
+        approveBashOnce(runtime),
+      ),
+    ).toBe("Background started.");
+    const writer = runHiddenPrompt(
+      runtime,
+      "Run the writer",
+      "bg-writer",
+      Date.now() + 20_000,
+      approveBashOnce(runtime),
+    );
+    void writer.catch(() => undefined);
+    await vi.waitFor(
+      async () => {
+        expect(await readFile(join(cwd, "b.csv"), "utf8")).toBe("name,value\n");
+      },
+      { timeout: 5000 },
+    );
+    const { executionRepository } = await import("../executions/execution-repository.js");
+    const records = async () =>
+      (await executionRepository.list(cwd)).filter((execution) => execution.producer === "bash");
+    await writeFile(join(cwd, "release-a"), "");
+    await vi.waitFor(
+      async () => {
+        const executions = await records();
+        expect(executions).toHaveLength(2);
+        expect(executions.find((execution) => execution.status === "succeeded")).toMatchObject({
+          result: { artifact_attribution_skipped: "concurrent_execution" },
+          files: { written: [] },
+          artifacts: [],
+        });
+      },
+      { timeout: 5000 },
+    );
+    await writeFile(join(cwd, "release-b"), "");
+    expect(await writer).toBe("Writer finished.");
+    for (const execution of await records()) {
+      expect(execution).toMatchObject({
+        status: "succeeded",
+        result: { artifact_attribution_skipped: "concurrent_execution" },
+        files: { written: [] },
+        artifacts: [],
+      });
+    }
+    await vi.waitFor(() => expect(manager.hasActiveTasks(runtime)).toBe(false), { timeout: 5000 });
+  }, 45_000);
+
   const python = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], {
     encoding: "utf8",
   });
@@ -2299,7 +2389,26 @@ describe("background execution tools", () => {
     async ({ wait, action, status, automatic }) => {
       let workspace: string;
       const fixture = await modelFixture(async (body) => {
+        const lastInput = body.messages.findLastIndex((message) => message.role === "user");
+        const latestInput = JSON.stringify(body.messages[lastInput]?.content);
         const tools = body.messages.filter((message) => message.role === "tool");
+        if (latestInput.includes("Try an overlapping run")) {
+          if (body.messages.slice(lastInput + 1).some((message) => message.role === "tool")) {
+            expect(tools.at(-1)!.content).toContain("This notebook already has an active run");
+            return "Overlapping Notebook run rejected.";
+          }
+          return {
+            name: "notebook_run",
+            args: {
+              path: "./background.ipynb",
+              cell_ids: ["prepare", "read-state"],
+              description: "Try to restart the same kernel",
+              clean_kernel: true,
+            },
+          };
+        }
+        const notification = latestInput.includes("Background execution finished.");
+        if (notification) expect(body.model).toBe("lab-b");
         if (!tools.length)
           return {
             name: "notebook_run",
@@ -2311,7 +2420,10 @@ describe("background execution tools", () => {
               timeout_seconds: 15,
             },
           };
-        if (tools.length === 1) {
+        const collected =
+          tools.at(-1)!.content.includes('"status":"completed"') ||
+          tools.at(-1)!.content.includes('"status":"cancelled"');
+        if (!collected) {
           expect(tools[0]!.content).toContain('"status":"running"');
           const taskId = tools[0]!.content.match(/"task_id":"([a-f0-9]{64})"/)?.[1];
           await vi.waitFor(
@@ -2320,18 +2432,15 @@ describe("background execution tools", () => {
             },
             { timeout: 7000 },
           );
-          if (action === "collect") await writeFile(join(workspace, "release-cell"), "");
-          const latestInput = JSON.stringify(
-            body.messages.findLast((message) => message.role === "user")?.content ?? "",
-          );
-          if (automatic && !latestInput.includes("Background execution finished."))
-            return "Notebook dispatched.";
+          if (automatic && !notification) return "Notebook dispatched.";
+          if (!automatic && action === "collect")
+            await writeFile(join(workspace, "release-cell"), "");
           return { name: "execution_task", args: { action, task_id: taskId } };
         }
         expect(tools.at(-1)!.content).toContain(`"status":"${status}"`);
         if (action === "collect") expect(tools.at(-1)!.content).toContain("notebook-value 42");
         return "Notebook settled.";
-      });
+      }, automatic);
       workspace = await realpath(fixture.cwd);
       const notebookPath = join(workspace, "background.ipynb");
       const pythonPath = python.stdout.trim();
@@ -2397,45 +2506,82 @@ describe("background execution tools", () => {
       const app = buildApp(config, modules);
       cleanup.push(() => app.close());
       const url = await app.listen({ port: 0, host: config.host });
-      const manager = new AgentRuntimeManager((cwd, sessionId) =>
-        modules.kernels.shutdownOwner(cwd, sessionId),
+      const { AgentCoreSessionService } = await import("./agent-core-session-service.js");
+      const service = new AgentCoreSessionService(
+        modules.events,
+        {
+          environment: async () => ({}),
+        },
+        {
+          backendUrl: url,
+          internalToken: config.internalToken,
+          onWorkerExit: (cwd, sessionId) => modules.kernels.shutdownOwner(cwd, sessionId),
+        },
       );
-      cleanup.push(() => manager.shutdownAll());
-      const runtime = await manager.start("background-notebook", {
-        cwd: workspace,
-        sessionsRoot: join(workspace, ".pi-science/agent-sessions"),
-        model: fixture.model,
+      cleanup.push(() => service.shutdownAll());
+      const sessionConfig = {
+        model: `${fixture.model.provider}/${fixture.model.modelId}`,
         thinking: "off",
-        allowedTools: ["notebook_run"],
-        env: { PI_SCIENCE_BACKEND_URL: url, PI_SCIENCE_INTERNAL_TOKEN: config.internalToken },
-      });
+        skills: [],
+        extensions: [],
+      };
+      const created = await service.create(workspace, sessionConfig);
+      if (!("id" in created)) throw new Error(created.error);
+      const runtime = service.liveRuntime(workspace)!;
+      const approveNotebook: NonNullable<Parameters<typeof runHiddenPrompt>[4]> = (event) => {
+        if (event.type === "interaction.requested" && event.title === "Run notebook?")
+          void runtime.sendNotification("extension_ui_response", { id: event.id, value: "once" });
+      };
       expect(
         await runHiddenPrompt(
           runtime,
           "Run Notebook",
           "notebook-background",
           Date.now() + 25_000,
-          (event) => {
-            if (event.type === "interaction.requested" && event.title === "Run notebook?")
-              void runtime.sendNotification("extension_ui_response", {
-                id: event.id,
-                value: "once",
-              });
-          },
+          approveNotebook,
         ),
       ).toBe(automatic ? "Notebook dispatched." : "Notebook settled.");
       if (automatic) {
+        expect(await service.delete(workspace, created.id)).toMatchObject({
+          success: false,
+          code: "busy",
+        });
+        expect(
+          await service.configure(
+            workspace,
+            created.id,
+            `${fixture.model.provider}/lab-b`,
+            "off",
+            sessionConfig,
+          ),
+        ).toMatchObject({ success: true });
+        await service.reloadConfiguration();
+        expect(service.liveRuntime(workspace)).toBe(runtime);
+        expect(
+          await runHiddenPrompt(
+            runtime,
+            "Try an overlapping run",
+            "overlapping-notebook",
+            Date.now() + 15_000,
+            approveNotebook,
+          ),
+        ).toBe("Overlapping Notebook run rejected.");
+        expect(await readFile(join(workspace, "cell-runs.txt"), "utf8")).toBe("ran\n");
+        await writeFile(join(workspace, "release-cell"), "");
         const repository = new AgentSessionRepository();
         await vi.waitFor(
           async () => {
             const history = await repository.messages(workspace, runtime.sessionId);
-            expect(history.filter((message) => message.role === "user")).toHaveLength(1);
+            expect(history.filter((message) => message.role === "user")).toHaveLength(2);
             expect(
               JSON.stringify(history.filter((message) => message.role === "assistant")),
             ).toContain("Notebook settled.");
           },
           { timeout: 10000 },
         );
+        await vi.waitFor(() => expect(service.liveRuntime(workspace)).toBeNull(), {
+          timeout: 5000,
+        });
       }
       expect(await readFile(join(workspace, "cell-runs.txt"), "utf8")).toBe("ran\n");
       const notebook = JSON.parse(await readFile(notebookPath, "utf8"));

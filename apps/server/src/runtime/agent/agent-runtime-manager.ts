@@ -246,7 +246,9 @@ export class AgentRuntimeManager {
         if (owner === slot) processOwners.delete(identity);
     };
     runtime.once("exit", release);
-    const dispatchDrain = bindSubagentDispatch(this, runtime, options);
+    const dispatchDrain = bindSubagentDispatch(this, runtime, options, () => {
+      runtime.emit("tasksIdle");
+    });
     let drained: Promise<void> | undefined;
     const drain = () =>
       (drained ??= (async () => {

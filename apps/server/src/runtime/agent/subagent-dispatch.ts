@@ -80,11 +80,15 @@ export function bindSubagentDispatch(
   manager: AgentRuntimeManager,
   parent: AgentCoreRuntimeClient,
   options: AgentRuntimeStartOptions,
+  onIdle?: () => void,
 ): { (): Promise<void>; isBusy: () => boolean } {
   const pending = new Set<Promise<unknown>>();
   const track = (value: Promise<unknown>) => {
     pending.add(value);
-    const done = () => pending.delete(value);
+    const done = () => {
+      pending.delete(value);
+      if (!isBusy()) onIdle?.();
+    };
     void value.then(done, done);
   };
   const active = new Map<string, Set<string>>();
@@ -92,6 +96,7 @@ export function bindSubagentDispatch(
   const requests = new Map<string, string>();
   const waits = new Map<string, AbortController>();
   const jobs = new Map<string, Promise<Record<string, unknown>>>();
+  const isBusy = () => jobs.size > 0 || active.size > 0 || pending.size > 0;
   const pathFor = (id: string) =>
     workspaceFile(options.cwd, `agent-tasks/${digest(parent.sessionId)}/${id}.json`);
   const load = async (id: string): Promise<TaskRecord> => {
@@ -533,14 +538,13 @@ export function bindSubagentDispatch(
       };
     })();
     jobs.set(record.task_id, promise);
-    track(promise);
-    void promise
-      .finally(() => {
+    track(
+      promise.finally(() => {
         jobs.delete(record.task_id);
         active.delete(record.task_id);
         cancelled.delete(record.task_id);
-      })
-      .catch(() => undefined);
+      }),
+    );
     return promise;
   };
   const awaitTask = async (record: TaskRecord, seconds: number, signal?: AbortSignal) => {
@@ -709,6 +713,6 @@ export function bindSubagentDispatch(
     async () => {
       while (pending.size) await Promise.allSettled([...pending]);
     },
-    { isBusy: () => jobs.size > 0 || active.size > 0 || pending.size > 0 },
+    { isBusy },
   );
 }

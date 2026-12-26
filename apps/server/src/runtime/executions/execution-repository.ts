@@ -155,6 +155,33 @@ export class ExecutionRepository {
     };
   }
 
+  /** Workspace snapshots cannot distinguish writes from overlapping processes. */
+  async hasOverlappingFileExecution(
+    cwd: string,
+    executionId: string,
+    since: string,
+  ): Promise<boolean> {
+    // A crashed agent can leave a running Bash record behind. Its host
+    // tool deadline still bounds how long it could have written files.
+    const oldestUnfinishedBash = Date.parse(since) - 600_000;
+    return this.withStore(async (store) =>
+      Boolean(
+        await store.get(
+          `SELECT 1 FROM execution_records
+       WHERE workspace_path = ? AND execution_id != ?
+         AND json_extract(record_json, '$.started_at') IS NOT NULL
+         AND (json_extract(record_json, '$.producer') = 'bash'
+           OR json_extract(record_json, '$.kind') IN ('kernel_cell', 'job'))
+         AND (json_extract(record_json, '$.ended_at') >= ?
+           OR (json_extract(record_json, '$.ended_at') IS NULL
+             AND (json_extract(record_json, '$.producer') != 'bash' OR created_at >= ?)))
+       LIMIT 1`,
+          [workspaceIdentity(cwd), executionId, since, oldestUnfinishedBash],
+        ),
+      ),
+    );
+  }
+
   async get(cwd: string, executionId: string): Promise<ExecutionRecord | null> {
     return this.withStore((store) => this.readRecord(store, cwd, executionId));
   }

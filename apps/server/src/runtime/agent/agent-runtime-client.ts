@@ -430,6 +430,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     const value = decoded.data;
     if (value.type === "execution_activity") {
       this.executionActivity = value.busy;
+      if (!value.busy) this.emit("tasksIdle");
       return;
     }
     if (value.type === "environment_cancel") {
