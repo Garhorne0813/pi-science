@@ -19,9 +19,10 @@ import { bashDependencies, SANDBOX_RUNTIME } from "../../sandbox/settings.js";
 import { executionGrantPolicy } from "../../sandbox/execution-grants.js";
 import { type SandboxIdentity } from "./confined-read-tool.js";
 import { toolEnvironment } from "../agent-runtime-environment.js";
-import { snapshotSandboxOutputs, sandboxArtifactCapture } from "../../sandbox/artifacts.js";
-import { diffWorkspaceSnapshots } from "../../artifacts/workspace-artifact-snapshot.js";
-import { publishWorkspaceArtifactsDetailed } from "../../artifacts/workspace-artifact-publisher.js";
+import {
+  captureExecutionOutputs,
+  snapshotExecutionBaseline,
+} from "../../artifacts/execution-output-evidence.js";
 import { ToolProgressCollector } from "./progress/collector.js";
 import { DEFAULT_PROGRESS_ADAPTERS } from "./progress/registry.js";
 import { readToolProgressStream } from "./tool-progress-stream.js";
@@ -133,60 +134,12 @@ export function sandboxBashTool(
         let started = false;
         let installationTimeout: AbortSignal | undefined;
         let outcome: { exitCode?: number | null; errorCode?: string } = {};
-        let before: Awaited<ReturnType<typeof snapshotSandboxOutputs>> | undefined;
-        let snapshotStartedAt: string | undefined;
-        const evidenceLock = workspaceFile(identity.cwd, "bash-output-evidence");
+        let baseline: Awaited<ReturnType<typeof snapshotExecutionBaseline>> | undefined;
         const outputs = async () => {
           await env?.cleanup(context);
-          return withFileWriteLock(evidenceLock, async () => {
-            const after = before ? await snapshotSandboxOutputs(identity.cwd, policy) : null;
-            if (
-              before &&
-              after &&
-              snapshotStartedAt &&
-              (await executions.hasOverlappingFileExecution(
-                identity.cwd,
-                executionId,
-                snapshotStartedAt,
-              ))
-            )
-              return {
-                files: { written: [] },
-                artifacts: [],
-                failures: [],
-                attributionSkipped: "concurrent_execution",
-              };
-            const diff =
-              before && after
-                ? diffWorkspaceSnapshots(before, after)
-                : { created: [], modified: [] };
-            const entries = [...diff.created, ...diff.modified];
-            const published = await publishWorkspaceArtifactsDetailed(
-              identity.cwd,
-              entries.map((entry) => entry.path),
-              {
-                tool: "bash",
-                executionId,
-                sessionId: identity.sessionId,
-                ...(policy.mode === "required"
-                  ? { captureFile: sandboxArtifactCapture(identity.cwd, policy) }
-                  : {}),
-              },
-            );
-            return {
-              files: {
-                written: entries.map((entry) => ({
-                  path: entry.path,
-                  detection: "snapshot" as const,
-                })),
-              },
-              artifacts: published.artifacts.map((artifact) => ({
-                artifact_id: artifact.artifact_id,
-                version: artifact.version,
-                relation: "output" as const,
-              })),
-              failures: published.failures,
-            };
+          return captureExecutionOutputs(executions, identity.cwd, policy, baseline, executionId, {
+            tool: "bash",
+            sessionId: identity.sessionId,
           });
         };
         const executions = await getExecutions();
@@ -307,11 +260,8 @@ export function sandboxBashTool(
               : { errorCode: result.error.code };
             return result;
           };
-          await withFileWriteLock(evidenceLock, async () => {
-            context.abortSignal?.throwIfAborted();
-            snapshotStartedAt = new Date().toISOString();
-            before = await snapshotSandboxOutputs(identity.cwd, policy);
-          });
+          baseline = await snapshotExecutionBaseline(executions, identity.cwd, policy, executionId);
+          context.abortSignal?.throwIfAborted();
           const safeOriginal = createBashTool({
             prepare(execution) {
               execution.env = prepared?.env ?? toolEnvironment(environment);

@@ -28,6 +28,26 @@ async function workspace(): Promise<string> {
 }
 
 describe("ExecutionRepository", () => {
+  it("treats an old queued cell as overlapping while its gateway is alive", async () => {
+    const cwd = await workspace();
+    const repository = await sqliteRepository();
+    const record = await repository.start(cwd, {
+      kind: "kernel_cell",
+      surface: "python",
+      producer: "node-kernel-gateway",
+      created_at: "2020-01-01T00:00:00.000Z",
+      runtime: { gateway_owner: { pid: process.pid } },
+    });
+    const since = "2020-01-02T00:00:00.000Z";
+    expect(await repository.hasOverlappingFileExecution(cwd, "other", since)).toBe(true);
+    await repository.finish(cwd, record.execution_id, {
+      status: "succeeded",
+      producer: "node-kernel-gateway",
+      ended_at: "2020-01-01T23:59:59.000Z",
+    });
+    expect(await repository.hasOverlappingFileExecution(cwd, "other", since)).toBe(false);
+  });
+
   it("stores non-Job executions in SQLite when the application state store is enabled", async () => {
     const cwd = await workspace();
     const state = new InMemorySqliteStateStore();

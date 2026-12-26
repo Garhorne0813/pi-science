@@ -1,5 +1,6 @@
 import { runtimeSkills, skillRoots, type SkillRoot } from "../../../catalog/skill-sources.js";
 import { createHash } from "node:crypto";
+import { ModelConfigService } from "../../../model-config/model-config-service.js";
 import { SqliteStateStore } from "../../../storage/sqlite/state-store.js";
 import { ExecutionRepository, executionRepository } from "../../executions/execution-repository.js";
 import { McpExecutionClock } from "./mcp-execution-clock.js";
@@ -213,7 +214,7 @@ export class SessionRuntime {
     acquireApproval?: AcquireApproval,
     executionStore?: SqliteStateStore,
     requestEnvironment?: RequestEnvironment,
-    publishExecutionActivity: (busy: boolean) => void = () => {},
+    publishExecutionActivity: (running: boolean, notifications: boolean) => void = () => {},
   ): Promise<SessionRuntime> {
     if (options.initialApproval) initialSessionApprovalSchema.parse(options.initialApproval);
     const runtimeEpoch = randomUUID();
@@ -225,7 +226,9 @@ export class SessionRuntime {
     const requiredRoot = join(metadataRoot(options.cwd), "agent-sessions");
     if (resolve(options.sessionsRoot) !== resolve(requiredRoot))
       throw new Error("agent sessions root must be workspace-local");
-    const models = agentModels(options.settings);
+    const modelConfigSnapshot =
+      options.settings?.modelConfigSnapshot ?? new ModelConfigService().readSync();
+    const models = agentModels({ ...options.settings, modelConfigSnapshot });
     const environment = toolEnvironment(options.env ?? {});
     const executions = executionStore
       ? new ExecutionRepository(executionStore)
@@ -618,7 +621,7 @@ export class SessionRuntime {
       );
       runtime.budgetTools = budgets;
       runtime.networkApproval = networkApproval;
-      runtime.settings = options.settings ?? {};
+      runtime.settings = { ...options.settings, modelConfigSnapshot };
       runtime.promptTemplates = templates.promptTemplates;
       runtime.subagents = subagents;
       runtime.backgroundExecutions = backgroundExecutions;
@@ -1419,12 +1422,27 @@ export class SessionRuntime {
     if (snapshot.operation || snapshot.faulted || this.closed || this.aborting) return;
 
     for (let task = tasks.nextNotification(); task; task = tasks.nextNotification()) {
-      const operationId = `background-execution-${task.task_id}`;
-      if (await this.lane.getResult(operationId, context)) {
+      const originalId = `background-execution-${task.task_id}`;
+      const prior = await this.lane.getResult(
+        task.notification_attempt?.operationId ?? originalId,
+        context,
+      );
+      if (prior?.status === "completed") {
         await tasks.acknowledgeNotification(task.task_id);
         continue;
       }
-      if (this.closed || this.aborting) return;
+      const revision = this.settings.modelConfigSnapshot!.revision;
+      if (new ModelConfigService().readSync().revision !== revision || this.closed || this.aborting)
+        return;
+      if (prior && task.notification_attempt?.revision === revision) {
+        // Keep the result available for retry under a refreshed model snapshot.
+        tasks.deferNotification(task.task_id);
+        continue;
+      }
+      const operationId = prior
+        ? `${originalId}-r${revision}`
+        : (task.notification_attempt?.operationId ?? originalId);
+      await tasks.recordNotificationAttempt(task.task_id, { operationId, revision });
       const admitted = await this.lane.accept(
         {
           kind: "prompt",
@@ -1443,7 +1461,6 @@ export class SessionRuntime {
         context,
       );
       if (!admitted.ok) return;
-      await tasks.acknowledgeNotification(task.task_id);
       await this.guardBudget(admitted.value.operationId);
       void this.driveWhenReady(admitted.value.operationId).catch(this.fatal);
       return;

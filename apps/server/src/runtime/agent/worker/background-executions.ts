@@ -16,6 +16,7 @@ type Task = {
   result?: Result;
   error?: string;
   notification_pending?: true;
+  notification_attempt?: { operationId: string; revision: number };
 };
 type ActiveTask = {
   task: Task;
@@ -31,7 +32,12 @@ const maxActiveTasks = 4;
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
 function taskResult(task: Task, includeResult = false, progress?: unknown): Result {
-  const { result, notification_pending: _pending, ...details } = task;
+  const {
+    result,
+    notification_pending: _pending,
+    notification_attempt: _attempt,
+    ...details
+  } = task;
   return {
     content: [
       { type: "text", text: JSON.stringify(details) },
@@ -62,19 +68,24 @@ export class BackgroundExecutions {
   private readonly directory: string;
   private readonly active = new Map<string, ActiveTask>();
   private readonly notifications = new Map<string, Task>();
+  private readonly deferred = new Set<string>();
   private closed = false;
 
   constructor(
     cwd: string,
     sessionId: string,
-    private readonly activity: (busy: boolean) => void,
+    private readonly activity: (running: boolean, notifications: boolean) => void,
     private readonly wake: () => void,
   ) {
     this.directory = workspaceFile(cwd, `agent-executions/${digest(sessionId)}`);
   }
 
   get busy(): boolean {
-    return this.active.size > 0 || this.notifications.size > 0;
+    return this.active.size > 0 || this.notifications.size > this.deferred.size;
+  }
+
+  private publishActivity(): void {
+    this.activity(this.active.size > 0, this.notifications.size > 0);
   }
 
   readonly ready = (invocationId: string): void => {
@@ -120,19 +131,38 @@ export class BackgroundExecutions {
       const task = await this.load(id);
       if (task?.notification_pending) this.notifications.set(id, task);
     }
-    if (this.notifications.size) this.activity(true);
+    this.publishActivity();
   }
 
-  nextNotification(): Pick<Task, "task_id" | "tool" | "status"> | undefined {
-    return this.notifications.values().next().value;
+  nextNotification():
+    | Pick<Task, "task_id" | "tool" | "status" | "notification_attempt">
+    | undefined {
+    return [...this.notifications.values()].find((task) => !this.deferred.has(task.task_id));
   }
 
-  async acknowledgeNotification(id: string): Promise<void> {
+  async recordNotificationAttempt(id: string, attempt: NonNullable<Task["notification_attempt"]>) {
     const task = this.notifications.get(id);
     if (!task) return;
-    await this.save({ ...task, notification_pending: undefined });
+    const updated = { ...task, notification_attempt: attempt };
+    await this.save(updated);
+    this.notifications.set(id, updated);
+  }
+
+  deferNotification(id: string): void {
+    this.deferred.add(id);
+  }
+
+  async acknowledgeNotification(id: string, collectingOperation?: string): Promise<void> {
+    const task = this.notifications.get(id);
+    if (
+      !task ||
+      (collectingOperation && collectingOperation === task.notification_attempt?.operationId)
+    )
+      return;
+    await this.save({ ...task, notification_pending: undefined, notification_attempt: undefined });
     this.notifications.delete(id);
-    if (!this.busy) this.activity(false);
+    this.deferred.delete(id);
+    this.publishActivity();
   }
 
   wrap(tool: Tool): Tool {
@@ -244,11 +274,11 @@ export class BackgroundExecutions {
           })
           .finally(() => {
             this.active.delete(id);
-            if (!this.busy) this.activity(false);
+            this.publishActivity();
           });
         const active: ActiveTask = { task, controller, ready: markReady, finished };
         this.active.set(id, active);
-        if (this.active.size === 1) this.activity(true);
+        if (this.active.size === 1) this.publishActivity();
         try {
           // Approval stays foreground. Start counting the wait after the producer is ready.
           const admitted = await Promise.race([ready.then(() => true), finished.then(() => false)]);
@@ -288,7 +318,7 @@ export class BackgroundExecutions {
         task_id: Type.Optional(Type.String({ pattern: taskIdPattern })),
         wait_seconds: waitParameter(),
       }),
-      execute: async (_id, params, _update, _toolContext, _invocation, context) => {
+      execute: async (_id, params, _update, _toolContext, invocation, context) => {
         const {
           action,
           task_id: id,
@@ -317,7 +347,8 @@ export class BackgroundExecutions {
           if (action === "collect" || action === "cancel") {
             const settled = await waitFor(active.finished, seconds, context.abortSignal);
             if (settled) {
-              if (action === "collect") await this.acknowledgeNotification(id);
+              if (action === "collect")
+                await this.acknowledgeNotification(id, invocation.operationId);
               return taskResult(settled, action === "collect");
             }
           }
@@ -326,7 +357,7 @@ export class BackgroundExecutions {
         const task = await this.load(id);
         if (!task)
           throw new Error("Execution task does not belong to this session or does not exist");
-        if (action === "collect") await this.acknowledgeNotification(id);
+        if (action === "collect") await this.acknowledgeNotification(id, invocation.operationId);
         return taskResult(task, action === "collect");
       },
     };

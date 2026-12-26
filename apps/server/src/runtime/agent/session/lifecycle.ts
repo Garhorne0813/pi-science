@@ -1,6 +1,7 @@
 import { withWorkspaceAdmission } from "../../workspace/workspace-lifecycle.js";
 import type { PiConfig, SessionState, SessionStats } from "@pi-science/contracts";
 import { unlink } from "node:fs/promises";
+import { ModelConfigService } from "../../../model-config/model-config-service.js";
 import { readJson, writeJsonAtomic } from "../../../storage/persistence.js";
 import type { RuntimeResult } from "../agent-runtime-types.js";
 import type { Live } from "./types.js";
@@ -16,6 +17,7 @@ export type SessionLifecycleContext = Pick<
   | "hooks"
   | "live"
   | "manager"
+  | "open"
   | "opening"
   | "recovering"
   | "recoveryTimers"
@@ -28,7 +30,7 @@ export type SessionLifecycleContext = Pick<
 
 type ReloadContext = Pick<
   SessionLifecycleContext,
-  "live" | "manager" | "stopping" | "stopForReload" | "withMutation"
+  "live" | "manager" | "open" | "stopping" | "stopForReload" | "withMutation"
 >;
 
 function sessionHasWork(context: Pick<SessionLifecycleContext, "manager">, item: Live): boolean {
@@ -40,15 +42,17 @@ function sessionHasWork(context: Pick<SessionLifecycleContext, "manager">, item:
 export async function finishPendingReload(context: ReloadContext, item: Live): Promise<void> {
   const { cwd, sessionId } = item.runtime;
   const key = identity(cwd, sessionId);
-  const eligible = () =>
+  const eligible = (refreshModel: boolean) =>
     !context.stopping &&
     item.restartPending &&
     !item.runtime.isClosed &&
     context.live.get(key) === item &&
-    !sessionHasWork(context, item);
-  if (!eligible()) return;
+    !context.manager.hasActiveTasks(item.runtime, !refreshModel);
+  if (!eligible(true)) return;
   await context.withMutation(cwd, sessionId, async () => {
-    if (!eligible()) return;
+    const refreshModel =
+      item.runtime.modelConfigRevision !== new ModelConfigService().readSync().revision;
+    if (!eligible(refreshModel)) return;
     // The task can release its notification hold just after admitting its
     // reply and before the worker publishes the operation-started event.
     const snapshot = await item.runtime.sendCommand("get_state").catch(failed);
@@ -58,9 +62,16 @@ export async function finishPendingReload(context: ReloadContext, item: Live): P
       !snapshot.data.busy &&
       !snapshot.data.pendingInteraction &&
       !snapshot.data.queues?.length &&
-      eligible()
-    )
-      await context.stopForReload(item);
+      eligible(refreshModel)
+    ) {
+      const handoff = refreshModel && item.runtime.hasPendingExecutionNotifications;
+      await context.stopForReload(item, handoff);
+      if (handoff && !context.stopping && context.live.get(key) !== item) {
+        const reopened = await context.open(cwd, sessionId, item.config);
+        if ("success" in reopened && !reopened.success)
+          throw new Error(reopened.error ?? "Could not reopen session for background replies");
+      }
+    }
   });
 }
 
@@ -107,9 +118,16 @@ export async function retireIdleWorker(
   });
 }
 
-export async function stopForReload(context: SessionLifecycleContext, item: Live): Promise<void> {
+export async function stopForReload(
+  context: SessionLifecycleContext,
+  item: Live,
+  handoffNotifications = false,
+): Promise<void> {
   if (context.live.get(identity(item.runtime.cwd, item.runtime.sessionId)) !== item) return;
-  if (!item.runtime.isClosed && context.manager.hasActiveTasks(item.runtime)) {
+  if (
+    !item.runtime.isClosed &&
+    context.manager.hasActiveTasks(item.runtime, !handoffNotifications)
+  ) {
     item.restartPending = true;
     return;
   }

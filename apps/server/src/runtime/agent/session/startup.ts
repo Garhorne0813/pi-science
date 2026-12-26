@@ -41,6 +41,7 @@ export type SessionStartupContext = Pick<
   | "live"
   | "manager"
   | "opening"
+  | "open"
   | "recover"
   | "recoveryAttempts"
   | "registry"

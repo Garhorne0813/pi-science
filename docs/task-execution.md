@@ -109,9 +109,10 @@ These actions consume no execution admissions. Each session can have up to four
 active executions created with `wait_seconds`. Notebook execution keeps the
 original kernel and still commits outputs with revision checks after each cell.
 A second Agent run of the same notebook is rejected until the active batch
-finishes, including when the second call requests a clean kernel. Bash keeps
-running when executions overlap, but skips automatic artifact attribution
-when a workspace snapshot cannot identify the writer.
+finishes, including when the second call requests a clean kernel. Bash and
+Notebook cells can overlap. Both skip automatic artifact attribution when
+the shared workspace snapshot cannot identify the writer. The files remain
+in the workspace.
 
 Tasks can outlive a conversation turn. When a detached task completes, fails,
 or hits its execution limit, it queues a new Agent reply in the owning
@@ -125,8 +126,10 @@ notification is pending, idle retirement and workspace lifecycle changes are
 blocked. Results and queued notifications survive reopening a session. A task
 whose worker exited before recording its result is reported as interrupted and
 is never automatically rerun. Model selection can change between conversation
-turns while a task is running. Configuration reloads that require replacing
-the worker wait for active tasks and their replies to finish.
+turns while a task is running. A model configuration change waits for producers
+and the current turn to finish. If the worker has an older model snapshot,
+pending replies are handed to its replacement. A failed reply remains queued
+for a newer model configuration or manual collection.
 
 ## MCP scheduling
 

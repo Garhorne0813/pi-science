@@ -14,6 +14,7 @@ import {
   type ExecutionSurface,
 } from "@pi-science/contracts";
 import { configPath } from "../../storage/persistence.js";
+import { ownerProcessIdentity } from "../jobs/job-lease-manager.js";
 import { emitExecutionEvent } from "./execution-events.js";
 import { workspaceIdentity } from "../agent/workspace-session-identity.js";
 import { parseExecutionRecord } from "./execution-search.js";
@@ -164,22 +165,32 @@ export class ExecutionRepository {
     // A crashed agent can leave a running Bash record behind. Its host
     // tool deadline still bounds how long it could have written files.
     const oldestUnfinishedBash = Date.parse(since) - 600_000;
-    return this.withStore(async (store) =>
-      Boolean(
-        await store.get(
-          `SELECT 1 FROM execution_records
-       WHERE workspace_path = ? AND execution_id != ?
-         AND json_extract(record_json, '$.started_at') IS NOT NULL
-         AND (json_extract(record_json, '$.producer') = 'bash'
-           OR json_extract(record_json, '$.kind') IN ('kernel_cell', 'job'))
-         AND (json_extract(record_json, '$.ended_at') >= ?
-           OR (json_extract(record_json, '$.ended_at') IS NULL
-             AND (json_extract(record_json, '$.producer') != 'bash' OR created_at >= ?)))
-       LIMIT 1`,
-          [workspaceIdentity(cwd), executionId, since, oldestUnfinishedBash],
-        ),
-      ),
-    );
+    return this.withStore(async (store) => {
+      const rows = await store.all<{ pid: number | null; identity: string | null }>(
+        `SELECT DISTINCT
+           CASE WHEN json_extract(record_json, '$.ended_at') IS NULL
+                  AND json_extract(record_json, '$.started_at') < ?3
+                  AND json_extract(record_json, '$.kind') = 'kernel_cell'
+             THEN json_extract(record_json, '$.runtime.gateway_owner.pid') ELSE NULL END AS pid,
+           CASE WHEN json_extract(record_json, '$.ended_at') IS NULL
+                  AND json_extract(record_json, '$.started_at') < ?3
+                  AND json_extract(record_json, '$.kind') = 'kernel_cell'
+             THEN json_extract(record_json, '$.runtime.gateway_owner.identity.value') ELSE NULL END AS identity
+         FROM execution_records
+         WHERE workspace_path = ?1 AND execution_id != ?2
+           AND json_extract(record_json, '$.started_at') IS NOT NULL
+           AND (json_extract(record_json, '$.producer') = 'bash'
+             OR json_extract(record_json, '$.kind') IN ('kernel_cell', 'job'))
+           AND (json_extract(record_json, '$.ended_at') >= ?3
+             OR (json_extract(record_json, '$.ended_at') IS NULL AND (
+               (json_extract(record_json, '$.producer') = 'bash' AND created_at >= ?4)
+               OR json_extract(record_json, '$.kind') = 'job'
+               OR (json_extract(record_json, '$.kind') = 'kernel_cell'
+                 AND json_extract(record_json, '$.runtime.gateway_owner.pid') IS NOT NULL))))`,
+        [workspaceIdentity(cwd), executionId, since, oldestUnfinishedBash],
+      );
+      return rows.some(({ pid, identity }) => pid === null || kernelGatewayAlive(pid, identity));
+    });
   }
 
   async get(cwd: string, executionId: string): Promise<ExecutionRecord | null> {
@@ -245,6 +256,20 @@ export class ExecutionRepository {
       }),
     );
   }
+}
+
+/** Running kernel rows without an owner predate the gateway ownership record.
+ * A live owner protects admitted cells for their whole queue and run lifetime. */
+function kernelGatewayAlive(pid: number, identity: string | null): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+  if (!identity) return true;
+  const current = ownerProcessIdentity(pid, process.platform);
+  return current === null || current.value === identity;
 }
 
 function isRecord(record: ExecutionRecord | null): record is ExecutionRecord {

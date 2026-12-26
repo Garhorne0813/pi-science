@@ -55,7 +55,7 @@ export interface SessionContext {
     params: Record<string, unknown>,
     config: PiConfig,
   ): Promise<RuntimeResult>;
-  stopForReload(item: Live): Promise<void>;
+  stopForReload(item: Live, handoffNotifications?: boolean): Promise<void>;
   withMutation<T>(cwd: string, sessionId: string, operation: () => Promise<T>): Promise<T>;
   scheduleWatchdog(item: Live): void;
   probe(item: Live): Promise<void>;
