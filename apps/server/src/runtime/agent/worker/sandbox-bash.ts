@@ -44,6 +44,7 @@ export function sandboxBashTool(
   getExecutions: () => Promise<ExecutionRepository> = async () => executionRepository,
   environments?: EnvironmentOperations,
   interactions?: InteractionBridge,
+  onExecutionReady?: (invocationId: string) => void,
 ): Tool {
   const original = createBashTool();
   return {
@@ -210,6 +211,7 @@ export function sandboxBashTool(
             update({ content: [], details: { approval: "resolved" } });
             context.abortSignal?.throwIfAborted();
             if (!approved) throw new Error("Python package installation was declined");
+            onExecutionReady?.(invocation.invocationId);
             installationTimeout = AbortSignal.timeout(Math.ceil(Math.min(timeout, 600) * 1000));
             const signal = context.abortSignal
               ? AbortSignal.any([installationTimeout, context.abortSignal])
@@ -297,6 +299,7 @@ export function sandboxBashTool(
           let latestUpdate:
             | [Parameters<typeof update>[0], Parameters<typeof update>[1]]
             | undefined;
+          onExecutionReady?.(invocation.invocationId);
           const rawResult = await safeOriginal.execute(
             id,
             { ...values, timeout: Math.min(timeout, 600) },
@@ -415,10 +418,12 @@ export function sandboxBashTool(
               files: evidence.files,
               artifacts: evidence.artifacts,
             });
-            throw new Error(
+            const failure = new Error(
               `${message}\n${JSON.stringify({ execution_id: executionId, artifact_refs: evidence.artifacts })}`,
               { cause: error },
             );
+            if (timedOut) failure.name = "ExecutionTimeoutError";
+            throw failure;
           }
           throw error;
         } finally {

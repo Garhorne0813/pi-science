@@ -280,7 +280,9 @@ export class AgentRuntimeManager {
       manager: this,
       key,
       hasActiveTasks: () =>
-        dispatchDrain.isBusy() || (runtime.isClosed && this.dispatchDrains.has(runtime)),
+        dispatchDrain.isBusy() ||
+        (!runtime.isClosed && runtime.hasActiveExecutions) ||
+        (runtime.isClosed && this.dispatchDrains.has(runtime)),
     });
     this.owners.set(ownerKey, key);
     this.owners.set(canonical, key);

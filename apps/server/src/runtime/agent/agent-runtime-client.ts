@@ -183,6 +183,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   private commandSequence = 0;
   private readonly timeoutMs: number;
   private closed = false;
+  private executionActivity = false;
   private currentSessionId = "";
   private stderrTail = "";
   private readonly environmentRequests = new Map<string, AbortController>();
@@ -298,6 +299,10 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   }
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  get hasActiveExecutions(): boolean {
+    return this.executionActivity;
   }
 
   /** An idle probe needs an empty IPC queue and no intervening command. */
@@ -423,6 +428,10 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       return;
     }
     const value = decoded.data;
+    if (value.type === "execution_activity") {
+      this.executionActivity = value.busy;
+      return;
+    }
     if (value.type === "environment_cancel") {
       this.environmentRequests.get(value.id)?.abort();
       return;

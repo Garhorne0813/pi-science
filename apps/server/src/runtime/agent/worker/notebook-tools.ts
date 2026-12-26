@@ -37,6 +37,7 @@ export function notebookHarnessTools(
   sessionId: string,
   identity?: SandboxIdentity,
   interactions?: InteractionBridge,
+  onExecutionReady?: (invocationId: string) => void,
 ): AgentHarnessTool<{ env: NodeExecutionEnv }>[] {
   const registered: LegacyNotebookTool[] = [];
   registerNotebookTools({ registerTool: (tool: LegacyNotebookTool) => registered.push(tool) });
@@ -116,6 +117,7 @@ export function notebookHarnessTools(
           process.env.PI_SCIENCE_INTERNAL_TOKEN,
         );
       }
+      if (tool.name === "notebook_run") onExecutionReady?.(invocation.invocationId);
       const result = await tool.execute(toolCallId, params, context.abortSignal, onUpdate, {
         cwd,
         sessionId,

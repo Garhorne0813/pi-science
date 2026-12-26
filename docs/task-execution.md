@@ -93,6 +93,35 @@ workspace remains busy until that work settles. A daemon crash leaves resumable
 records; recovery does not silently
 allocate a fresh budget.
 
+## Background Bash and Notebook execution
+
+In a top-level conversation, `bash` and `notebook_run` accept an optional
+`wait_seconds`. Omit it to wait for the normal tool result. Use `0` to get a
+`task_id` after admission, or use a positive value to wait that many seconds
+before the same execution continues in the background. Local approval still
+happens before the wait starts. Bash `timeout`, Notebook `timeout_seconds`, and
+the host execution budget retain their execution limits.
+
+Use the `execution_task` tool in the owning session with `action: "list"`,
+`"status"`, `"collect"`, or `"cancel"`. The last three take a `task_id`.
+Collection waits up to 30 seconds by default and may return a running task.
+These actions consume no execution admissions. Each session can have up to four
+active executions created with `wait_seconds`. Notebook execution keeps the
+original kernel and still commits outputs with revision checks after each cell.
+
+Tasks can outlive a conversation turn. When a detached task completes, fails,
+or hits its execution limit, it queues a new Agent reply in the owning
+conversation. The reply starts once the current turn finishes. The model
+collects the task result, and its reply appears as an assistant message. If
+the active turn already collects the result, the separate reply is skipped.
+Explicitly cancelled tasks do not queue replies.
+
+A session abort cancels its active tasks. While an execution or its completion
+notification is pending, idle retirement and workspace lifecycle changes are
+blocked. Results and queued notifications survive reopening a session. A task
+whose worker exited before recording its result is reported as interrupted and
+is never automatically rerun.
+
 ## MCP scheduling
 
 Each workspace/project/connector identity shares a FIFO admission queue across
