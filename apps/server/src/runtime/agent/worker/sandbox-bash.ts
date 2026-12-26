@@ -19,9 +19,10 @@ import { bashDependencies, SANDBOX_RUNTIME } from "../../sandbox/settings.js";
 import { executionGrantPolicy } from "../../sandbox/execution-grants.js";
 import { type SandboxIdentity } from "./confined-read-tool.js";
 import { toolEnvironment } from "../agent-runtime-environment.js";
-import { snapshotSandboxOutputs, sandboxArtifactCapture } from "../../sandbox/artifacts.js";
-import { diffWorkspaceSnapshots } from "../../artifacts/workspace-artifact-snapshot.js";
-import { publishWorkspaceArtifactsDetailed } from "../../artifacts/workspace-artifact-publisher.js";
+import {
+  captureExecutionOutputs,
+  snapshotExecutionBaseline,
+} from "../../artifacts/execution-output-evidence.js";
 import { ToolProgressCollector } from "./progress/collector.js";
 import { DEFAULT_PROGRESS_ADAPTERS } from "./progress/registry.js";
 import { readToolProgressStream } from "./tool-progress-stream.js";
@@ -44,6 +45,7 @@ export function sandboxBashTool(
   getExecutions: () => Promise<ExecutionRepository> = async () => executionRepository,
   environments?: EnvironmentOperations,
   interactions?: InteractionBridge,
+  onExecutionReady?: (invocationId: string) => void,
 ): Tool {
   const original = createBashTool();
   return {
@@ -132,39 +134,13 @@ export function sandboxBashTool(
         let started = false;
         let installationTimeout: AbortSignal | undefined;
         let outcome: { exitCode?: number | null; errorCode?: string } = {};
-        let before: Awaited<ReturnType<typeof snapshotSandboxOutputs>> | undefined;
+        let baseline: Awaited<ReturnType<typeof snapshotExecutionBaseline>> | undefined;
         const outputs = async () => {
           await env?.cleanup(context);
-          const after = before ? await snapshotSandboxOutputs(identity.cwd, policy) : null;
-          const diff =
-            before && after ? diffWorkspaceSnapshots(before, after) : { created: [], modified: [] };
-          const entries = [...diff.created, ...diff.modified];
-          const published = await publishWorkspaceArtifactsDetailed(
-            identity.cwd,
-            entries.map((entry) => entry.path),
-            {
-              tool: "bash",
-              executionId,
-              sessionId: identity.sessionId,
-              ...(policy.mode === "required"
-                ? { captureFile: sandboxArtifactCapture(identity.cwd, policy) }
-                : {}),
-            },
-          );
-          return {
-            files: {
-              written: entries.map((entry) => ({
-                path: entry.path,
-                detection: "snapshot" as const,
-              })),
-            },
-            artifacts: published.artifacts.map((artifact) => ({
-              artifact_id: artifact.artifact_id,
-              version: artifact.version,
-              relation: "output" as const,
-            })),
-            failures: published.failures,
-          };
+          return captureExecutionOutputs(executions, identity.cwd, policy, baseline, executionId, {
+            tool: "bash",
+            sessionId: identity.sessionId,
+          });
         };
         const executions = await getExecutions();
         try {
@@ -210,6 +186,7 @@ export function sandboxBashTool(
             update({ content: [], details: { approval: "resolved" } });
             context.abortSignal?.throwIfAborted();
             if (!approved) throw new Error("Python package installation was declined");
+            onExecutionReady?.(invocation.invocationId);
             installationTimeout = AbortSignal.timeout(Math.ceil(Math.min(timeout, 600) * 1000));
             const signal = context.abortSignal
               ? AbortSignal.any([installationTimeout, context.abortSignal])
@@ -283,7 +260,8 @@ export function sandboxBashTool(
               : { errorCode: result.error.code };
             return result;
           };
-          before = await snapshotSandboxOutputs(identity.cwd, policy);
+          baseline = await snapshotExecutionBaseline(executions, identity.cwd, policy, executionId);
+          context.abortSignal?.throwIfAborted();
           const safeOriginal = createBashTool({
             prepare(execution) {
               execution.env = prepared?.env ?? toolEnvironment(environment);
@@ -297,6 +275,7 @@ export function sandboxBashTool(
           let latestUpdate:
             | [Parameters<typeof update>[0], Parameters<typeof update>[1]]
             | undefined;
+          onExecutionReady?.(invocation.invocationId);
           const rawResult = await safeOriginal.execute(
             id,
             { ...values, timeout: Math.min(timeout, 600) },
@@ -362,6 +341,9 @@ export function sandboxBashTool(
                 .join("\n")
                 .slice(0, 16 * 1024),
               ...(evidence.failures.length ? { artifact_publish_errors: evidence.failures } : {}),
+              ...(evidence.attributionSkipped
+                ? { artifact_attribution_skipped: evidence.attributionSkipped }
+                : {}),
             },
             files: evidence.files,
             artifacts: evidence.artifacts,
@@ -370,6 +352,9 @@ export function sandboxBashTool(
           const details = {
             ...result.details,
             execution_id: executionId,
+            ...(evidence.attributionSkipped
+              ? { artifact_attribution_skipped: evidence.attributionSkipped }
+              : {}),
             // The settled row keeps its measured progress, and history restores
             // it from the persisted tool result details.
             ...(settledProgress ? { progress: settledProgress } : {}),
@@ -411,14 +396,19 @@ export function sandboxBashTool(
                 ...(outcome.exitCode !== undefined ? { exit_code: outcome.exitCode } : {}),
                 ...(outcome.errorCode ? { execution_error_code: outcome.errorCode } : {}),
                 ...(evidence.failures.length ? { artifact_publish_errors: evidence.failures } : {}),
+                ...(evidence.attributionSkipped
+                  ? { artifact_attribution_skipped: evidence.attributionSkipped }
+                  : {}),
               },
               files: evidence.files,
               artifacts: evidence.artifacts,
             });
-            throw new Error(
+            const failure = new Error(
               `${message}\n${JSON.stringify({ execution_id: executionId, artifact_refs: evidence.artifacts })}`,
               { cause: error },
             );
+            if (timedOut) failure.name = "ExecutionTimeoutError";
+            throw failure;
           }
           throw error;
         } finally {

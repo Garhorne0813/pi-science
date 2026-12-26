@@ -2,13 +2,16 @@ import type { AgentHarnessTool, NodeExecutionEnv } from "@earendil-works/pi-agen
 import type { TSchema } from "typebox";
 import { withTaskDescription } from "./task-description.js";
 import registerNotebookTools from "../../shared/extensions/pi-science-notebook.js";
+import { createHash } from "node:crypto";
 import { realpath, lstat } from "node:fs/promises";
-import { resolve, dirname } from "node:path";
+import { resolve, dirname, relative } from "node:path";
 import { isWithin } from "../../sandbox/policy.js";
 import { confinedKernelGrant, workerKernelGrant } from "../../sandbox/kernel-authorization.js";
 import { executionGrantPolicy } from "../../sandbox/execution-grants.js";
 import { type SandboxIdentity } from "./confined-read-tool.js";
 import type { InteractionBridge } from "./interaction-bridge.js";
+import { resolveWorkspaceFile } from "../../../security/workspace-security.js";
+import { acquireFileLock, workspaceFile } from "../../../storage/persistence.js";
 import { approveLocalExecution } from "./local-execution-approval.js";
 
 type LegacyNotebookTool = {
@@ -37,6 +40,7 @@ export function notebookHarnessTools(
   sessionId: string,
   identity?: SandboxIdentity,
   interactions?: InteractionBridge,
+  onExecutionReady?: (invocationId: string) => void,
 ): AgentHarnessTool<{ env: NodeExecutionEnv }>[] {
   const registered: LegacyNotebookTool[] = [];
   registerNotebookTools({ registerTool: (tool: LegacyNotebookTool) => registered.push(tool) });
@@ -116,12 +120,38 @@ export function notebookHarnessTools(
           process.env.PI_SCIENCE_INTERNAL_TOKEN,
         );
       }
-      const result = await tool.execute(toolCallId, params, context.abortSignal, onUpdate, {
-        cwd,
-        sessionId,
-        sandboxGrant,
+      const execute = async (input: unknown) => {
+        const result = await tool.execute(toolCallId, input, context.abortSignal, onUpdate, {
+          cwd,
+          sessionId,
+          sandboxGrant,
+        });
+        return { ...result, details: result.details };
+      };
+      if (tool.name !== "notebook_run") return execute(params);
+
+      const values = params as { path: string };
+      const requested = values.path.trim().replaceAll("\\", "/");
+      const target = await resolveWorkspaceFile(cwd, requested);
+      const key = createHash("sha256").update(target).digest("hex");
+      // One batch owns this notebook until its last revision-checked write.
+      // Use a separate cross-worker lock from the notebook output-write lock.
+      const unlock = await acquireFileLock(workspaceFile(cwd, `notebook-runs/${key}`), {
+        timeoutMs: 0,
+      }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "file_lock_timeout")
+          throw new Error(
+            "This notebook already has an active run. Wait for it to finish before retrying.",
+          );
+        throw error;
       });
-      return { ...result, details: result.details };
+      try {
+        context.abortSignal?.throwIfAborted();
+        onExecutionReady?.(invocation.invocationId);
+        return await execute({ ...values, path: relative(cwd, target) });
+      } finally {
+        await unlock();
+      }
     },
   }));
 }

@@ -146,7 +146,7 @@ export function registerKernelExecutionRoutes(
       config.upstreamTimeoutMs,
       (body.timeout_seconds ?? 120) * 1_000 + 5_000,
     );
-    const { before, execution } = await startKernelExecution(
+    const { baseline, execution } = await startKernelExecution(
       executions,
       cwd,
       body,
@@ -196,8 +196,9 @@ export function registerKernelExecutionRoutes(
           : {}),
       });
       const outputEvidence = await captureKernelOutputs(
+        executions,
         cwd,
-        before,
+        baseline,
         execution.execution_id,
         body,
         app.log,
@@ -219,8 +220,11 @@ export function registerKernelExecutionRoutes(
           ...(outputEvidence.failures.length > 0
             ? { artifact_publish_errors: outputEvidence.failures }
             : {}),
+          ...(outputEvidence.attributionSkipped
+            ? { artifact_attribution_skipped: outputEvidence.attributionSkipped }
+            : {}),
         },
-        files: { written: outputEvidence.written },
+        files: outputEvidence.files,
         artifacts: outputEvidence.artifacts,
       });
       if (!stream)
@@ -257,8 +261,9 @@ export function registerKernelExecutionRoutes(
           ? error.message
           : "kernel unavailable";
       const outputEvidence = await captureKernelOutputs(
+        executions,
         cwd,
-        before,
+        baseline,
         execution.execution_id,
         body,
         app.log,
@@ -273,8 +278,11 @@ export function registerKernelExecutionRoutes(
           ...(outputEvidence.failures.length > 0
             ? { artifact_publish_errors: outputEvidence.failures }
             : {}),
+          ...(outputEvidence.attributionSkipped
+            ? { artifact_attribution_skipped: outputEvidence.attributionSkipped }
+            : {}),
         },
-        files: { written: outputEvidence.written },
+        files: outputEvidence.files,
         artifacts: outputEvidence.artifacts,
       });
       if (!stream)

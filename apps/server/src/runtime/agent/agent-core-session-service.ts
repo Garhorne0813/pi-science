@@ -261,8 +261,8 @@ export class AgentCoreSessionService {
   reloadConfiguration(): Promise<void> {
     return reloadConfiguration(this.context);
   }
-  private stopForReload(item: Live): Promise<void> {
-    return stopForReload(this.context, item);
+  private stopForReload(item: Live, handoffNotifications?: boolean): Promise<void> {
+    return stopForReload(this.context, item, handoffNotifications);
   }
   resume(cwd: string, sessionId: string, config: PiConfig): Promise<RuntimeResult> {
     return resume(this.context, cwd, sessionId, config);

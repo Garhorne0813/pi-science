@@ -683,6 +683,7 @@ export default function registerPiScienceNotebook(pi: any) {
               signal,
             );
           } catch (error) {
+            signal?.throwIfAborted();
             if (error instanceof Error && error.name === "AbortError") throw error;
             const rawPayload = (error as Error & { payload?: unknown }).payload;
             const payload = isRecord(rawPayload) ? rawPayload : {};
@@ -790,6 +791,15 @@ export default function registerPiScienceNotebook(pi: any) {
           ...(notebookRevision ? { notebook_revision: notebookRevision } : {}),
           ...(lastProgress ? { progress: lastProgress } : {}),
           results,
+          ...(results.some(
+            (result) =>
+              result.status === "timed_out" ||
+              (isRecord(result.execution) && result.execution.status === "timed_out"),
+          )
+            ? { execution_task_status: "timed_out" }
+            : persistenceWarning || results.some(executionFailed)
+              ? { execution_task_status: "failed" }
+              : {}),
         });
       } catch (error) {
         return errorToolResult(error);

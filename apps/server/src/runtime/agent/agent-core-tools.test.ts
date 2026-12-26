@@ -4,10 +4,11 @@ import { privateNetworkTarget } from "../sandbox/network-grant-state.js";
 import { promptOperationId } from "./agent-message.js";
 import { ExecutionBudgetLedger, type BudgetLimits } from "../executions/execution-budget.js";
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import {
   BACKGROUND_CONTEXT,
@@ -66,20 +67,31 @@ function approveBashOnce(
   };
 }
 
-type ModelAnswer = string | { name: string; args: unknown } | null;
+type ModelAnswer = string | { name: string; args: unknown } | { unauthorized: true } | null;
 async function modelFixture(
   answer: (
-    body: { messages: Array<{ role: string; content: string }>; tools?: unknown[] },
+    body: { messages: Array<{ role: string; content: string }>; tools?: unknown[]; model?: string },
     index: number,
+    authorization: string | undefined,
   ) => ModelAnswer | Promise<ModelAnswer>,
+  alternateModel = false,
 ) {
   const cwd = await workspace();
   let count = 0;
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
-    const value = await answer(JSON.parse(Buffer.concat(chunks).toString()), ++count);
+    const value = await answer(
+      JSON.parse(Buffer.concat(chunks).toString()),
+      ++count,
+      request.headers.authorization,
+    );
     if (value === null) return;
+    if (typeof value === "object" && "unauthorized" in value) {
+      response.writeHead(401, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "Test credential rejected" } }));
+      return;
+    }
     const tool = typeof value !== "string";
     response.writeHead(200, { "content-type": "text/event-stream" });
     const base = { id: "local", object: "chat.completion.chunk", created: 1, model: "lab" };
@@ -119,7 +131,11 @@ async function modelFixture(
     {
       api: "openai-completions",
       baseUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`,
-      models: [{ id: "lab", reasoning: false, contextWindow: 128000 }],
+      models: ["lab", ...(alternateModel ? ["lab-b"] : [])].map((id) => ({
+        id,
+        reasoning: false,
+        contextWindow: 128000,
+      })),
     },
     { source: "managed", secret: "local-only" },
   );
@@ -2076,3 +2092,715 @@ it("approves an exact pip request over Worker IPC and refreshes the next Bash in
   expect(results[1]).toContain("Python from rev_next");
   expect(handler.mock.calls.filter(([, op]) => op.action === "install")).toHaveLength(1);
 }, 50_000);
+
+describe("background execution tools", () => {
+  it.each([
+    { wait: 0, busy: false },
+    { wait: 0.05, busy: true },
+  ])(
+    "automatically reports a Bash task once with wait_seconds=$wait and busy=$busy",
+    async ({ wait, busy }) => {
+      let taskId: string | undefined;
+      let wakeRequests = 0;
+      let releaseUserTurn!: () => void;
+      const holdUserTurn = new Promise<void>((resolve) => {
+        releaseUserTurn = resolve;
+      });
+      let beginUserTurn!: () => void;
+      const userTurnStarted = new Promise<void>((resolve) => {
+        beginUserTurn = resolve;
+      });
+      const fixture = await modelFixture(async (body) => {
+        const tools = body.messages.filter((message) => message.role === "tool");
+        const latestInput = JSON.stringify(
+          body.messages.findLast((message) => message.role === "user")?.content ?? "",
+        );
+        if (latestInput.includes("Confirm reopened")) return "Session reopened.";
+        if (latestInput.includes("Keep working")) {
+          beginUserTurn();
+          await holdUserTurn;
+          return "User turn finished.";
+        }
+        if (latestInput.includes("Background execution finished.")) {
+          expect(latestInput).toContain(taskId);
+          if (tools.length === 1) {
+            wakeRequests++;
+            return { name: "execution_task", args: { action: "collect", task_id: taskId } };
+          }
+          expect(tools.at(-1)!.content).toContain('"status":"completed"');
+          expect(tools.at(-1)!.content).toContain("bash-result");
+          return "Bash finished automatically.";
+        }
+        if (!tools.length)
+          return {
+            name: "bash",
+            args: {
+              command:
+                "echo run >> bash-runs.txt; while [ ! -f release ]; do sleep 0.02; done; echo bash-result",
+              description: "Run a gated command",
+              wait_seconds: wait,
+              timeout: 20,
+            },
+          };
+        expect(tools[0]!.content).toContain('"status":"running"');
+        taskId = tools[0]!.content.match(/"task_id":"([a-f0-9]{64})"/)?.[1];
+        expect(taskId).toBeDefined();
+        return "Bash dispatched.";
+      });
+      const manager = new AgentRuntimeManager();
+      cleanup.push(async () => {
+        releaseUserTurn();
+        await manager.shutdownAll();
+      });
+      const options = {
+        cwd: await realpath(fixture.cwd),
+        sessionsRoot: join(await realpath(fixture.cwd), ".pi-science/agent-sessions"),
+        model: fixture.model,
+        thinking: "off" as const,
+        allowedTools: ["bash"],
+      };
+      const runtime = await manager.start("background-bash", options);
+      const settled: string[] = [];
+      const rendered: unknown[] = [];
+      runtime.on("event", (event) => {
+        if (event.type === "operation.settled") settled.push(String(event.runId));
+        if (
+          typeof event.runId === "string" &&
+          event.runId.startsWith("background-execution-") &&
+          event.type === "message.completed"
+        )
+          rendered.push(event.message);
+      });
+      await hostLimits(runtime, options.cwd, "launch-bash", { max_executions: 1, max_seconds: 30 });
+      expect(
+        await runHiddenPrompt(
+          runtime,
+          "Launch Bash",
+          "launch-bash",
+          Date.now() + 20_000,
+          approveBashOnce(runtime),
+        ),
+      ).toBe("Bash dispatched.");
+      expect(manager.hasActiveTasks(runtime)).toBe(true);
+      expect(await runtime.sendCommand("get_state")).toMatchObject({ data: { busy: false } });
+      const { hasActiveWorkspaceRuntimes, closeIdleWorkspaceRuntimes } = await import(
+        "./agent-runtime-manager.js"
+      );
+      expect(await hasActiveWorkspaceRuntimes(options.cwd)).toBe(true);
+      await expect(closeIdleWorkspaceRuntimes(options.cwd)).rejects.toThrow();
+
+      const taskPath = join(
+        options.cwd,
+        ".pi-science/agent-executions",
+        createHash("sha256").update(runtime.sessionId).digest("hex"),
+        `${taskId}.json`,
+      );
+      const userTurn = busy
+        ? runHiddenPrompt(runtime, "Keep working", "hold-bash", Date.now() + 20_000)
+        : undefined;
+      if (userTurn) {
+        void userTurn.catch(() => undefined);
+        await userTurnStarted;
+      }
+      await writeFile(join(options.cwd, "release"), "");
+      if (userTurn) {
+        await vi.waitFor(
+          async () => {
+            expect(JSON.parse(await readFile(taskPath, "utf8"))).toMatchObject({
+              status: "completed",
+              notification_pending: true,
+            });
+          },
+          { timeout: 5000 },
+        );
+        expect(wakeRequests).toBe(0);
+        releaseUserTurn();
+        expect(await userTurn).toBe("User turn finished.");
+      }
+      const operationId = `background-execution-${taskId}`;
+      await vi.waitFor(() => expect(settled).toContain(operationId), { timeout: 10000 });
+      expect(wakeRequests).toBe(1);
+      expect(JSON.stringify(rendered)).toContain("Bash finished automatically.");
+      expect(await readFile(join(options.cwd, "bash-runs.txt"), "utf8")).toBe("run\n");
+      const repository = new AgentSessionRepository();
+      const history = await repository.messages(options.cwd, runtime.sessionId);
+      expect(history.filter((message) => message.role === "user")).toHaveLength(busy ? 2 : 1);
+      expect(JSON.stringify(history.filter((message) => message.role === "assistant"))).toContain(
+        "Bash finished automatically.",
+      );
+      if (busy)
+        expect(settled.indexOf(promptOperationId(runtime.sessionId, "hold-bash"))).toBeLessThan(
+          settled.indexOf(operationId),
+        );
+
+      const sessionId = runtime.sessionId;
+      await manager.stop("background-bash");
+      if (busy) {
+        // If a worker exited before acknowledging the notification, the durable
+        // lane result still prevents another reply when the session reopens.
+        const task = JSON.parse(await readFile(taskPath, "utf8"));
+        await writeFile(taskPath, JSON.stringify({ ...task, notification_pending: true }));
+      }
+      const reopened = await manager.start("background-bash", { ...options, sessionId });
+      expect(
+        await runHiddenPrompt(reopened, "Confirm reopened", "reopen-bash", Date.now() + 15_000),
+      ).toBe("Session reopened.");
+      expect(wakeRequests).toBe(1);
+    },
+    45_000,
+  );
+
+  it.each(["cancelled", "timed_out"])(
+    "settles a detached Bash as %s",
+    async (expected) => {
+      const fixture = await modelFixture((body) => {
+        const tools = body.messages.filter((message) => message.role === "tool");
+        if (!tools.length)
+          return {
+            name: "bash",
+            args: {
+              command: "sleep 15; touch should-not-exist",
+              description: "Run a long command",
+              wait_seconds: 0,
+              timeout: expected === "timed_out" ? 1 : 30,
+            },
+          };
+        if (tools.length === 1) {
+          expect(tools[0]!.content).toContain('"status":"running"');
+          const taskId = tools[0]!.content.match(/"task_id":"([a-f0-9]{64})"/)?.[1];
+          return {
+            name: "execution_task",
+            args: { action: expected === "cancelled" ? "cancel" : "collect", task_id: taskId },
+          };
+        }
+        expect(tools.at(-1)!.content).toContain(`"status":"${expected}"`);
+        return "Execution settled.";
+      });
+      const manager = new AgentRuntimeManager();
+      cleanup.push(() => manager.shutdownAll());
+      const cwd = await realpath(fixture.cwd);
+      const runtime = await manager.start("background-stop", {
+        cwd,
+        sessionsRoot: join(cwd, ".pi-science/agent-sessions"),
+        model: fixture.model,
+        thinking: "off",
+        allowedTools: ["bash"],
+      });
+      expect(
+        await runHiddenPrompt(
+          runtime,
+          "Run with a limit",
+          "interrupt-bash",
+          Date.now() + 20_000,
+          approveBashOnce(runtime),
+        ),
+      ).toBe("Execution settled.");
+      expect(manager.hasActiveTasks(runtime)).toBe(false);
+      await expect(readFile(join(cwd, "should-not-exist"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    },
+    35_000,
+  );
+  it("retries an undelivered completion after a real credential replacement", async () => {
+    let taskId: string | undefined;
+    let oldFailures = 0;
+    let newReports = 0;
+    const fixture = await modelFixture((body, _index, authorization) => {
+      const latest = body.messages.findLastIndex((message) => message.role === "user");
+      const input = JSON.stringify(body.messages[latest]?.content);
+      const tools = body.messages.filter((message) => message.role === "tool");
+      if (!tools.length)
+        return {
+          name: "bash",
+          args: {
+            description: "Wait then record an output",
+            command:
+              "echo run >> runs.txt; while [ ! -f release ]; do sleep 0.02; done; echo report-value",
+            wait_seconds: 0,
+            timeout: 20,
+          },
+        };
+      if (!input.includes("Background execution finished.")) {
+        taskId = tools[0]!.content.match(/"task_id":"([a-f0-9]{64})"/)?.[1];
+        expect(taskId).toBeDefined();
+        return "Task started.";
+      }
+      const collected = body.messages.slice(latest + 1).some((message) => message.role === "tool");
+      if (!collected)
+        return { name: "execution_task", args: { action: "collect", task_id: taskId } };
+      expect(tools.at(-1)!.content).toContain("report-value");
+      if (authorization === "Bearer local-only") {
+        oldFailures++;
+        return { unauthorized: true };
+      }
+      expect(authorization).toBe("Bearer next-test-credential");
+      newReports++;
+      return "Task reported after credential replacement.";
+    });
+    const cwd = await realpath(fixture.cwd);
+    const { ConversationEventHub } = await import("../events/conversation-event-hub.js");
+    const { AgentCoreSessionService } = await import("./agent-core-session-service.js");
+    const service = new AgentCoreSessionService(new ConversationEventHub(), {
+      environment: async () => ({}),
+    });
+    cleanup.push(() => service.shutdownAll());
+    const created = await service.create(cwd, {
+      model: `${fixture.model.provider}/${fixture.model.modelId}`,
+      thinking: "off",
+      skills: [],
+      extensions: [],
+    });
+    if (!("id" in created)) throw new Error(created.error);
+    const runtime = service.liveRuntime(cwd)!;
+    expect(
+      await runHiddenPrompt(
+        runtime,
+        "Launch background work",
+        "retry-background",
+        Date.now() + 20_000,
+        approveBashOnce(runtime),
+      ),
+    ).toBe("Task started.");
+    await writeFile(join(cwd, "release"), "");
+    await vi.waitFor(
+      async () => {
+        expect(await runtime.sendCommand("get_state")).toMatchObject({
+          data: { lastResult: { operationId: `background-execution-${taskId}`, status: "failed" } },
+        });
+        expect(runtime.hasPendingExecutionNotifications).toBe(true);
+      },
+      { timeout: 10_000 },
+    );
+    expect(oldFailures).toBeGreaterThan(0);
+    const modelConfig = new ModelConfigService();
+    const snapshot = await modelConfig.setCredential(
+      fixture.model.provider,
+      modelConfig.readSync().revision,
+      {
+        source: "managed",
+        secret: "next-test-credential",
+      },
+    );
+    await service.reloadConfiguration();
+    await vi.waitFor(() =>
+      expect(service.liveRuntime(cwd)?.modelConfigRevision).toBe(snapshot.revision),
+    );
+
+    const repository = new AgentSessionRepository();
+    await vi.waitFor(
+      async () => {
+        expect(await repository.messages(cwd, created.id)).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              role: "assistant",
+              content: expect.arrayContaining([
+                expect.objectContaining({ text: "Task reported after credential replacement." }),
+              ]),
+            }),
+          ]),
+        );
+        expect(service.liveRuntime(cwd)?.hasPendingExecutionNotifications).toBe(false);
+      },
+      { timeout: 10_000 },
+    );
+    expect(service.liveRuntime(cwd)?.modelConfigRevision).toBe(snapshot.revision);
+    expect(newReports).toBe(1);
+    expect(await readFile(join(cwd, "runs.txt"), "utf8")).toBe("run\n");
+  }, 45_000);
+
+  it("does not attribute workspace changes to either of two overlapping Bash invocations", async () => {
+    const fixture = await modelFixture((body) => {
+      const lastInput = body.messages.findLastIndex((message) => message.role === "user");
+      const input = JSON.stringify(body.messages[lastInput]?.content);
+      if (input.includes("Background execution finished.")) return "Background reported.";
+      const followUp = input.includes("Run the writer");
+      if (input.includes("Run an isolated writer")) {
+        return body.messages.slice(lastInput + 1).some((message) => message.role === "tool")
+          ? "Isolated writer finished."
+          : {
+              name: "bash",
+              args: { command: "echo clean > solo.csv", description: "Write isolated CSV" },
+            };
+      }
+      if (body.messages.slice(lastInput + 1).some((message) => message.role === "tool"))
+        return followUp ? "Writer finished." : "Background started.";
+      return {
+        name: "bash",
+        args: followUp
+          ? {
+              command: "echo name,value > b.csv; while [ ! -f release-b ]; do sleep 0.02; done",
+              description: "Write a CSV",
+              timeout: 20,
+            }
+          : {
+              command: "while [ ! -f release-a ]; do sleep 0.02; done",
+              description: "Wait for a gate",
+              timeout: 20,
+              wait_seconds: 0,
+            },
+      };
+    });
+    const cwd = await realpath(fixture.cwd);
+    const manager = new AgentRuntimeManager();
+    cleanup.push(() => manager.shutdownAll());
+    const runtime = await manager.start("overlapping-bash", {
+      cwd,
+      sessionsRoot: join(cwd, ".pi-science/agent-sessions"),
+      model: fixture.model,
+      allowedTools: ["bash"],
+    });
+    expect(
+      await runHiddenPrompt(
+        runtime,
+        "Start a background wait",
+        "bg-wait",
+        Date.now() + 15_000,
+        approveBashOnce(runtime),
+      ),
+    ).toBe("Background started.");
+    const writer = runHiddenPrompt(
+      runtime,
+      "Run the writer",
+      "bg-writer",
+      Date.now() + 20_000,
+      approveBashOnce(runtime),
+    );
+    void writer.catch(() => undefined);
+    await vi.waitFor(
+      async () => {
+        expect(await readFile(join(cwd, "b.csv"), "utf8")).toBe("name,value\n");
+      },
+      { timeout: 5000 },
+    );
+    const { executionRepository } = await import("../executions/execution-repository.js");
+    const records = async () =>
+      (await executionRepository.list(cwd)).filter((execution) => execution.producer === "bash");
+    await writeFile(join(cwd, "release-a"), "");
+    await vi.waitFor(
+      async () => {
+        const executions = await records();
+        expect(executions).toHaveLength(2);
+        expect(executions.find((execution) => execution.status === "succeeded")).toMatchObject({
+          result: { artifact_attribution_skipped: "concurrent_execution" },
+          files: { written: [] },
+          artifacts: [],
+        });
+      },
+      { timeout: 5000 },
+    );
+    await writeFile(join(cwd, "release-b"), "");
+    expect(await writer).toBe("Writer finished.");
+    for (const execution of await records()) {
+      expect(execution).toMatchObject({
+        status: "succeeded",
+        result: { artifact_attribution_skipped: "concurrent_execution" },
+        files: { written: [] },
+        artifacts: [],
+      });
+    }
+    await vi.waitFor(
+      async () => {
+        expect(manager.hasActiveTasks(runtime)).toBe(false);
+        expect(await runtime.sendCommand("get_state")).toMatchObject({ data: { busy: false } });
+      },
+      { timeout: 5000 },
+    );
+    for (const owner of [undefined, { pid: 2_147_483_647 }]) {
+      await executionRepository.start(cwd, {
+        kind: "kernel_cell",
+        surface: "python",
+        producer: "node-kernel-gateway",
+        created_at: "2020-01-01T00:00:00.000Z",
+        runtime: owner ? { gateway_owner: owner } : {},
+      });
+    }
+    expect(
+      await runHiddenPrompt(
+        runtime,
+        "Run an isolated writer",
+        "isolated-writer",
+        Date.now() + 15_000,
+        approveBashOnce(runtime),
+      ),
+    ).toBe("Isolated writer finished.");
+    expect(
+      (await records()).find((execution) => JSON.stringify(execution.request).includes("solo.csv")),
+    ).toMatchObject({
+      files: { written: [expect.objectContaining({ path: "solo.csv" })] },
+      artifacts: [expect.objectContaining({ relation: "output" })],
+    });
+  }, 45_000);
+
+  const python = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], {
+    encoding: "utf8",
+  });
+  it.skipIf(python.status !== 0 || process.platform === "win32").each([
+    { wait: 0, action: "collect", status: "completed" },
+    { wait: 0.05, action: "collect", status: "completed", automatic: true },
+    { wait: 0, action: "cancel", status: "cancelled" },
+  ])(
+    "uses one Notebook execution with wait_seconds=$wait and $action",
+    async ({ wait, action, status, automatic }) => {
+      let workspace: string;
+      const fixture = await modelFixture(async (body, _index, authorization) => {
+        const lastInput = body.messages.findLastIndex((message) => message.role === "user");
+        const latestInput = JSON.stringify(body.messages[lastInput]?.content);
+        const tools = body.messages.filter((message) => message.role === "tool");
+        if (latestInput.includes("Run an overlapping Bash")) {
+          if (body.messages.slice(lastInput + 1).some((message) => message.role === "tool"))
+            return "Bash writer settled.";
+          return {
+            name: "bash",
+            args: {
+              command:
+                "echo ready > bash-ready; while [ ! -f kernel.csv ]; do sleep 0.02; done; echo 42 > bash.csv",
+              description: "Write a file during the notebook cell",
+              timeout: 12,
+            },
+          };
+        }
+        if (latestInput.includes("Try an overlapping run")) {
+          if (body.messages.slice(lastInput + 1).some((message) => message.role === "tool")) {
+            expect(tools.at(-1)!.content).toContain("This notebook already has an active run");
+            return "Overlapping Notebook run rejected.";
+          }
+          return {
+            name: "notebook_run",
+            args: {
+              path: "./background.ipynb",
+              cell_ids: ["prepare", "read-state"],
+              description: "Try to restart the same kernel",
+              clean_kernel: true,
+            },
+          };
+        }
+        const notification = latestInput.includes("Background execution finished.");
+        if (notification) {
+          expect(body.model).toBe("lab-b");
+          expect(authorization).toBe("Bearer rotated-test-credential");
+        }
+        if (!tools.length)
+          return {
+            name: "notebook_run",
+            args: {
+              path: "background.ipynb",
+              cell_ids: ["prepare", "read-state"],
+              description: "Run two dependent cells",
+              wait_seconds: wait,
+              timeout_seconds: 15,
+            },
+          };
+        const collected =
+          tools.at(-1)!.content.includes('"status":"completed"') ||
+          tools.at(-1)!.content.includes('"status":"cancelled"');
+        if (!collected) {
+          expect(tools[0]!.content).toContain('"status":"running"');
+          const taskId = tools[0]!.content.match(/"task_id":"([a-f0-9]{64})"/)?.[1];
+          await vi.waitFor(
+            async () => {
+              expect(await readFile(join(workspace, "cell-runs.txt"), "utf8")).toBe("ran\n");
+            },
+            { timeout: 7000 },
+          );
+          if (automatic && !notification) return "Notebook dispatched.";
+          if (!automatic && action === "collect")
+            await writeFile(join(workspace, "release-cell"), "");
+          return { name: "execution_task", args: { action, task_id: taskId } };
+        }
+        expect(tools.at(-1)!.content).toContain(`"status":"${status}"`);
+        if (action === "collect") expect(tools.at(-1)!.content).toContain("notebook-value 42");
+        return "Notebook settled.";
+      }, automatic);
+      workspace = await realpath(fixture.cwd);
+      const notebookPath = join(workspace, "background.ipynb");
+      const pythonPath = python.stdout.trim();
+      const prefix = dirname(dirname(pythonPath));
+      const cells = [
+        [
+          "prepare",
+          [
+            "from pathlib import Path",
+            "import time",
+            "with open('cell-runs.txt', 'a') as log: log.write('ran\\n')",
+            ...(automatic
+              ? [
+                  "while not Path('bash-ready').exists(): time.sleep(0.02)",
+                  "Path('kernel.csv').write_text('kernel')",
+                ]
+              : []),
+            "while not Path('release-cell').exists(): time.sleep(0.02)",
+            "value = 42",
+          ].join("\n"),
+        ],
+        ["read-state", "print('notebook-value', value)"],
+      ].map(([id, source]) => ({
+        id,
+        source,
+        cell_type: "code",
+        execution_count: null,
+        metadata: {},
+        outputs: [],
+      }));
+      await writeFile(
+        notebookPath,
+        JSON.stringify({
+          cells,
+          nbformat: 4,
+          nbformat_minor: 5,
+          metadata: {
+            kernelspec: { name: "python3", display_name: "Python 3", language: "python" },
+          },
+        }),
+      );
+      const { buildApp } = await import("../../app/app.js");
+      const { createServerModules } = await import("../../app/server-modules.js");
+      const config = {
+        host: "127.0.0.1",
+        port: 0,
+        corsOrigins: [],
+        maxBodyBytes: 1024 * 1024,
+        upstreamTimeoutMs: 5000,
+        nodeSessions: false,
+        nodeSse: false,
+        nodeFiles: false,
+        nodePiManager: false,
+        logLevel: "silent" as const,
+        internalToken: "notebook-test-token",
+      };
+      const modules = createServerModules(config, { sqliteEnabled: !!automatic });
+      const environment = vi.spyOn(modules.environments, "ensure").mockResolvedValue({
+        ready: true,
+        workspace,
+        prefix,
+        python: pythonPath,
+        pip: "",
+        npm: { local_prefix: "", global_prefix: "", cache: "" },
+      });
+      cleanup.push(async () => {
+        environment.mockRestore();
+      });
+      const app = buildApp(config, modules);
+      cleanup.push(() => app.close());
+      const url = await app.listen({ port: 0, host: config.host });
+      const { AgentCoreSessionService } = await import("./agent-core-session-service.js");
+      const service = new AgentCoreSessionService(
+        modules.events,
+        {
+          environment: async () => ({}),
+        },
+        {
+          backendUrl: url,
+          internalToken: config.internalToken,
+          onWorkerExit: (cwd, sessionId) => modules.kernels.shutdownOwner(cwd, sessionId),
+        },
+      );
+      cleanup.push(() => service.shutdownAll());
+      const sessionConfig = {
+        model: `${fixture.model.provider}/${fixture.model.modelId}`,
+        thinking: "off",
+        skills: [],
+        extensions: [],
+      };
+      const created = await service.create(workspace, sessionConfig);
+      if (!("id" in created)) throw new Error(created.error);
+      const runtime = service.liveRuntime(workspace)!;
+      const approveNotebook: NonNullable<Parameters<typeof runHiddenPrompt>[4]> = (event) => {
+        if (event.type === "interaction.requested" && event.title === "Run notebook?")
+          void runtime.sendNotification("extension_ui_response", { id: event.id, value: "once" });
+      };
+      expect(
+        await runHiddenPrompt(
+          runtime,
+          "Run Notebook",
+          "notebook-background",
+          Date.now() + 25_000,
+          approveNotebook,
+        ),
+      ).toBe(automatic ? "Notebook dispatched." : "Notebook settled.");
+      if (automatic) {
+        expect(await service.delete(workspace, created.id)).toMatchObject({
+          success: false,
+          code: "busy",
+        });
+        expect(
+          await service.configure(
+            workspace,
+            created.id,
+            `${fixture.model.provider}/lab-b`,
+            "off",
+            sessionConfig,
+          ),
+        ).toMatchObject({ success: true });
+        expect(
+          await runHiddenPrompt(
+            runtime,
+            "Try an overlapping run",
+            "overlapping-notebook",
+            Date.now() + 15_000,
+            approveNotebook,
+          ),
+        ).toBe("Overlapping Notebook run rejected.");
+        expect(
+          await runHiddenPrompt(
+            runtime,
+            "Run an overlapping Bash",
+            "evidence-overlap",
+            Date.now() + 15_000,
+            approveBashOnce(runtime),
+          ),
+        ).toBe("Bash writer settled.");
+        expect(await readFile(join(workspace, "bash.csv"), "utf8")).toBe("42\n");
+        expect(await readFile(join(workspace, "kernel.csv"), "utf8")).toBe("kernel");
+        expect(await readFile(join(workspace, "cell-runs.txt"), "utf8")).toBe("ran\n");
+        const configService = new ModelConfigService();
+        const before = configService.readSync();
+        const after = await configService.setCredential(fixture.model.provider, before.revision, {
+          source: "managed",
+          secret: "rotated-test-credential",
+        });
+        expect(after.credential_refs[fixture.model.provider]).not.toBe(
+          before.credential_refs[fixture.model.provider],
+        );
+        await service.reloadConfiguration();
+        expect(service.liveRuntime(workspace)).toBe(runtime);
+        await writeFile(join(workspace, "release-cell"), "");
+        const repository = new AgentSessionRepository();
+        await vi.waitFor(
+          async () => {
+            const history = await repository.messages(workspace, runtime.sessionId);
+            expect(history.filter((message) => message.role === "user")).toHaveLength(3);
+            expect(
+              JSON.stringify(history.filter((message) => message.role === "assistant")),
+            ).toContain("Notebook settled.");
+          },
+          { timeout: 10000 },
+        );
+        expect(runtime.isClosed).toBe(true);
+        expect(service.liveRuntime(workspace)?.modelConfigRevision).toBe(after.revision);
+        const executions = await modules.executions.list(workspace);
+        for (const run of [
+          executions.find((row) => row.kind === "kernel_cell" && row.request.cell_id === "prepare"),
+          executions.find((row) => row.producer === "bash"),
+        ]) {
+          expect(run).toMatchObject({
+            result: { artifact_attribution_skipped: "concurrent_execution" },
+            files: { written: [] },
+            artifacts: [],
+          });
+        }
+      }
+      expect(await readFile(join(workspace, "cell-runs.txt"), "utf8")).toBe("ran\n");
+      const notebook = JSON.parse(await readFile(notebookPath, "utf8"));
+      if (action === "collect") {
+        expect(
+          notebook.cells.map((cell: { execution_count: number }) => cell.execution_count),
+        ).toEqual([1, 2]);
+        expect(JSON.stringify(notebook.cells[1].outputs)).toContain("notebook-value 42");
+      } else {
+        expect(notebook.cells[1]).toMatchObject({ execution_count: null, outputs: [] });
+      }
+    },
+    45_000,
+  );
+});

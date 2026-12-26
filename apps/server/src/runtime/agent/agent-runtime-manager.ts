@@ -17,7 +17,11 @@ const capacity = new Set<symbol>();
 const processOwners = new Map<string, symbol>();
 const workspaceRuntimes = new Map<
   AgentCoreRuntimeClient,
-  { manager: AgentRuntimeManager; key: string; hasActiveTasks: () => boolean }
+  {
+    manager: AgentRuntimeManager;
+    key: string;
+    hasActiveTasks: (includeNotifications?: boolean) => boolean;
+  }
 >();
 function workerLimit(): number {
   const value = Number(process.env.PI_SCIENCE_AGENT_MAX_WORKERS ?? 16);
@@ -199,8 +203,8 @@ export class AgentRuntimeManager {
     return this.runtimes.size;
   }
 
-  hasActiveTasks(runtime: AgentCoreRuntimeClient): boolean {
-    return workspaceRuntimes.get(runtime)?.hasActiveTasks() ?? false;
+  hasActiveTasks(runtime: AgentCoreRuntimeClient, includeNotifications = true): boolean {
+    return workspaceRuntimes.get(runtime)?.hasActiveTasks(includeNotifications) ?? false;
   }
 
   private async startOnce(
@@ -246,7 +250,9 @@ export class AgentRuntimeManager {
         if (owner === slot) processOwners.delete(identity);
     };
     runtime.once("exit", release);
-    const dispatchDrain = bindSubagentDispatch(this, runtime, options);
+    const dispatchDrain = bindSubagentDispatch(this, runtime, options, () => {
+      runtime.emit("tasksIdle");
+    });
     let drained: Promise<void> | undefined;
     const drain = () =>
       (drained ??= (async () => {
@@ -279,8 +285,12 @@ export class AgentRuntimeManager {
     workspaceRuntimes.set(runtime, {
       manager: this,
       key,
-      hasActiveTasks: () =>
-        dispatchDrain.isBusy() || (runtime.isClosed && this.dispatchDrains.has(runtime)),
+      hasActiveTasks: (includeNotifications = true) =>
+        dispatchDrain.isBusy() ||
+        (!runtime.isClosed &&
+          (runtime.hasActiveExecutions ||
+            (includeNotifications && runtime.hasPendingExecutionNotifications))) ||
+        (runtime.isClosed && this.dispatchDrains.has(runtime)),
     });
     this.owners.set(ownerKey, key);
     this.owners.set(canonical, key);
