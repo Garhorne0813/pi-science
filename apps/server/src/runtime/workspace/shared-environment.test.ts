@@ -1,3 +1,4 @@
+import { EnvironmentRepository } from "../../storage/sqlite/repositories/environment-repository.js";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -16,22 +17,32 @@ describe("shared environment bindings", () => {
     const root = await mkdtemp(join(tmpdir(), "pi-science-shared-env-"));
     process.env.PI_SCIENCE_HOME = root;
     const prefix = join(root, "micromamba", "envs", "rev_shared");
-    const python = join(prefix, process.platform === "win32" ? "Scripts" : "bin", process.platform === "win32" ? "python.exe" : "python");
-    await mkdir(join(prefix, process.platform === "win32" ? "Scripts" : "bin"), { recursive: true });
+    const python = join(
+      prefix,
+      process.platform === "win32" ? "Scripts" : "bin",
+      process.platform === "win32" ? "python.exe" : "python",
+    );
+    await mkdir(join(prefix, process.platform === "win32" ? "Scripts" : "bin"), {
+      recursive: true,
+    });
     await writeFile(python, "#!/bin/sh\nexit 0\n", "utf8");
     await chmod(python, 0o755);
-    await mkdir(join(root, "environments"), { recursive: true });
-    await writeFile(join(root, "environments", "registry.json"), JSON.stringify({
-      schema_version: 1,
-      revisions: [{
-        environment_id: "env_shared", revision_id: "rev_shared", name: "shared", display_name: "Shared",
-        language: "python", status: "ready", prefix, packages: ["python=3.12"], platform: `${process.platform}-${process.arch}`,
-        created_at: new Date().toISOString(),
-      }],
-    }), "utf8");
+    await new EnvironmentRepository().upsert({
+      environment_id: "env_shared",
+      revision_id: "rev_shared",
+      name: "shared",
+      display_name: "Shared",
+      language: "python",
+      status: "ready",
+      prefix,
+      packages: ["python=3.12"],
+      platform: `${process.platform}-${process.arch}`,
+      created_at: new Date().toISOString(),
+    });
     const first = join(root, "projects", "first");
     const second = join(root, "projects", "second");
-    await mkdir(first, { recursive: true }); await mkdir(second, { recursive: true });
+    await mkdir(first, { recursive: true });
+    await mkdir(second, { recursive: true });
     const service = new WorkspaceEnvironmentService();
 
     try {
@@ -40,7 +51,9 @@ describe("shared environment bindings", () => {
       expect(firstStatus.prefix).toBe(prefix);
       expect(secondStatus.prefix).toBe(prefix);
       expect(firstStatus.revision_id).toBe("rev_shared");
-      expect(JSON.parse(await readFile(join(first, ".pi-science", "environment.json"), "utf8"))).toMatchObject({ environment_id: "env_shared", revision_id: "rev_shared" });
+      expect(
+        JSON.parse(await readFile(join(first, ".pi-science", "environment.json"), "utf8")),
+      ).toMatchObject({ environment_id: "env_shared", revision_id: "rev_shared" });
     } finally {
       await rm(root, { recursive: true, force: true });
     }

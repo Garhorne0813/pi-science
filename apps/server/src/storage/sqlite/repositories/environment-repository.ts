@@ -3,38 +3,54 @@ import type {
   EnvironmentStatus,
   EnvironmentLanguage,
 } from "../../../runtime/workspace/environment-registry.js";
-import type { SqliteStateStore } from "../state-store.js";
+import { configPath } from "../../persistence.js";
+import { SqliteStateStore } from "../state-store.js";
 
 export class EnvironmentRepository {
-  constructor(private readonly store: SqliteStateStore) {}
+  constructor(private readonly store?: SqliteStateStore) {}
+
+  private async usingStore<T>(run: (store: SqliteStateStore) => Promise<T>): Promise<T> {
+    if (this.store) return run(this.store);
+    const store = new SqliteStateStore({ path: configPath("state.sqlite") });
+    try {
+      await store.start();
+      return await run(store);
+    } finally {
+      await store.close();
+    }
+  }
 
   async list(): Promise<EnvironmentRevision[]> {
-    const rows = await this.store.all<EnvironmentRow>(
-      "SELECT * FROM environment_revisions ORDER BY created_at DESC",
+    const rows = await this.usingStore((store) =>
+      store.all<EnvironmentRow>("SELECT * FROM environment_revisions ORDER BY created_at DESC"),
     );
     return rows.map(toRevision);
   }
 
   async get(revisionId: string): Promise<EnvironmentRevision | null> {
-    const row = await this.store.get<EnvironmentRow>(
-      "SELECT * FROM environment_revisions WHERE revision_id = ?",
-      [revisionId],
+    const row = await this.usingStore((store) =>
+      store.get<EnvironmentRow>("SELECT * FROM environment_revisions WHERE revision_id = ?", [
+        revisionId,
+      ]),
     );
     return row ? toRevision(row) : null;
   }
 
   async findReady(revisionId: string): Promise<EnvironmentRevision | null> {
-    const row = await this.store.get<EnvironmentRow>(
-      "SELECT * FROM environment_revisions WHERE revision_id = ? AND status = 'ready'",
-      [revisionId],
+    const row = await this.usingStore((store) =>
+      store.get<EnvironmentRow>(
+        "SELECT * FROM environment_revisions WHERE revision_id = ? AND status = 'ready'",
+        [revisionId],
+      ),
     );
     return row ? toRevision(row) : null;
   }
 
   async upsert(revision: EnvironmentRevision): Promise<EnvironmentRevision> {
     const now = Date.now();
-    await this.store.run(
-      `INSERT INTO environment_revisions
+    const row = await this.usingStore((store) =>
+      store.get<EnvironmentRow>(
+        `INSERT INTO environment_revisions
         (revision_id, environment_id, name, display_name, language, status, prefix, packages_json, platform, supersedes_revision_id, failure_json, created_at, updated_at, package_state_json)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(revision_id) DO UPDATE SET
@@ -49,31 +65,33 @@ export class EnvironmentRepository {
         platform = excluded.platform,
         supersedes_revision_id = excluded.supersedes_revision_id,
         failure_json = excluded.failure_json,
-        updated_at = excluded.updated_at`,
-      [
-        revision.revision_id,
-        revision.environment_id,
-        revision.name,
-        revision.display_name,
-        revision.language,
-        revision.status,
-        revision.prefix,
-        JSON.stringify(revision.packages),
-        revision.platform,
-        revision.supersedes_revision_id ?? null,
-        revision.failure ? JSON.stringify(revision.failure) : null,
-        timestamp(revision.created_at) ?? now,
-        now,
-        JSON.stringify({
-          pip_packages: revision.pip_packages,
-          resolved_python_packages: revision.resolved_python_packages,
-          integrity_snapshot: revision.integrity_snapshot,
-          pip_wheels: revision.pip_wheels,
-          build_owner_pid: revision.build_owner_pid,
-        }),
-      ],
+        updated_at = excluded.updated_at
+       RETURNING *`,
+        [
+          revision.revision_id,
+          revision.environment_id,
+          revision.name,
+          revision.display_name,
+          revision.language,
+          revision.status,
+          revision.prefix,
+          JSON.stringify(revision.packages),
+          revision.platform,
+          revision.supersedes_revision_id ?? null,
+          revision.failure ? JSON.stringify(revision.failure) : null,
+          timestamp(revision.created_at) ?? now,
+          now,
+          JSON.stringify({
+            pip_packages: revision.pip_packages,
+            resolved_python_packages: revision.resolved_python_packages,
+            integrity_snapshot: revision.integrity_snapshot,
+            pip_wheels: revision.pip_wheels,
+            build_owner_pid: revision.build_owner_pid,
+          }),
+        ],
+      ),
     );
-    return (await this.get(revision.revision_id))!;
+    return toRevision(row!);
   }
 
   async updateStatus(
@@ -81,18 +99,19 @@ export class EnvironmentRepository {
     status: EnvironmentStatus,
     failure?: EnvironmentRevision["failure"],
   ): Promise<EnvironmentRevision | null> {
-    const result = await this.store.run(
-      "UPDATE environment_revisions SET status = ?, failure_json = ?, updated_at = ? WHERE revision_id = ?",
-      [status, failure ? JSON.stringify(failure) : null, Date.now(), revisionId],
+    const row = await this.usingStore((store) =>
+      store.get<EnvironmentRow>(
+        "UPDATE environment_revisions SET status = ?, failure_json = ?, updated_at = ? WHERE revision_id = ? RETURNING *",
+        [status, failure ? JSON.stringify(failure) : null, Date.now(), revisionId],
+      ),
     );
-    if (Number(result.changes) === 0) return null;
-    return this.get(revisionId);
+    return row ? toRevision(row) : null;
   }
 
   async remove(revisionId: string): Promise<boolean> {
-    const result = await this.store.run("DELETE FROM environment_revisions WHERE revision_id = ?", [
-      revisionId,
-    ]);
+    const result = await this.usingStore((store) =>
+      store.run("DELETE FROM environment_revisions WHERE revision_id = ?", [revisionId]),
+    );
     return Number(result.changes) > 0;
   }
 }

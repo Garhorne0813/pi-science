@@ -1330,7 +1330,12 @@ catch(error) { let message=''; for(let cause=error;cause;cause=cause.cause) mess
   it("keeps background jobs inside the same sandbox despite request-shaped mode overrides", async () => {
     const cwd = await fixture();
     vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
-    const jobs = new JobCoordinator({ environment: async () => ({ PATH: "/usr/bin:/bin" }) });
+    const { InMemorySqliteStateStore } = await import("../../storage/sqlite/state-store.js");
+    const { JobRepository } = await import("../../storage/sqlite/repositories/job-repository.js");
+    const state = new InMemorySqliteStateStore();
+    const jobs = new JobCoordinator(new JobRepository(state), {
+      resolveExecutionEnvironment: async () => ({ variables: { PATH: "/usr/bin:/bin" } }),
+    });
     try {
       const record = await jobs.submit(cwd, {
         command: ["/bin/bash", "-c", "test ! -r /etc/passwd && echo job-isolated"],
@@ -1349,6 +1354,7 @@ catch(error) { let message=''; for(let cause=error;cause;cause=cause.cause) mess
       });
     } finally {
       await jobs.shutdown();
+      await state.close();
     }
   }, 30_000);
 });

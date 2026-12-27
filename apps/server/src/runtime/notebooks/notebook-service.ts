@@ -1,13 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { access, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join, resolve, sep } from "node:path";
-import { configPath, metadataRoot } from "../../storage/persistence.js";
+import { configPath } from "../../storage/persistence.js";
 import {
   environmentPythonExecutable,
-  type EnvironmentRevision,
   type WorkspaceEnvironmentService,
 } from "../workspace/workspace-environment.js";
 
@@ -44,8 +43,8 @@ export interface NotebookServiceDependencies {
   platform?: NodeJS.Platform;
   micromambaExecutable?: string;
   micromambaResolver?: () => Promise<string>;
-  environments?: Pick<WorkspaceEnvironmentService, "installPackages"> &
-    Partial<Pick<WorkspaceEnvironmentService, "list" | "ensure">>;
+  environments?: Pick<WorkspaceEnvironmentService, "installPackages" | "list" | "binding"> &
+    Partial<Pick<WorkspaceEnvironmentService, "ensure">>;
   now?: () => Date;
 }
 
@@ -93,8 +92,11 @@ export class NotebookService {
   private readonly micromamba?: string;
   private readonly micromambaConfigured: boolean;
   private readonly micromambaResolver?: () => Promise<string>;
-  private readonly environments?: Pick<WorkspaceEnvironmentService, "installPackages"> &
-    Partial<Pick<WorkspaceEnvironmentService, "list" | "ensure">>;
+  private readonly environments?: Pick<
+    WorkspaceEnvironmentService,
+    "installPackages" | "list" | "binding"
+  > &
+    Partial<Pick<WorkspaceEnvironmentService, "ensure">>;
   readonly jupyterPrefix: string;
   readonly jupyterBin: string;
   private jupyterProcess?: ChildProcess;
@@ -345,52 +347,32 @@ export class NotebookService {
     workspace: string,
     allowDependencyInstall = true,
   ): Promise<void> {
-    const bindingPath = join(metadataRoot(workspace), "environment.json");
-    let binding: { environment_id?: unknown; revision_id?: unknown };
-    try {
-      binding = JSON.parse(await readFile(bindingPath, "utf8")) as typeof binding;
-    } catch {
-      return;
-    }
-    if (typeof binding.revision_id !== "string") return;
-    let revision: EnvironmentRevision | Record<string, unknown> | undefined;
-    if (this.environments?.list) {
-      revision = (await this.environments.list()).find(
-        (item) => item.revision_id === binding.revision_id && item.status === "ready",
-      );
-    } else {
-      let registry: { revisions?: Array<Record<string, unknown>> };
-      try {
-        registry = JSON.parse(
-          await readFile(this.configPath(join("environments", "registry.json")), "utf8"),
-        ) as typeof registry;
-      } catch {
-        return;
-      }
-      revision = registry.revisions?.find(
-        (item) => item.revision_id === binding.revision_id && item.status === "ready",
-      );
-    }
-    if (!revision || typeof revision.prefix !== "string") return;
+    const environments = this.environments;
+    if (!environments) return;
+    const binding = await environments.binding(workspace);
+    if (!binding) return;
+    const revision = (await environments.list()).find(
+      (item) => item.revision_id === binding.revision_id && item.status === "ready",
+    );
+    if (!revision) return;
     const prefix = revision.prefix;
     const binDir = join(prefix, this.platform === "win32" ? "Scripts" : "bin");
-    const language = typeof revision.language === "string" ? revision.language : "python";
+    const language = revision.language;
     const kernelPackage = language === "r" ? "r-irkernel" : "ipykernel";
     if (!hasPackage(revision.packages, kernelPackage)) {
-      if (!allowDependencyInstall || !this.environments) {
+      if (!allowDependencyInstall) {
         throw new Error(
           `The ${language} environment must include ${kernelPackage} before a Jupyter kernelspec can be created`,
         );
       }
-      await this.environments.installPackages(workspace, {
+      await environments.installPackages(workspace, {
         manager: "conda",
         packages: [kernelPackage],
         expectedRevisionId: binding.revision_id,
       });
       return this.installProjectKernelspec(workspace, false);
     }
-    const displayName =
-      typeof revision.display_name === "string" ? revision.display_name : "Pi-Science Project";
+    const displayName = revision.display_name;
     const executable =
       language === "r"
         ? join(binDir, this.platform === "win32" ? "R.exe" : "R")

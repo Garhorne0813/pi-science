@@ -236,7 +236,7 @@ describe.skipIf(process.env.PI_SCIENCE_SANDBOX_TEST !== "1" || process.platform 
         app,
         { internalToken: "test-secret", upstreamTimeoutMs: 1000 } as ServerConfig,
         {
-          ensure: async () => options.environment,
+          resolveExecutionEnvironment: async () => ({ status: options.environment, variables: {} }),
           binding: async () => ({ revision_id: options.environment.revision_id }),
         } as unknown as WorkspaceEnvironmentService,
         manager,
@@ -541,7 +541,7 @@ describe.skipIf(process.env.PI_SCIENCE_SANDBOX_TEST !== "1" || process.platform 
         app,
         { internalToken: "test-secret", upstreamTimeoutMs: 1000 } as ServerConfig,
         {
-          ensure: async () => environment(cwd),
+          resolveExecutionEnvironment: async () => ({ status: environment(cwd), variables: {} }),
           binding: async () => ({ revision_id: environment(cwd).revision_id }),
         } as unknown as WorkspaceEnvironmentService,
         manager,

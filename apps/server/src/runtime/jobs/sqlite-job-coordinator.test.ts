@@ -31,11 +31,9 @@ describe("SQLite-backed job coordination", () => {
     stores.push(state);
     await state.start();
     const repository = new JobRepository(state, new WorkspaceRepository(state));
-    const environment = { environment: async () => ({ ...process.env }) };
-    const executions = {
-      start: async () => ({}),
-      finish: async () => ({}),
-    } as unknown as ConstructorParameters<typeof JobCoordinator>[2];
+    const environment = {
+      resolveExecutionEnvironment: async () => ({ variables: { ...process.env } }),
+    };
     let releaseSpawn!: () => void;
     let enteredSpawn!: () => void;
     const spawnGate = new Promise<void>((resolve) => {
@@ -44,18 +42,13 @@ describe("SQLite-backed job coordination", () => {
     const spawnEntered = new Promise<void>((resolve) => {
       enteredSpawn = resolve;
     });
-    const owner = new JobCoordinator(
-      environment,
-      {
-        testBeforeAuthorizedSpawn: async () => {
-          enteredSpawn();
-          await spawnGate;
-        },
+    const owner = new JobCoordinator(repository, environment, {
+      testBeforeAuthorizedSpawn: async () => {
+        enteredSpawn();
+        await spawnGate;
       },
-      executions,
-      repository,
-    );
-    const canceller = new JobCoordinator(environment, {}, executions, repository);
+    });
+    const canceller = new JobCoordinator(repository, environment);
     coordinators.push(owner, canceller);
 
     const submitted = await owner.submit(cwd, {
@@ -88,12 +81,9 @@ it("commits the terminal Job and Execution projection together and reopens both"
   const executions = new ExecutionRepository(state);
   const finish = vi.spyOn(executions, "finish");
   const repository = new JobRepository(state);
-  const owner = new JobCoordinator(
-    { environment: async () => ({ ...process.env }) },
-    {},
-    executions,
-    repository,
-  );
+  const owner = new JobCoordinator(repository, {
+    resolveExecutionEnvironment: async () => ({ variables: { ...process.env } }),
+  });
   coordinators.push(owner);
   const submitted = await owner.submit(cwd, {
     command: [process.execPath, "-e", ""],
@@ -109,12 +99,9 @@ it("commits the terminal Job and Execution projection together and reopens both"
   stores.push(reopened);
   await reopened.start();
   const reopenedExecutions = new ExecutionRepository(reopened);
-  const recovered = new JobCoordinator(
-    { environment: async () => ({ ...process.env }) },
-    {},
-    reopenedExecutions,
-    new JobRepository(reopened),
-  );
+  const recovered = new JobCoordinator(new JobRepository(reopened), {
+    resolveExecutionEnvironment: async () => ({ variables: { ...process.env } }),
+  });
   coordinators.push(recovered);
   expect((await reopenedExecutions.get(cwd, submitted.execution_id!))?.status).toBe(
     durable?.status,

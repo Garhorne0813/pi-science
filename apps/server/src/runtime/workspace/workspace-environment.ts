@@ -21,16 +21,12 @@ import {
   withWorkspaceWriteLock,
   writeJsonAtomic,
 } from "../../storage/persistence.js";
-import type { EnvironmentRepository } from "../../storage/sqlite/repositories/environment-repository.js";
+import { EnvironmentRepository } from "../../storage/sqlite/repositories/environment-repository.js";
 import { operatorFetch } from "../../network/operator-fetch.js";
 import { resolvedPythonPackages } from "../sandbox/python-wheel-install.js";
 import { readCondaExplicit } from "./conda-explicit.js";
 import { normalizePythonPackageSpecs } from "./python-package-spec.js";
-import {
-  EnvironmentRevisionRegistry,
-  type EnvironmentLanguage,
-  type EnvironmentRevision,
-} from "./environment-registry.js";
+import { type EnvironmentLanguage, type EnvironmentRevision } from "./environment-registry.js";
 import {
   captureEnvironmentIntegrity,
   inspectEnvironmentIntegrity,
@@ -382,12 +378,8 @@ export class WorkspaceEnvironmentService {
   constructor(
     private readonly micromambaExecutable = process.env.PI_SCIENCE_MICROMAMBA_EXECUTABLE ||
       "micromamba",
-    environmentRepository?: EnvironmentRepository,
-  ) {
-    this.revisions = new EnvironmentRevisionRegistry(environmentRepository);
-  }
-
-  private readonly revisions: EnvironmentRevisionRegistry;
+    private readonly revisions = new EnvironmentRepository(),
+  ) {}
 
   async list(): Promise<EnvironmentRevision[]> {
     return (await this.revisions.list())
@@ -561,6 +553,11 @@ export class WorkspaceEnvironmentService {
         corepack_home_size: corepackHomeSize,
       },
     };
+  }
+
+  async resolveExecutionEnvironment(cwd: string) {
+    const status = await this.ensure(cwd);
+    return { status, variables: workspaceEnvironmentVariables(status) };
   }
 
   async environment(

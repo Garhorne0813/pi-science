@@ -95,14 +95,9 @@ export function createServerModules(
   const runtimeCatalog = new AgentCoreCatalogService();
   const environments = new WorkspaceEnvironmentService(
     config?.micromambaExecutable,
-    sqliteEnabled ? environmentRepository : undefined,
+    environmentRepository,
   );
-  const jobs = new JobCoordinator(
-    environments,
-    {},
-    executions,
-    sqliteEnabled ? jobRepository : undefined,
-  );
+  const jobs = new JobCoordinator(jobRepository, environments);
   const kernels = new NodeKernelManager();
   const notebooks = new NotebookService({
     micromambaExecutable: config?.micromambaExecutable,
