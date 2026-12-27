@@ -25,10 +25,11 @@
 
 ## 验证
 
-- 类型检查、lint、架构门禁与生产构建通过。
+- 类型检查、lint、架构门禁、生产构建与前端 bundle 预算通过。Skill 套件 48 项通过。
 - MCP 项目级刷新、Workbench、Science Review 与 Notebook 操作共 12 项针对性测试通过。FileBrowser 搜索和批量上传测试共 6 项通过。
 - 配置 Cloud 中的 `socat` 和 `ripgrep` 路径后，真实 Linux 沙箱的 seccomp、Bash 和 MCP 隔离用例各通过 1 项。SessionRuntime 套件 68 项通过、1 项跳过，MCP Worker 套件 14 项通过。
 - Smoke 通过网关健康检查、Kernel 状态和设置接口。创建 Job 时，Micromamba 获取 conda-forge 索引遇到 TLS 连接中断，Job smoke 返回 HTTP 500。
+- 全量并行测试出现运行时、HTTP 和前端用例失败。两项 Bash 相关用例在干净 dev 基线的复跑中也出现失败，在本轮修改后的 SessionRuntime 单套件中通过。
 
 ## 后续批次
 
