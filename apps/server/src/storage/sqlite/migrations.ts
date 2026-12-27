@@ -69,6 +69,11 @@ const migrationFiles = [
     name: "0013_workbench_inputs.sql",
     url: new URL("./migrations/0013_workbench_inputs.sql", import.meta.url),
   },
+  {
+    version: 14,
+    name: "0014_job_execution_projection.sql",
+    url: new URL("./migrations/0014_job_execution_projection.sql", import.meta.url),
+  },
 ] as const;
 
 export async function loadMigrations(): Promise<Migration[]> {
