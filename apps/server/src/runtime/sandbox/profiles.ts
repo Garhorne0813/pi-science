@@ -17,7 +17,7 @@ import {
   isSensitiveWorkspaceName,
   isWithin,
   type SandboxPolicy,
-} from "./policy.js";
+} from "./policy-primitives.js";
 import { scanSandboxPaths } from "./filesystem-scan.js";
 import { canonicalHostGrant, readHostGrants, sameHostGrantDirectory } from "./host-grants.js";
 import { readOperatorConfig } from "./operator-config.js";
