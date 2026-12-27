@@ -6,7 +6,7 @@
 
 - Sandbox 策略标识与工作区路径规则由 `policy-primitives.ts` 共享。后端运行时依赖循环例外从 2 条降至 0 条。架构检查加入前端 `lib` 到界面层、Science Review 到 Memory / Worker、SessionRuntime 到具体工具实现的依赖限制。
 - Worker 用 Capability Registry 组合 AgentHarness 工具。工具可用条件、执行预算、委托授权、初次 MCP 发现和可选 Memory 上下文在注册层配置。会话创建、模型恢复、操作驱动和处理顺序仍由 SessionRuntime 负责。
-- 项目级 MCP 工具授权变更使用工作区级刷新。其他工作区的 Worker 不再跟随重启。数据库授权及运行投影的写入顺序沿用原流程。全局配置变更仍走全局刷新。
+- 项目级 MCP 工具授权变更的刷新范围限于授权所属工作区。先写入数据库授权，再生成运行投影，最后刷新 Worker。全局配置变更走全局刷新。
 - WorkbenchService 负责读取、修改、删除、快照授权和幂等请求。Board、请求收据及快照访问记录在同一事务中提交。Agent 通知在提交后按写入顺序发布。发布失败后的重试可取得已提交的收据。
 - Science Review 直接读取注入的会话与执行记录。应用组装层把审核结果提交给既有的待采纳队列。
 - Notebook 操作通过原生 AgentHarness 工具调用控制面，移除旧 Extension 注册。FileBrowser 的搜索请求与 Git 状态投影各自拥有生命周期，文件树的虚拟化与行状态仍在原组件中维护。
@@ -22,6 +22,13 @@
 | 项目级授权修改影响的工作区 | 全部已加载工作区 | 授权所属工作区 |
 
 行数按 `wc -l` 统计单文件。能力注册、Workbench 事务和文件浏览器逻辑转移到了各自模块，因此表中行数只反映入口集中度。
+
+## 验证
+
+- 类型检查、lint、架构门禁与生产构建通过。
+- MCP 项目级刷新、Workbench、Science Review 与 Notebook 操作共 12 项针对性测试通过。FileBrowser 搜索和批量上传测试共 6 项通过。
+- 配置 Cloud 中的 `socat` 和 `ripgrep` 路径后，真实 Linux 沙箱的 seccomp、Bash 和 MCP 隔离用例各通过 1 项。SessionRuntime 套件 68 项通过、1 项跳过，MCP Worker 套件 14 项通过。
+- Smoke 通过网关健康检查、Kernel 状态和设置接口。创建 Job 时，Micromamba 获取 conda-forge 索引遇到 TLS 连接中断，Job smoke 返回 HTTP 500。
 
 ## 后续批次
 
