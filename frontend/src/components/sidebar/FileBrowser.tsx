@@ -464,7 +464,7 @@ export function FileBrowser({
       return next;
     });
     if (folderSequence.current === version) setRevealPath(targetPath);
-  }, [cwd, resetMotion, t]);
+  }, [cwd, resetMotion, setSearchQuery, t]);
 
   const revealFolder = (dirPath: string) => revealTreePath(dirPath, true);
 
