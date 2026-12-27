@@ -46,8 +46,22 @@
 
 第二批通过类型检查、lint、生产构建和前端 bundle 预算。针对性测试通过 318 项，涵盖 MCP 与会话 Worker 174 项、Memory 和科研审核 78 项、Compute 33 项、文件预览 33 项。Smoke 复跑在创建 Job 时再次遇到 Micromamba 下载 conda-forge 索引的 TLS 连接中断。
 
+## 第三批改动
+
+- 将科研证据引用契约和工作区解析移出 Memory。消息、会话、运行、文件和产物版本按已有授权和校验规则解析。科研审核通过证据模块读取缓存的引文核验和会话执行记录，保留两类记录各自的语义。
+- 将候选执行授权交给 Sandbox。Auto Research 历史候选适配由运行时组装时注入，常规委托继续使用显式选择或继承授权。
+- 将 Conda 和 wheel 安装、依赖约束及解释器探测移至 Environment Provisioner。环境服务继续负责安装锁、revision 状态、完整性和失败恢复。
+- Workbench 将草稿、幂等保存、冲突处理及远端同步归入 React hook，面板布局由纯函数计算。AgentActivity 通过独立投影派生可见叙述、执行轨迹与失败计数。
+- 架构检查约束科研证据模块和子智能体调度的依赖方向。
+
+| 入口 | 第三批基线 `601a1c44` | 第三批 |
+| --- | ---: | ---: |
+| WorkspaceEnvironmentService 所在文件行数 | 1,165 | 1,033 |
+| Subagent dispatch 行数 | 714 | 672 |
+| Workbench 组件行数 | 1,013 | 840 |
+| AgentActivity 组件行数 | 700 | 664 |
+
 ## 后续批次
 
-- 统一科研证据引用和解析，并核对 Auto Research 历史适配。
-- 继续拆分环境安装和执行请求的共享流程。
-- 拆分 FileBrowser 的剩余文件树状态与文件操作、Workbench 草稿、FilePreviewInspector 的版本与溯源、AgentActivity 和 ProjectsLayout。
+- 收敛科研来源提供者的身份和版本策略，提取 Kernel 与 Job 共用的执行请求流程。
+- 拆分 FileBrowser 的文件树与文件操作、FilePreviewInspector 的版本与溯源以及 ProjectsLayout。
