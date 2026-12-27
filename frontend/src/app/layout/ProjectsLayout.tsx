@@ -1,9 +1,9 @@
 import { blankComposerKeyForLocation } from "../../lib/client/session-key";
-import { matchPath, Outlet, useLocation, useMatch } from "react-router-dom";
-import { registerNavigationGuard } from "../../lib/navigation-guard";
+import { Outlet, useLocation, useMatch } from "react-router-dom";
 import { useGuardedNavigation } from "./useGuardedNavigation";
+import { useInspectorWorkspaceExit } from "./useInspectorWorkspaceExit";
 import { SettingsMovedSectionRedirect } from "../../components/settings/SettingsMovedSectionRedirect";
-import { lazy, Suspense, useState, useEffect, useRef, useCallback, useLayoutEffect } from "react";
+import { lazy, Suspense, useState, useEffect, useRef, useCallback } from "react";
 import { useUiStore } from "../../lib/ui";
 import { RightPane } from "../../components/inspector/RightPane";
 import { PreviewPaneControls } from "../../components/inspector/PreviewPaneControls";
@@ -114,16 +114,6 @@ import { readResearchRoute, rememberLocationAsResearch } from "../../lib/convers
 const SIDEBAR_MIN_WIDTH = 220;
 const SIDEBAR_MAX_WIDTH = 420;
 
-function workspaceForPath(pathname: string) {
-  const cwd = matchPath({ path: "/workspace/:cwd", end: false }, pathname)?.params.cwd;
-  if (!cwd) return null;
-  try {
-    return decodeURIComponent(cwd);
-  } catch {
-    return cwd;
-  }
-}
-
 export function ProjectsLayout() {
   const { t } = useTranslation();
   const contextPanelCollapsed = useUiStore((s) => s.contextPanelCollapsed);
@@ -224,51 +214,8 @@ export function ProjectsLayout() {
     setSidebarDragging(false);
   };
 
-  const inspectorResolution = useRef<((allowed: boolean) => void) | null>(null);
   useGuardedNavigation();
-
-  const cancelWorkspaceExit = useCallback(() => {
-    const resolve = inspectorResolution.current;
-    inspectorResolution.current = null;
-    resolve?.(false);
-  }, []);
-
-  // The shell owns the only router blocker. Pages register their own exit
-  // conditions here, and the shell resolves them in order; React Router only
-  // supports one active blocker.
-  useEffect(() => registerNavigationGuard({
-    id: "inspector-workspace-exit",
-    order: 100,
-    shouldBlock: ({ current, next }) => {
-      const { inspectorTabs, inspectorOpen, inspectorMaximized } = useUiStore.getState();
-      return (inspectorTabs.length > 0 || inspectorOpen || inspectorMaximized)
-        && workspaceForPath(current.pathname) !== workspaceForPath(next.pathname);
-    },
-    resolve: () => new Promise<boolean>((resolve) => {
-      inspectorResolution.current = resolve;
-      useUiStore.getState().closeInspector();
-      const state = useUiStore.getState();
-      if (state.inspectorTabs.length === 0 && !state.inspectorCloseRequest) {
-        inspectorResolution.current = null;
-        resolve(true);
-      }
-    }),
-  }), []);
-
-  // A save already in flight keeps its original targets until it settles.
-  useLayoutEffect(() => {
-    if (!inspectorResolution.current) return;
-    const { inspectorTabs, inspectorCloseRequest, closeInspector } = useUiStore.getState();
-    if (inspectorTabs.length === 0 && !inspectorCloseRequest) {
-      const resolve = inspectorResolution.current;
-      inspectorResolution.current = null;
-      resolve(true);
-      return;
-    }
-    // A save or discard can remove some tabs and clear the request; keep
-    // asking about the rest instead of leaving the navigation blocked forever.
-    if (inspectorTabs.length > 0 && !inspectorCloseRequest) closeInspector();
-  }, [inspectorTabs, inspectorCloseRequest]);
+  const cancelWorkspaceExit = useInspectorWorkspaceExit(inspectorTabs, inspectorCloseRequest);
 
   // Start fetching the preview shell as soon as a workspace opens. File
   // clicks can then render immediately instead of paying for the whole

@@ -61,7 +61,13 @@
 | Workbench 组件行数 | 1,013 | 840 |
 | AgentActivity 组件行数 | 700 | 664 |
 
+## 第四批改动
+
+- Auto Research 的执行委托统一使用显式沙箱选择或继承的 grant。删除了根据研究预算和 Candidate ID 推导目录的适配器。新提交的仅含 Candidate ID 的任务会在登记前被拒绝，恢复也不会为这类任务重新生成权限。已提交的子任务结果仍可查看。
+- 子智能体调度直接使用已解析的任务记录。沙箱继续验证父级目录与工具权限、隔离及预算。
+- ProjectsLayout 将跨工作区的检查器关闭流程交给独立 hook。离开工作区时由同一个 Router blocker 协调页面确认、保存、丢弃与取消。
+
 ## 后续批次
 
 - 收敛科研来源提供者的身份和版本策略，提取 Kernel 与 Job 共用的执行请求流程。
-- 拆分 FileBrowser 的文件树与文件操作、FilePreviewInspector 的版本与溯源以及 ProjectsLayout。
+- 拆分 FileBrowser 的文件树与文件操作、FilePreviewInspector 的版本与溯源。
