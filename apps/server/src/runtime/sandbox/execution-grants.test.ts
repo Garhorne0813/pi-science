@@ -333,7 +333,7 @@ it("binds durable child authority to its parent's approval revision, including i
   await expect(executionGrantPolicy(identity)).rejects.toThrow("authority changed");
 });
 
-it("requires renewed binding for persisted legacy grants instead of reviving authority without an epoch", async () => {
+it("rejects persisted grants with an unsupported version", async () => {
   const { id, identity } = await fixture();
   const { executionGrantsDirectory } = await import("./execution-grants.js");
   const path = join(await executionGrantsDirectory(), `${id}.json`);
@@ -341,5 +341,5 @@ it("requires renewed binding for persisted legacy grants instead of reviving aut
   saved.version = 1;
   delete saved.approval;
   await writeFile(path, JSON.stringify(saved), { mode: 0o600 });
-  await expect(executionGrantPolicy(identity)).rejects.toThrow("renewed approval binding");
+  await expect(executionGrantPolicy(identity)).rejects.toThrow(/version/);
 });

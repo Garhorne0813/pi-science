@@ -246,10 +246,29 @@ export async function createExecutionGrant(input: {
   parentId?: string;
 }) {
   const selection = executionSelectionSchema.parse(input.selection);
-  const normalize = async (path: string) => canonicalDirectory(resolve(input.workspace, path));
-  const cwd = await normalize(selection.cwd),
-    reads = await Promise.all(selection.read_paths.map(normalize)),
-    writes = await Promise.all(selection.write_paths.map(normalize));
+  const { parentPolicy } = input;
+  const authorizePath = (path: string, writable: boolean) => {
+    if (
+      !parentPolicy.readPaths.some((root) => isWithin(root, path)) ||
+      (writable &&
+        (!parentPolicy.writePaths.some((root) => isWithin(root, path)) ||
+          parentPolicy.writeDenyPaths?.some((root) => pathsOverlap(root, path)))) ||
+      parentPolicy.denyPaths.some((root) => isWithin(root, path))
+    )
+      throw new Error("Execution grant exceeds parent filesystem authority");
+  };
+  const normalize = async (requested: string, writable: boolean) => {
+    const path = resolve(input.workspace, requested);
+    authorizePath(path, writable);
+    const canonical = await canonicalDirectory(path);
+    if (canonical !== path) authorizePath(canonical, writable);
+    return canonical;
+  };
+  const [cwd, reads, writes] = await Promise.all([
+    normalize(selection.cwd, true),
+    Promise.all(selection.read_paths.map((path) => normalize(path, false))),
+    Promise.all(selection.write_paths.map((path) => normalize(path, true))),
+  ]);
   if (
     writes.some((path, index) =>
       writes.some((other, offset) => index !== offset && pathsOverlap(path, other)),
@@ -261,21 +280,6 @@ export async function createExecutionGrant(input: {
     reads.some((read) => writes.some((write) => pathsOverlap(read, write)))
   )
     throw new Error("Execution grant cwd must be writable and input/output roots disjoint");
-  if (
-    writes.some((write) =>
-      input.parentPolicy.writeDenyPaths?.some((denied) => pathsOverlap(write, denied)),
-    )
-  )
-    throw new Error("Execution grant exceeds parent filesystem authority");
-  for (const path of [...reads, ...writes]) {
-    if (
-      !input.parentPolicy.readPaths.some((root) => isWithin(root, path)) ||
-      (writes.includes(path) &&
-        !input.parentPolicy.writePaths.some((root) => isWithin(root, path))) ||
-      input.parentPolicy.denyPaths.some((root) => isWithin(root, path))
-    )
-      throw new Error("Execution grant exceeds parent filesystem authority");
-  }
   const scanned = await scanSandboxPaths([input.workspace], []);
   const denied = [...input.parentPolicy.denyPaths, ...scanned.denyPaths];
   const privileged = [...(await runtimeReadPolicy()).protectedRoots, await realpath(configRoot())];
