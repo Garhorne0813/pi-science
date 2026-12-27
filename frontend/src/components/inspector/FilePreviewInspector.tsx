@@ -6,11 +6,8 @@ import type { FilePreviewInspector as FilePreviewInspectorT, FileRoot } from "..
 import { previewKindForName, type PreviewKind } from "@/lib/artifacts";
 import { codeViewLanguage } from "@/lib/artifacts/highlight-policy";
 import {
-  base64ToBytes,
   openArtifactExternally,
-  previewUrl,
   probeLargeFile,
-  readArtifact,
   writeArtifact,
   type LargeFilePointer,
 } from "@/lib/files";
@@ -33,7 +30,6 @@ const XlsxView = lazy(() => import("./OfficePreview").then((module) => ({ defaul
 import { cn, useScrollMemory } from "@/lib/ui";
 import {ToggleBtn} from "./ToggleBtn";
 import {ViewerHost} from "./science/ViewerHost";
-import {readBytes} from "./science/data";
 import {useUiStore} from "@/lib/ui/store";
 import {isScienceKind, scienceKind} from "@pi-science/contracts/viewers";
 import {PanelsTopLeft} from "lucide-react";
@@ -44,9 +40,8 @@ import { revealWorkspaceFile } from "@/lib/files";
 import { useInspectorEdit } from "@/lib/ui/use-inspector-edit";
 import { FileToolbar, PreviewDownloadItem, PreviewMoreMenu } from "./PreviewFrame";
 import { useLightweightPreview } from "./use-lightweight-preview";
+import { useFilePreviewContent } from "./use-file-preview-content";
 
-/** Keep the Markdown DOM bounded. Full text is fetched only when requested. */
-const MARKDOWN_PREVIEW_BYTES = 2 * 1024 * 1024;
 const MARKDOWN_PREVIEW_SIZE_LABEL = "2 MB";
 
 /**
@@ -108,17 +103,10 @@ export function FilePreviewInspector({
   const kind = lightweight && fileKind === "table" ? "text" : fileKind;
   const mobileFallback = lightweight && (/\.(ipynb|h5|h5ad|he5|hdf5?|nc|nc4|netcdf|parquet)$/i.test(data.filename) || !["text", "markdown", "image", "pdf"].includes(kind));
   const policy = previewPolicy(kind);
-  const needsUrl = !mobileFallback && policy.load.includes("url");
-  const needsText = !mobileFallback && policy.load.includes("text");
-  const needsBytes = !mobileFallback && policy.load.includes("bytes");
-
-  const [binaryText, setBinaryText] = useState(false);
-  const [url, setUrl] = useState<string | null>(null);
-  const [text, setText] = useState<string | null>(data.content ?? null);
-  const [textTruncated, setTextTruncated] = useState(false);
-  const [bytes, setBytes] = useState<ArrayBuffer | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const {
+    binaryText, url, text, textTruncated, bytes, loading, loadError,
+    fullTextLoading, fullTextError, loadFullText, commitText,
+  } = useFilePreviewContent(data, cwd, fileKind, mobileFallback ? [] : policy.load, t);
   const [tab, setTab] = useState<"preview" | "code">(policy.defaultTab);
   const [textScale, setTextScale] = useState(1);
   const supportsTextScale = kind === "text" || kind === "markdown" || (policy.supportsCode && tab === "code");
@@ -126,13 +114,9 @@ export function FilePreviewInspector({
   const [showDiff, setShowDiff] = useState(false);
   const [editing, setEditing] = useState(false);
   const editRef = useRef<{ path: string; original: string } | null>(null);
-  const textWriteRevision = useRef(0);
   const [draft, setDraft] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
-  const [fullTextLoading, setFullTextLoading] = useState(false);
-  const [fullTextError, setFullTextError] = useState<string | null>(null);
-  const fullTextLoadPathRef = useRef<string | null>(null);
 
   // A preview capability change can swap renderers without changing the file.
   useLayoutEffect(() => {
@@ -143,9 +127,6 @@ export function FilePreviewInspector({
     setDraft(null);
     setSaveError(null);
     setSaveNotice(null);
-    setFullTextLoading(false);
-    setFullTextError(null);
-    fullTextLoadPathRef.current = null;
   }, [cwd, data.path, data.root, data.sha256]);
 
   useEffect(() => {
@@ -153,102 +134,6 @@ export function FilePreviewInspector({
       void preloadTablePreview().catch(() => null);
     }
   }, [kind, data.content]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    let cancelled = false;
-    const readRevision = textWriteRevision.current;
-    setLoadError(null);
-    setBinaryText(false);
-    setLoading(true);
-    setText(data.content ?? null);
-    setTextTruncated(false);
-    setUrl(null);
-    setBytes(null);
-    (async () => {
-      try {
-        if (needsUrl) {
-          const u = previewUrl(data.path, data.root, cwd, data.sha256);
-          if (cancelled) return;
-          setUrl(u);
-          // Browser dev has no local server; html can still preview inline content.
-          if (!u && fileKind !== "html") {
-            setLoadError(t("filePreview.fileUnavailable"));
-          }
-        }
-        if (needsText && data.content === undefined) {
-          const f = await readArtifact(
-            data.path,
-            data.root,
-            cwd,
-            fileKind === "markdown" ? MARKDOWN_PREVIEW_BYTES : undefined,
-            data.sha256,
-          );
-          if (cancelled || readRevision !== textWriteRevision.current) return;
-          if (f && f.encoding === "utf8") {
-            setText(f.data);
-            setTextTruncated(Boolean(f.truncated));
-          } else if (f) {
-            setBinaryText(true);
-          } else {
-            setLoadError(t("filePreview.fileUnavailable"));
-          }
-        }
-        if(needsBytes&&scienceKind(data.filename)){
-          const buffer=await readBytes(previewUrl(data.path,data.root,cwd,data.sha256),controller.signal);
-          if(!cancelled)setBytes(buffer);
-        }else if (needsBytes) {
-          const f = await readArtifact(data.path, data.root, cwd, undefined, data.sha256);
-          if (cancelled) return;
-          if (f && f.encoding === "base64") setBytes(base64ToBytes(f.data));
-          else setLoadError(t("filePreview.fileUnavailable"));
-        }
-      } catch (e) {
-        if (!cancelled && readRevision === textWriteRevision.current) {
-          setLoadError(e instanceof Error ? e.message : String(e));
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      controller.abort();
-      cancelled = true;
-    };
-    // `t` intentionally excluded: this effect loads a file, not a UI label; a
-    // locale switch mid-load shouldn't re-trigger a network/disk read to refresh
-    // an error string.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cwd, data.path, data.content, data.root, data.sha256, fileKind, needsUrl, needsText, needsBytes]);
-
-  const loadFullText = async () => {
-    if (!textTruncated || fullTextLoading) return;
-    const targetPath = data.path;
-    fullTextLoadPathRef.current = targetPath;
-    setFullTextLoading(true);
-    setFullTextError(null);
-    try {
-      const f = await readArtifact(targetPath, data.root, cwd, undefined, data.sha256);
-      if (fullTextLoadPathRef.current !== targetPath) return;
-      if (f && f.encoding === "utf8") {
-        setText(f.data);
-        setTextTruncated(false);
-      } else if (f) {
-        setFullTextError(t("filePreview.binaryTextUnsupported"));
-      } else {
-        setFullTextError(t("filePreview.fileUnavailable"));
-      }
-    } catch (cause) {
-      if (fullTextLoadPathRef.current === targetPath) {
-        setFullTextError(cause instanceof Error ? cause.message : String(cause));
-      }
-    } finally {
-      if (fullTextLoadPathRef.current === targetPath) {
-        fullTextLoadPathRef.current = null;
-        setFullTextLoading(false);
-      }
-    }
-  };
 
   const binaryFallback = lightweight && binaryText;
   const error = loadError ?? (binaryText && !lightweight ? t("filePreview.binaryTextUnsupported") : null);
@@ -293,8 +178,7 @@ export function FilePreviewInspector({
       // the same inspector instance — only apply the result when the path is
       // still being edited in the same edit session.
       if (editRef.current !== edit) return false;
-      textWriteRevision.current += 1;
-      setText(draft);
+      commitText(draft);
       setEditing(false);
       editRef.current = null;
       setDraft(null);
