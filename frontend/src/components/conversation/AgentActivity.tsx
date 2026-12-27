@@ -2,11 +2,10 @@ import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type R
 import { Brain, Check, CircleX, ChevronRight, Copy, ExternalLink, FilePenLine, FolderSearch, Search, Terminal } from "lucide-react";
 import { selectToolProgressDisplay, type ProgressAppearance } from "@pi-science/contracts";
 import { useTranslation } from "react-i18next";
-import type { AgentMessageBlock, ThinkingBlock, ToolCallBlock } from "../../types/thread";
-import { activityPolicy } from "../../lib/conversation/activity-policy";
+import type { ThinkingBlock, ToolCallBlock } from "../../types/thread";
 import { ACTIVITY_SWITCH_DEBOUNCE_MS, MIN_ACTIVITY_VISIBLE_MS, selectDisplayedActivity } from "../../lib/conversation/activity-display-policy";
 import type { PresentedActivity } from "../../lib/conversation/activity-narrative";
-import { groupActivityBlocks, type ActivityGroup } from "../../lib/conversation/activity-groups";
+import type { ActivityGroup } from "../../lib/conversation/activity-groups";
 import { formatBytes } from "../../lib/conversation/tool-progress-format";
 import { isLiveLifecycle, type TurnLifecycle } from "../../lib/conversation/turn-presentation";
 import { projectToolActivity } from "../../lib/conversation/projection";
@@ -27,7 +26,8 @@ import { isActiveExecution, isWaitingInForeground } from "../../lib/runs";
 import { useBackgroundExecution } from "./BackgroundExecutions";
 import styles from "./AgentActivity.module.css";
 
-export type ActivityBlock = AgentMessageBlock | ThinkingBlock | ToolCallBlock;
+import { projectTurnActivity, type ActivityBlock } from "../../lib/conversation/turn-activity-projection";
+export type { ActivityBlock } from "../../lib/conversation/turn-activity-projection";
 
 export function ThinkingActivity({ className }: { className?: string }) {
   const { t } = useTranslation();
@@ -55,44 +55,9 @@ export function ThinkingActivity({ className }: { className?: string }) {
 export function AgentActivity({ blocks, lifecycle = "active", cwd, part = "both", hasFinalAnswer, turnStartedAt, turnEndedAt }: { blocks: ActivityBlock[]; lifecycle?: TurnLifecycle; cwd?: string; part?: "both" | "content" | "status"; hasFinalAnswer?: boolean; turnStartedAt?: string; turnEndedAt?: string }) {
   const { t } = useTranslation();
   const progressAppearance = useProgressAppearance();
-  // The turn already handed us the filtered activity blocks, so one pass is
-  // enough: tool list for the displayed-activity policy, visible narration and
-  // tools, and the visibility set the single grouping pass below reuses.
-  const { tools, activities, visibleToolIds } = useMemo(() => {
-    const toolBlocks: ToolCallBlock[] = [];
-    const visibleBlocks: ActivityBlock[] = [];
-    const visible = new Set<string>();
-    for (const block of blocks) {
-      if (block.kind === "tool") {
-        toolBlocks.push(block);
-        if (activityPolicy(block).visibleInExecutionTrace) {
-          visible.add(block.id);
-          visibleBlocks.push(block);
-        }
-      } else if (block.kind === "agent") {
-        if (parseSuggestions(block.parts.map((part) => part.text).join("")).clean.trim()) visibleBlocks.push(block);
-      } else if (block.parts.some((part) => part.text.trim())) {
-        visibleBlocks.push(block);
-      }
-    }
-    return { tools: toolBlocks, activities: visibleBlocks, visibleToolIds: visible };
-  }, [blocks]);
-  const groups = useMemo(() => groupActivityBlocks(blocks, visibleToolIds), [blocks, visibleToolIds]);
-  // Final answers are rendered by ConversationTurn. Everything else is
-  // process history and collapses together once the turn is terminal.
-  const trace = useMemo(() => {
-    const traceBlocks: ActivityBlock[] = [];
-    const traceTools: ToolCallBlock[] = [];
-    for (const block of activities) {
-      if (block.kind === "agent" && block.presentationRole === "final") continue;
-      traceBlocks.push(block);
-      if (block.kind === "tool") traceTools.push(block);
-    }
-    return { blocks: traceBlocks, tools: traceTools };
-  }, [activities]);
-  const traceBlocks = trace.blocks;
-  const traceTools = trace.tools;
-  const traceGroups = useMemo(() => groupActivityBlocks(traceBlocks), [traceBlocks]);
+  const { tools, activities, groups, traceBlocks, traceGroups, failureCount } = useMemo(
+    () => projectTurnActivity(blocks), [blocks],
+  );
   const shown = useDisplayedActivity(tools, lifecycle);
   const traceId = useId();
   const [traceExpanded, setTraceExpanded] = useState(false);
@@ -182,7 +147,6 @@ export function AgentActivity({ blocks, lifecycle = "active", cwd, part = "both"
         ? t("conversation.activity.noAnswer")
         : null;
 
-  const failureCount = traceTools.filter((block) => block.status === "error" || block.statusHistory?.includes("error")).length;
   // The step records fold inside the row; the label leads with the state and
   // adds only what the folded records cannot show: the overall process time
   // and failures.
