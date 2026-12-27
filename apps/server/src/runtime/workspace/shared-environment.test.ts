@@ -1,3 +1,4 @@
+import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { EnvironmentRepository } from "../../storage/sqlite/repositories/environment-repository.js";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -27,7 +28,10 @@ describe("shared environment bindings", () => {
     });
     await writeFile(python, "#!/bin/sh\nexit 0\n", "utf8");
     await chmod(python, 0o755);
-    await new EnvironmentRepository().upsert({
+    const store = new InMemorySqliteStateStore();
+    await store.start();
+    const repository = new EnvironmentRepository(store);
+    await repository.upsert({
       environment_id: "env_shared",
       revision_id: "rev_shared",
       name: "shared",
@@ -43,7 +47,7 @@ describe("shared environment bindings", () => {
     const second = join(root, "projects", "second");
     await mkdir(first, { recursive: true });
     await mkdir(second, { recursive: true });
-    const service = new WorkspaceEnvironmentService();
+    const service = new WorkspaceEnvironmentService(undefined, repository);
 
     try {
       const firstStatus = await service.bind(first, "rev_shared");
@@ -55,6 +59,7 @@ describe("shared environment bindings", () => {
         JSON.parse(await readFile(join(first, ".pi-science", "environment.json"), "utf8")),
       ).toMatchObject({ environment_id: "env_shared", revision_id: "rev_shared" });
     } finally {
+      await store.close();
       await rm(root, { recursive: true, force: true });
     }
   });
