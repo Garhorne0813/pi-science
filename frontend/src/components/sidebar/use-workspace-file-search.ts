@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { TFunction } from "i18next";
-import { workspaceFiles, type FileListEntry } from "../../lib/workspace/workspace-files";
+import { workspaceFiles } from "../../lib/workspace";
+import type { FileListEntry } from "../../lib/workspace/workspace-files";
 
 export function useWorkspaceFileSearch(
   cwd: string,
