@@ -280,7 +280,7 @@ export function useWorkbenchDraft({
     markDirty();
   }
   return {
-    board, list, error, setError, saving, busy, canSave, saveDraft,
+    board, copyFrom, list, error, setError, saving, busy, canSave, saveDraft,
     dirty, dirtyRef, operation, processed, markDirty, changed, setChanged,
     conflict, setConflict, latestRevision, onTableMismatch, edit, reset,
     open: (key: string) => run(() => open(key)), remove, copy,
