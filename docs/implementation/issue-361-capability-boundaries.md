@@ -31,9 +31,23 @@
 - Smoke 通过网关健康检查、Kernel 状态和设置接口。创建 Job 时，Micromamba 获取 conda-forge 索引遇到 TLS 连接中断，Job smoke 返回 HTTP 500。
 - 全量并行测试出现运行时、HTTP 和前端用例失败。两项 Bash 相关用例在干净 dev 基线的复跑中也出现失败，在本轮修改后的 SessionRuntime 单套件中通过。
 
+## 第二批改动
+
+- MCP 按连接身份和可见工具比较工作区投影。普通变更在下一次操作开始时更新工具目录并复用其余连接。需要向 Worker 注入新的环境变量时，沿用空闲时重开的流程。
+- 凭据更换、连接器禁用和权限收紧通过 IPC 回收对应连接器。项目授权按工作区匹配，同时覆盖委托 Worker。Worker 无法确认资源回收时由控制面终止该进程。投影写入失败时，数据库继续拒绝使用旧版本，控制面仍尝试回收现有连接。
+- Memory 后台运行、租约、重试和用量操作由独立的事务模块处理。完成运行时，提案写入与运行结算共享原有 SQLite 事务。
+- Compute 将 revision 注册和完整性校验分开。绑定时校验旧清单后补写指纹，状态查询按已记录的格式检查漂移。FilePreviewInspector 将读取与编辑分开，用请求身份隔离跨工作区的全文加载结果。
+
+| 入口 | 第二批基线 `066e6c37` | 第二批 |
+| --- | ---: | ---: |
+| Memory repository 行数 | 1,506 | 1,120 |
+| WorkspaceEnvironmentService 所在文件行数 | 1,372 | 1,165 |
+| FilePreviewInspector 行数 | 838 | 722 |
+
+第二批通过类型检查、lint、生产构建和前端 bundle 预算。针对性测试通过 318 项，涵盖 MCP 与会话 Worker 174 项、Memory 和科研审核 78 项、Compute 33 项、文件预览 33 项。Smoke 复跑在创建 Job 时再次遇到 Micromamba 下载 conda-forge 索引的 TLS 连接中断。
+
 ## 后续批次
 
-- 细化全局 MCP 变更的影响范围，并在操作边界更新连接投影。验证活动操作中的凭据撤销及权限收紧。
-- 独立管理 Memory 的后台运行与租约，统一科研证据引用和解析，核对 Auto Research 历史适配。
-- 拆分环境注册、安装和完整性验证。继续使用现有环境 revision 与执行记录。
-- 拆分 FileBrowser 的剩余文件树状态与文件操作，以及 Workbench 草稿、FilePreviewInspector、AgentActivity 和 ProjectsLayout。
+- 统一科研证据引用和解析，并核对 Auto Research 历史适配。
+- 继续拆分环境安装和执行请求的共享流程。
+- 拆分 FileBrowser 的剩余文件树状态与文件操作、Workbench 草稿、FilePreviewInspector 的版本与溯源、AgentActivity 和 ProjectsLayout。
