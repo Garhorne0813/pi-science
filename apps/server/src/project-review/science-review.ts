@@ -11,11 +11,11 @@
  * endpoint call, which works regardless of the automatic gate.
  */
 import {
-  citationVerifyService,
   extractCitations,
   MAX_CITATIONS_PER_CALL,
   type CitationView,
 } from "../runtime/citations/citation-verify-service.js";
+import { readReportEvidence } from "../research-evidence/report-evidence.js";
 import type { ExecutionRepository } from "../runtime/executions/execution-repository.js";
 import type { AgentSessionRepository } from "../runtime/agent/agent-session-repository.js";
 import type { MemoryRun, MemorySkip } from "../modules/memory/commands.js";
@@ -25,7 +25,6 @@ export const SCIENCE_REVIEW_ENV = "PI_SCIENCE_SCIENCE_REVIEW";
 const REPORT_MIN_CHARS = 1_200;
 const REPORT_MIN_CITATIONS = 3;
 const REPORT_PATH_PATTERN = /[\w./\\-]+\.(?:pdf|md|html|docx|pptx|csv|png|jpe?g|svg)\b/gi;
-const MAX_EVIDENCE_EXECUTIONS = 20;
 const REPORT_LIMIT = 4_200;
 const CITATION_LIMIT = 1_600;
 const EXECUTION_LIMIT = 1_800;
@@ -98,10 +97,13 @@ export async function buildScienceEvidence(
 ) {
   const sections: string[] = [];
 
-  const citations = extractCitations(sessionText);
-  if (citations.length) {
-    // Keep uncached citations distinct from bibliographic checks.
-    const verification = await citationVerifyService.lookupText(cwd, { text: sessionText });
+  const { citations: verification, executions } = await readReportEvidence(
+    cwd,
+    { sessionId, text: sessionText, operationId, reportTimestamp },
+    executionRepository,
+  );
+  if (verification) {
+    // Report every citation in the text, including items without cached evidence.
     const unchecked = verification.citations.filter((view) => view.status === "unchecked").length;
     sections.push(
       excerpt(
@@ -125,15 +127,6 @@ export async function buildScienceEvidence(
 
   const validBoundary =
     typeof reportTimestamp === "string" && Number.isFinite(Date.parse(reportTimestamp));
-  const executions =
-    reportTimestamp === null || (reportTimestamp !== undefined && !validBoundary)
-      ? []
-      : await executionRepository.list(cwd, {
-          session_id: sessionId,
-          ...(operationId ? { operation_id: operationId } : {}),
-          ...(validBoundary ? { ended_before: new Date(reportTimestamp!).toISOString() } : {}),
-          limit: MAX_EVIDENCE_EXECUTIONS,
-        });
   if (reportTimestamp === null || (reportTimestamp !== undefined && !validBoundary))
     sections.push(
       "Execution evidence omitted: the report has no reliable timestamp to bound its provenance.",
