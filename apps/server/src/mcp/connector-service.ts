@@ -452,10 +452,11 @@ export class McpConnectorService {
         decision,
       );
       await this.projection?.materialize(project.canonical_path, project.project_id);
-    } else {
-      await this.repository.setGlobalToolGrant(connectorId, toolName, decision);
-      await this.materializeKnownWorkspaces();
+      await this.reload(project.canonical_path);
+      return;
     }
+    await this.repository.setGlobalToolGrant(connectorId, toolName, decision);
+    await this.materializeKnownWorkspaces();
     await this.reload();
   }
 
@@ -574,10 +575,11 @@ export class McpConnectorService {
       const project = await this.project(cwd);
       await this.repository.clearProjectToolGrant(project.project_id, connectorId, toolName);
       await this.projection?.materialize(project.canonical_path, project.project_id);
-    } else {
-      await this.repository.clearGlobalToolGrant(connectorId, toolName);
-      await this.materializeKnownWorkspaces();
+      await this.reload(project.canonical_path);
+      return;
     }
+    await this.repository.clearGlobalToolGrant(connectorId, toolName);
+    await this.materializeKnownWorkspaces();
     await this.reload();
   }
 
@@ -868,8 +870,10 @@ export class McpConnectorService {
     return connector;
   }
 
-  private async reload(): Promise<Array<{ cwd: string; oldId: string; newId: string }>> {
-    return this.sessions ? this.sessions.reloadConfiguration() : [];
+  private async reload(
+    cwd?: string,
+  ): Promise<Array<{ cwd: string; oldId: string; newId: string }>> {
+    return this.sessions ? this.sessions.reloadConfiguration(cwd) : [];
   }
 }
 

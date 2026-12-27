@@ -513,8 +513,10 @@ export class NodeSessionService {
       ? runtime.sendCommand("get_available_thinking_levels")
       : { success: false, code: "not_found", error: "no live agent runtime" };
   }
-  async reloadConfiguration(): Promise<Array<{ cwd: string; oldId: string; newId: string }>> {
-    await this.agentCore.reloadConfiguration();
+  async reloadConfiguration(
+    cwd?: string,
+  ): Promise<Array<{ cwd: string; oldId: string; newId: string }>> {
+    await this.agentCore.reloadConfiguration(cwd);
     return [];
   }
   setGlobalSkillPolicy(policy: RuntimeSkillPolicy): Promise<void> {

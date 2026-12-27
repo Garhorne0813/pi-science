@@ -142,6 +142,30 @@ describe("agent-core main service integration", () => {
     expect(await instance.state(created.id, cwd)).toMatchObject({ id: created.id });
   }, 20_000);
 
+  it("keeps the worker in another workspace running during a scoped reload", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "pi-science-scoped-reload-")));
+    roots.push(root);
+    const cwd = join(root, "project");
+    const other = join(root, "project-other");
+    await Promise.all([cwd, other].map((path) => mkdir(path)));
+    const instance = service();
+    const config = {
+      model: "openai/gpt-4.1-mini",
+      thinking: "low" as const,
+      skills: [],
+      extensions: [],
+    };
+    const first = await instance.create({ cwd, config });
+    const second = await instance.create({ cwd: other, config });
+    if (!("id" in first) || !("id" in second)) throw new Error("Could not open both sessions");
+    expect(instance.processCount).toBe(2);
+    await instance.reloadConfiguration(cwd);
+    expect(instance.liveSession(cwd)).toBeNull();
+    expect(instance.liveSession(other)).toMatchObject({ id: second.id });
+    expect(instance.processCount).toBe(1);
+    expect(await instance.resume(first.id, cwd)).toMatchObject({ success: true });
+  }, 20_000);
+
   it("commits a session model change before reload and preserves it on cold resume", async () => {
     const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-science-core-model-reload-")));
     roots.push(cwd);

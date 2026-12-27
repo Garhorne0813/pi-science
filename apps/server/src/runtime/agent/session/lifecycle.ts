@@ -1,3 +1,4 @@
+import { workspaceIdentity } from "../workspace-session-identity.js";
 import { withWorkspaceAdmission } from "../../workspace/workspace-lifecycle.js";
 import type { PiConfig, SessionState, SessionStats } from "@pi-science/contracts";
 import { unlink } from "node:fs/promises";
@@ -100,11 +101,18 @@ export async function finishPendingReload(context: ReloadContext, item: Live): P
   });
 }
 
-export async function reloadConfiguration(context: SessionLifecycleContext): Promise<void> {
-  await Promise.allSettled(context.opening.values());
-  const live = [...context.live.values()];
+export async function reloadConfiguration(
+  context: SessionLifecycleContext,
+  cwd?: string,
+): Promise<void> {
+  const prefix = cwd === undefined ? undefined : workspaceIdentity(cwd) + "\0";
+  const affected = (key: string) => prefix === undefined || key.startsWith(prefix);
+  await Promise.allSettled(
+    [...context.opening].filter(([key]) => affected(key)).map(([, opening]) => opening),
+  );
+  const live = [...context.live].filter(([key]) => affected(key)).map(([, item]) => item);
   const revision = new ModelConfigService().readSync().revision;
-  const handoffs = [...context.notificationHandoffs];
+  const handoffs = [...context.notificationHandoffs].filter(([key]) => affected(key));
   const results = await Promise.allSettled([
     ...live.map((item) => {
       item.restartPending = true;
