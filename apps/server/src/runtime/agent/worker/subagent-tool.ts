@@ -63,7 +63,7 @@ export function subagentHarnessTool(
       "Delegate when the user requests it or a bounded subtask benefits materially from parallel work or independent judgment. Handle simple lookups, edits, and routine checks directly unless the user requests delegation.",
       "Specify an exact role name and give each child its goal, inputs, expected output, and limits. Use agent and task for one child, tasks for independent work with disjoint write targets, or chain for dependent steps. The parent verifies and synthesizes results.",
       "A role without a tool list inherits the parent's eligible tools. The optional task tools list can only narrow access ([] means none). Scope, grants, and per-call approvals still apply.",
-      "For confined execution provide sandbox={cwd,read_paths,write_paths}. The server validates selections and binds a grant. candidate_id is optional correlation metadata; candidate-only requests retain the legacy research adapter.",
+      "For confined execution provide sandbox={cwd,read_paths,write_paths}. The server validates selections and binds a grant. With a sandbox grant, candidate_id is optional correlation metadata.",
       "wait_seconds limits how long the parent waits (0 dispatches in the background). Host execution limits still apply. Use subagent_control to inspect, collect, resume, or stop tasks.",
     ].join(" "),
     parameters: Type.Object({

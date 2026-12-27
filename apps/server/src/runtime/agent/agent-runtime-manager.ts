@@ -11,7 +11,6 @@ import { metadataRoot } from "../../storage/persistence.js";
 import { AgentCoreRuntimeClient, type HandleEnvironmentOperation } from "./agent-runtime-client.js";
 import { AgentRuntimeCapacityError } from "./agent-runtime-errors.js";
 import type { AgentRuntimeStartOptions } from "./worker/protocol.js";
-import { legacyCandidateSelection } from "../../skill-adapters/legacy-auto-research.js";
 import { bindSubagentDispatch } from "./subagent-dispatch.js";
 
 // Includes pending starts and workers belonging to every app-owned manager.
@@ -281,7 +280,7 @@ export class AgentRuntimeManager {
         if (owner === slot) processOwners.delete(identity);
     };
     runtime.once("exit", release);
-    const dispatchDrain = bindSubagentDispatch(this, runtime, options, legacyCandidateSelection, () => {
+    const dispatchDrain = bindSubagentDispatch(this, runtime, options, () => {
       runtime.emit("tasksIdle");
     });
     let drained: Promise<void> | undefined;

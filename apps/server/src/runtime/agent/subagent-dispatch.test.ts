@@ -1,4 +1,3 @@
-import { legacyCandidateSelection } from "../../skill-adapters/legacy-auto-research.js";
 import { EventEmitter } from "node:events";
 import { mkdtemp, realpath, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -131,14 +130,15 @@ it.each([
       join(cwd, ".pi/agents/optimizer.md"),
       `---\n${declaration}tools: [read, bash, write, subagent, mcp__science__execute]\n---\nOptimizer`,
     );
-    if (candidate_id) {
+    const sandbox = candidate_id
+      ? { cwd: "approved/work", read_paths: ["approved/input"], write_paths: ["approved/work"] }
+      : undefined;
+    if (sandbox) {
       const home = await mkdtemp(join(tmpdir(), "dispatch-grant-home-"));
       cleanup.push(() => rm(home, { recursive: true, force: true }));
       vi.stubEnv("PI_SCIENCE_HOME", home);
-      await mkdir(join(cwd, "research/study/candidates/one/input"), { recursive: true });
-      await mkdir(join(cwd, "research/study/candidates/one/work"));
-      const { ExecutionBudgetLedger } = await import("../executions/execution-budget.js");
-      await new ExecutionBudgetLedger(cwd, "op").configure({}, "study");
+      await mkdir(join(cwd, sandbox.cwd), { recursive: true });
+      await mkdir(join(cwd, sandbox.read_paths[0]!));
     }
     const child = Object.assign(new EventEmitter(), {
       sessionId: "child",
@@ -170,18 +170,30 @@ it.each([
         sessionsRoot: join(cwd, ".pi-science/sessions"),
         model: { provider: "test", modelId: "test" },
       },
-      legacyCandidateSelection,
     );
     try {
+      if (candidate_id) {
+        const unbound = await bridge.request({
+          operationId: "op",
+          invocationId: "unbound",
+          params: { agent: "optimizer", task: "Implement", candidate_id },
+        });
+        expect(unbound).toMatchObject({
+          success: false,
+          error: expect.stringContaining("requires a sandbox selection"),
+        });
+        expect(hidden.open).not.toHaveBeenCalled();
+      }
       const response = await bridge.request({
         operationId: "op",
         invocationId: "run",
-        params: { agent: "optimizer", task: "Implement", candidate_id },
+        params: { agent: "optimizer", task: "Implement", candidate_id, sandbox },
       });
       expect(response.success).toBe(true);
       expect(hidden.open.mock.calls[0]![2]).toMatchObject({
-        executionScope: "candidate",
+        executionScope: sandbox ? "confined" : "candidate",
         allowedTools: ["read", "bash"],
+        ...(sandbox ? { executionGrantId: expect.any(String) } : {}),
       });
       // Model parameters cannot replace the service-bound scope or request a wider tool ceiling.
       for (const extra of [
@@ -194,7 +206,7 @@ it.each([
             await bridge.request({
               operationId: "op",
               invocationId: JSON.stringify(extra),
-              params: { agent: "optimizer", task: "Escape", candidate_id, ...extra },
+              params: { agent: "optimizer", task: "Escape", candidate_id, sandbox, ...extra },
             })
           ).success,
         ).toBe(false);

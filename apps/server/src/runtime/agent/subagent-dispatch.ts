@@ -1,8 +1,5 @@
 import { executionSelectionSchema } from "../sandbox/execution-grants.js";
-import {
-  grantSubagentExecution,
-  type ResolveLegacyCandidate,
-} from "../sandbox/subagent-execution-grant.js";
+import { grantSubagentExecution } from "../sandbox/subagent-execution-grant.js";
 import {
   AGENT_NAME_PATTERN,
   resolveAgentDefinition,
@@ -78,7 +75,6 @@ export function bindSubagentDispatch(
   manager: AgentRuntimeManager,
   parent: AgentCoreRuntimeClient,
   options: AgentRuntimeStartOptions,
-  resolveLegacyCandidate?: ResolveLegacyCandidate,
   onIdle?: () => void,
 ): { (): Promise<void>; isBusy: () => boolean } {
   const pending = new Set<Promise<unknown>>();
@@ -167,9 +163,7 @@ export function bindSubagentDispatch(
     const id = record.task_id;
     const event = { operationId: record.operationId, invocationId: record.invocationId };
     if ((options.depth ?? 0) >= 2) throw new Error("Subagent depth limit reached");
-    const params = paramsSchema.parse(record.params);
-    if (typeof event.operationId !== "string" || typeof event.invocationId !== "string")
-      throw new Error("Missing subagent invocation identity");
+    const params = record.params;
     const tasks = "chain" in params ? params.chain : "tasks" in params ? params.tasks : [params];
     const mode = "chain" in params ? "chain" : "tasks" in params ? "parallel" : "single";
     const keys = new Set<string>();
@@ -182,13 +176,6 @@ export function bindSubagentDispatch(
     );
     const execute = async (item: z.infer<typeof task>, index: number, previous = "") => {
       if (record.deadline <= Date.now()) throw new Error("Execution time budget exhausted");
-      if (
-        !options.executionGrantId &&
-        options.sandboxCandidateId &&
-        item.candidate_id &&
-        options.sandboxCandidateId !== item.candidate_id
-      )
-        throw new Error("Child cannot widen its inherited candidate sandbox");
       const key = `subagent:${options.cwd}:${parent.sessionId}:${event.operationId}:${event.invocationId}:${index}`;
       const resultPath = workspaceFile(
         options.cwd,
@@ -198,6 +185,8 @@ export function bindSubagentDispatch(
         if (cancelled.has(id) || parent.isClosed) throw new Error("Subagent cancelled");
         const saved = await readJson<Record<string, unknown> | null>(resultPath, null);
         if (saved) return saved;
+        if (item.candidate_id && !item.sandbox && !options.executionGrantId)
+          throw new Error("candidate_id requires a sandbox selection");
         if (!record.executionScopes?.[index])
           throw new ScopeMigrationRequiredError(
             `Task ${record.task_id} has no persisted execution scope for ${item.agent} and cannot resume. Inspect committed results and possible side effects, then re-run through a new subagent invocation after explicitly declaring the role's execution_scope. Do not retry collect or infer scope from the current role definition.`,
@@ -235,11 +224,7 @@ export function bindSubagentDispatch(
           throw new Error("Cannot establish parent tool permissions");
         if (!state.data.activeTools.includes("subagent"))
           throw new Error("Delegation permission revoked; interrupted tasks cannot resume");
-        const scope = childExecutionScope(
-          definition,
-          record.executionScopes?.[index] ?? options.executionScope,
-          options.sandboxCandidateId ?? item.candidate_id,
-        );
+        const scope = childExecutionScope(definition, record.executionScopes[index]);
         const ceiling = childToolAllowance(definition.tools, state.data.activeTools, scope);
         if (allowedTools.some((tool) => !ceiling.includes(tool)))
           throw new Error("Delegated tool permissions were revoked or exceed the role ceiling");
@@ -262,9 +247,6 @@ export function bindSubagentDispatch(
           deadline: childDeadline,
           tools: allowedTools,
           selection: item.sandbox,
-          candidateId: options.sandboxCandidateId ?? item.candidate_id,
-          operationId: event.operationId,
-          resolveLegacyCandidate,
         });
         keys.add(key);
         try {
@@ -310,11 +292,7 @@ export function bindSubagentDispatch(
               );
               const tool = String(request.tool);
               if (
-                childExecutionScope(
-                  current,
-                  scope,
-                  options.sandboxCandidateId ?? item.candidate_id,
-                ) !== scope ||
+                childExecutionScope(current, scope) !== scope ||
                 !allowedTools.includes(tool) ||
                 !childToolAllowance(current.tools, state.data.activeTools, scope).includes(tool)
               )
@@ -598,17 +576,15 @@ export function bindSubagentDispatch(
           "chain" in params ? params.chain : "tasks" in params ? params.tasks : [params];
         const executionScopes: ExecutionScope[] = [];
         for (const item of items) {
+          if (item.candidate_id && !item.sandbox && !options.executionGrantId)
+            throw new Error("candidate_id requires a sandbox selection");
           const definition = await resolveAgentDefinition(
             options.cwd,
             item.agent,
             resources.data?.policy,
             options.skillPaths,
           );
-          const declaredScope = childExecutionScope(
-            definition,
-            options.executionScope,
-            options.sandboxCandidateId ?? item.candidate_id,
-          );
+          const declaredScope = childExecutionScope(definition, options.executionScope);
           const scope = item.sandbox || options.executionGrantId ? "confined" : declaredScope;
           const ceiling = childToolAllowance(definition.tools, state.data.activeTools, scope);
           if (item.tools?.some((tool) => !ceiling.includes(tool)))

@@ -284,7 +284,6 @@ it("derives restrictions from arbitrary role metadata, binding and inheritance",
   ).toEqual(["read", "bash"]);
   expect(childExecutionScope(ordinary)).toBe("workspace");
   expect(childExecutionScope(ordinary, "candidate")).toBe("candidate");
-  expect(childExecutionScope(ordinary, "workspace", "one")).toBe("candidate");
   await expect(resolveAgentDefinition(cwd, "invalid")).rejects.toThrow("disabled");
 });
 
@@ -303,16 +302,8 @@ it("requires an explicit migration for unrelated Skill roles before admitting wo
   );
   const legacy = await resolveAgentDefinition(cwd, "document-audit/auditor");
   expect(legacy).toMatchObject({ executionScope: "candidate", scopeMigrationRequired: true });
-  for (const candidateId of [undefined, "one"]) {
-    try {
-      childExecutionScope(legacy, "workspace", candidateId);
-      throw new Error("Unexpected admission");
-    } catch (error) {
-      expect(error).toMatchObject({ code: "scope_migration_required" });
-      expect(String(error)).toContain(path);
-      expect(String(error)).toContain("missing execution_scope");
-    }
-  }
+  expect(() => childExecutionScope(legacy, "workspace")).toThrow(path);
+  expect(() => childExecutionScope(legacy, "workspace")).toThrow("missing execution_scope");
   await put(
     cwd,
     path,

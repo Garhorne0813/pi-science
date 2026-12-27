@@ -1,5 +1,4 @@
 import * as grants from "../../sandbox/execution-grants.js";
-import { sandboxCandidate } from "../../../skill-adapters/legacy-auto-research.js";
 import { createExecutionGrant } from "../../sandbox/execution-grants.js";
 import { workspacePolicy } from "../../sandbox/policy.js";
 import { mkdtemp, mkdir, writeFile, rm, realpath, symlink, link } from "node:fs/promises";
@@ -81,15 +80,13 @@ it("rejects candidate symlinks, workspace aliases, input hard links and special 
   const { identity, cwd, directory } = await fixture();
   const alias = join(cwd, "alias");
   await symlink(directory, alias);
-  await expect(
-    sandboxCandidate({ ...identity, cwd: alias }, "owner", "candidate-001"),
-  ).rejects.toThrow();
+  await expect(grants.executionGrantPolicy({ ...identity, cwd: alias })).rejects.toThrow();
   await writeFile(join(cwd, "secret"), "SECRET");
   await link(join(cwd, "secret"), join(directory, "input/linked"));
-  await expect(sandboxCandidate(identity, "owner", "candidate-001")).rejects.toThrow("links");
+  await expect(grants.executionGrantPolicy(identity)).rejects.toThrow("links");
   await rm(join(directory, "input/linked"));
   await symlink(join(cwd, "secret"), join(directory, "work/linked"));
-  await expect(sandboxCandidate(identity, "owner", "candidate-001")).rejects.toThrow("links");
+  await expect(grants.executionGrantPolicy(identity)).rejects.toThrow("links");
 });
 it("restricts the assigned child's read tool to regular candidate files", async () => {
   const { identity, directory } = await fixture();

@@ -742,6 +742,11 @@ describe("agent-core product tools", () => {
             args: {
               agent: "auto-research/experimenter",
               candidate_id: "one",
+              sandbox: {
+                cwd: "research/universal-study/candidates/one/work",
+                read_paths: ["research/universal-study/candidates/one/input"],
+                write_paths: ["research/universal-study/candidates/one/work"],
+              },
               task: "Generate a prediction, execute and repair from real errors.",
             },
           };

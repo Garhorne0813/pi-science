@@ -78,7 +78,7 @@ test("review and frontend library dependencies stay below their adapters", () =>
     );
     await put(
       "apps/server/src/runtime/agent/subagent-dispatch.ts",
-      'import { sandboxCandidate } from "../../skill-adapters/legacy-auto-research.js";',
+      'import { researchBinding } from "../../skill-adapters/research-binding.js";',
     );
     await put(
       "frontend/src/lib/workspace/files.ts",
