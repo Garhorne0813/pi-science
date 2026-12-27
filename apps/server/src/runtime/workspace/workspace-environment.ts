@@ -1,12 +1,10 @@
 import { spawn, spawnSync } from "node:child_process";
-import { constants, existsSync } from "node:fs";
 import {
   access,
   chmod,
   mkdir,
   mkdtemp,
   readdir,
-  realpath,
   rename,
   rm,
   stat,
@@ -25,8 +23,7 @@ import {
 } from "../../storage/persistence.js";
 import type { EnvironmentRepository } from "../../storage/sqlite/repositories/environment-repository.js";
 import { operatorFetch } from "../../network/operator-fetch.js";
-import { runEnvironmentProcess } from "../sandbox/environment-process.js";
-import { installPythonWheels, resolvedPythonPackages } from "../sandbox/python-wheel-install.js";
+import { resolvedPythonPackages } from "../sandbox/python-wheel-install.js";
 import { readCondaExplicit } from "./conda-explicit.js";
 import { normalizePythonPackageSpecs } from "./python-package-spec.js";
 import {
@@ -39,6 +36,14 @@ import {
   inspectEnvironmentIntegrity,
   snapshotDriftError,
 } from "./environment-integrity.js";
+
+import { environmentExecutable, environmentPaths, executable } from "./environment-paths.js";
+import {
+  installEnvironmentRevision,
+  verifyEnvironmentExecutable,
+  type EnvironmentInstallOptions,
+} from "./environment-provisioner.js";
+export { environmentPythonExecutable } from "./environment-paths.js";
 
 export type {
   EnvironmentLanguage,
@@ -166,22 +171,6 @@ export function micromambaDownloadUrl(platform: string): string {
   return `https://github.com/mamba-org/micromamba-releases/releases/download/${MICROMAMBA_VERSION}/micromamba-${platform}`;
 }
 
-/**
- * Micromamba layouts on Windows are not uniform: some builds place Python in
- * Scripts, while others put python.exe directly under the environment prefix.
- * Prefer the conventional Scripts location, but keep the prefix-root layout
- * usable for health checks, kernels, jobs, and child-process PATH setup.
- */
-export function environmentPythonExecutable(
-  prefix: string,
-  platform = process.platform,
-  exists: (path: string) => boolean = existsSync,
-): string {
-  if (platform !== "win32") return join(prefix, "bin", "python");
-  const scriptsPython = join(prefix, "Scripts", "python.exe");
-  return exists(scriptsPython) ? scriptsPython : join(prefix, "python.exe");
-}
-
 function environmentProvisionTimeoutMs(): number {
   const configured = Number(process.env.PI_SCIENCE_ENVIRONMENT_PROVISION_TIMEOUT_MS ?? 0);
   return configured > 0 ? configured : DEFAULT_ENVIRONMENT_PROVISION_TIMEOUT_MS;
@@ -204,27 +193,6 @@ function withOperationTimeout<T>(
     );
     operation.then(resolveOperation, rejectOperation).finally(() => clearTimeout(timer));
   });
-}
-
-function environmentPaths(prefix: string, platform = process.platform) {
-  const bin = platform === "win32" ? join(prefix, "Scripts") : join(prefix, "bin");
-  return {
-    virtualEnv: prefix,
-    bin,
-    python: environmentPythonExecutable(prefix, platform),
-    pip: join(bin, platform === "win32" ? "pip.exe" : "pip"),
-  };
-}
-
-function environmentExecutable(
-  prefix: string,
-  language: EnvironmentLanguage,
-  platform = process.platform,
-): string {
-  const paths = environmentPaths(prefix, platform);
-  return language === "r"
-    ? join(paths.bin, platform === "win32" ? "Rscript.exe" : "Rscript")
-    : paths.python;
 }
 
 function nodeToolsRoot(workspace: string): string {
@@ -286,14 +254,6 @@ async function dirSize(target: string): Promise<number | null> {
 async function exists(path: string): Promise<boolean> {
   try {
     await access(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-async function executable(path: string): Promise<boolean> {
-  try {
-    await access(path, constants.X_OK);
     return true;
   } catch {
     return false;
@@ -768,7 +728,7 @@ export class WorkspaceEnvironmentService {
       throw new Error("An active or interrupted package install cannot be promoted");
     if (revision.status !== "creating")
       throw new Error(`Only creating revisions can be promoted: ${revision.status}`);
-    await this.runHealthCheck(revision.prefix, revision.language);
+    await verifyEnvironmentExecutable(revision.prefix, revision.language);
     const promoted: EnvironmentRevision = { ...revision, status: "ready" };
     await this.revisions.upsert(promoted);
     return promoted;
@@ -844,7 +804,7 @@ export class WorkspaceEnvironmentService {
       EnvironmentRevision,
       "revision_id" | "status" | "prefix" | "platform" | "created_at"
     >,
-    options: { condaExplicit?: string; constraints?: string[]; signal?: AbortSignal } = {},
+    options: EnvironmentInstallOptions = {},
   ): Promise<EnvironmentRevision> {
     const revisionId = `rev_${randomUUID().replaceAll("-", "")}`;
     const finalPrefix = join(environmentRoot(), revisionId);
@@ -861,71 +821,8 @@ export class WorkspaceEnvironmentService {
     try {
       await mkdir(environmentRoot(), { recursive: true });
       const micromamba = await this.ensureMicromamba();
-      // Conda prefixes are not safely relocatable: create at the final path and
-      // use registry status as the publication boundary. Failed prefixes are
-      // removed before the revision is marked failed.
-      // Pass the same canonical paths to the package manager and its sandbox.
-      // Pre-create the root so weakly_canonical never probes hidden ancestors.
-      const cachePath = configPath(join("micromamba", "pkgs"));
-      await mkdir(join(cachePath, "root"), { recursive: true });
-      await mkdir(finalPrefix, { recursive: true });
-      const cache = await realpath(cachePath);
-      const installPrefix = await realpath(finalPrefix);
-      const explicitDir = options.condaExplicit
-        ? await mkdtemp(join(cache, ".explicit-"))
-        : undefined;
-      try {
-        const args = ["create", "--yes", "--prefix", installPrefix];
-        if (explicitDir) {
-          const manifest = join(explicitDir, "packages.txt");
-          await writeFile(manifest, options.condaExplicit!, { flag: "wx" });
-          args.push("--file", manifest);
-        } else {
-          args.push("--channel", "conda-forge", "--strict-channel-priority", ...input.packages);
-        }
-        if (input.pip_packages?.length) args.push("--always-copy");
-        await runEnvironmentProcess(
-          micromamba,
-          args,
-          installPrefix,
-          cache,
-          20 * 60_000,
-          { MAMBA_ROOT_PREFIX: join(cache, "root"), CONDA_PKGS_DIRS: cache, MAMBA_NO_RC: "true" },
-          { requireSandbox: !!input.pip_packages?.length, signal: options.signal },
-        );
-      } finally {
-        if (explicitDir) await rm(explicitDir, { recursive: true, force: true });
-      }
-      if (
-        options.condaExplicit &&
-        (await readCondaExplicit(finalPrefix)) !== options.condaExplicit
-      ) {
-        throw new Error("Rebuilt Conda packages differ from the bound revision");
-      }
-      if (input.pip_packages?.length) {
-        const constraints = options.constraints ?? [];
-        const wheels = await installPythonWheels(
-          micromamba,
-          installPrefix,
-          input.pip_packages,
-          constraints,
-          options.signal,
-        );
-        const resolved = await resolvedPythonPackages(
-          environmentPaths(finalPrefix).python,
-          finalPrefix,
-          options.signal,
-        );
-        const installed = new Set(resolved);
-        const changed = constraints.filter((pin) => !installed.has(pin));
-        if (changed.length)
-          throw new Error(
-            `Installation would change existing Python dependencies: ${changed.join(", ")}`,
-          );
-        revision = { ...revision, resolved_python_packages: resolved, pip_wheels: wheels };
-      } else {
-        await this.runHealthCheck(finalPrefix, input.language);
-      }
+      const installed = await installEnvironmentRevision(micromamba, revision, options);
+      revision = { ...revision, ...installed };
       options.signal?.throwIfAborted();
       revision = {
         ...revision,
@@ -948,35 +845,6 @@ export class WorkspaceEnvironmentService {
       };
       await this.revisions.upsert(revision);
       throw error;
-    }
-  }
-
-  private async runHealthCheck(prefix: string, language: EnvironmentLanguage): Promise<void> {
-    if (language === "r") {
-      const rscript = join(
-        environmentPaths(prefix).bin,
-        process.platform === "win32" ? "Rscript.exe" : "Rscript",
-      );
-      if (!(await executable(rscript)))
-        throw new Error("Environment health check failed: Rscript is missing");
-      await runEnvironmentProcess(
-        rscript,
-        ["-e", "cat(R.version.string)"],
-        prefix,
-        undefined,
-        30_000,
-      );
-    } else {
-      const python = environmentPaths(prefix).python;
-      if (!(await executable(python)))
-        throw new Error("Environment health check failed: Python executable is missing");
-      await runEnvironmentProcess(
-        python,
-        ["-I", "-B", "-c", "import sys; print(sys.version_info[:2])"],
-        prefix,
-        undefined,
-        30_000,
-      );
     }
   }
 

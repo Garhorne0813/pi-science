@@ -73,6 +73,14 @@ test("review and frontend library dependencies stay below their adapters", () =>
       'import { notebookTools } from "./notebook-tools.js";',
     );
     await put(
+      "apps/server/src/research-evidence/resolver.ts",
+      'import type { MemoryService } from "../memory/service.js";',
+    );
+    await put(
+      "apps/server/src/runtime/agent/subagent-dispatch.ts",
+      'import { sandboxCandidate } from "../../skill-adapters/legacy-auto-research.js";',
+    );
+    await put(
       "frontend/src/lib/workspace/files.ts",
       'import type { Entry } from "@/components/sidebar/types";',
     );
@@ -84,6 +92,8 @@ test("review and frontend library dependencies stay below their adapters", () =>
     const result = check("check-boundaries", root);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /review-dependency: .*review\.ts/);
+    assert.match(result.stderr, /evidence-dependency: .*resolver\.ts/);
+    assert.match(result.stderr, /subagent-dispatch-dependency: .*subagent-dispatch\.ts/);
     assert.match(result.stderr, /worker-capability: .*session-runtime\.ts -> .*notebook-tools\.ts/);
     assert.match(
       result.stderr,

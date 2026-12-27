@@ -65,8 +65,9 @@ for (const file of files) {
         : source;
     const target = local.replace(/\.js$/, ".ts");
     const edge = `${file} -> ${target}`;
-    const domain =
-      file.startsWith("apps/server/src/modules/") || file.startsWith("apps/server/src/memory/");
+    const domain = /^apps\/server\/src\/(?:modules|memory|project-review|research-evidence)\//.test(
+      file,
+    );
     const mechanism =
       file.startsWith("apps/server/src/runtime/") || file.startsWith("apps/server/src/storage/");
     if ((domain || mechanism) && /apps\/server\/src\/(?:http|app)\//.test(target))
@@ -78,6 +79,16 @@ for (const file of files) {
       /^apps\/server\/src\/(?:runtime\/agent\/worker|memory)\//.test(target)
     )
       violations.add("review-dependency: " + edge);
+    if (
+      file.startsWith("apps/server/src/research-evidence/") &&
+      /^apps\/server\/src\/(?:memory|project-review)\//.test(target)
+    )
+      violations.add("evidence-dependency: " + edge);
+    if (
+      file === "apps/server/src/runtime/agent/subagent-dispatch.ts" &&
+      target.startsWith("apps/server/src/skill-adapters/")
+    )
+      violations.add("subagent-dispatch-dependency: " + edge);
     if (
       file === "apps/server/src/runtime/agent/worker/session-runtime.ts" &&
       (/^apps\/server\/src\/(?:memory|mcp|web|project-review)\//.test(target) ||
@@ -96,14 +107,13 @@ for (const file of files) {
       node.specifiers.some((item) => {
         const name = item.imported?.name;
         return (
-          (domain &&
-            [
-              "sessionRepository",
-              "executionRepository",
-              "conversationEventHub",
-              "durableEventStore",
-            ].includes(name)) ||
-          (file.startsWith("apps/server/src/project-review/") && name === "executionRepository")
+          domain &&
+          [
+            "sessionRepository",
+            "executionRepository",
+            "conversationEventHub",
+            "durableEventStore",
+          ].includes(name)
         );
       })
     )

@@ -1,10 +1,8 @@
+import { executionSelectionSchema } from "../sandbox/execution-grants.js";
 import {
-  createExecutionGrant,
-  executionGrantPolicy,
-  executionSelectionSchema,
-} from "../sandbox/execution-grants.js";
-import { workspacePolicy } from "../sandbox/policy.js";
-import { sandboxCandidate as legacyResearchBinding } from "../../skill-adapters/legacy-auto-research.js";
+  grantSubagentExecution,
+  type ResolveLegacyCandidate,
+} from "../sandbox/subagent-execution-grant.js";
 import {
   AGENT_NAME_PATTERN,
   resolveAgentDefinition,
@@ -80,6 +78,7 @@ export function bindSubagentDispatch(
   manager: AgentRuntimeManager,
   parent: AgentCoreRuntimeClient,
   options: AgentRuntimeStartOptions,
+  resolveLegacyCandidate?: ResolveLegacyCandidate,
   onIdle?: () => void,
 ): { (): Promise<void>; isBusy: () => boolean } {
   const pending = new Set<Promise<unknown>>();
@@ -254,60 +253,19 @@ export function bindSubagentDispatch(
           ),
         });
         const childDeadline = Math.min(deadline, (await childBudget.status()).deadline);
-        let executionGrantId: string | undefined;
-        if (
-          scope !== "workspace" &&
-          (item.sandbox ||
-            options.executionGrantId ||
-            item.candidate_id ||
-            options.sandboxCandidateId)
-        ) {
-          const parentPolicy = options.executionGrantId
-            ? await executionGrantPolicy({
-                cwd: options.cwd,
-                sessionId: parent.sessionId,
-                budgetOperationId: options.budgetOperationId,
-                budgetNodeId: options.budgetNodeId,
-                executionGrantId: options.executionGrantId,
-              })
-            : await workspacePolicy(options.cwd, undefined, "analysis", parent.sessionId);
-          let selection = item.sandbox;
-          if (!selection && options.executionGrantId)
-            selection = {
-              cwd: parentPolicy.cwd,
-              read_paths: parentPolicy.readPaths.filter(
-                (path) => !parentPolicy.writePaths.includes(path),
-              ),
-              write_paths: parentPolicy.writePaths,
-            };
-          if (!selection) {
-            // Explicit compatibility boundary. New tasks supply business-independent sandbox selections.
-            const legacy = await legacyResearchBinding(
-              {
-                cwd: options.cwd,
-                sessionId: parent.sessionId,
-                budgetOperationId: record.budget_owner,
-              },
-              event.operationId,
-              options.sandboxCandidateId ?? item.candidate_id!,
-            );
-            selection = {
-              cwd: legacy.work,
-              read_paths: [legacy.input],
-              write_paths: [legacy.work],
-            };
-          }
-          executionGrantId = await createExecutionGrant({
-            workspace: options.cwd,
-            workerKey: key,
-            budgetOwner: record.budget_owner,
-            deadline: childDeadline,
-            tools: allowedTools,
-            selection,
-            parentPolicy,
-            ...(options.executionGrantId ? { parentId: options.executionGrantId } : {}),
-          });
-        }
+        const executionGrantId = await grantSubagentExecution({
+          options,
+          parentSessionId: parent.sessionId,
+          scope,
+          workerKey: key,
+          budgetOwner: record.budget_owner,
+          deadline: childDeadline,
+          tools: allowedTools,
+          selection: item.sandbox,
+          candidateId: options.sandboxCandidateId ?? item.candidate_id,
+          operationId: event.operationId,
+          resolveLegacyCandidate,
+        });
         keys.add(key);
         try {
           const child = await openHiddenTask(
