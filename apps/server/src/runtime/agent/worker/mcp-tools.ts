@@ -289,6 +289,9 @@ export class AgentMcpTools {
         if (connection.approvalBoundProcess) this.approvalBoundProcesses++;
       }
     }
+    for (const { connection } of this.draining.keys()) {
+      if (connection?.approvalBoundProcess) this.approvalBoundProcesses++;
+    }
   }
 
   private async retireEntries(matches: (name: string, entry: CatalogEntry) => boolean) {
