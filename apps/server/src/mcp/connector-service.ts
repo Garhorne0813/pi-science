@@ -72,7 +72,7 @@ export class McpConnectorService {
   constructor(
     readonly repository: McpRepository,
     private readonly workspaces: WorkspaceRepository,
-    private readonly sessions?: NodeSessionService,
+    private readonly sessions?: Pick<NodeSessionService, "reloadConfiguration">,
     private readonly projection?: McpRuntimeProjection,
     private readonly credentials: CredentialStore = new CredentialStore(),
   ) {}

@@ -937,10 +937,11 @@ describe("FileBrowser external file uploads", () => {
     vi.useFakeTimers();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     assertRoot();
+    files.directory.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "reports" }));
     await act(async () => {});
     expect(screen.getByRole("button", { name: "reports" })).toHaveAttribute("aria-expanded", "true");
-    expect(files.directory).toHaveBeenLastCalledWith("proj", "reports");
+    expect(files.directory).toHaveBeenCalledWith("proj", "reports");
   });
 
   it.each([false, true])("prevents file navigation on the header when embedded=%s", async (embedded) => {

@@ -1,12 +1,12 @@
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { McpRepository } from "../storage/sqlite/repositories/mcp-repository.js";
 import { WorkspaceRepository } from "../storage/sqlite/repositories/workspace-repository.js";
 import { InMemorySqliteStateStore } from "../storage/sqlite/state-store.js";
 import { McpConnectorService } from "./connector-service.js";
-import { McpRuntimeProjection } from "./runtime-projection.js";
+import { MCP_RUNTIME_SNAPSHOT, McpRuntimeProjection } from "./runtime-projection.js";
 
 const stores: InMemorySqliteStateStore[] = [];
 const directories: string[] = [];
@@ -16,6 +16,39 @@ afterEach(async () => {
   await Promise.all(
     directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
   );
+});
+
+it("updates the projection and reload scope of a project-only grant", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pi-science-mcp-grant-scope-")));
+  directories.push(root);
+  const cwd = join(root, "project");
+  const other = join(root, "other");
+  await Promise.all(
+    [cwd, other].map((path) => mkdir(join(path, ".pi-science"), { recursive: true })),
+  );
+  const state = new InMemorySqliteStateStore();
+  stores.push(state);
+  await state.start();
+  const workspaces = new WorkspaceRepository(state);
+  const repository = new McpRepository(state);
+  const reloadConfiguration = vi.fn(async (_cwd?: string) => []);
+  const service = new McpConnectorService(
+    repository,
+    workspaces,
+    { reloadConfiguration },
+    new McpRuntimeProjection(repository),
+  );
+  await workspaces.rememberWorkspace(cwd);
+  await workspaces.rememberWorkspace(other);
+  await service.ensureBuiltins();
+  const unrelated = await readFile(join(other, MCP_RUNTIME_SNAPSHOT), "utf8");
+  const connector = "mcp_builtin_paper_search";
+  await service.setToolGrant(connector, "search_papers", "deny", cwd);
+  const projected = await readFile(join(cwd, MCP_RUNTIME_SNAPSHOT), "utf8");
+  expect(JSON.parse(projected).mcpServers["paper-search"].excludeTools).toContain("search_papers");
+  await service.clearToolGrant(connector, "search_papers", cwd);
+  expect(await readFile(join(other, MCP_RUNTIME_SNAPSHOT), "utf8")).toBe(unrelated);
+  expect(reloadConfiguration.mock.calls).toEqual([[cwd], [cwd]]);
 });
 
 describe("MCP connector startup materialization", () => {

@@ -102,7 +102,7 @@ export async function finishPendingReload(context: ReloadContext, item: Live): P
 }
 
 export async function reloadConfiguration(
-  context: SessionLifecycleContext,
+  context: Pick<SessionLifecycleContext, "live" | "opening" | "stopForReload">,
   cwd?: string,
 ): Promise<void> {
   const prefix = cwd === undefined ? undefined : workspaceIdentity(cwd) + "\0";
