@@ -222,6 +222,7 @@ export class MemoryService {
         case "session":
         case "run":
         case "artifact":
+        case "citation":
         case "file": {
           try {
             const resolved = await resolveWorkspaceEvidence(
@@ -280,11 +281,6 @@ export class MemoryService {
           source.digest = record.contentHash;
           break;
         }
-        case "citation":
-          throw new MemoryError(
-            "invalid_input",
-            "Use a local literature file or Artifact as a verifiable citation source",
-          );
       }
     }
     return c;

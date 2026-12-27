@@ -121,7 +121,7 @@ export function diffKindFor(
 }
 
 async function readVersionBytes(cwd: string, manifest: DiffableManifest): Promise<Buffer> {
-  const resolved = await resolveArtifactContent(cwd, manifest.path, manifest.sha256);
+  const resolved = await resolveArtifactContent(cwd, manifest);
   try {
     if (resolved.size > MAX_DIFF_BYTES) throw new Error("version is too large to diff");
     const buffer = Buffer.alloc(resolved.size);

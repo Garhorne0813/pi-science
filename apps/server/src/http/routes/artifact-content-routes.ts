@@ -67,7 +67,10 @@ export function registerArtifactContentRoutes(app: FastifyInstance): void {
         const cwd = await workspace(request);
         const requestedPath = queryValue(request, "path", "");
         if (!requestedPath) return reply.code(400).send({ error: "path is required" });
-        const resolved = await resolveArtifactContent(cwd, requestedPath, request.params.sha256);
+        const resolved = await resolveArtifactContent(cwd, {
+          path: requestedPath,
+          sha256: request.params.sha256,
+        });
         const type =
           contentTypes[extname(resolved.path).toLowerCase()] ?? "application/octet-stream";
         return await serveBytes(resolved.handle, reply, type, request.params.sha256);
@@ -87,7 +90,10 @@ export function registerArtifactContentRoutes(app: FastifyInstance): void {
         const requestedPath = queryValue(request, "path", "");
         if (!requestedPath) return reply.code(400).send({ error: "path is required" });
         const maxBytes = parseMaxBytes(request);
-        const resolved = await resolveArtifactContent(cwd, requestedPath, request.params.sha256);
+        const resolved = await resolveArtifactContent(cwd, {
+          path: requestedPath,
+          sha256: request.params.sha256,
+        });
         try {
           if (maxBytes === null && resolved.size > MAX_INLINE_BYTES)
             return reply

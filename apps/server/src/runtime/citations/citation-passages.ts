@@ -17,13 +17,11 @@ import { createHash } from "node:crypto";
 import { appendJsonLine, readJsonLines, workspaceFile } from "../../storage/persistence.js";
 import {
   fullTextSnapshot,
-  passageIdOf,
-  refFromKey,
-  snapshotIdOf,
   type FullTextDeps,
   type FullTextPassage,
   type FullTextSnapshot,
 } from "./citation-fulltext.js";
+import { passageIdOf, refFromKey, snapshotIdOf } from "./citation-source.js";
 import {
   citationEvidenceService,
   generationExcerpts,

@@ -6,6 +6,11 @@ import { ApplicationError, type ApplicationErrorKind } from "../modules/applicat
 import { isArtifactSurfaceablePath } from "../runtime/artifacts/artifact-surface-policy.js";
 import type { AgentSessionRepository } from "../runtime/agent/agent-session-repository.js";
 import type { ExecutionRepository } from "../runtime/executions/execution-repository.js";
+import { canonicalSource, refFromKey, snapshotIdOf } from "../runtime/citations/citation-source.js";
+import {
+  readFullTextSnapshot,
+  readRecordedCitationSnapshot,
+} from "../runtime/citations/citation-fulltext.js";
 import { resolveWorkspaceFile } from "../security/workspace-security.js";
 import { readJsonLines, workspaceFile } from "../storage/persistence.js";
 
@@ -35,7 +40,7 @@ async function readArtifactCatalog(cwd: string, strict: boolean): Promise<Artifa
 }
 
 export type WorkspaceEvidenceReference = SourceReference & {
-  kind: "message" | "session" | "run" | "artifact" | "file";
+  kind: "message" | "session" | "run" | "artifact" | "file" | "citation";
 };
 
 interface EvidenceDependencies {
@@ -111,6 +116,34 @@ export async function resolveWorkspaceEvidence(
       if (source.digest && source.digest !== a.sha256)
         throw new StaleEvidenceError("conflict", "Artifact source digest changed");
       source.digest = a.sha256;
+      break;
+    }
+    case "citation": {
+      const ref = refFromKey(source.locator);
+      if (!ref)
+        throw new EvidenceResolutionError(
+          "invalid_input",
+          "Citation source requires a DOI or arXiv key",
+        );
+      if (requirePinned && (!source.version || !source.digest))
+        throw new StaleEvidenceError(
+          "conflict",
+          "Citation source requires a recorded version and digest",
+        );
+      const snapshot = source.version
+        ? await readRecordedCitationSnapshot(cwd, ref, source.version)
+        : await readFullTextSnapshot(cwd, ref.kind, ref.id, ref.requested_version);
+      const version = snapshot && snapshotIdOf(snapshot);
+      if (snapshot?.state !== "available" || !snapshot.content_sha256 || !version)
+        throw new StaleEvidenceError(
+          "invalid_input",
+          "Citation full text is not available in this workspace",
+        );
+      if (source.digest && source.digest !== snapshot.content_sha256)
+        throw new StaleEvidenceError("conflict", "Citation source digest changed");
+      source.locator = canonicalSource(source.locator);
+      source.version = version;
+      source.digest = snapshot.content_sha256;
       break;
     }
     case "file": {

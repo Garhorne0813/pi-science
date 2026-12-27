@@ -146,6 +146,13 @@ describe("immutable artifact content", () => {
     expect(invalidHash.statusCode).toBe(404);
     expect(invalidHash.json()).toMatchObject({ error: "Invalid artifact SHA-256" });
 
+    await rm(join(cwd, ".pi-science", "artifact-content", sha256));
+    const missingSnapshot = await app.inject({
+      method: "GET",
+      url: `/api/artifacts/content/${sha256}?cwd=${encodeURIComponent(cwd)}&path=result.txt`,
+    });
+    expect(missingSnapshot.statusCode).toBe(404);
+
     const traversal = await app.inject({
       method: "GET",
       url: `/api/artifacts/content/${sha256}?cwd=${encodeURIComponent(cwd)}&path=..%2Fresult.txt`,

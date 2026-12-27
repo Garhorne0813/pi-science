@@ -54,12 +54,15 @@ async function pin(
       (s) => s.binding === "snapshot" && s.path === source.path && s.sha256 === source.sha256,
     );
     if (!member) throw new Error("Unknown snapshot");
-    const snapshot = await resolveSnapshot(cwd, member.path, member.sha256!);
+    const snapshot = await resolveSnapshot(cwd, { path: member.path, sha256: member.sha256! });
     await snapshot.handle.close();
     return;
   }
   if (source.binding === "artifact") {
-    const resolved = await resolveArtifactContent(cwd, source.path, source.sha256!);
+    const resolved = await resolveArtifactContent(cwd, {
+      path: source.path,
+      sha256: source.sha256!,
+    });
     await resolved.handle.close();
     return;
   }
@@ -157,7 +160,7 @@ export class WorkbenchService {
       [projectId, id, revision, path, hash],
     );
     if (!source) throw new WorkbenchError("not_found");
-    return resolveSnapshot(cwd, source.path, source.sha256);
+    return resolveSnapshot(cwd, source);
   }
 
   async delete(projectId: string, id: string, revision: number) {
@@ -334,7 +337,7 @@ export class WorkbenchService {
             {
               const file =
                 p.mapping.binding === "artifact"
-                  ? await resolveArtifactContent(cwd, p.mapping.path, p.mapping.sha256)
+                  ? await resolveArtifactContent(cwd, { path: p.mapping.path, sha256: p.mapping.sha256 })
                   : await resolveSnapshot(cwd, p.mapping.path, p.mapping.sha256);
               try {
                 if (file.size > inputLimitMiB.mapping * 1024 * 1024)

@@ -1,3 +1,4 @@
+import { snapshotIdOf } from "../../runtime/citations/citation-source.js";
 import Fastify from "fastify";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerCitationRoutes } from "./citation-routes.js";
 import {
   fullTextSnapshotPath,
-  snapshotIdOf,
   type FullTextSnapshot,
 } from "../../runtime/citations/citation-fulltext.js";
 import { writeJsonAtomic } from "../../storage/persistence.js";

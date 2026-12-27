@@ -141,7 +141,7 @@ describe("SQLite state store", () => {
       correlation: execution.correlation,
       artifacts: execution.artifacts,
     });
-    const artifact = await resolveArtifactContent(job.cwd, "current-table.csv", sha256);
+    const artifact = await resolveArtifactContent(job.cwd, { path: "current-table.csv", sha256 });
     try {
       expect(await artifact.handle.readFile()).toEqual(contents);
     } finally {

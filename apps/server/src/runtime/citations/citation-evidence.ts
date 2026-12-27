@@ -19,11 +19,7 @@ import { createHash } from "node:crypto";
 import { appendJsonLine, readJsonLines, workspaceFile } from "../../storage/persistence.js";
 import {
   fullTextSnapshot,
-  passageIdOf,
-  readFullTextSnapshot,
-  readFullTextVersion,
-  refFromKey,
-  snapshotIdOf,
+  readRecordedCitationSnapshot,
   type FullTextDeps,
   type FullTextPassage,
   type FullTextSnapshot,
@@ -33,6 +29,8 @@ import {
 /** `generation`: the model selected these passages while writing. `located`:
  *  they were found by reading the finished sentence afterwards. The two are
  *  never shown as each other. */
+import { canonicalSource, passageIdOf, refFromKey, snapshotIdOf } from "./citation-source.js";
+
 export type EvidenceOrigin = "generation" | "located";
 
 export type PositionState = FullTextState | "matched" | "no_match" | "unfetched" | "stale";
@@ -199,14 +197,6 @@ export function normalizeClaim(claim: string): string {
     .toLowerCase();
 }
 
-/** A DOI is case-insensitive, so two spellings of one DOI name one source; an
- *  arXiv version suffix stays, because v1 and v2 are different texts. */
-export function canonicalSource(key: string): string {
-  const ref = refFromKey(key);
-  if (!ref) return key.trim();
-  return ref.kind === "doi" ? `doi:${ref.id}` : `arxiv:${ref.requested_id}`;
-}
-
 function claimTokens(text: string): Set<string> {
   const result = new Set<string>();
   for (const word of text.match(WORD) ?? []) {
@@ -280,16 +270,9 @@ async function readRows(cwd: string): Promise<StoredRow[]> {
  *  because it is what a reader usually opens; the version file answers only
  *  when the paper has been fetched again since, and it answers only for the
  *  exact bytes that were recorded. */
-async function recordedSnapshot(
-  cwd: string,
-  source: string,
-  snapshotId: string,
-): Promise<FullTextSnapshot | null> {
+async function recordedSnapshot(cwd: string, source: string, snapshotId: string) {
   const ref = refFromKey(source);
-  if (!ref) return null;
-  const current = await readFullTextSnapshot(cwd, ref.kind, ref.id, ref.requested_version);
-  if (current && snapshotIdOf(current) === snapshotId) return current;
-  return await readFullTextVersion(cwd, ref.kind, ref.id, snapshotId);
+  return ref ? readRecordedCitationSnapshot(cwd, ref, snapshotId) : null;
 }
 
 function passageOf(snapshot: FullTextSnapshot, passageId: string): FullTextPassage | null {
