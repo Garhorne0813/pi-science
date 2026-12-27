@@ -14,6 +14,7 @@ import type { AgentRuntimeStartOptions } from "./protocol.js";
 import type { WorkerTool } from "./tool-access.js";
 
 const context = BACKGROUND_CONTEXT;
+const catalogToolNames = value<string[]>("pi-science", "mcp-catalog-tool-names");
 const initialMcpDiscovery = value<boolean>("pi-science", "initial-mcp-discovery");
 
 export const isMcpTool = (name: string) => name.startsWith("mcp__");
@@ -29,6 +30,9 @@ export class McpCapability {
   private controller?: AbortController;
   private client?: AgentMcpTools;
   private grantVersion?: string;
+  private openingClient?: AgentMcpTools;
+  private catalogEpoch = 0;
+  private appliedCatalogEpoch = 0;
 
   constructor(
     private readonly options: AgentRuntimeStartOptions,
@@ -63,12 +67,13 @@ export class McpCapability {
       const { signal } = this.controller;
       this.startup = (async () => {
         const version = await this.workspaceGrantVersion?.();
-        if (this.client && version === this.grantVersion) return;
-        const previous = this.client;
-        this.client = undefined;
-        await previous?.close();
+        if (this.client && version !== this.grantVersion) {
+          const previous = this.client;
+          this.client = undefined;
+          await previous.close();
+        }
         signal.throwIfAborted();
-        await this.discover(binding, signal);
+        await this.updateCatalog(binding, signal);
         this.grantVersion = version;
       })().finally(() => {
         this.startup = undefined;
@@ -89,24 +94,47 @@ export class McpCapability {
     await this.startup?.catch(() => undefined);
   }
 
+  async retire(connectorId: string) {
+    this.catalogEpoch++;
+    await (this.client ?? this.openingClient)?.retire(connectorId);
+  }
+
   async close() {
     await this.client?.close();
   }
 
-  private async discover({ harness, lane, resnapshot }: ToolBinding, signal: AbortSignal) {
-    const discovered = await AgentMcpTools.open(
-      this.options.cwd,
-      this.interactions,
-      this.options.env ?? {},
-      undefined,
-      this.options.allowedTools,
-      this.options.delegatedAgent !== undefined,
-      this.authorize,
-      this.session.metadata.id,
-      this.clock,
-      signal,
-    );
+  private async open(signal: AbortSignal) {
     try {
+      const catalog = await AgentMcpTools.open(
+        this.options.cwd,
+        this.interactions,
+        this.options.env ?? {},
+        undefined,
+        this.options.allowedTools,
+        this.options.delegatedAgent !== undefined,
+        this.authorize,
+        this.session.metadata.id,
+        this.clock,
+        signal,
+        (catalog) => {
+          this.openingClient = catalog;
+        },
+      );
+      this.client = catalog;
+      return catalog;
+    } finally {
+      this.openingClient = undefined;
+    }
+  }
+
+  private async updateCatalog({ harness, lane, resnapshot }: ToolBinding, signal: AbortSignal) {
+    const previous = this.client;
+    const epoch = this.catalogEpoch;
+    const discovered = previous ?? (await this.open(signal));
+    this.client = discovered;
+    try {
+      const changed = previous ? await previous.refresh(signal) : true;
+      if (!changed && this.appliedCatalogEpoch === epoch) return;
       signal.throwIfAborted();
       const tools = this.registerTools(discovered.tools, true);
       const currentTools = await harness.getTools(context);
@@ -119,14 +147,26 @@ export class McpCapability {
       const selected = current.configuration.activeToolNames.filter(
         (name) => !isMcpTool(name) || discoveredNames.has(name),
       );
-      if ((await this.session.getValue(initialMcpDiscovery, context))?.value)
+      const catalog = (await this.session.getValue(catalogToolNames, context))?.value;
+      if ((await this.session.getValue(initialMcpDiscovery, context))?.value) {
         selected.push(...discoveredNames);
+      } else if (catalog && !this.options.delegatedAgent) {
+        const known = new Set(catalog);
+        selected.push(...[...discoveredNames].filter((name) => !known.has(name)));
+      }
       await lane.setActiveTools([...new Set(selected)], context);
+      await this.session.setValue(catalogToolNames, [...discoveredNames], context);
       await this.session.setValue(initialMcpDiscovery, false, context);
       signal.throwIfAborted();
-      this.client = discovered;
+      this.appliedCatalogEpoch = epoch;
     } catch (error) {
-      await discovered.close();
+      // A cancelled refresh can leave surviving connectors installed. Force the
+      // next operation to reconcile Harness with the catalog again.
+      this.catalogEpoch++;
+      if (!previous) {
+        this.client = undefined;
+        await discovered.close();
+      }
       throw error;
     }
   }

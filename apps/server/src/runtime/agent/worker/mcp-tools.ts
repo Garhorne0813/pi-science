@@ -86,9 +86,38 @@ function visible(server: ServerDefinition, toolName: string): boolean {
   return !server.excludeTools?.includes(toolName);
 }
 
-/** Official MCP SDK clients owned by one session worker. Discovery and dispatch are admitted by the control plane. */
+type ProjectedSnapshot = ReturnType<typeof loadProjectedSnapshot>;
+type ProjectedServer = ProjectedSnapshot["mcpServers"][string];
+type ConnectedServer = {
+  close: () => Promise<void>;
+  tools: AgentHarnessTool<{ env: NodeExecutionEnv }>[];
+  approvalBoundProcess: boolean;
+};
+type CatalogEntry = {
+  connectorId: unknown;
+  revision: string;
+  controller: AbortController;
+  pending: Promise<void>;
+  connection?: ConnectedServer;
+  diagnostic?: string;
+};
+class McpTransportCloseError extends Error {}
+
+/** Official MCP SDK clients owned by one session worker. */
 export class AgentMcpTools {
-  private readonly clients: Client[] = [];
+  private readonly entries = new Map<string, CatalogEntry>();
+  private candidates?: (snapshot: ProjectedSnapshot) => [string, ProjectedServer][];
+  private loadSnapshot?: () => ProjectedSnapshot;
+  private connectProjected?: (
+    name: string,
+    raw: ProjectedServer,
+    snapshot: ProjectedSnapshot,
+    startupSignal: AbortSignal,
+    lifetime: AbortSignal,
+  ) => Promise<ConnectedServer>;
+  private retirementGeneration = 0;
+  private readonly retirements = new Map<string, Promise<void>>();
+  private readonly draining = new Map<CatalogEntry, { name: string; pending: Promise<void> }>();
   approvalBoundProcesses = 0;
   readonly tools: AgentHarnessTool<{ env: NodeExecutionEnv }>[] = [];
   readonly diagnostics: string[] = [];
@@ -104,83 +133,198 @@ export class AgentMcpTools {
     sessionId?: string,
     clock = new McpExecutionClock(),
     signal?: AbortSignal,
+    onOpening?: (catalog: AgentMcpTools) => void,
   ): Promise<AgentMcpTools> {
     const result = new AgentMcpTools();
     const capabilities = allowedTools === undefined ? undefined : new Set(allowedTools);
-    const rawSnapshot = loadProjectedSnapshot(cwd);
+    const connectorNames =
+      capabilities &&
+      new Set(
+        [...capabilities]
+          .filter((tool) => tool.startsWith("mcp__"))
+          .map((tool) => tool.split("__"))
+          .filter((parts) => parts.length === 3)
+          .map((parts) => parts[1]),
+      );
+    result.candidates = (snapshot) =>
+      Object.entries(snapshot.mcpServers).filter(
+        ([name]) => !connectorNames || connectorNames.has(name),
+      );
+    result.loadSnapshot = () => loadProjectedSnapshot(cwd);
+    result.connectProjected = async (name, raw, snapshot, activeSignal, lifetime) => {
+      const contextId = randomUUID();
+      const deadline = clock.activeNow(contextId) + budgetMs;
+      // Admit the exact raw snapshot before resolving credentials or constructing a transport.
+      await clock.run(
+        contextId,
+        deadline,
+        "MCP discovery budget exceeded",
+        (requestSignal) =>
+          authorizeMcpConnector(
+            cwd,
+            {
+              connectorId: raw.__piScienceConnectorId as string,
+              projectId: snapshot.project_id,
+              connectorRevision: raw.__piScienceConnectorRevision as number,
+              settingsRevision: raw.__piScienceSettingsRevision as number,
+              connectionFingerprint: fingerprintMcpConnection(name, raw),
+            },
+            requestSignal,
+          ),
+        activeSignal,
+      );
+      const server = loadProjectedServers(
+        cwd,
+        undefined,
+        (candidate) => candidate === name,
+        snapshot,
+      )[name] as ServerDefinition;
+      return result.connect(
+        name,
+        server,
+        cwd,
+        bridge,
+        environment,
+        deadline,
+        capabilities,
+        preauthorizedOnly,
+        raw,
+        authorize,
+        sessionId,
+        clock,
+        contextId,
+        activeSignal,
+        lifetime,
+      );
+    };
+    onOpening?.(result);
+    try {
+      await result.refresh(signal);
+      return result;
+    } catch (error) {
+      await result.close();
+      throw error;
+    }
+  }
+
+  async refresh(signal?: AbortSignal): Promise<boolean> {
+    if (!this.loadSnapshot || !this.candidates || !this.connectProjected) return false;
+    signal?.throwIfAborted();
+    const generation = this.retirementGeneration;
+    const snapshot = this.loadSnapshot();
+    const wanted = this.candidates(snapshot).map(([name, raw]) => ({
+      name,
+      raw,
+      // Approval decisions are fetched for every dispatch. The listing only
+      // depends on connection identity and the tools visible to this session.
+      revision: JSON.stringify([
+        snapshot.project_id,
+        fingerprintMcpConnection(name, raw),
+        raw.includeTools,
+        raw.excludeTools,
+      ]),
+    }));
+    const changed =
+      wanted.length !== this.entries.size ||
+      wanted.some(({ name, revision }) => this.entries.get(name)?.revision !== revision);
+    if (!changed) return false;
+    const revisions = new Map(wanted.map(({ name, revision }) => [name, revision]));
+    await this.retireEntries((name, entry) => revisions.get(name) !== entry.revision);
+    signal?.throwIfAborted();
+    if (generation !== this.retirementGeneration) return this.refresh(signal);
+    const connect = this.connectProjected;
     await Promise.all(
-      Object.entries(rawSnapshot.mcpServers).map(async ([name, raw]) => {
+      wanted.map(async ({ name, raw, revision }) => {
         if (
-          capabilities &&
-          ![...capabilities].some(
-            (tool) => tool.split("__").length === 3 && tool.split("__")[1] === name,
-          )
+          this.entries.has(name) ||
+          (typeof raw.__piScienceConnectorId === "string" &&
+            this.retirements.has(raw.__piScienceConnectorId))
         )
           return;
-        const contextId = randomUUID();
-        const deadline = clock.activeNow(contextId) + budgetMs;
-        try {
-          // Admit the exact raw snapshot before resolving credentials or constructing
-          // a transport. Never re-read a different snapshot after authorization.
-          await clock.run(
-            contextId,
-            deadline,
-            "MCP discovery budget exceeded",
-            (activeSignal) =>
-              authorizeMcpConnector(
-                cwd,
-                {
-                  connectorId: raw.__piScienceConnectorId as string,
-                  projectId: rawSnapshot.project_id,
-                  connectorRevision: raw.__piScienceConnectorRevision as number,
-                  settingsRevision: raw.__piScienceSettingsRevision as number,
-                  connectionFingerprint: fingerprintMcpConnection(name, raw),
-                },
-                activeSignal,
-              ),
-            signal,
-          );
-          const server = loadProjectedServers(
-            cwd,
-            undefined,
-            (candidate) => candidate === name,
-            rawSnapshot,
-          )[name] as ServerDefinition;
-          await result.connect(
-            name,
-            server,
-            cwd,
-            bridge,
-            environment,
-            deadline,
-            capabilities,
-            preauthorizedOnly,
-            raw,
-            authorize,
-            sessionId,
-            clock,
-            contextId,
-            signal,
-          );
-        } catch (error) {
-          const code = (error as { code?: unknown }).code;
-          const status =
-            typeof code === "number" && code >= 400 && code <= 599 ? ` (HTTP ${code})` : "";
-          result.diagnostics.push(
-            (
+        const controller = new AbortController();
+        const activeSignal = signal
+          ? AbortSignal.any([signal, controller.signal])
+          : controller.signal;
+        const entry: CatalogEntry = {
+          connectorId: raw.__piScienceConnectorId,
+          revision,
+          controller,
+          pending: Promise.resolve(),
+        };
+        this.entries.set(name, entry);
+        entry.pending = (async () => {
+          try {
+            entry.connection = await connect(name, raw, snapshot, activeSignal, controller.signal);
+          } catch (error) {
+            if (error instanceof McpTransportCloseError) throw error;
+            if (activeSignal.aborted) return;
+            const code = (error as { code?: unknown }).code;
+            const status =
+              typeof code === "number" && code >= 400 && code <= 599 ? ` (HTTP ${code})` : "";
+            entry.diagnostic = (
               redactMcpError(
                 `${name}: ${error instanceof Error ? error.message : String(error)}${status}`,
               ) ?? "MCP discovery failed"
-            ).slice(0, 2048),
-          );
-        }
+            ).slice(0, 2048);
+          }
+        })();
+        await entry.pending;
+        if (signal?.aborted && this.entries.get(name) === entry)
+          await this.retireEntries((_name, candidate) => candidate === entry);
       }),
     );
-    if (signal?.aborted) {
-      await result.close();
-      signal.throwIfAborted();
+    signal?.throwIfAborted();
+    this.publishCatalog();
+    return true;
+  }
+
+  private publishCatalog() {
+    this.tools.length = 0;
+    this.diagnostics.length = 0;
+    this.approvalBoundProcesses = 0;
+    for (const { connection, diagnostic } of this.entries.values()) {
+      if (diagnostic) this.diagnostics.push(diagnostic);
+      if (connection) {
+        this.tools.push(...connection.tools);
+        if (connection.approvalBoundProcess) this.approvalBoundProcesses++;
+      }
     }
-    return result;
+  }
+
+  private async retireEntries(matches: (name: string, entry: CatalogEntry) => boolean) {
+    const retiring = [...this.entries].filter(([name, entry]) => matches(name, entry));
+    for (const [name, entry] of retiring) {
+      this.entries.delete(name);
+      entry.controller.abort(new Error("MCP connector retired"));
+      const pending = (async () => {
+        await entry.pending;
+        await entry.connection?.close();
+        this.draining.delete(entry);
+      })();
+      this.draining.set(entry, { name, pending });
+    }
+    try {
+      const results = await Promise.allSettled(
+        [...this.draining]
+          .filter(([entry, { name }]) => matches(name, entry))
+          .map(([, { pending }]) => pending),
+      );
+      const failure = results.find((result) => result.status === "rejected");
+      if (failure?.status === "rejected") throw failure.reason;
+    } finally {
+      this.publishCatalog();
+    }
+  }
+
+  async retire(connectorId: string): Promise<void> {
+    const existing = this.retirements.get(connectorId);
+    if (existing) return existing;
+    this.retirementGeneration++;
+    const retiring = this.retireEntries((_name, entry) => entry.connectorId === connectorId);
+    this.retirements.set(connectorId, retiring);
+    // A failed close keeps this connector blocked until the control plane stops the worker.
+    await retiring;
+    this.retirements.delete(connectorId);
   }
 
   private async connect(
@@ -198,7 +342,9 @@ export class AgentMcpTools {
     clock = new McpExecutionClock(),
     contextId = randomUUID(),
     signal?: AbortSignal,
-  ): Promise<void> {
+    lifetime?: AbortSignal,
+  ): Promise<ConnectedServer> {
+    signal?.throwIfAborted();
     if (
       server.auth === "oauth" &&
       !Object.keys(server.headers ?? {}).some((key) => key.toLowerCase() === "authorization")
@@ -207,10 +353,11 @@ export class AgentMcpTools {
     }
     if (!server.__piScienceConnectorId) throw new Error("managed MCP connector id is missing");
     let transport: Transport;
+    let approvalBoundProcess = false;
     if (server.transport === "socket" && server.socket) {
       transport = new UnixSocketClientTransport(server.socket);
     } else if ((server.transport === "stdio" || !server.transport) && server.command) {
-      if (!server.__piScienceBuiltin) this.approvalBoundProcesses++;
+      approvalBoundProcess = !server.__piScienceBuiltin;
       transport = await localMcpTransport(
         cwd,
         server.command,
@@ -285,15 +432,21 @@ export class AgentMcpTools {
       );
       const count = listing.tools.length;
       if (count > 500) throw new Error("MCP server advertised too many tools");
+      const tools: ConnectedServer["tools"] = [];
       for (const tool of listing.tools) {
         if (capabilities && !capabilities.has(`mcp__${name}__${tool.name}`)) continue;
         if (!visible(server, tool.name)) continue;
-        this.tools.push({
+        tools.push({
           name: `mcp__${name}__${tool.name}`,
           label: `${name}: ${tool.name}`,
           description: tool.description ?? `${name} MCP tool ${tool.name}`,
           parameters: tool.inputSchema as TSchema,
           async execute(_toolCallId, params, _onUpdate, _toolContext, _invocation, context) {
+            const callSignal =
+              lifetime && context.abortSignal
+                ? AbortSignal.any([lifetime, context.abortSignal])
+                : (lifetime ?? context.abortSignal);
+            callSignal?.throwIfAborted();
             currentPolicy(tool.name);
             const checkAuthority = () =>
               authorizeMcpTool(
@@ -306,7 +459,7 @@ export class AgentMcpTools {
                   settingsRevision: server.__piScienceSettingsRevision!,
                   connectionFingerprint,
                 },
-                context.abortSignal,
+                callSignal,
               );
             const decision = await checkAuthority();
             const conversationPath =
@@ -373,7 +526,7 @@ export class AgentMcpTools {
                     const answer = await bridge.request(
                       `Allow ${name}: ${tool.name}?`,
                       "",
-                      context.abortSignal,
+                      callSignal,
                       {
                         method: "confirm",
                         kind: "permission",
@@ -401,7 +554,7 @@ export class AgentMcpTools {
                     }
                     return answer === "true" ? "approved" : "declined";
                   },
-                  context.abortSignal,
+                  callSignal,
                 );
               } finally {
                 approvalMs = Date.now() - approvalStarted;
@@ -417,17 +570,17 @@ export class AgentMcpTools {
             }
             // Approval may race with connector disable/revocation. Recheck before dispatch.
             currentPolicy(tool.name);
-            if (context.abortSignal?.aborted) throw context.abortSignal.reason;
+            if (callSignal?.aborted) throw callSignal.reason;
             const slot = await acquireMcpCall(
               cwd,
               JSON.stringify([server.__piScienceProjectId, server.__piScienceConnectorId]),
-              context.abortSignal,
+              callSignal,
             );
             const started = Date.now();
             try {
               // Queued calls must observe revocations made while they waited.
-              await authorize?.(`mcp__${name}__${tool.name}`, context.abortSignal);
-              context.abortSignal?.throwIfAborted();
+              await authorize?.(`mcp__${name}__${tool.name}`, callSignal);
+              callSignal?.throwIfAborted();
               currentPolicy(tool.name);
               if (
                 approvalRevision !== undefined &&
@@ -474,7 +627,7 @@ export class AgentMcpTools {
                       },
                     },
                   ),
-                context.abortSignal,
+                callSignal,
               );
               const parts = Array.isArray(response.content)
                 ? (response.content as Array<Record<string, unknown>>)
@@ -514,16 +667,23 @@ export class AgentMcpTools {
           },
         });
       }
-      this.clients.push(client);
+      return {
+        close: () => client.close(),
+        tools,
+        approvalBoundProcess,
+      };
     } catch (error) {
       await client.close().catch(() => undefined);
-      await transport.close().catch(() => undefined);
+      try {
+        await transport.close();
+      } catch (cause) {
+        throw new McpTransportCloseError("Unable to close a failed MCP transport", { cause });
+      }
       throw error;
     }
   }
 
   async close(): Promise<void> {
-    await Promise.allSettled(this.clients.map((client) => client.close()));
-    this.clients.length = 0;
+    await Promise.all([...this.retirements.values(), this.retireEntries(() => true)]);
   }
 }

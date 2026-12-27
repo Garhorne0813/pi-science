@@ -73,6 +73,29 @@ export async function closeIdleWorkspaceRuntimes(cwd: string): Promise<void> {
   }
 }
 
+/** Includes delegated and hidden workers as well as conversation sessions. */
+export async function retireMcpConnectorRuntimes(connectorId: string, cwd?: string): Promise<void> {
+  const workspace = cwd === undefined ? undefined : workspaceIdentity(cwd);
+  const workers = [...workspaceRuntimes].filter(
+    ([runtime]) => workspace === undefined || workspaceIdentity(runtime.cwd) === workspace,
+  );
+  const results = await Promise.allSettled(
+    workers.map(async ([runtime, owner]) => {
+      if (!runtime.isClosed) {
+        const result = await runtime
+          .sendCommand("retire_connector", { connectorId }, 5_000)
+          .catch(() => null);
+        if (result?.success) return;
+      }
+      // An IPC timeout or a failed transport close cannot acknowledge revocation.
+      await owner.manager.stop(owner.key);
+      if (!runtime.isClosed) throw new Error("Could not retire MCP connector in its worker");
+    }),
+  );
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed?.status === "rejected") throw failed.reason;
+}
+
 type IdleRetirementHandler = (
   runtime: AgentCoreRuntimeClient,
   retireIfIdle: (beforeShutdown?: () => boolean) => Promise<void>,

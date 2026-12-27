@@ -291,6 +291,7 @@ export async function createCapabilityRegistry({
       preparationAborted: () => mcp?.preparationAborted ?? false,
       cancelPreparation: (error: Error) => mcp?.cancelPreparation(error),
       drainPreparation: () => mcp?.drainPreparation(),
+      retireConnector: (connectorId: string) => mcp?.retire(connectorId),
       close: () => mcp?.close(),
       status: () => mcp?.status() ?? { mcpDiagnostics: [], approvalBoundProcesses: 0 },
       executionScope: identity.executionScope ?? "workspace",

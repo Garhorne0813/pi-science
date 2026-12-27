@@ -1009,6 +1009,33 @@ it("binds ID-free memory writes to the actual user message on each turn", async 
 }, 25000);
 
 describe("agent-core worker mutations", () => {
+  it("updates the selected tools at the next prompt without reopening the session", async () => {
+    const { instance, parts } = await runtime();
+    const catalog = new AgentMcpTools();
+    const read = (await parts.harness.getTools(context)).find((tool) => tool.name === "read")!;
+    catalog.tools.push({ ...read, name: "mcp__papers__search" });
+    const open = vi.spyOn(AgentMcpTools, "open").mockResolvedValue(catalog);
+    await ensureMcp(instance);
+    const requests = captureRequests(parts);
+    vi.spyOn(catalog, "refresh").mockImplementationOnce(async () => {
+      catalog.tools.push({ ...read, name: "mcp__reference__lookup" });
+      return true;
+    });
+    await generate(instance, requests);
+    expect(await instance.command("get_state", {})).toMatchObject({
+      data: {
+        sessionId: instance.sessionId,
+        activeTools: expect.arrayContaining(["mcp__papers__search", "mcp__reference__lookup"]),
+      },
+    });
+    expect(open).toHaveBeenCalledOnce();
+    const retire = vi.spyOn(catalog, "retire");
+    expect(await instance.command("retire_connector", { connectorId: "papers" })).toEqual({
+      success: true,
+    });
+    expect(retire).toHaveBeenCalledExactlyOnceWith("papers");
+  });
+
   it("runs a conversation with Memory and Workbench credentials absent", async () => {
     const { instance, parts } = await runtime(undefined, {
       allowedTools: ["read", "notebook_read", "search_memory", "workbench_list"],
@@ -2625,6 +2652,7 @@ it.each([false, true])(
     );
     const discover = vi.spyOn(AgentMcpTools, "open").mockResolvedValue(mcp);
     await ensureMcp(instance);
+    const availableAfterReopen = mcp.tools.slice(0, 2);
     await parts.lane.setActiveTools(
       ["read", "mcp__papers__search", "mcp__papers__revoked"],
       context,
@@ -2676,7 +2704,9 @@ it.each([false, true])(
     expect(discover).not.toHaveBeenCalled();
     // A discovered-but-disabled tool stays disabled; an unavailable tool is
     // reconciled only after discovery, before any model generation can run.
-    mcp.tools.splice(2, 1);
+    const refreshed = new AgentMcpTools();
+    refreshed.tools.push(...availableAfterReopen);
+    discover.mockResolvedValue(refreshed);
     const reopened = await SessionRuntime.open(
       options,
       () => {},

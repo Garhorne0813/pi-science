@@ -3,6 +3,7 @@ import { withWorkspaceAdmission } from "../runtime/workspace/workspace-lifecycle
 import {
   AgentRuntimeManager,
   hasAgentWorkerOwner,
+  retireMcpConnectorRuntimes,
 } from "../runtime/agent/agent-runtime-manager.js";
 import { AgentSessionRegistry } from "../runtime/agent/agent-session-registry.js";
 import { DurableTurnLifecycle } from "../runtime/artifacts/turn-lifecycle.js";
@@ -212,7 +213,12 @@ export function createServerModules(
   const mcp = new McpConnectorService(
     mcpRepository,
     workspaces,
-    sessions,
+    {
+      retire: retireMcpConnectorRuntimes,
+      async reloadEnvironment() {
+        await sessions.reloadConfiguration();
+      },
+    },
     new McpRuntimeProjection(mcpRepository),
   );
   if (sqliteEnabled) sessions.configureBeforeRuntimeStart((cwd) => mcp.materializeWorkspace(cwd));

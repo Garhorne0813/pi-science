@@ -32,7 +32,6 @@ import {
   type McpToolSummary,
 } from "@pi-science/contracts";
 import { CredentialStore } from "../credentials/credential-store.js";
-import type { NodeSessionService } from "../runtime/node/node-session-service.js";
 import { validateConnectorOutboundUrl } from "../security/outbound-security.js";
 import { probeMcpHealth } from "../security/mcp-health.js";
 import { validateWorkspaceCwd } from "../security/workspace-security.js";
@@ -67,12 +66,17 @@ export class McpServiceError extends ApplicationError {
   }
 }
 
+interface McpRuntimeControl {
+  retire(connectorId: string, cwd?: string): Promise<void>;
+  reloadEnvironment(): Promise<void>;
+}
+
 export class McpConnectorService {
   private readonly probeInflight = new Map<string, Promise<McpProbeResult>>();
   constructor(
     readonly repository: McpRepository,
     private readonly workspaces: WorkspaceRepository,
-    private readonly sessions?: Pick<NodeSessionService, "reloadConfiguration">,
+    private readonly runtime?: McpRuntimeControl,
     private readonly projection?: McpRuntimeProjection,
     private readonly credentials: CredentialStore = new CredentialStore(),
   ) {}
@@ -192,6 +196,7 @@ export class McpConnectorService {
       const current = await this.repository.get(connectorId).catch(() => undefined);
       if (current !== undefined && current?.credential_ref !== credentialId)
         await this.credentials.remove(credentialId);
+      else await this.runtime?.retire(connectorId);
       throw error;
     }
     if (!updated) {
@@ -202,13 +207,14 @@ export class McpConnectorService {
         "conflict",
       );
     }
-    await this.materializeKnownWorkspaces();
-    await this.reload();
-    if (connector.credential_ref) {
-      const previous = await this.credentials.metadata(connector.credential_ref);
-      if (previous?.owner_kind === "mcp" && previous.owner_id === connectorId)
-        await this.credentials.remove(connector.credential_ref);
-    }
+    await this.publishRuntimeChange({ retire: connectorId });
+    if (
+      updated.enabled &&
+      input.backend === "environment" &&
+      existing?.metadata.environment_variable !== input.environment_variable
+    )
+      await this.runtime?.reloadEnvironment();
+    await this.removeOwnedCredential(connectorId, connector.credential_ref);
     return this.credentialStatus(updated);
   }
 
@@ -229,13 +235,11 @@ export class McpConnectorService {
         "Connector was changed by another request",
         "conflict",
       );
-    if (credentialRef) {
-      const metadata = await this.credentials.metadata(credentialRef);
-      if (metadata?.owner_kind === "mcp" && metadata.owner_id === connectorId)
-        await this.credentials.remove(credentialRef);
+    try {
+      await this.publishRuntimeChange({ retire: connectorId });
+    } finally {
+      await this.removeOwnedCredential(connectorId, credentialRef);
     }
-    await this.materializeKnownWorkspaces();
-    await this.reload();
     return this.credentialStatus(updated);
   }
 
@@ -255,8 +259,8 @@ export class McpConnectorService {
       throw sqliteConflict(error);
     }
     if (input.enabled) {
-      await this.materializeKnownWorkspaces();
-      await this.reload();
+      await this.publishRuntimeChange();
+      if ((await this.environmentBindings(connector)).size) await this.runtime?.reloadEnvironment();
     }
     return this.publicConnector(connector);
   }
@@ -296,8 +300,16 @@ export class McpConnectorService {
         "Connector was changed by another request",
         "conflict",
       );
-    await this.materializeKnownWorkspaces();
-    await this.reload();
+    if (current.enabled || updated.enabled) {
+      // Updating a connector also revokes its persisted approvals.
+      await this.publishRuntimeChange({ retire: connectorId });
+      const previousNames = await this.environmentBindings(current);
+      if (
+        updated.enabled &&
+        [...(await this.environmentBindings(updated))].some((name) => !previousNames.has(name))
+      )
+        await this.runtime?.reloadEnvironment();
+    }
     return this.publicConnector(updated);
   }
 
@@ -306,13 +318,11 @@ export class McpConnectorService {
     if (connector.source === "builtin")
       throw new McpServiceError("read_only", "Builtin connectors cannot be removed", "forbidden");
     await this.repository.delete(connectorId);
-    if (connector.credential_ref) {
-      const metadata = await this.credentials.metadata(connector.credential_ref);
-      if (metadata?.owner_kind === "mcp" && metadata.owner_id === connectorId)
-        await this.credentials.remove(connector.credential_ref);
+    try {
+      await this.publishRuntimeChange({ retire: connectorId });
+    } finally {
+      await this.removeOwnedCredential(connectorId, connector.credential_ref);
     }
-    await this.materializeKnownWorkspaces();
-    await this.reload();
   }
 
   async setSettings(connectorId: string, raw: unknown): Promise<McpConnector> {
@@ -322,16 +332,28 @@ export class McpConnectorService {
     ) as McpConnectorSettingsUpdate;
     const connector = await this.requireConnector(connectorId);
     if (input.enabled) await this.validate(connector, connectorId);
-    const settings = await this.repository.updateSettings(connectorId, input);
+    const settings = await this.repository.updateSettings(connectorId, {
+      ...input,
+      revision: input.revision ?? connector.settings_revision,
+    });
     if (!settings)
       throw new McpServiceError(
         "revision_conflict",
         "Connector settings were changed by another request",
         "conflict",
       );
-    await this.materializeKnownWorkspaces();
-    const reload = await this.reload();
-    const view = await this.publicConnector({
+    if (connector.enabled || settings.enabled) {
+      await this.publishRuntimeChange({
+        retire: settingsTightened(connector, settings) ? connectorId : undefined,
+      });
+      if (
+        !connector.enabled &&
+        settings.enabled &&
+        (await this.environmentBindings(connector)).size
+      )
+        await this.runtime?.reloadEnvironment();
+    }
+    return this.publicConnector({
       ...connector,
       enabled: settings.enabled,
       include_tools: settings.include_tools,
@@ -340,7 +362,6 @@ export class McpConnectorService {
       settings_revision: settings.revision,
       updated_at: settings.updated_at,
     });
-    return Object.assign(view, reload.length ? { reload_replacements: reload } : {});
   }
 
   async tools(
@@ -451,13 +472,15 @@ export class McpConnectorService {
         toolName,
         decision,
       );
-      await this.projection?.materialize(project.canonical_path, project.project_id);
-      await this.reload(project.canonical_path);
+      await this.publishRuntimeChange({
+        project,
+        retire: decision === "allow" ? undefined : connectorId,
+      });
       return;
     }
     await this.repository.setGlobalToolGrant(connectorId, toolName, decision);
-    await this.materializeKnownWorkspaces();
-    await this.reload();
+    // A global grant can also change the default approval mode for this connector.
+    await this.publishRuntimeChange({ retire: connectorId });
   }
 
   /** Called only with metadata from the server's live pending interaction.
@@ -574,13 +597,11 @@ export class McpConnectorService {
     if (cwd) {
       const project = await this.project(cwd);
       await this.repository.clearProjectToolGrant(project.project_id, connectorId, toolName);
-      await this.projection?.materialize(project.canonical_path, project.project_id);
-      await this.reload(project.canonical_path);
+      await this.publishRuntimeChange({ project, retire: connectorId });
       return;
     }
     await this.repository.clearGlobalToolGrant(connectorId, toolName);
-    await this.materializeKnownWorkspaces();
-    await this.reload();
+    await this.publishRuntimeChange({ retire: connectorId });
   }
 
   async probe(connectorId: string): Promise<McpProbeResult> {
@@ -870,11 +891,63 @@ export class McpConnectorService {
     return connector;
   }
 
-  private async reload(
-    cwd?: string,
-  ): Promise<Array<{ cwd: string; oldId: string; newId: string }>> {
-    return this.sessions ? this.sessions.reloadConfiguration(cwd) : [];
+  private async removeOwnedCredential(connectorId: string, reference: string | null | undefined) {
+    if (!reference) return;
+    const metadata = await this.credentials.metadata(reference);
+    if (metadata?.owner_kind === "mcp" && metadata.owner_id === connectorId)
+      await this.credentials.remove(reference);
   }
+
+  private async environmentBindings(connector: StoredMcpConnector): Promise<Set<string>> {
+    const { environment, headers } = connector.runtime_config;
+    const names = new Set(
+      [...Object.values(environment), ...Object.values(headers)].flatMap((binding) =>
+        binding.kind === "environment" ? [binding.name] : [],
+      ),
+    );
+    if (connector.credential_ref) {
+      const metadata = await this.credentials.metadata(connector.credential_ref);
+      if (metadata?.backend === "environment" && metadata.environment_variable)
+        names.add(metadata.environment_variable);
+    }
+    return names;
+  }
+
+  private async publishRuntimeChange({
+    project,
+    retire,
+  }: {
+    project?: { canonical_path: string; project_id: string };
+    retire?: string;
+  } = {}): Promise<void> {
+    // The database mutation has committed. Start retirement immediately and
+    // wait for it even if publication of the replacement projection fails.
+    const [retired, projected] = await Promise.allSettled([
+      retire ? this.runtime?.retire(retire, project?.canonical_path) : undefined,
+      project
+        ? this.projection?.materialize(project.canonical_path, project.project_id)
+        : this.materializeKnownWorkspaces(),
+    ]);
+    if (retired.status === "rejected") throw retired.reason;
+    if (projected.status === "rejected") throw projected.reason;
+  }
+}
+
+function settingsTightened(previous: StoredMcpConnector, next: StoredMcpSettings): boolean {
+  if (!previous.enabled) return false;
+  if (
+    !next.enabled ||
+    (previous.approval_mode === "allow_all" && next.approval_mode !== "allow_all")
+  )
+    return true;
+  const oldExclusions = [...previous.runtime_config.exclude_tools, ...previous.exclude_tools];
+  if (next.exclude_tools.some((name) => !oldExclusions.includes(name))) return true;
+  const oldInclusions = [...previous.runtime_config.include_tools, ...previous.include_tools];
+  const newInclusions = [...previous.runtime_config.include_tools, ...next.include_tools];
+  return (
+    newInclusions.length > 0 &&
+    (oldInclusions.length === 0 || oldInclusions.some((name) => !newInclusions.includes(name)))
+  );
 }
 
 function clearCredentialBindings(

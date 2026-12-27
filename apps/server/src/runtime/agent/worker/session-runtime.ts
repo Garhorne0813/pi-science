@@ -742,7 +742,8 @@ export class SessionRuntime {
     params = decoded.value.params;
     // Drive/resume run in the background; abort and interaction responses must
     // remain reachable while short admission/configuration mutations serialize.
-    if (["abort", "follow_up"].includes(type)) return this.execute(type, params);
+    if (["abort", "follow_up", "retire_connector"].includes(type))
+      return this.execute(type, params);
     const command = this.mutationTail.then(() => this.execute(type, params));
     this.mutationTail = command.catch(() => undefined);
     return command;
@@ -773,6 +774,9 @@ export class SessionRuntime {
       return { success: false, code: "session_busy", error: "Approval transition is in progress" };
     try {
       switch (type) {
+        case "retire_connector":
+          await this.capabilities.retireConnector(params.connectorId as string);
+          return { success: true };
         case "begin_approval_change": {
           const previous = this.approvalBarrier;
           this.approvalBarrier = true;

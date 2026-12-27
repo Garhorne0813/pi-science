@@ -18,7 +18,7 @@ afterEach(async () => {
   );
 });
 
-it("updates the projection and reload scope of a project-only grant", async () => {
+it("publishes project grants and retires only the affected connector and workspace", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "pi-science-mcp-grant-scope-")));
   directories.push(root);
   const cwd = join(root, "project");
@@ -31,11 +31,12 @@ it("updates the projection and reload scope of a project-only grant", async () =
   await state.start();
   const workspaces = new WorkspaceRepository(state);
   const repository = new McpRepository(state);
-  const reloadConfiguration = vi.fn(async (_cwd?: string) => []);
+  const retire = vi.fn(async (_connectorId: string, _cwd?: string) => {});
+  const reloadEnvironment = vi.fn(async () => {});
   const service = new McpConnectorService(
     repository,
     workspaces,
-    { reloadConfiguration },
+    { retire, reloadEnvironment },
     new McpRuntimeProjection(repository),
   );
   await workspaces.rememberWorkspace(cwd);
@@ -43,12 +44,27 @@ it("updates the projection and reload scope of a project-only grant", async () =
   await service.ensureBuiltins();
   const unrelated = await readFile(join(other, MCP_RUNTIME_SNAPSHOT), "utf8");
   const connector = "mcp_builtin_paper_search";
+  await service.setToolGrant(connector, "search_papers", "allow", cwd);
+  expect(retire).not.toHaveBeenCalled();
   await service.setToolGrant(connector, "search_papers", "deny", cwd);
   const projected = await readFile(join(cwd, MCP_RUNTIME_SNAPSHOT), "utf8");
   expect(JSON.parse(projected).mcpServers["paper-search"].excludeTools).toContain("search_papers");
   await service.clearToolGrant(connector, "search_papers", cwd);
   expect(await readFile(join(other, MCP_RUNTIME_SNAPSHOT), "utf8")).toBe(unrelated);
-  expect(reloadConfiguration.mock.calls).toEqual([[cwd], [cwd]]);
+  expect(retire.mock.calls).toEqual([
+    [connector, cwd],
+    [connector, cwd],
+  ]);
+  expect(reloadEnvironment).not.toHaveBeenCalled();
+
+  retire.mockClear();
+  await service.setSettings(connector, { enabled: true, approval_mode: "allow_all" });
+  expect(retire).not.toHaveBeenCalled();
+  expect(reloadEnvironment).not.toHaveBeenCalled();
+
+  await service.setSettings(connector, { enabled: true, approval_mode: "ask" });
+  expect(retire).toHaveBeenCalledExactlyOnceWith(connector, undefined);
+  expect(reloadEnvironment).not.toHaveBeenCalled();
 });
 
 describe("MCP connector startup materialization", () => {

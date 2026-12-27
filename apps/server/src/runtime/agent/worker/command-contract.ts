@@ -24,6 +24,7 @@ export const skillPolicySchema = z.discriminatedUnion("mode", [
 export const commandSchemas = {
   begin_approval_change: z.object({ revision: z.number().int().nonnegative() }).strict(),
   end_approval_change: z.object({ revision: z.number().int().nonnegative() }).strict(),
+  retire_connector: z.object({ connectorId: text }).strict(),
   activate: empty,
   get_state: empty,
   prompt,
@@ -101,6 +102,7 @@ export interface RuntimeSnapshot {
 export type CommandData = {
   begin_approval_change: undefined;
   end_approval_change: undefined;
+  retire_connector: undefined;
   activate: undefined;
   abort: unknown;
   prompt: undefined;
