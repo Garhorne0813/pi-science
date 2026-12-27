@@ -2,7 +2,7 @@ import type {
   EnvironmentRevision,
   EnvironmentStatus,
   EnvironmentLanguage,
-} from "../../../runtime/workspace/workspace-environment.js";
+} from "../../../runtime/workspace/environment-registry.js";
 import type { SqliteStateStore } from "../state-store.js";
 
 export class EnvironmentRepository {
