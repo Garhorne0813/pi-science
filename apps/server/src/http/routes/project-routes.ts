@@ -4,18 +4,16 @@ import { legacyArchives, exportLegacyArchive } from "../../project-review/legacy
 
 import type { FastifyInstance } from "fastify";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
-import type { MemoryService } from "../../memory/service.js";
 import {
   queueScienceReview,
   readScienceReview,
   scienceReviewEnabled,
   scienceReviewView,
+  type ScienceReviewDependencies,
 } from "../../project-review/science-review.js";
-import type { MemoryBackground } from "../../memory/background.js";
 export function registerProjectRoutes(
   app: FastifyInstance,
-  memory: MemoryService,
-  background: MemoryBackground,
+  scienceReview: ScienceReviewDependencies,
 ): void {
   app.route({
     method: ["GET", "POST"],
@@ -46,13 +44,13 @@ export function registerProjectRoutes(
         if (req.method === "GET") {
           return {
             review: scienceReviewView(
-              await readScienceReview(memory, params.cwd, params.session_id, { turnId, messageId }),
+              await readScienceReview(scienceReview, params.cwd, params.session_id, { turnId, messageId }),
             ),
           };
         }
         if (params.trigger === "auto" && !scienceReviewEnabled())
           return { status: "skipped", reason: "science_review_disabled" };
-        const run = await queueScienceReview(memory, background, params.cwd, params.session_id, {
+        const run = await queueScienceReview(scienceReview, params.cwd, params.session_id, {
           turnId,
           messageId,
           manual: params.trigger !== "auto" && Boolean(turnId || messageId),

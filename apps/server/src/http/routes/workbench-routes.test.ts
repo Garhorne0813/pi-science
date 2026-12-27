@@ -10,6 +10,7 @@ import { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { WorkspaceRepository } from "../../storage/sqlite/repositories/workspace-repository.js";
 import { isSnapshotReadableText } from "@pi-science/contracts/viewers";
 import { registerWorkbenchRoutes } from "./workbench-routes.js";
+import { WorkbenchService } from "../../workbench/workbench-service.js";
 
 it("classifies all supported scientific text formats for Agent snapshot reads", () => {
   const readable = `
@@ -42,10 +43,9 @@ it("pins project bytes across restart, serializes retries and guards revisions a
     await mkdir(join(cwd, ".pi-science"), { recursive: true });
     await db.start();
     const publish = vi.fn(async () => {});
-    registerWorkbenchRoutes(app, db, new WorkspaceRepository(db), {
-      secret: "test",
-      events: { publish },
-    });
+    const registry = new AgentSessionRegistry();
+    const service = new WorkbenchService(db, new WorkspaceRepository(db), registry, { publish });
+    registerWorkbenchRoutes(app, service, "test");
     const path = "demo.a3m";
     await writeFile(join(cwd, path), "abcdefgh");
     const panelId = randomUUID();
@@ -63,7 +63,6 @@ it("pins project bytes across restart, serializes retries and guards revisions a
     };
     const base = "/api/workbenches";
     const query = "?cwd=" + encodeURIComponent(cwd);
-    const registry = new AgentSessionRegistry();
     await registry.register(cwd, "root", "test");
     await registry.register(cwd, "child", "test", { parentSessionId: "root", purpose: "subagent" });
     const agent = (body: object, sessionId = "root", scope = "workspace") =>

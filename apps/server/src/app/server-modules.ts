@@ -14,7 +14,11 @@ import {
 import { ExecutionRepository } from "../runtime/executions/execution-repository.js";
 import type { SessionServerOptions } from "../runtime/agent/session/types.js";
 import { MemoryService } from "../memory/service.js";
-import { queueScienceReview, scienceReviewEnabled } from "../project-review/science-review.js";
+import {
+  queueScienceReview,
+  scienceReviewEnabled,
+  type ScienceReviewDependencies,
+} from "../project-review/science-review.js";
 import { MemoryBackground } from "../memory/background.js";
 import { ConversationEventHub } from "../runtime/events/conversation-event-hub.js";
 import { NodeSessionService } from "../runtime/node/node-session-service.js";
@@ -54,6 +58,7 @@ export interface ServerModules {
   readonly backgroundNotebooks?: BackgroundNotebookRuns;
   readonly memory: MemoryService;
   readonly memoryBackground: MemoryBackground;
+  readonly scienceReview: ScienceReviewDependencies;
   readonly stateStore: SqliteStateStore;
   readonly workspaces: WorkspaceRepository;
   readonly environmentRepository: EnvironmentRepository;
@@ -218,9 +223,27 @@ export function createServerModules(
     (message, code) => console.warn(message, code),
   );
   const memoryBackground = new MemoryBackground(memory, sessions, jobs);
+  const scienceReview: ScienceReviewDependencies = {
+    sessions: sessionRepository,
+    executions,
+    async prepareSubmission(cwd, sessionId) {
+      const bound = await memory.context(cwd, "user", sessionId);
+      return {
+        cwd: bound.cwd,
+        skip: () =>
+          memory.command(bound.context, "run.skip", {
+            kind: "science_review",
+            reason: "no_report",
+          }),
+        read: (messageId) => memory.command(bound.context, "run.scienceReview", { messageId }),
+        enqueue: (report, evidence, executionIds) =>
+          memoryBackground.enqueueScienceReview(bound.context, bound.cwd, report, evidence, executionIds),
+      };
+    },
+  };
   sessions.configureScienceReview(async (cwd, sessionId, turnId, status) => {
     if (status === "completed" && scienceReviewEnabled())
-      await queueScienceReview(memory, memoryBackground, cwd, sessionId, { turnId });
+      await queueScienceReview(scienceReview, cwd, sessionId, { turnId });
   });
   return {
     promptSubmissions,
@@ -234,6 +257,7 @@ export function createServerModules(
     jobs,
     memory,
     memoryBackground,
+    scienceReview,
     environments,
     kernels,
     notebooks,

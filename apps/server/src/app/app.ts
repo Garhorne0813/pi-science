@@ -15,6 +15,8 @@ import { registerNodeSessionRoutes } from "../http/routes/node-session-routes.js
 import { registerSessionMessageRoutes } from "../http/routes/session-message-routes.js";
 import { registerJobRoutes } from "../http/routes/job-routes.js";
 import { registerWorkbenchRoutes } from "../http/routes/workbench-routes.js";
+import { AgentSessionRegistry } from "../runtime/agent/agent-session-registry.js";
+import { WorkbenchService } from "../workbench/workbench-service.js";
 import { registerArtifactRoutes } from "../http/routes/artifact-routes.js";
 import { registerTurnArtifactRoutes } from "../http/routes/turn-artifact-routes.js";
 import { registerSettingsRoutes } from "../http/routes/settings-routes.js";
@@ -53,6 +55,7 @@ export function buildApp(
     jobs,
     memory,
     memoryBackground,
+    scienceReview,
     environments,
     kernels,
     notebooks,
@@ -236,7 +239,11 @@ export function buildApp(
   registerEnvironmentRoutes(app, environments);
   if (config.nodeArtifacts !== false) registerArtifactRoutes(app);
   if (sqliteEnabled && config.nodeArtifacts !== false)
-    registerWorkbenchRoutes(app, stateStore, workspaces, { secret: config.internalToken, events });
+    registerWorkbenchRoutes(
+      app,
+      new WorkbenchService(stateStore, workspaces, new AgentSessionRegistry(), events),
+      config.internalToken,
+    );
   if (config.nodeArtifacts !== false) registerTurnArtifactRoutes(app);
   if (config.nodeSettings !== false)
     registerSettingsRoutes(app, nodeSessionService, settings, runtimeCatalog, () =>
@@ -261,7 +268,7 @@ export function buildApp(
       settings,
     );
   if (config.nodeProject !== false) {
-    registerProjectRoutes(app, memory, memoryBackground);
+    registerProjectRoutes(app, scienceReview);
     registerMemoryRoutes(app, memory, memoryBackground, nodeSessionService, config.internalToken);
   }
 
