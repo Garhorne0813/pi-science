@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import registerNotebook from "./pi-science-notebook.js";
+import { notebookOperations } from "./notebook-operations.js";
+
+const tool = (name: string) => notebookOperations.find((operation) => operation.name === name)!;
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -97,44 +99,34 @@ describe("Pi-Science notebook extension", () => {
       }),
     );
 
-    const tools = new Map<string, any>();
-    registerNotebook({ registerTool: (tool: any) => tools.set(tool.name, tool) });
     const ctx = { cwd: "/workspace", sessionId: "session-1" };
 
-    const read = await tools
-      .get("notebook_read")
+    const read = await tool("notebook_read")
       .execute(
-        "read-1",
         { path: "analysis/demo.ipynb", include_outputs: false },
-        undefined,
-        undefined,
+
         ctx,
       );
     expect(read.details).toMatchObject({ path: "analysis/demo.ipynb", sha256: "a".repeat(64) });
     expect(read.details.cells).toHaveLength(2);
 
-    const edit = await tools.get("notebook_edit").execute(
-      "edit-1",
+    const edit = await tool("notebook_edit").execute(
       {
         path: "analysis/demo.ipynb",
         expected_sha256: "a".repeat(64),
         operations: [{ cell_id: "c1", action: "replace_source", source: "x = 2\n" }],
       },
-      undefined,
-      undefined,
+
       ctx,
     );
     expect(edit.content[0].text).toContain("New revision");
 
     const onUpdate = vi.fn();
-    const run = await tools
-      .get("notebook_run")
+    const run = await tool("notebook_run")
       .execute(
-        "run-1",
         { path: "analysis/demo.ipynb", cell_ids: ["c1", "c2"] },
-        undefined,
-        onUpdate,
-        ctx,
+
+        { ...ctx, onUpdate },
       );
     expect(run.content[0].text).toContain("Ran 2/2 cell(s)");
     expect(onUpdate.mock.calls.map(([update]) => update)).toEqual(
@@ -253,17 +245,12 @@ describe("Pi-Science notebook extension", () => {
           throw new Error(`Unexpected URL: ${url}`);
         }),
       );
-      const tools = new Map<string, any>();
-      registerNotebook({ registerTool: (tool: any) => tools.set(tool.name, tool) });
       const onUpdate = vi.fn();
-      await tools
-        .get("notebook_run")
+      await tool("notebook_run")
         .execute(
-          "run-1",
           { path: "test.ipynb", cell_ids: ["c1", "c2"], continue_on_error: continueOnError },
-          undefined,
-          onUpdate,
-          { cwd: "/workspace" },
+
+          { cwd: "/workspace", onUpdate },
         );
       expect(
         onUpdate.mock.calls.map(([update]) => [
@@ -312,17 +299,13 @@ describe("Pi-Science notebook extension", () => {
       throw new Error(`Unexpected URL: ${url}`);
     });
     vi.stubGlobal("fetch", fetcher);
-    const tools = new Map<string, any>();
-    registerNotebook({ registerTool: (tool: any) => tools.set(tool.name, tool) });
-    const result = await tools.get("notebook_run").execute(
-      "run",
+    const result = await tool("notebook_run").execute(
       {
         path: "batch.ipynb",
         cell_ids: ["c1", "c2", "c3"],
         continue_on_error: true,
       },
-      undefined,
-      undefined,
+
       { cwd: "/workspace" },
     );
     expect(result.details.execution_task_status).toBe("failed");
@@ -344,11 +327,8 @@ describe("Pi-Science notebook extension", () => {
       ),
     );
 
-    const tools = new Map<string, any>();
-    registerNotebook({ registerTool: (tool: any) => tools.set(tool.name, tool) });
-    const result = await tools
-      .get("notebook_read")
-      .execute("read-1", { path: "analysis/demo.ipynb" }, undefined, undefined, {
+    const result = await tool("notebook_read")
+      .execute({ path: "analysis/demo.ipynb" }, {
         cwd: "/workspace",
       });
 
@@ -419,11 +399,8 @@ describe("Pi-Science notebook extension", () => {
       }),
     );
 
-    const tools = new Map<string, any>();
-    registerNotebook({ registerTool: (tool: any) => tools.set(tool.name, tool) });
-    await tools
-      .get("notebook_run")
-      .execute("run-1", { path: "analysis/demo.ipynb", cell_ids: ["c1"] }, undefined, undefined, {
+    await tool("notebook_run")
+      .execute({ path: "analysis/demo.ipynb", cell_ids: ["c1"] }, {
         cwd: "/workspace",
       });
 
@@ -487,11 +464,8 @@ describe("Pi-Science notebook extension", () => {
       }),
     );
 
-    const tools = new Map<string, any>();
-    registerNotebook({ registerTool: (tool: any) => tools.set(tool.name, tool) });
-    const result = await tools
-      .get("notebook_run")
-      .execute("run-1", { path: "analysis/demo.ipynb", cell_ids: ["c1"] }, undefined, undefined, {
+    const result = await tool("notebook_run")
+      .execute({ path: "analysis/demo.ipynb", cell_ids: ["c1"] }, {
         cwd: "/workspace",
       });
 
@@ -527,18 +501,14 @@ describe("Pi-Science notebook extension", () => {
       }),
     );
 
-    const tools = new Map<string, any>();
-    registerNotebook({ registerTool: (tool: any) => tools.set(tool.name, tool) });
     const cellRevision = "d".repeat(64);
-    const result = await tools.get("notebook_edit").execute(
-      "edit-1",
+    const result = await tool("notebook_edit").execute(
       {
         path: "analysis/demo.ipynb",
         expected_cell_revisions: { c1: cellRevision },
         operations: [{ cell_id: "c1", action: "replace_source", source: "x = 2\n" }],
       },
-      undefined,
-      undefined,
+
       { cwd: "/workspace" },
     );
 

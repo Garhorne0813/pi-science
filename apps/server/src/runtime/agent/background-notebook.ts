@@ -15,7 +15,7 @@ import { isWithin } from "../sandbox/policy.js";
 import {
   notebookApiRequest,
   runWorkspaceNotebookCells,
-} from "../shared/extensions/pi-science-notebook.js";
+} from "../notebooks/notebook-operations.js";
 import { withWorkspaceAdmission } from "../workspace/workspace-lifecycle.js";
 import {
   artifactPublishErrorLimit,

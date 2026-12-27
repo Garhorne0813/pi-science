@@ -1,9 +1,6 @@
 import type { AgentHarnessTool, NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
-import type { TSchema } from "typebox";
 import { withTaskDescription } from "./task-description.js";
-import registerNotebookTools, {
-  runWorkspaceNotebookCells,
-} from "../../shared/extensions/pi-science-notebook.js";
+import { notebookOperations, runWorkspaceNotebookCells } from "../../notebooks/notebook-operations.js";
 import { realpath, lstat } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
 import { isWithin } from "../../sandbox/policy.js";
@@ -22,27 +19,6 @@ import {
 } from "./background-bash-tool.js";
 import { approveLocalExecution } from "./local-execution-approval.js";
 
-type LegacyNotebookTool = {
-  name: string;
-  label: string;
-  description: string;
-  promptSnippet?: string;
-  promptGuidelines?: string[];
-  parameters: TSchema;
-  execute: (
-    id: string,
-    params: unknown,
-    signal: AbortSignal | undefined,
-    onUpdate: unknown,
-    context: { cwd: string; sessionId: string; operationId?: string; sandboxGrant?: string },
-  ) => Promise<{
-    content: Array<{ type: "text"; text: string }>;
-    details?: unknown;
-    isError?: boolean;
-  }>;
-};
-
-/** Reuse the existing notebook API implementation with the shared Notebook implementation. */
 export function notebookHarnessTools(
   cwd: string,
   sessionId: string,
@@ -51,9 +27,7 @@ export function notebookHarnessTools(
   background?: RequestBackgroundExecution,
   onExecutionReady?: (invocationId: string) => void,
 ): AgentHarnessTool<{ env: NodeExecutionEnv }>[] {
-  const registered: LegacyNotebookTool[] = [];
-  registerNotebookTools({ registerTool: (tool: LegacyNotebookTool) => registered.push(tool) });
-  return registered.map((tool) => {
+  return notebookOperations.map((tool) => {
     const canBackground =
       tool.name === "notebook_run" && background && process.env.PI_SCIENCE_INTERNAL_TOKEN;
     const parameters =
@@ -188,15 +162,17 @@ export function notebookHarnessTools(
             true,
           );
         }
-        const execute = tool.name === "notebook_run" ? runWorkspaceNotebookCells : tool.execute;
-        const result = await execute(toolCallId, params, context.abortSignal, onUpdate, {
+        const notebookContext = {
           cwd,
           sessionId,
           operationId: invocation.operationId,
           sandboxGrant,
           sharedSessionKernel: !background && !!onExecutionReady,
           onBatchReady: () => onExecutionReady?.(invocation.invocationId),
-        });
+        };
+        const result = tool.name === "notebook_run"
+          ? await runWorkspaceNotebookCells(toolCallId, params, context.abortSignal, onUpdate, notebookContext)
+          : await tool.execute(params, { ...notebookContext, signal: context.abortSignal });
         return { ...result, details: result.details };
       },
     };
