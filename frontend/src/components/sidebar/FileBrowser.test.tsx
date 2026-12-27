@@ -932,7 +932,7 @@ describe("FileBrowser external file uploads", () => {
       expect(screen.queryByRole("button", { name: names[0] })).not.toBeInTheDocument();
     };
     assertRoot();
-    expect(files.sidebar).toHaveBeenLastCalledWith("proj", expect.anything(), names.slice(-30));
+    expect(files.sidebar).toHaveBeenCalledWith("proj", expect.any(AbortSignal), names.slice(-30));
     expect(files.invalidate).toHaveBeenCalledTimes(1);
     vi.useFakeTimers();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
