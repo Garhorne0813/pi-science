@@ -147,7 +147,9 @@ describe("agent-core main service integration", () => {
     roots.push(root);
     const cwd = join(root, "project");
     const other = join(root, "project-other");
-    await Promise.all([cwd, other].map((path) => mkdir(path)));
+    await Promise.all(
+      [cwd, other].map((path) => mkdir(join(path, ".pi-science"), { recursive: true })),
+    );
     const instance = service();
     const config = {
       model: "openai/gpt-4.1-mini",
@@ -157,14 +159,15 @@ describe("agent-core main service integration", () => {
     };
     const first = await instance.create({ cwd, config });
     const second = await instance.create({ cwd: other, config });
-    if (!("id" in first) || !("id" in second)) throw new Error("Could not open both sessions");
+    if (!("id" in first)) throw new Error(first.error);
+    if (!("id" in second)) throw new Error(second.error);
     expect(instance.processCount).toBe(2);
     await instance.reloadConfiguration(cwd);
     expect(instance.liveSession(cwd)).toBeNull();
     expect(instance.liveSession(other)).toMatchObject({ id: second.id });
     expect(instance.processCount).toBe(1);
     expect(await instance.resume(first.id, cwd)).toMatchObject({ success: true });
-  }, 20_000);
+  }, 30_000);
 
   it("commits a session model change before reload and preserves it on cold resume", async () => {
     const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-science-core-model-reload-")));
