@@ -72,7 +72,6 @@ const definitions = [
     }),
   },
 ];
-export const workbenchNames = definitions.map((d) => d.name);
 export function workbenchTools(
   cwd: string,
   sessionId: string,

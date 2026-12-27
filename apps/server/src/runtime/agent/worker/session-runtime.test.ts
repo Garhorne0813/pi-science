@@ -48,7 +48,7 @@ const runtimes: SessionRuntime[] = [];
 const proxies: Array<Awaited<ReturnType<typeof startSandboxNetwork>>> = [];
 const context = BACKGROUND_CONTEXT;
 const ensureMcp = (instance: SessionRuntime) =>
-  (instance as unknown as { ensureMcp(): Promise<void> }).ensureMcp();
+  (instance as unknown as { prepareCapabilities(): Promise<void> }).prepareCapabilities();
 
 async function runtime(
   prepare?: (cwd: string) => Promise<void>,
@@ -1009,6 +1009,16 @@ it("binds ID-free memory writes to the actual user message on each turn", async 
 }, 25000);
 
 describe("agent-core worker mutations", () => {
+  it("runs a conversation with Memory and Workbench credentials absent", async () => {
+    const { instance, parts } = await runtime(undefined, {
+      allowedTools: ["read", "notebook_read", "search_memory", "workbench_list"],
+      env: { PI_SCIENCE_BACKEND_URL: "", PI_SCIENCE_INTERNAL_TOKEN: "" },
+    });
+    const names = (await parts.harness.getTools(context)).map(({ name }) => name);
+    expect(names).toEqual(["read", "notebook_read"]);
+    const requests = captureRequests(parts);
+    await generate(instance, requests, "Continue the conversation.");
+  });
   it("registers main Memory tools from worker-only credentials while keeping tool shell credentials filtered", async () => {
     const tools = ["search_memory", "read_memory", "write_memory"];
     const { instance, parts } = await runtime(undefined, {
@@ -1099,9 +1109,11 @@ describe("agent-core worker mutations", () => {
     const { instance } = await runtime();
     const state = instance as unknown as {
       watchedBudgetOperation?: string;
-      budgetTools: ReturnType<typeof import("./execution-budget.js").executionBudgetTools>;
+      capabilities: {
+        budgets: ReturnType<typeof import("./execution-budget.js").executionBudgetTools>;
+      };
     };
-    const ledger = state.budgetTools.ledger("settled-operation");
+    const ledger = state.capabilities.budgets.ledger("settled-operation");
     await ledger.configure({ max_executions: 3 }, "settled-research");
     // Deterministically reproduce an idle lane before the watcher catches up.
     state.watchedBudgetOperation = "settled-operation";

@@ -3,15 +3,9 @@ import { createHash } from "node:crypto";
 import { ModelConfigService } from "../../../model-config/model-config-service.js";
 import { SqliteStateStore } from "../../../storage/sqlite/state-store.js";
 import { ExecutionRepository, executionRepository } from "../../executions/execution-repository.js";
-import { McpExecutionClock } from "./mcp-execution-clock.js";
 import { value } from "@earendil-works/pi-agent-core/node";
-import { networkApprovalEndpoint } from "../../sandbox/network-approval-channel.js";
-import { requestNetworkApproval } from "../../sandbox/network-approval-client.js";
-import { workbenchNames, workbenchTools } from "./workbench-tools.js";
-import { AgentMemoryClient } from "./memory-tools.js";
 import { loadPrompt } from "../prompts/compose.js";
 import { runtimeContext } from "../prompts/runtime-context.js";
-import { workspaceInstructions } from "../prompts/workspace-instructions.js";
 import {
   backgroundNotificationOperationId,
   initialSessionApprovalSchema,
@@ -22,29 +16,13 @@ import {
   sessionApprovalPath,
 } from "../../sandbox/session-approval.js";
 import { unlink } from "node:fs/promises";
-import { assertExecutionGrantTool } from "../../sandbox/execution-grants.js";
-import { isWithin, operatorExecutionMode } from "../../sandbox/policy.js";
-import { sandboxPlatformSupported } from "../../sandbox/platform.js";
-import { readHostGrants } from "../../sandbox/host-grants.js";
-import { workspaceSkillResources } from "../../sandbox/workspace-read-authorization.js";
-import { childToolAllowance } from "../agent-definitions.js";
-import { hostAccessTools } from "./host-access-tools.js";
-import { networkAccessTool } from "./network-access-tool.js";
-import { requestNetworkAccess } from "./network-approval.js";
-import { startNetworkApprovalChannel } from "../../sandbox/network-approval-channel.js";
-import { discoveryToolsVersion, migrateDiscoveryTools } from "./discovery-tool-migration.js";
-import { discoveryBackendAvailable } from "./workspace-discovery-contract.js";
 import type { RequestBackgroundExecution } from "./background-bash-contract.js";
 import { BackgroundContinuation } from "./background-continuation.js";
-import { executionControlTool } from "./background-bash-tool.js";
-import { workspaceDiscoveryTools } from "./workspace-discovery-tools.js";
-import { workspaceFileTool } from "./workspace-file-tool.js";
-import { executionBudgetTools, watchExecutionDeadline } from "./execution-budget.js";
-import { sandboxBashTool } from "./sandbox-bash.js";
-import { confinedReadTool, type SandboxIdentity } from "./confined-read-tool.js";
+import { watchExecutionDeadline } from "./execution-budget.js";
+import { createCapabilityRegistry, type CapabilityRegistry } from "./capability-registry.js";
 import { randomUUID } from "node:crypto";
 import { decodeCommand, decodeNotification } from "./command-contract.js";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import {
   listWorkspaceSessions,
   retrySessionDirectory,
@@ -56,9 +34,6 @@ import {
   JsonlSessionRepo,
   NodeExecutionEnv,
   setValue,
-  createEditTool,
-  createReadTool,
-  createWriteTool,
   laneConfig,
   laneState,
   formatSkillsForSystemPrompt,
@@ -69,7 +44,6 @@ import {
   type WatchHandle,
   type LaneSnapshot,
   type Skill,
-  type AgentHarnessTool,
 } from "@earendil-works/pi-agent-core/node";
 import { agentModelCatalog, agentModels } from "./agent-models.js";
 import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
@@ -82,20 +56,12 @@ import {
 } from "../agent-runtime-settings.js";
 import { AgentCoreEventAdapter } from "../agent-event-adapter.js";
 import { promptOperationId, userPrompt } from "../agent-message.js";
-import { notebookHarnessTools } from "./notebook-tools.js";
-import { citationVerifyTool } from "./citation-tool.js";
-import { citeEvidenceTool, readSourceEvidenceTool } from "./citation-evidence-tool.js";
 import { BackgroundExecutions } from "./background-executions.js";
-import { todoHarnessTool, todoStateAddress } from "./todo-tool.js";
-import { researchPlanTool } from "./research-plan-tool.js";
+import { todoStateAddress } from "./todo-tool.js";
 import { REQUEST_RESEARCH_PLAN, researchPlanAddress } from "./research-plan-state.js";
-import { SubagentBridge, subagentHarnessTool, subagentControlTool } from "./subagent-tool.js";
 import { InteractionBridge } from "./interaction-bridge.js";
 import type { RequestEnvironment } from "./environment-bridge.js";
 import type { AcquireApproval } from "../approval-queue.js";
-import { questionnaireHarnessTool } from "./questionnaire-tool.js";
-import { webTools } from "../../../web/tools.js";
-import { AgentMcpTools } from "./mcp-tools.js";
 import type { RuntimeEvent, RuntimeResult, RuntimeSkillPolicy } from "../agent-runtime-types.js";
 import { metadataRoot } from "../../../storage/persistence.js";
 import type { AgentRuntimeStartOptions } from "./protocol.js";
@@ -109,7 +75,6 @@ import {
 } from "@earendil-works/pi-agent-core/node";
 
 const context = BACKGROUND_CONTEXT;
-const initialMcpDiscovery = value<boolean>("pi-science", "initial-mcp-discovery");
 const researchPlanDraftTools = new Set([
   "read",
   "glob",
@@ -161,12 +126,6 @@ function applySkillPolicy(skills: Skill[], policy: RuntimeSkillPolicy): Skill[] 
 
 export class SessionRuntime {
   readonly sessionId: string;
-  private initializeMcp?: (signal: AbortSignal) => Promise<void>;
-  private workspaceGrantVersion?: () => Promise<string>;
-  private mcpGrantVersion?: string;
-  private mcpStartup?: Promise<void>;
-  private mcpController?: AbortController;
-  private networkApproval?: Awaited<ReturnType<typeof startNetworkApprovalChannel>>;
   private approvalBarrier = false;
   private aborting = false;
   private readonly lane: AgentLane;
@@ -178,7 +137,6 @@ export class SessionRuntime {
   private readonly fatal: (error: unknown) => void;
   private readonly watch: WatchHandle<LaneSnapshot>;
   private readonly interactions: InteractionBridge;
-  private mcp: AgentMcpTools | undefined;
   private readonly skillRoots: SkillRoot[];
   private readonly interactive: boolean;
   private allSkills: Skill[];
@@ -188,13 +146,11 @@ export class SessionRuntime {
   private stopBudgetWatch?: () => Promise<void>;
   private budgetWatchDrains = new Set<Promise<void>>();
   private watchedBudgetOperation?: string;
-  private budgetTools!: ReturnType<typeof executionBudgetTools>;
   private activated = false;
   private activateWatch: (() => void) | undefined;
   private mutationTail: Promise<unknown> = Promise.resolve();
   private snapshotTail: Promise<void> = Promise.resolve();
   private settings: RuntimeSettings = {};
-  private subagents?: SubagentBridge;
   private backgroundExecutions?: BackgroundExecutions;
   private backgroundWakeQueued = false;
   private applied!: AppliedRuntimeSettings;
@@ -212,7 +168,7 @@ export class SessionRuntime {
     session: Session<JsonlSessionMetadata>,
     watch: WatchHandle<LaneSnapshot>,
     interactions: InteractionBridge,
-    mcp: AgentMcpTools | undefined,
+    private readonly capabilities: CapabilityRegistry,
     roots: SkillRoot[],
     interactive: boolean,
     allSkills: Skill[],
@@ -228,7 +184,6 @@ export class SessionRuntime {
     this.session = session;
     this.watch = watch;
     this.interactions = interactions;
-    this.mcp = mcp;
     this.skillRoots = roots;
     this.interactive = interactive;
     this.allSkills = allSkills;
@@ -275,7 +230,7 @@ export class SessionRuntime {
     useCurrentSessionHeaders(executionEnv, requiredRoot);
     const repo = new JsonlSessionRepo({ fileSystem: executionEnv, sessionsRoot: requiredRoot });
     const interactions = new InteractionBridge(emit, acquireApproval);
-    let networkApproval: Awaited<ReturnType<typeof startNetworkApprovalChannel>> | undefined;
+    let capabilities: CapabilityRegistry | undefined;
     let openedLane: AgentLane | undefined;
     let created: Session<JsonlSessionMetadata> | undefined;
     // Set when startup adopts the requested model because the durable one left the catalog. Every
@@ -349,7 +304,6 @@ export class SessionRuntime {
         ? await loadPromptTemplates(executionEnv, join(options.cwd, ".pi", "prompts"), context)
         : { promptTemplates: [] };
 
-      const subagents = new SubagentBridge(emit);
       const candidateScoped =
         !!options.executionGrantId ||
         !!options.sandboxCandidateId ||
@@ -370,134 +324,31 @@ export class SessionRuntime {
               () => wakeBackgroundExecution(),
             )
           : undefined;
-      const localExecutionTool = (tool: ReturnType<typeof sandboxBashTool>) => {
-        const bounded = budgets.wrap(tool);
-        return backgroundExecutions && !backgroundBash
-          ? backgroundExecutions.wrap(bounded)
-          : bounded;
-      };
-      // Migrate before Harness opens its lane: the SDK caches lane configuration.
-      // The migration and its version are one durable SDK transaction.
-      const discoveryAvailable = discoveryBackendAvailable();
-      const discoveryEligible =
-        discoveryAvailable &&
-        !candidateScoped &&
-        !options.delegatedAgent &&
-        options.allowedTools === undefined;
-      if (created && discoveryEligible) await session.setValue(discoveryToolsVersion, 1, context);
-      else await migrateDiscoveryTools(session, discoveryEligible);
-      const sandboxIdentity: SandboxIdentity = {
-        cwd: options.cwd,
-        sessionId: session.metadata.id,
-        budgetOperationId: options.budgetOperationId,
-        candidateId: options.sandboxCandidateId,
-        budgetNodeId: options.budgetNodeId,
-        executionGrantId: options.executionGrantId,
-        delegatedAgent: options.delegatedAgent,
-        executionScope: options.executionScope ?? (candidateScoped ? "confined" : "workspace"),
-      };
-      const sandboxHostAccess =
-        operatorExecutionMode() === "required" && sandboxPlatformSupported();
-      const mcpClock = new McpExecutionClock();
-      if (
-        !candidateScoped &&
-        (!options.delegatedAgent || options.parentSessionId) &&
-        (options.allowedTools === undefined ||
-          options.allowedTools.some(
-            (name) => name === "bash" || name === "notebook_run" || name.startsWith("mcp__"),
-          ))
-      ) {
-        networkApproval = await startNetworkApprovalChannel(
-          options.cwd,
-          session.metadata.id,
-          async ({ domain, profile, contextId }, signal) => {
-            const finish =
-              contextId && profile === "mcp" ? mcpClock.beginApproval(contextId) : undefined;
-            signal = contextId ? mcpClock.approvalSignal(contextId, signal) : signal;
-            try {
-              if (options.delegatedAgent) {
-                const parent = await networkApprovalEndpoint(options.cwd, options.parentSessionId!);
-                return parent
-                  ? await requestNetworkApproval(parent, domain, profile, signal, contextId)
-                  : false;
-              }
-              const result = await requestNetworkAccess(interactions, { domain, profile }, signal);
-              return ["granted", "already_allowed"].includes(result.details.status);
-            } finally {
-              finish?.();
-            }
-          },
-        );
-      }
-      const mcpEligible =
-        !candidateScoped &&
-        (options.allowedTools === undefined ||
-          options.allowedTools.some((name) => name.startsWith("mcp__")));
-      // Only a new lane opts into all initially discovered MCP tools. Hidden
-      // tasks pre-create their session file before the first runtime opens it.
-      // Keep this intent durable if the lane closes before its first prompt.
-      if (!priorLaneConfig && mcpEligible)
-        await session.setValue(initialMcpDiscovery, true, context);
-      // Discovery is deferred until an admitted operation: the session and Parent
-      // are then reachable by browser responses, including child initialization.
       const skillPolicy = options.skillPolicy ?? { mode: "inherit" };
-      const nativeWebTools =
-        !candidateScoped &&
-        (options.allowedTools === undefined ||
-          options.allowedTools.some((name) => name === "web_search" || name === "web_fetch"))
-          ? await webTools()
-          : [];
       const backgroundBash =
         interactive && !candidateScoped && !options.delegatedAgent && !options.parentSessionId
           ? requestBackgroundBash
           : undefined;
-      const budgets = executionBudgetTools(
-        options.cwd,
-        options.budgetOperationId,
-        options.budgetNodeId,
-      );
-      const memoryUrl = options.env?.PI_SCIENCE_BACKEND_URL ?? process.env.PI_SCIENCE_BACKEND_URL;
-      const memoryToken =
-        options.env?.PI_SCIENCE_INTERNAL_TOKEN ?? process.env.PI_SCIENCE_INTERNAL_TOKEN;
-      const memoryClient =
-        interactive && !candidateScoped && !options.delegatedAgent && memoryUrl && memoryToken
-          ? new AgentMemoryClient(options.cwd, session.metadata.id, memoryUrl, memoryToken, session)
-          : undefined;
-
-      // Resolve per invocation so policy changes and refreshes affect Bash too.
-      // A standalone .md skill does not authorize its shared parent directory.
-      const currentSkillFiles = async (): Promise<string[]> => {
-        const { skills = [] } = await harness.getResources(context);
-        const files = skills.map((skill) => skill.filePath);
-        const local = workspaceSkillResources(options.cwd, files).files;
-        return files.filter(
-          (file) => !isWithin(join(options.cwd, ".pi"), file) || local.includes(file),
-        );
-      };
-      const currentSkillDirectories = async (): Promise<string[]> =>
-        (await currentSkillFiles())
-          .filter((file) => basename(file) === "SKILL.md" && !skillPaths.includes(dirname(file)))
-          .map(dirname);
-      const delegatedTool = (
-        tool: AgentHarnessTool<{ env: NodeExecutionEnv }>,
-      ): AgentHarnessTool<{ env: NodeExecutionEnv }> =>
-        !options.delegatedAgent
-          ? tool
-          : {
-              ...tool,
-              async execute(id, params, update, ctx, invocation, requestContext) {
-                if (options.executionGrantId)
-                  await assertExecutionGrantTool(sandboxIdentity, tool.name);
-                const permission = await subagents.request(
-                  { tool: tool.name },
-                  requestContext.abortSignal,
-                  "capability.requested",
-                );
-                if (!permission.success)
-                  throw new Error(permission.error ?? "Delegated capability denied");
-                return tool.execute(id, params, update, ctx, invocation, requestContext);
-              },
-            };
+      const registry = await createCapabilityRegistry({
+        options,
+        session,
+        interactive,
+        newSession: Boolean(created),
+        hasLaneConfiguration: Boolean(priorLaneConfig),
+        skillPaths,
+        getSkillFiles: async () => {
+          const { skills = [] } = await harness.getResources(context);
+          return skills.map((skill) => skill.filePath);
+        },
+        interactions,
+        emit,
+        environment,
+        executions: getExecutions,
+        requestEnvironment,
+        backgroundBash,
+        backgroundExecutions,
+      });
+      capabilities = registry;
       const { harness, open } = await AgentHarness.create(
         {
           session,
@@ -505,106 +356,7 @@ export class SessionRuntime {
           model,
           thinkingLevel: clampThinkingLevel(model, options.thinking ?? "high"),
           compaction: resolveCompaction(model.contextWindow, options.settings).compaction,
-          tools: [
-            ...(!candidateScoped && discoveryAvailable
-              ? workspaceDiscoveryTools({ cwd: options.cwd, skillFiles: currentSkillFiles })
-              : []),
-            ...(memoryClient?.tools() ?? []),
-            ...(interactive &&
-            !candidateScoped &&
-            !options.parentSessionId &&
-            !options.delegatedAgent &&
-            memoryUrl &&
-            memoryToken
-              ? workbenchTools(options.cwd, session.metadata.id, memoryUrl, memoryToken)
-              : []),
-            confinedReadTool(
-              workspaceFileTool(
-                createReadTool(),
-                options.cwd,
-                skillPaths,
-                !candidateScoped && !options.delegatedAgent ? session.metadata.id : undefined,
-                currentSkillFiles,
-              ),
-              sandboxIdentity,
-            ),
-            localExecutionTool(
-              sandboxBashTool(
-                sandboxIdentity,
-                environment,
-                currentSkillDirectories,
-                getExecutions,
-                requestEnvironment
-                  ? {
-                      request: requestEnvironment,
-                      confirm: interactions.confirmPermission.bind(interactions),
-                    }
-                  : undefined,
-                interactions,
-                backgroundBash,
-                backgroundExecutions?.ready,
-              ),
-            ),
-            ...(backgroundBash ? [executionControlTool(backgroundBash)] : []),
-            workspaceFileTool(
-              createEditTool(),
-              options.cwd,
-              skillPaths,
-              !candidateScoped && !options.delegatedAgent ? session.metadata.id : undefined,
-              undefined,
-              { sessionId: session.metadata.id, getExecutions },
-            ),
-            workspaceFileTool(
-              createWriteTool(),
-              options.cwd,
-              skillPaths,
-              !candidateScoped && !options.delegatedAgent ? session.metadata.id : undefined,
-              undefined,
-              { sessionId: session.metadata.id, getExecutions },
-            ),
-            todoHarnessTool(session),
-            ...(interactive && !candidateScoped && !options.delegatedAgent
-              ? [researchPlanTool(session, interactions)]
-              : []),
-            subagentControlTool(subagents),
-            budgets.wrap(subagentHarnessTool(subagents)),
-            ...(backgroundExecutions ? [backgroundExecutions.controlTool()] : []),
-            ...notebookHarnessTools(
-              options.cwd,
-              session.metadata.id,
-              sandboxIdentity,
-              interactions,
-              backgroundBash,
-              backgroundExecutions?.ready,
-            ).map((tool) =>
-              tool.name === "notebook_run" ? localExecutionTool(tool) : budgets.wrap(tool),
-            ),
-            questionnaireHarnessTool(interactions),
-            ...(interactive &&
-            sandboxHostAccess &&
-            !candidateScoped &&
-            !options.delegatedAgent &&
-            !options.parentSessionId
-              ? [...hostAccessTools(options.cwd, interactions), networkAccessTool(interactions)]
-              : []),
-            ...(!candidateScoped && !options.delegatedAgent
-              ? [
-                  citationVerifyTool(options.cwd),
-                  readSourceEvidenceTool(options.cwd, session.metadata.id),
-                  citeEvidenceTool(options.cwd, session.metadata.id),
-                ]
-              : []),
-            ...nativeWebTools,
-          ]
-            .filter(
-              (tool) =>
-                (!options.allowedTools ||
-                  options.allowedTools.includes(tool.name) ||
-                  ["execution_control", "execution_task"].includes(tool.name)) &&
-                (!candidateScoped ||
-                  childToolAllowance([tool.name], [tool.name], "candidate").length > 0),
-            )
-            .map(delegatedTool),
+          tools: registry.tools,
           toolContext: { env: executionEnv },
           resources: {
             skills: applySkillPolicy(discovered, skillPolicy),
@@ -620,9 +372,9 @@ export class SessionRuntime {
             if (!configuration) throw new Error("Current lane configuration is unavailable");
             return [
               prompt.base,
-              await memoryClient?.instructions(prompt.memory),
+              await registry.memoryInstructions(prompt.memory),
               runtimeContext(
-                { ...configuration, executionScope: sandboxIdentity.executionScope ?? "workspace" },
+                { ...configuration, executionScope: registry.executionScope },
                 prompt.version,
               ),
               formatSkillsForSystemPrompt(skills),
@@ -707,26 +459,7 @@ export class SessionRuntime {
         harness.hooks.on(
           "transform_context",
           async ({ messages, runId, systemPrompt }, requestContext) => {
-            let references = memoryClient ? await memoryClient.references(messages) : messages;
-            const configuration = (await session.getValue(laneConfig("main"), requestContext))
-              ?.value;
-            // Context loading is a read capability too. Never use the control plane
-            // to smuggle workspace files into a confined or read-disabled child.
-            if (
-              !candidateScoped &&
-              configuration?.activeToolNames.includes("read") &&
-              (!options.allowedTools || options.allowedTools.includes("read"))
-            ) {
-              const permission = options.delegatedAgent
-                ? await subagents.request(
-                    { tool: "read" },
-                    requestContext.abortSignal,
-                    "capability.requested",
-                  )
-                : { success: true };
-              if (permission.success)
-                references = [await workspaceInstructions(options.cwd), ...references];
-            }
+            const references = await registry.transformContext(messages, requestContext);
             const plan = (await session.getValue(researchPlanAddress(runId), requestContext))
               ?.value;
             if (plan?.status === "approved") {
@@ -773,7 +506,7 @@ export class SessionRuntime {
         session,
         watch,
         interactions,
-        undefined,
+        registry,
         roots,
         interactive,
         discovered,
@@ -781,11 +514,8 @@ export class SessionRuntime {
         fatal,
       );
       runtime.backgroundContinuation = continuation;
-      runtime.budgetTools = budgets;
-      runtime.networkApproval = networkApproval;
       runtime.settings = { ...options.settings, modelConfigSnapshot };
       runtime.promptTemplates = templates.promptTemplates;
-      runtime.subagents = subagents;
       runtime.backgroundExecutions = backgroundExecutions;
       wakeBackgroundExecution = () => runtime.scheduleBackgroundWake();
       runtime.models = models;
@@ -796,103 +526,9 @@ export class SessionRuntime {
       // them. The separate Harness registry contains only executable tools, and
       // driveWhenReady prevents generation before discovery finishes.
       const available = new Set((await harness.getTools(context)).map((tool) => tool.name));
-      const activeTools = snapshot.configuration.activeToolNames.filter(
-        (name) =>
-          available.has(name) ||
-          (mcpEligible &&
-            name.startsWith("mcp__") &&
-            (!options.allowedTools || options.allowedTools.includes(name))),
-      );
-      for (const name of [
-        "web_search",
-        "web_fetch",
-        "list_host_grants",
-        "request_host_access",
-        "request_network_access",
-        "execution_control",
-        "search_memory",
-        "read_memory",
-        "write_memory",
-        ...workbenchNames,
-        "propose_plan",
-      ])
-        if (available.has(name) && !activeTools.includes(name)) activeTools.push(name);
-      if (
-        activeTools.includes("subagent") &&
-        available.has("subagent_control") &&
-        !activeTools.includes("subagent_control")
-      )
-        activeTools.push("subagent_control");
-      if (
-        available.has("execution_task") &&
-        activeTools.some((name) => name === "bash" || name === "notebook_run") &&
-        !activeTools.includes("execution_task")
-      )
-        activeTools.push("execution_task");
+      const activeTools = registry.activeTools(snapshot.configuration.activeToolNames, available);
       if (JSON.stringify(activeTools) !== JSON.stringify(snapshot.configuration.activeToolNames))
         await lane.setActiveTools(activeTools, context);
-      if (mcpEligible && sandboxHostAccess)
-        runtime.workspaceGrantVersion = async () => {
-          const { workspaceKey, revision } = await readHostGrants(options.cwd);
-          return JSON.stringify([workspaceKey, revision]);
-        };
-      if (mcpEligible)
-        runtime.initializeMcp = async (signal) => {
-          const discoveredMcp = await AgentMcpTools.open(
-            options.cwd,
-            interactions,
-            options.env ?? {},
-            undefined,
-            options.allowedTools,
-            options.delegatedAgent !== undefined,
-            options.delegatedAgent
-              ? async (tool, requestSignal) => {
-                  const permission = await subagents.request(
-                    { tool },
-                    requestSignal,
-                    "capability.requested",
-                  );
-                  if (!permission.success)
-                    throw new Error(permission.error ?? "Delegated capability denied");
-                }
-              : undefined,
-            session.metadata.id,
-            mcpClock,
-            signal,
-          );
-          try {
-            signal.throwIfAborted();
-            if (runtime.closed) throw new Error("Agent worker closed");
-            const tools = discoveredMcp.tools
-              .map(budgets.wrap)
-              .filter((tool) => !options.allowedTools || options.allowedTools.includes(tool.name))
-              .map(delegatedTool);
-            signal.throwIfAborted();
-            await harness.setTools(
-              [
-                ...(await harness.getTools(context)).filter(
-                  (tool) => !tool.name.startsWith("mcp__"),
-                ),
-                ...tools,
-              ],
-              context,
-            );
-            const current = await runtime.resnapshot();
-            const discoveredNames = new Set(tools.map((tool) => tool.name));
-            const selected = current.configuration.activeToolNames.filter(
-              (name) => !name.startsWith("mcp__") || discoveredNames.has(name),
-            );
-            if ((await session.getValue(initialMcpDiscovery, context))?.value)
-              selected.push(...discoveredNames);
-            await lane.setActiveTools([...new Set(selected)], context);
-            await session.setValue(initialMcpDiscovery, false, context);
-            signal.throwIfAborted();
-            runtime.mcp = discoveredMcp;
-          } catch (error) {
-            await discoveredMcp.close();
-            throw error;
-          }
-        };
       // A restored lane keeps its durable model, and the seed only applies to a lane that has
       // none. That is deliberate: an explicit configure owns the durable model, so a request
       // the worker will reject must not have committed it already. When the restored model is
@@ -1009,7 +645,7 @@ export class SessionRuntime {
           .catch(() => undefined);
       }
       interactions.close();
-      await networkApproval?.close().catch(() => undefined);
+      await capabilities?.networkApproval?.close().catch(() => undefined);
       if (created) {
         await created.close(context);
         await repo.delete(created.metadata, context);
@@ -1199,8 +835,7 @@ export class SessionRuntime {
               model: snapshot.configuration.model,
               thinkingLevel: snapshot.configuration.thinkingLevel,
               activeTools: snapshot.configuration.activeToolNames,
-              mcpDiagnostics: this.mcp?.diagnostics ?? [],
-              approvalBoundProcesses: this.mcp?.approvalBoundProcesses ?? 0,
+              ...this.capabilities.status(),
               operation: snapshot.operation,
               queues: snapshot.queues,
               faulted: snapshot.faulted,
@@ -1344,15 +979,15 @@ export class SessionRuntime {
           try {
             const watchedOperation = this.watchedBudgetOperation;
             this.backgroundContinuation?.interrupt();
-            this.mcpController?.abort(new Error("MCP discovery cancelled"));
-            await this.mcpStartup?.catch(() => undefined);
-            this.subagents?.cancelAll();
+            this.capabilities.cancelPreparation(new Error("MCP discovery cancelled"));
+            await this.capabilities.drainPreparation();
+            this.capabilities.subagents.cancelAll();
             this.backgroundExecutions?.cancelAll();
             const aborted = await this.lane.abort(context);
             // Watch events may lag durable settlement. Cancel only the operation
             // Core actually aborted, never an idle lane's stale watcher identity.
             if (aborted.ok && aborted.value.operationId === watchedOperation) {
-              await this.budgetTools.ledger(watchedOperation).cancelOperation();
+              await this.capabilities.budgets.ledger(watchedOperation).cancelOperation();
             }
             return resultValue(aborted);
           } finally {
@@ -1635,7 +1270,7 @@ export class SessionRuntime {
     const decoded = decodeNotification(type, params);
     if (!decoded.ok) return decoded.result;
     params = decoded.value.params;
-    if (type === "subagent_response") return this.subagents?.respond(params) ?? { success: false };
+    if (type === "subagent_response") return this.capabilities.subagents.respond(params) ?? { success: false };
     return this.interactions.notify(type, params);
   }
 
@@ -1712,25 +1347,11 @@ export class SessionRuntime {
   }
 
   private async ensureMcp(): Promise<void> {
-    if (!this.initializeMcp) return;
-    if (!this.mcpStartup) {
-      this.mcpController = new AbortController();
-      const { signal } = this.mcpController;
-      const initialize = this.initializeMcp;
-      this.mcpStartup = (async () => {
-        const version = await this.workspaceGrantVersion?.();
-        if (this.mcp && version === this.mcpGrantVersion) return;
-        const previous = this.mcp;
-        this.mcp = undefined;
-        await previous?.close();
-        signal.throwIfAborted();
-        await initialize(signal);
-        this.mcpGrantVersion = version;
-      })().finally(() => {
-        this.mcpStartup = undefined;
-      });
-    }
-    await this.mcpStartup;
+    await this.capabilities.prepare({
+      harness: this.harness,
+      lane: this.lane,
+      resnapshot: () => this.resnapshot(),
+    });
   }
 
   private async driveWhenReady(operationId: string, resume = false): Promise<void> {
@@ -1742,7 +1363,7 @@ export class SessionRuntime {
       if (resume) await this.lane.resume(context);
       else await this.lane.drive({ operationId, waitForRetry: true, pollDeferred: true }, context);
     } catch (error) {
-      if (this.closed || this.mcpController?.signal.aborted) return;
+      if (this.closed || this.capabilities.preparationAborted()) return;
       throw error;
     } finally {
       // The terminal event can reach the watcher before the lane clears its
@@ -1785,7 +1406,7 @@ export class SessionRuntime {
   private async guardBudget(operationId: string): Promise<void> {
     this.drainBudgetWatch();
     this.watchedBudgetOperation = operationId;
-    const ledger = this.budgetTools.ledger(operationId);
+    const ledger = this.capabilities.budgets.ledger(operationId);
     try {
       const budget = await ledger.status();
       if (budget.cancelled || budget.deadline <= Date.now())
@@ -1797,8 +1418,8 @@ export class SessionRuntime {
       throw error;
     }
     this.stopBudgetWatch = watchExecutionDeadline(ledger, () => {
-      this.mcpController?.abort(new Error("Execution time budget exhausted"));
-      this.subagents?.cancelAll();
+      this.capabilities.cancelPreparation(new Error("Execution time budget exhausted"));
+      this.capabilities.subagents.cancelAll();
       void this.lane.abort(context).catch(this.fatal);
     });
   }
@@ -1807,19 +1428,19 @@ export class SessionRuntime {
     this.backgroundContinuation?.interrupt();
     this.drainBudgetWatch();
     await Promise.all([...this.budgetWatchDrains]);
-    this.subagents?.close();
+    this.capabilities.subagents.close();
     if (this.closed) return;
     this.closed = true;
     this.interactions.close();
     await this.backgroundExecutions?.close();
-    this.mcpController?.abort(new Error("Agent worker closed"));
-    await this.mcpStartup?.catch(() => undefined);
-    await this.networkApproval?.close();
+    this.capabilities.cancelPreparation(new Error("Agent worker closed"));
+    await this.capabilities.drainPreparation();
+    await this.capabilities.networkApproval?.close();
     await this.mutationTail;
     await this.snapshotTail;
     this.watch.unsubscribe();
     await this.harness.close(context);
-    await this.mcp?.close();
+    await this.capabilities.close();
     await this.repo.close(context);
     await this.executionEnv.cleanup(context);
   }
