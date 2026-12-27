@@ -5,7 +5,7 @@ import { useUiStore } from "@/lib/ui";
 import i18n from "@/i18n";
 import { ApiError, apiRequest } from "../../lib/client/api";
 import { useFeedback } from "../feedback/feedback-context";
-import type { FileListEntry } from "./FileContextMenu";
+import type { FileListEntry } from "../../lib/workspace/workspace-files";
 import { FileBrowser } from "./FileBrowser";
 
 const virtualTree = vi.hoisted(() => ({

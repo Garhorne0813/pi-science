@@ -1,7 +1,14 @@
-import type { FileListEntry } from "../../components/sidebar/FileContextMenu";
 import { apiRequest } from "../client/api";
 import { openJsonEventStream } from "../client/event-stream";
 import { queryClient } from "../client/query-client";
+
+export interface FileListEntry {
+  path: string;
+  name: string;
+  isDir: boolean;
+  size?: number;
+  modified?: number;
+}
 
 export const SIDEBAR_FILE_LIMIT = 30;
 

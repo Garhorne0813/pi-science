@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useRuntimeStore } from "@/lib/agent-runtime";
 import { useUiStore } from "@/lib/ui";
 import i18n from "@/i18n";
-import type { FileListEntry } from "./FileContextMenu";
+import type { FileListEntry } from "../../lib/workspace/workspace-files";
 import { FileBrowser } from "./FileBrowser";
 
 // A windowing Virtuoso: only a couple of rows exist in the DOM at a time and

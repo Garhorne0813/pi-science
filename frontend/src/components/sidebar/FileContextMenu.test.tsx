@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import i18n from "@/i18n";
-import { FileContextMenu, type FileListEntry } from "./FileContextMenu";
+import { FileContextMenu } from "./FileContextMenu";
+import type { FileListEntry } from "../../lib/workspace/workspace-files";
 
 const file: FileListEntry = { path: "reports/q1.csv", name: "q1.csv", isDir: false, size: 10, modified: 1 };
 const folder: FileListEntry = { path: "reports", name: "reports", isDir: true, size: 0, modified: 1 };

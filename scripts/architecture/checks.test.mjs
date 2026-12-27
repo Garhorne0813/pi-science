@@ -13,7 +13,12 @@ async function fixture(run) {
     await writeFile(target, contents);
   };
   try {
-    for (const path of ["apps/server/src", "packages/contracts/src", "scripts/architecture"])
+    for (const path of [
+      "apps/server/src",
+      "packages/contracts/src",
+      "frontend/src",
+      "scripts/architecture",
+    ])
       await mkdir(join(root, path), { recursive: true });
     await put("scripts/architecture/boundary-baseline.json", "[]");
     await put("scripts/architecture/format-baseline.json", "{}");
@@ -56,6 +61,35 @@ test("science review uses the injected execution repository", () =>
     const result = check("check-boundaries", root);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /singleton: .*project-review\/science-review\.ts/);
+  }));
+test("review and frontend library dependencies stay below their adapters", () =>
+  fixture(async (root, put) => {
+    await put(
+      "apps/server/src/project-review/review.ts",
+      'import type { Client } from "../runtime/agent/worker/memory-tools.js";',
+    );
+    await put(
+      "apps/server/src/runtime/agent/worker/session-runtime.ts",
+      'import { notebookTools } from "./notebook-tools.js";',
+    );
+    await put(
+      "frontend/src/lib/workspace/files.ts",
+      'import type { Entry } from "@/components/sidebar/types";',
+    );
+    await put("frontend/src/lib/workspace/files.test.ts", 'import { Page } from "@/app/page";');
+    await put(
+      "frontend/src/components/notebook/editor.tsx",
+      'import { model } from "@/lib/notebook/model";',
+    );
+    const result = check("check-boundaries", root);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /review-dependency: .*review\.ts/);
+    assert.match(result.stderr, /worker-capability: .*session-runtime\.ts -> .*notebook-tools\.ts/);
+    assert.match(
+      result.stderr,
+      /frontend-layer: .*files\.ts -> frontend\/src\/components\/sidebar\/types/,
+    );
+    assert.doesNotMatch(result.stderr, /files\.test\.ts|editor\.tsx/);
   }));
 test("type-only cycles and text that resembles imports do not create runtime cycles", () =>
   fixture(async (root, put) => {

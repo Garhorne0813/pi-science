@@ -9,7 +9,7 @@ import { apiRequest } from "../../lib/client/api";
 import { Braces, ChevronDown, Loader2, Pencil, Play, Square, TerminalSquare, Trash2, X } from "lucide-react";
 import { NotebookCodePreview } from "../notebook/NotebookCodePreview";
 import { NotebookMimeOutput } from "../notebook/NotebookMimeOutput";
-import { newNotebookCellId, type NotebookOutput } from "../notebook/notebook-model";
+import { newNotebookCellId, type NotebookOutput } from "../../lib/notebook/notebook-model";
 import { StoredOutputs } from "../notebook/NotebookOutputs";
 import { cn } from "../../lib/ui";
 
