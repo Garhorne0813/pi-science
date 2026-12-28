@@ -70,7 +70,7 @@
 ## 第五批改动
 
 - 共用 DOI 和 arXiv 的来源标识及快照版本解析。Memory 的引文证据从工作区已缓存的全文固定版本和摘要，验证时读取对应的已记录版本。全文供应商仍按各自支持的格式取回材料。
-- 已发布产物和 Workbench 使用显式的路径与摘要引用。产物读取要求对应的不可变内容存在；历史内容缺失时可通过重新发布已有原始文件生成快照。
+- 已发布产物和 Workbench 使用显式的路径与摘要引用。历史清单缺少快照时，首次读取会在工作区路径和发布摘要校验通过后，将原始字节固化为不可变快照。
 - Job 和 Notebook 共用环境解析。移除 Job 文件账本和环境 JSON 注册表，统一由 SQLite 保存。未启动即结束的 Job 仍会出现在 Execution Ledger；新迁移修补旧投影中的空启动时间字段。Kernel 因客户端断开取消时，在同一 Ledger 中记录取消结果。
 - 删除无调用方的 `PI_SCIENCE_NODE_COMPUTE` 和 `PI_SCIENCE_NODE_WORKSPACES`。仍控制实际路由注册的开关继续生效。
 - FileBrowser 拆分可复用的文件树投影、文件操作和上传生命周期。FilePreviewInspector 的历史与对比共用一个面板状态。Workbench 的 viewer 探测、休眠与重新加载由面板组件管理。

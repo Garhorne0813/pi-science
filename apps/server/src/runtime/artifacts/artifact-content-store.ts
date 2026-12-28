@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import {
   copyFile,
   link,
@@ -10,10 +10,11 @@ import {
   writeFile,
   type FileHandle,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { isArtifactSurfaceablePath } from "./artifact-surface-policy.js";
 import { metadataRoot, readJsonLines, workspaceFile } from "../../storage/persistence.js";
-import { validateWorkspaceCwd } from "../../security/workspace-security.js";
+import { resolveWorkspaceFile, validateWorkspaceCwd } from "../../security/workspace-security.js";
 
 export interface ImmutableFileReference {
   path: string;
@@ -77,6 +78,21 @@ async function existingSnapshotValid(path: string, expectedSha256: string): Prom
   }
 }
 
+async function openRegularFile(file: string) {
+  const lexical = await lstat(file, { bigint: true });
+  if (!lexical.isFile()) throw new Error("Expected a regular file");
+  const handle = await open(file, "r");
+  try {
+    const info = await handle.stat({ bigint: true });
+    if (!info.isFile() || lexical.ino !== info.ino || lexical.dev !== info.dev)
+      throw new Error("File replaced");
+    return { handle, info };
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
 // Cache only immutable snapshots. Verify and serve through the same descriptor.
 // Positional reads leave its cursor at zero for readFile and range consumers.
 const verified = new Map<string, string>();
@@ -85,13 +101,8 @@ async function verifiedFile(
   path: string,
   sha256: string,
 ): Promise<ResolvedArtifactContent> {
-  const lexical = await lstat(file, { bigint: true });
-  if (!lexical.isFile()) throw new Error("Expected a regular file");
-  const handle = await open(file, "r");
+  const { handle, info } = await openRegularFile(file);
   try {
-    const info = await handle.stat({ bigint: true });
-    if (!info.isFile() || lexical.ino !== info.ino || lexical.dev !== info.dev)
-      throw new Error("File replaced");
     const identity = (s: typeof info) =>
       [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs, sha256].join(":");
     const key = identity(info);
@@ -141,6 +152,14 @@ export async function persistArtifactFile(
   sourcePath: string,
   expectedSha256: string,
 ): Promise<void> {
+  await captureArtifactFile(cwd, expectedSha256, (temporary) => copyFile(sourcePath, temporary));
+}
+
+async function captureArtifactFile(
+  cwd: string,
+  expectedSha256: string,
+  capture: (temporary: string) => Promise<void>,
+): Promise<void> {
   const sha256 = expectedSha256.toLowerCase();
   if (!SHA256_RE.test(sha256)) throw new Error("Invalid artifact SHA-256");
   const directory = await artifactContentDirectory(cwd);
@@ -148,7 +167,7 @@ export async function persistArtifactFile(
   if (await existingSnapshotValid(destination, sha256)) return;
   const temporary = join(directory, `.${sha256}.${process.pid}.${randomUUID()}.tmp`);
   try {
-    await copyFile(sourcePath, temporary);
+    await capture(temporary);
     if ((await sha256File(temporary)) !== sha256)
       throw new Error("Artifact changed while its immutable content was being captured");
     await installSnapshot(directory, temporary, sha256);
@@ -178,7 +197,7 @@ export async function persistArtifactBytes(
   }
 }
 
-/** Resolve only bytes captured for the published path and digest. */
+/** Materialize a missing published snapshot from its original bytes on first read. */
 export async function resolveArtifactContent(
   cwd: string,
   reference: ImmutableFileReference,
@@ -199,10 +218,38 @@ export async function resolveArtifactContent(
   // Use the matched manifest values below, rather than request values. Apart
   // from making the trust boundary explicit, this prevents a request path or
   // hash from becoming a filesystem path even after validation.
-  return resolveSnapshot(workspace, {
+  const published = {
     path: manifest.path!,
     sha256: manifest.sha256!.toLowerCase(),
+  };
+  try {
+    return await resolveSnapshot(workspace, published);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+
+  let lexical = workspace;
+  for (const part of published.path.split("/")) {
+    lexical = join(lexical, part);
+    if ((await lstat(lexical)).isSymbolicLink())
+      throw new Error("Symlinks are not available for automatic artifact preview");
+  }
+  const source = await resolveWorkspaceFile(workspace, published.path);
+  if (relative(lexical, source) !== "") throw new Error("Artifact path changed");
+  await captureArtifactFile(workspace, published.sha256, async (temporary) => {
+    const { handle } = await openRegularFile(source);
+    try {
+      if (relative(source, await resolveWorkspaceFile(workspace, published.path)) !== "")
+        throw new Error("Artifact path changed");
+      await pipeline(
+        handle.createReadStream({ autoClose: false }),
+        createWriteStream(temporary, { flags: "wx" }),
+      );
+    } finally {
+      await handle.close();
+    }
   });
+  return resolveSnapshot(workspace, published);
 }
 
 /** Use only a reference already authorized for this workspace. */

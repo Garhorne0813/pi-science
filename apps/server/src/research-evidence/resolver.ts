@@ -130,9 +130,20 @@ export async function resolveWorkspaceEvidence(
           "conflict",
           "Citation source requires a recorded version and digest",
         );
-      const snapshot = source.version
-        ? await readRecordedCitationSnapshot(cwd, ref, source.version)
-        : await readFullTextSnapshot(cwd, ref.kind, ref.id, ref.requested_version);
+      let snapshot;
+      try {
+        snapshot = source.version
+          ? await readRecordedCitationSnapshot(cwd, ref, source.version, true)
+          : await readFullTextSnapshot(cwd, ref.kind, ref.id, ref.requested_version, true);
+      } catch (cause) {
+        throw new EvidenceResolutionError(
+          "unavailable",
+          "Citation snapshot could not be verified",
+          {
+            cause,
+          },
+        );
+      }
       const version = snapshot && snapshotIdOf(snapshot);
       if (snapshot?.state !== "available" || !snapshot.content_sha256 || !version)
         throw new StaleEvidenceError(

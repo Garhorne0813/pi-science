@@ -645,10 +645,15 @@ describe("agent-core managed MCP tools", () => {
     20_000,
   );
 
-  it("uses the checked HTTP transport for a managed local endpoint", async () => {
+  it("retries failed discovery on the same revision using the checked HTTP transport", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "pi-science-core-mcp-http-"));
     const serverErrors: string[] = [];
+    let available = false;
     const http = createServer((request, response) => {
+      if (!available) {
+        response.writeHead(503).end();
+        return;
+      }
       void (async () => {
         const server = new McpServer({ name: "http-test", version: "1" });
         server.registerTool(
@@ -694,11 +699,16 @@ describe("agent-core managed MCP tools", () => {
       mcp = await AgentMcpTools.open(cwd, new InteractionBridge(() => undefined), {
         PATH: process.env.PATH ?? "",
       });
+      expect(mcp.diagnostics).toHaveLength(1);
+      expect(mcp.tools).toEqual([]);
+      available = true;
+      expect(await mcp.refresh()).toBe(true);
       expect({ diagnostics: mcp.diagnostics, serverErrors }).toEqual({
         diagnostics: [],
         serverErrors: [],
       });
       expect(mcp.tools.map((tool) => tool.name)).toEqual(["mcp__remote__echo"]);
+      expect(await mcp.refresh()).toBe(false);
       const result = await mcp.tools[0]!.execute(
         "call-1",
         { value: "over HTTP" },

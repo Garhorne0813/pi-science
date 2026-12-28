@@ -226,10 +226,15 @@ export class AgentMcpTools {
     }));
     const changed =
       wanted.length !== this.entries.size ||
-      wanted.some(({ name, revision }) => this.entries.get(name)?.revision !== revision);
+      wanted.some(({ name, revision }) => {
+        const entry = this.entries.get(name);
+        return entry?.revision !== revision || entry.diagnostic !== undefined;
+      });
     if (!changed) return false;
     const revisions = new Map(wanted.map(({ name, revision }) => [name, revision]));
-    await this.retireEntries((name, entry) => revisions.get(name) !== entry.revision);
+    await this.retireEntries(
+      (name, entry) => revisions.get(name) !== entry.revision || entry.diagnostic !== undefined,
+    );
     signal?.throwIfAborted();
     if (generation !== this.retirementGeneration) return this.refresh(signal);
     const connect = this.connectProjected;

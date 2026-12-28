@@ -15,6 +15,7 @@
  * are never collapsed into "this paper does not exist".
  */
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { constants as zlibConstants, inflateRawSync, inflateSync } from "node:zlib";
 import { snapshotIdOf, type FullTextRef } from "./citation-source.js";
 import {
@@ -153,8 +154,28 @@ async function readSnapshotFile(
   path: string,
   kind: FullTextRef["kind"],
   id: string,
+  strict = false,
 ): Promise<FullTextSnapshot | null> {
-  const raw = await readJson<Record<string, unknown> | null>(path, null);
+  let raw: Record<string, unknown> | null;
+  if (strict) {
+    try {
+      raw = JSON.parse(await readFile(path, "utf8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+    if (
+      !raw ||
+      typeof raw.kind !== "string" ||
+      typeof raw.id !== "string" ||
+      !STATES.includes(raw.state as FullTextState) ||
+      (raw.state === "available" && typeof raw.content_sha256 !== "string")
+    ) {
+      throw new Error("Invalid citation snapshot");
+    }
+  } else {
+    raw = await readJson<Record<string, unknown> | null>(path, null);
+  }
   if (!raw || raw.kind !== kind || raw.id !== id || !STATES.includes(raw.state as FullTextState))
     return null;
   const sections = Array.isArray(raw.sections)
@@ -208,11 +229,13 @@ export async function readFullTextSnapshot(
   kind: FullTextRef["kind"],
   id: string,
   requestedVersion: string | null = null,
+  strict = false,
 ): Promise<FullTextSnapshot | null> {
   const snapshot = await readSnapshotFile(
     fullTextSnapshotPath(cwd, kind, id, requestedVersion),
     kind,
     id,
+    strict,
   );
   return snapshot && (snapshot.requested_version ?? null) === requestedVersion ? snapshot : null;
 }
@@ -875,9 +898,15 @@ export async function readFullTextVersion(
   kind: FullTextRef["kind"],
   id: string,
   snapshotId: string,
+  strict = false,
 ): Promise<FullTextSnapshot | null> {
   if (!/^[a-f0-9]{24}$/.test(snapshotId)) return null;
-  const snapshot = await readSnapshotFile(fullTextVersionPath(cwd, kind, id, snapshotId), kind, id);
+  const snapshot = await readSnapshotFile(
+    fullTextVersionPath(cwd, kind, id, snapshotId),
+    kind,
+    id,
+    strict,
+  );
   return snapshot && snapshotIdOf(snapshot) === snapshotId ? snapshot : null;
 }
 
@@ -905,9 +934,22 @@ export async function readRecordedCitationSnapshot(
   cwd: string,
   ref: FullTextRef,
   snapshotId: string,
+  strict = false,
 ): Promise<FullTextSnapshot | null> {
-  const current = await readFullTextSnapshot(cwd, ref.kind, ref.id, ref.requested_version);
+  let currentReadError: unknown;
+  const current = await readFullTextSnapshot(
+    cwd,
+    ref.kind,
+    ref.id,
+    ref.requested_version,
+    strict,
+  ).catch((error: unknown) => {
+    currentReadError = error;
+    return null;
+  });
   if (current && snapshotIdOf(current) === snapshotId) return current;
-  const snapshot = await readFullTextVersion(cwd, ref.kind, ref.id, snapshotId);
-  return snapshot?.requested_version === ref.requested_version ? snapshot : null;
+  const snapshot = await readFullTextVersion(cwd, ref.kind, ref.id, snapshotId, strict);
+  if (snapshot?.requested_version === ref.requested_version) return snapshot;
+  if (currentReadError) throw currentReadError;
+  return null;
 }
