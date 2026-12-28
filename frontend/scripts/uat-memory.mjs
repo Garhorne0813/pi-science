@@ -112,7 +112,7 @@ try {
   await editor.press("Control+Enter");
   await button(note, "Use the Okabe–Ito plot palette.").waitFor();
 
-  const search = page.getByRole("searchbox", { name: "Search memories" });
+  const search = page.getByRole("searchbox", { name: "Search research memory" });
   await search.fill("Okabe");
   await checkCount(page, 1);
   await search.fill("");

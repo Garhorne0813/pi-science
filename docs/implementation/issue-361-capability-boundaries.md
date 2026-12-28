@@ -81,3 +81,5 @@
 | 环境 registry 文件行数 | 89 | 25 |
 | FileBrowser 行数 | 1,370 | 1,226 |
 | Workbench 组件行数 | 840 | 693 |
+
+第五批的 Memory、Notebook 和 Workbench 浏览器验收通过。Notebook 在隔离的本地验收服务中使用预置 Python 环境，两次执行共享同一个 Kernel，关闭预览后 Kernel 继续存活。Workbench 在实时文件变更后仍读取 Board 固定的数据版本。SSE 连接预算、Linux Bubblewrap 和 CodeQL 通过；CodeQL 对 PR 无新增告警。

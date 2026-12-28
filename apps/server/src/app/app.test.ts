@@ -691,6 +691,9 @@ describe("Node control plane", () => {
       await mkdir(join(cwd, ".pi-science"));
       vi.stubEnv("PI_SCIENCE_HOME", join(cwd, "state"));
       const modules = kernelModules();
+      vi.spyOn(modules.environments, "ensure").mockImplementation((path) =>
+        modules.environments.status(path),
+      );
       const fallback = new AbortController();
       let executionSignal: AbortSignal | undefined;
       const kernels = {
