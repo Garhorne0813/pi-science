@@ -544,7 +544,11 @@ test.describe("touch file tree", () => {
       await page.getByRole("button", { name: "Show file tree", exact: true }).tap();
       const tree = page.getByRole("tree", { name: "Drop files here to upload to the workspace root" });
       for (const path of ["p", "p/q", "p/q/r"]) await row(tree, path).tap();
+      // The last tap starts an asynchronous listing. Wait until it is rendered
+      // before scrolling, otherwise the browser clamps scrollTop to the old height.
+      await expect(row(tree, "p/q/r/sample-0000.txt")).toBeVisible();
       const scroller = tree.locator('[data-virtuoso-scroller="true"]');
+      await expect.poll(() => scroller.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThanOrEqual(44 * 30);
       await scrollTree(scroller, 44 * 30);
       await expect(sticky(tree)).toHaveCount(2);
       await expect(sticky(tree).last()).toHaveAttribute("data-file-tree-sticky", "p/q");
