@@ -67,7 +67,17 @@
 - 子智能体调度直接使用已解析的任务记录。沙箱签发 grant 时先检查父级目录范围，再解析目录；解析后路径改变时按实际路径重新确认权限。持久化 grant 只接受当前格式。
 - ProjectsLayout 将跨工作区的检查器关闭流程交给独立 hook。离开工作区时由同一个 Router blocker 协调页面确认、保存、丢弃与取消。
 
-## 后续批次
+## 第五批改动
 
-- 收敛科研来源提供者的身份和版本策略，提取 Kernel 与 Job 共用的执行请求流程。
-- 拆分 FileBrowser 的文件树与文件操作、FilePreviewInspector 的版本与溯源。
+- 共用 DOI 和 arXiv 的来源标识及快照版本解析。Memory 的引文证据从工作区已缓存的全文固定版本和摘要，验证时读取对应的已记录版本。全文供应商仍按各自支持的格式取回材料。
+- 已发布产物和 Workbench 使用显式的路径与摘要引用。产物读取要求对应的不可变内容存在；历史内容缺失时可通过重新发布已有原始文件生成快照。
+- Job 和 Notebook 共用环境解析。移除 Job 文件账本和环境 JSON 注册表，统一由 SQLite 保存。未启动即结束的 Job 仍会出现在 Execution Ledger；新迁移修补旧投影中的空启动时间字段。Kernel 因客户端断开取消时，在同一 Ledger 中记录取消结果。
+- 删除无调用方的 `PI_SCIENCE_NODE_COMPUTE` 和 `PI_SCIENCE_NODE_WORKSPACES`。仍控制实际路由注册的开关继续生效。
+- FileBrowser 拆分可复用的文件树投影、文件操作和上传生命周期。FilePreviewInspector 的历史与对比共用一个面板状态。Workbench 的 viewer 探测、休眠与重新加载由面板组件管理。
+
+| 入口 | 第四批末 `81714f6d` | 第五批 |
+| --- | ---: | ---: |
+| JobCoordinator 所在文件行数 | 1,155 | 826 |
+| 环境 registry 文件行数 | 89 | 25 |
+| FileBrowser 行数 | 1,370 | 1,226 |
+| Workbench 组件行数 | 840 | 693 |

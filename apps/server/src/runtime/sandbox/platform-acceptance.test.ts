@@ -1337,6 +1337,7 @@ catch(error) { let message=''; for(let cause=error;cause;cause=cause.cause) mess
       resolveExecutionEnvironment: async () => ({ variables: { PATH: "/usr/bin:/bin" } }),
     });
     try {
+      await state.start();
       const record = await jobs.submit(cwd, {
         command: ["/bin/bash", "-c", "test ! -r /etc/passwd && echo job-isolated"],
         env: { PI_SCIENCE_EXECUTION_MODE: "trusted-host" },

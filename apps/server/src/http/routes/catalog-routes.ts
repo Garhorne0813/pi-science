@@ -17,7 +17,7 @@ import {
   probeComputeMachine,
   type ComputeProbeInput,
 } from "../../runtime/workspace/compute-probe.js";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { configPath, readJson, workspaceFile, writeJsonAtomic } from "../../storage/persistence.js";
 import { SettingsStore } from "../../storage/settings-store.js";
@@ -140,20 +140,19 @@ function registerRoutes(
   app.post("/api/skills/validate", async (request, reply) => {
     const root = await requireQueryWorkspace(request.query);
     const pathValue = (request.query as { path?: string }).path;
-    let target = pathValue
+    const candidate = pathValue
       ? isAbsolute(pathValue) || pathValue.startsWith("~/") || pathValue.startsWith("~\\")
         ? expandUserPath(pathValue)
         : resolve(root, pathValue)
       : join(root, ".pi", "skills");
-    if (!pathIsInside(root, target, true)) {
-      // The requested cwd was already validated against the workspace. A
-      // client may still use that spelling for its absolute paths.
-      const requestedRoot = resolve(queryString(request.query, "cwd", "."));
-      if (!pathIsInside(requestedRoot, target, true)) {
-        return reply.code(403).send({ error: "Skill path must remain inside the workspace" });
-      }
-      target = join(root, relative(requestedRoot, target));
+    const requestedRoot = pathIsInside(root, candidate, true)
+      ? root
+      : resolve(queryString(request.query, "cwd", "."));
+    const suffix = relative(requestedRoot, candidate);
+    if (isAbsolute(suffix) || suffix === ".." || suffix.startsWith(".." + sep)) {
+      return reply.code(403).send({ error: "Skill path must remain inside the workspace" });
     }
+    let target = join(root, suffix);
     try {
       const info = await stat(target);
       target = info.isFile() ? dirname(await realpath(target)) : await realpath(target);

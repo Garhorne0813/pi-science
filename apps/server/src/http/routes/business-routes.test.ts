@@ -2478,6 +2478,7 @@ describe("native control-plane business routes", () => {
   });
 
   it("rejects job path traversal and preserves cancellation", async () => {
+    vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "trusted-host");
     const cwd = await workspace();
     const app = buildApp(config());
     apps.push(app);
@@ -2491,7 +2492,7 @@ describe("native control-plane business routes", () => {
       method: "POST",
       url: `/api/jobs?cwd=${encodeURIComponent(cwd)}`,
       payload: {
-        command: [process.execPath, "-e", "setTimeout(() => process.stdout.write('late'), 500)"],
+        command: [process.execPath, "-e", "setInterval(() => {}, 1000)"],
         requirement: { timeout_seconds: 10 },
       },
     });
@@ -2523,7 +2524,7 @@ describe("native control-plane business routes", () => {
         })
       ).json();
       if (!["pending", "running"].includes(current.status)) {
-        expect(current.status).toBe("cancelled");
+        expect(current.status, current.stderr).toBe("cancelled");
         expect(current).not.toHaveProperty("ownership");
         return;
       }

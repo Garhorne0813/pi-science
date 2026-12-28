@@ -27,7 +27,7 @@ async function api(endpoint, init) {
 
 
 async function seedWorkspace() {
-  await mkdir(workspace, { recursive: true });
+  await mkdir(path.join(workspace, ".pi-science"), { recursive: true });
   await writeFile(path.join(workspace, "analysis.ipynb"), JSON.stringify({
     cells: [
       { cell_type: "markdown", metadata: {}, source: ["# Notebook UI UAT"] },
@@ -78,9 +78,9 @@ async function run() {
     if (message.type() === "error") runtimeErrors.push(message.text());
   });
   try {
-    const route = `/workspace/${encodeURIComponent(workspace)}/notebooks`;
+    const route = `/workspace/${encodeURIComponent(cwd)}/files?type=notebook`;
     await page.goto(`${frontend}${route}`, { waitUntil: "networkidle" });
-    await page.getByRole("heading", { name: "Notebooks", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "Files", exact: true }).waitFor();
     await page.getByRole("button", { name: /analysis\.ipynb/ }).click();
     await page.getByText("Notebook UI UAT").waitFor();
     await page.getByText("stored output").waitFor();

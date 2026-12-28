@@ -725,7 +725,7 @@ describe("Node control plane", () => {
               const [finished] = await modules.executions.list(cwd);
               expect(finished).toMatchObject({
                 execution_id: running?.execution_id,
-                status: "interrupted",
+                status: "cancelled",
                 result: { error: "KeyboardInterrupt", stdout_preview: "partial\n" },
               });
             },
