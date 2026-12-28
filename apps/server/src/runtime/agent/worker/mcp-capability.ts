@@ -47,7 +47,8 @@ export class McpCapability {
   async seedDiscovery(hasLaneConfiguration: boolean) {
     // Hidden tasks can pre-create the session file. Only a new lane opts into
     // all initially discovered tools, including if it closes before its first prompt.
-    if (!hasLaneConfiguration) await this.session.setValue(initialMcpDiscovery, true, context);
+    if (!hasLaneConfiguration && this.options.delegatedAgent === undefined)
+      await this.session.setValue(initialMcpDiscovery, true, context);
   }
 
   keepsSelection(name: string) {
@@ -147,16 +148,26 @@ export class McpCapability {
       const selected = current.configuration.activeToolNames.filter(
         (name) => !isMcpTool(name) || discoveredNames.has(name),
       );
-      const catalog = (await this.session.getValue(catalogToolNames, context))?.value;
-      if ((await this.session.getValue(initialMcpDiscovery, context))?.value) {
-        selected.push(...discoveredNames);
-      } else if (catalog && !this.options.delegatedAgent) {
-        const known = new Set(catalog);
-        selected.push(...[...discoveredNames].filter((name) => !known.has(name)));
+      const delegated = this.options.delegatedAgent !== undefined;
+      if (delegated) {
+        // The task's admitted tools survive an empty discovery and a worker restart.
+        selected.push(
+          ...(this.options.allowedTools ?? []).filter((name) => discoveredNames.has(name)),
+        );
+      } else {
+        const catalog = (await this.session.getValue(catalogToolNames, context))?.value;
+        if ((await this.session.getValue(initialMcpDiscovery, context))?.value) {
+          selected.push(...discoveredNames);
+        } else if (catalog) {
+          const known = new Set(catalog);
+          selected.push(...[...discoveredNames].filter((name) => !known.has(name)));
+        }
       }
       await lane.setActiveTools([...new Set(selected)], context);
-      await this.session.setValue(catalogToolNames, [...discoveredNames], context);
-      await this.session.setValue(initialMcpDiscovery, false, context);
+      if (!delegated) {
+        await this.session.setValue(catalogToolNames, [...discoveredNames], context);
+        await this.session.setValue(initialMcpDiscovery, false, context);
+      }
       signal.throwIfAborted();
       this.appliedCatalogEpoch = epoch;
     } catch (error) {

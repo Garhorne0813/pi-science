@@ -11,6 +11,7 @@ import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Type } from "typebox";
 import {
   BACKGROUND_CONTEXT,
   setValue,
@@ -2723,6 +2724,69 @@ it.each([false, true])(
       ),
     ).toEqual(["mcp__papers__search"]);
   },
+);
+
+it.each([false, true])(
+  "restores only admitted delegated MCP tools after failed discovery (reopen: %s)",
+  async (reopen) => {
+    const allowed = "mcp__papers__search";
+    const denied = "mcp__papers__delete";
+    const delegation = { delegatedAgent: "reviewer", allowedTools: [allowed] };
+    const { instance, parts } = await runtime(undefined, delegation);
+    const catalog = new AgentMcpTools();
+    catalog.diagnostics.push("papers: discovery failed (HTTP 503)");
+    const open = vi.spyOn(AgentMcpTools, "open").mockResolvedValue(catalog);
+    await ensureMcp(instance);
+    expect(await instance.command("get_state", {})).toMatchObject({
+      data: { activeTools: [], mcpDiagnostics: catalog.diagnostics },
+    });
+
+    const recovered = new AgentMcpTools();
+    const template = {
+      name: allowed,
+      label: "Search",
+      description: "Search papers",
+      parameters: Type.Object({}),
+      execute: vi.fn(),
+    };
+    recovered.tools.push(template, { ...template, name: denied });
+    let worker = instance;
+    let harness = parts.harness;
+    if (reopen) {
+      await instance.close();
+      open.mockResolvedValue(recovered);
+      worker = await SessionRuntime.open(
+        {
+          cwd: parts.executionEnv.cwd,
+          sessionsRoot: join(parts.executionEnv.cwd, ".pi-science", "agent-sessions"),
+          sessionId: instance.sessionId,
+          model: { provider: "openai", modelId: "gpt-4.1-mini" },
+          ...delegation,
+        },
+        () => {},
+        (error) => {
+          throw error;
+        },
+      );
+      runtimes.push(worker);
+      harness = (worker as unknown as { harness: AgentHarness }).harness;
+      expect(worker.sessionId).toBe(instance.sessionId);
+      expect(await worker.command("get_state", {})).toMatchObject({ data: { activeTools: [] } });
+    } else {
+      vi.spyOn(catalog, "refresh").mockImplementationOnce(async () => {
+        catalog.tools.push(...recovered.tools);
+        catalog.diagnostics.length = 0;
+        return true;
+      });
+    }
+
+    await ensureMcp(worker);
+    expect(await worker.command("get_state", {})).toMatchObject({
+      data: { activeTools: [allowed], mcpDiagnostics: [] },
+    });
+    expect((await harness.getTools(context)).map(({ name }) => name)).toEqual([allowed]);
+  },
+  20_000,
 );
 
 it("retains new-session MCP defaults when closed before the first discovery", async () => {
