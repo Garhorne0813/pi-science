@@ -74,7 +74,7 @@ export class BackgroundExecutions {
   constructor(
     cwd: string,
     sessionId: string,
-    private readonly activity: (running: boolean, notifications: boolean) => void,
+    private readonly activity: (running: boolean, notifications: boolean, ready: boolean) => void,
     private readonly wake: () => void,
   ) {
     this.directory = workspaceFile(cwd, `agent-executions/${digest(sessionId)}`);
@@ -85,7 +85,11 @@ export class BackgroundExecutions {
   }
 
   private publishActivity(): void {
-    this.activity(this.active.size > 0, this.notifications.size > 0);
+    this.activity(
+      this.active.size > 0,
+      this.notifications.size > 0,
+      this.notifications.size > this.deferred.size,
+    );
   }
 
   readonly ready = (invocationId: string): void => {
@@ -150,6 +154,7 @@ export class BackgroundExecutions {
 
   deferNotification(id: string): void {
     this.deferred.add(id);
+    this.publishActivity();
   }
 
   async acknowledgeNotification(id: string, collectingOperation?: string): Promise<void> {

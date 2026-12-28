@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   captureExecutionOutputs,
-  snapshotExecutionBaseline,
+  type snapshotExecutionBaseline,
 } from "../artifacts/execution-output-evidence.js";
 import type { ExecutionRepository } from "../executions/execution-repository.js";
 import { ownerProcessIdentity } from "../jobs/job-lease-manager.js";
@@ -73,10 +73,7 @@ export async function startKernelExecution(
       ...(body.kernel_instance_id ? { kernel_instance_id: body.kernel_instance_id } : {}),
     },
   });
-  return {
-    baseline: await snapshotExecutionBaseline(executions, cwd, policy, execution.execution_id),
-    execution,
-  };
+  return execution;
 }
 
 export function captureKernelOutputs(

@@ -1,3 +1,4 @@
+import { snapshotExecutionBaseline } from "../../runtime/artifacts/execution-output-evidence.js";
 import {
   captureKernelOutputs,
   executeCellRequestSchema,
@@ -146,17 +147,44 @@ export function registerKernelExecutionRoutes(
       config.upstreamTimeoutMs,
       (body.timeout_seconds ?? 120) * 1_000 + 5_000,
     );
-    const { baseline, execution } = await startKernelExecution(
-      executions,
-      cwd,
-      body,
-      policy,
-      environment,
-      kernelTimeoutMs,
-      request.id,
-    );
-    if (stream) reply.hijack();
+    let execution: Awaited<ReturnType<typeof startKernelExecution>> | undefined;
+    let baseline: Awaited<ReturnType<typeof snapshotExecutionBaseline>> | undefined;
+    let streaming = false;
+    let evidenceAttempted = false;
+    const capture = async () => {
+      if (!execution || !baseline || evidenceAttempted) return undefined;
+      evidenceAttempted = true;
+      return captureKernelOutputs(
+        executions,
+        cwd,
+        baseline,
+        execution.execution_id,
+        body,
+        app.log,
+        policy,
+      ).catch((error: unknown) => {
+        app.log.warn(
+          { err: error, execution_id: execution?.execution_id },
+          "Kernel output evidence capture failed",
+        );
+        return undefined;
+      });
+    };
     try {
+      execution = await startKernelExecution(
+        executions,
+        cwd,
+        body,
+        policy,
+        environment,
+        kernelTimeoutMs,
+        request.id,
+      );
+      baseline = await snapshotExecutionBaseline(executions, cwd, policy, execution.execution_id);
+      if (stream) {
+        reply.hijack();
+        streaming = true;
+      }
       if (stream) {
         reply.raw.writeHead(200, {
           "content-type": "application/x-ndjson; charset=utf-8",
@@ -195,15 +223,7 @@ export function registerKernelExecutionRoutes(
             }
           : {}),
       });
-      const outputEvidence = await captureKernelOutputs(
-        executions,
-        cwd,
-        baseline,
-        execution.execution_id,
-        body,
-        app.log,
-        policy,
-      );
+      const outputEvidence = await capture();
       const error = result.error;
       await executions.finish(cwd, execution.execution_id, {
         status: result.interrupted ? "interrupted" : result.ok ? "succeeded" : "failed",
@@ -217,22 +237,22 @@ export function registerKernelExecutionRoutes(
           mime: result.mime,
           outputs: result.outputs ?? [],
           ...(error ? { error } : {}),
-          ...(outputEvidence.failures.length > 0
+          ...(outputEvidence?.failures.length
             ? { artifact_publish_errors: outputEvidence.failures }
             : {}),
-          ...(outputEvidence.attributionSkipped
+          ...(outputEvidence?.attributionSkipped
             ? { artifact_attribution_skipped: outputEvidence.attributionSkipped }
             : {}),
         },
-        files: outputEvidence.files,
-        artifacts: outputEvidence.artifacts,
+        files: outputEvidence?.files,
+        artifacts: outputEvidence?.artifacts,
       });
       if (!stream)
         return reply.send(
           withExecutionId(
             {
               ...result,
-              ...(outputEvidence.failures.length > 0
+              ...(outputEvidence?.failures.length
                 ? { artifact_publish_errors: outputEvidence.failures }
                 : {}),
             },
@@ -244,7 +264,7 @@ export function registerKernelExecutionRoutes(
           JSON.stringify({
             type: "result",
             ...result,
-            ...(outputEvidence.failures.length > 0
+            ...(outputEvidence?.failures.length
               ? { artifact_publish_errors: outputEvidence.failures }
               : {}),
             execution_id: execution.execution_id,
@@ -260,45 +280,38 @@ export function registerKernelExecutionRoutes(
         : error instanceof Error
           ? error.message
           : "kernel unavailable";
-      const outputEvidence = await captureKernelOutputs(
-        executions,
-        cwd,
-        baseline,
-        execution.execution_id,
-        body,
-        app.log,
-        policy,
-      );
-      await executions.finish(cwd, execution.execution_id, {
-        status: timedOut ? "timed_out" : "failed",
-        producer: "node-kernel-gateway",
-        result: {
-          ok: false,
-          error: message,
-          ...(outputEvidence.failures.length > 0
-            ? { artifact_publish_errors: outputEvidence.failures }
-            : {}),
-          ...(outputEvidence.attributionSkipped
-            ? { artifact_attribution_skipped: outputEvidence.attributionSkipped }
-            : {}),
-        },
-        files: outputEvidence.files,
-        artifacts: outputEvidence.artifacts,
-      });
-      if (!stream)
+      const outputEvidence = await capture();
+      if (execution)
+        await executions.finish(cwd, execution.execution_id, {
+          status: timedOut ? "timed_out" : "failed",
+          producer: "node-kernel-gateway",
+          result: {
+            ok: false,
+            error: message,
+            ...(outputEvidence?.failures.length
+              ? { artifact_publish_errors: outputEvidence.failures }
+              : {}),
+            ...(outputEvidence?.attributionSkipped
+              ? { artifact_attribution_skipped: outputEvidence.attributionSkipped }
+              : {}),
+          },
+          files: outputEvidence?.files,
+          artifacts: outputEvidence?.artifacts,
+        });
+      if (!streaming)
         return reply
           .code(timedOut ? 504 : 500)
-          .send({ error: message, execution_id: execution.execution_id, request_id: request.id });
+          .send({ error: message, execution_id: execution?.execution_id, request_id: request.id });
       if (!reply.raw.destroyed) {
         reply.raw.write(
           JSON.stringify({
             type: "result",
             ok: false,
             error: message,
-            ...(outputEvidence.failures.length > 0
+            ...(outputEvidence?.failures.length
               ? { artifact_publish_errors: outputEvidence.failures }
               : {}),
-            execution_id: execution.execution_id,
+            execution_id: execution?.execution_id,
           }) + "\n",
         );
         reply.raw.end();

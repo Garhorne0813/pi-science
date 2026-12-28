@@ -17,6 +17,7 @@ export type SessionLifecycleContext = Pick<
   | "hooks"
   | "live"
   | "manager"
+  | "notificationHandoffs"
   | "open"
   | "opening"
   | "recovering"
@@ -30,13 +31,47 @@ export type SessionLifecycleContext = Pick<
 
 type ReloadContext = Pick<
   SessionLifecycleContext,
-  "live" | "manager" | "open" | "stopping" | "stopForReload" | "withMutation"
+  | "live"
+  | "manager"
+  | "notificationHandoffs"
+  | "open"
+  | "stopping"
+  | "stopForReload"
+  | "withMutation"
 >;
 
 function sessionHasWork(context: Pick<SessionLifecycleContext, "manager">, item: Live): boolean {
   return (
     item.busy || Boolean(item.expectedOperationId) || context.manager.hasActiveTasks(item.runtime)
   );
+}
+
+function rememberNotificationHandoff(
+  context: Pick<SessionLifecycleContext, "notificationHandoffs">,
+  item: Live,
+): void {
+  if (!item.runtime.hasPendingExecutionNotifications) return;
+  const { cwd, sessionId, modelConfigRevision } = item.runtime;
+  context.notificationHandoffs.set(identity(cwd, sessionId), {
+    cwd,
+    sessionId,
+    config: item.config,
+    modelRevision: modelConfigRevision,
+  });
+}
+
+async function reopenNotificationHandoff(context: ReloadContext, key: string, revision: number) {
+  const handoff = context.notificationHandoffs.get(key);
+  if (!handoff || context.stopping || context.live.has(key) || handoff.modelRevision === revision)
+    return;
+  const reopened = await context.open(handoff.cwd, handoff.sessionId, handoff.config);
+  if (!("success" in reopened)) {
+    context.notificationHandoffs.delete(key);
+  } else if (reopened.code === "not_found") {
+    context.notificationHandoffs.delete(key);
+  } else if (!reopened.success) {
+    throw new Error(reopened.error ?? "Could not reopen session for background replies");
+  }
 }
 
 export async function finishPendingReload(context: ReloadContext, item: Live): Promise<void> {
@@ -50,8 +85,8 @@ export async function finishPendingReload(context: ReloadContext, item: Live): P
     !context.manager.hasActiveTasks(item.runtime, !refreshModel);
   if (!eligible(true)) return;
   await context.withMutation(cwd, sessionId, async () => {
-    const refreshModel =
-      item.runtime.modelConfigRevision !== new ModelConfigService().readSync().revision;
+    const revision = new ModelConfigService().readSync().revision;
+    const refreshModel = item.runtime.modelConfigRevision !== revision;
     if (!eligible(refreshModel)) return;
     // The task can release its notification hold just after admitting its
     // reply and before the worker publishes the operation-started event.
@@ -66,21 +101,31 @@ export async function finishPendingReload(context: ReloadContext, item: Live): P
     ) {
       const handoff = refreshModel && item.runtime.hasPendingExecutionNotifications;
       await context.stopForReload(item, handoff);
-      if (handoff && !context.stopping && context.live.get(key) !== item) {
-        const reopened = await context.open(cwd, sessionId, item.config);
-        if ("success" in reopened && !reopened.success)
-          throw new Error(reopened.error ?? "Could not reopen session for background replies");
-      }
+      if (handoff) await reopenNotificationHandoff(context, key, revision);
     }
   });
 }
 
 export async function reloadConfiguration(context: SessionLifecycleContext): Promise<void> {
   await Promise.allSettled(context.opening.values());
-  for (const item of [...context.live.values()]) {
-    item.restartPending = true;
-    await finishPendingReload(context, item);
-  }
+  const live = [...context.live.values()];
+  const revision = new ModelConfigService().readSync().revision;
+  const handoffs = [...context.notificationHandoffs];
+  const results = await Promise.allSettled([
+    ...live.map((item) => {
+      item.restartPending = true;
+      return finishPendingReload(context, item);
+    }),
+    ...handoffs
+      .filter(([key]) => !context.live.has(key))
+      .map(([key, handoff]) =>
+        context.withMutation(handoff.cwd, handoff.sessionId, () =>
+          reopenNotificationHandoff(context, key, revision),
+        ),
+      ),
+  ]);
+  const rejection = results.find((result) => result.status === "rejected");
+  if (rejection) throw rejection.reason;
 }
 
 export async function retireIdleWorker(
@@ -110,6 +155,7 @@ export async function retireIdleWorker(
         item.expectedOperationId
       )
         return false;
+      rememberNotificationHandoff(context, item);
       item.idlePhase = "retiring";
       item.suppressRecovery = true;
       context.events.expectExit(runtime);
@@ -131,6 +177,7 @@ export async function stopForReload(
     item.restartPending = true;
     return;
   }
+  rememberNotificationHandoff(context, item);
   item.restartPending = false;
   item.suppressRecovery = true;
   if (item.watchdog) clearTimeout(item.watchdog);
@@ -307,6 +354,7 @@ export async function deleteOnce(
   try {
     // Commit deletion before cleanup so a restart cannot rediscover the transcript.
     await context.registry.markDeleted(cwd, sessionId, path);
+    context.notificationHandoffs.delete(key);
     if (live) {
       live.suppressRecovery = true;
       context.events.expectExit(live.runtime);

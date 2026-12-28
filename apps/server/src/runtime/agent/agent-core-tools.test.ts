@@ -2302,112 +2302,140 @@ describe("background execution tools", () => {
     },
     35_000,
   );
-  it("retries an undelivered completion after a real credential replacement", async () => {
-    let taskId: string | undefined;
-    let oldFailures = 0;
-    let newReports = 0;
-    const fixture = await modelFixture((body, _index, authorization) => {
-      const latest = body.messages.findLastIndex((message) => message.role === "user");
-      const input = JSON.stringify(body.messages[latest]?.content);
-      const tools = body.messages.filter((message) => message.role === "tool");
-      if (!tools.length)
-        return {
-          name: "bash",
-          args: {
-            description: "Wait then record an output",
-            command:
-              "echo run >> runs.txt; while [ ! -f release ]; do sleep 0.02; done; echo report-value",
-            wait_seconds: 0,
-            timeout: 20,
-          },
-        };
-      if (!input.includes("Background execution finished.")) {
-        taskId = tools[0]!.content.match(/"task_id":"([a-f0-9]{64})"/)?.[1];
-        expect(taskId).toBeDefined();
-        return "Task started.";
+  it.each(["recover", "delete"])(
+    "allows %s with a deferred completion",
+    async (action) => {
+      let taskId: string | undefined;
+      let oldFailures = 0;
+      let newReports = 0;
+      const fixture = await modelFixture((body, _index, authorization) => {
+        const latest = body.messages.findLastIndex((message) => message.role === "user");
+        const input = JSON.stringify(body.messages[latest]?.content);
+        const tools = body.messages.filter((message) => message.role === "tool");
+        if (!tools.length)
+          return {
+            name: "bash",
+            args: {
+              description: "Wait then record an output",
+              command:
+                "echo run >> runs.txt; while [ ! -f release ]; do sleep 0.02; done; echo report-value",
+              wait_seconds: 0,
+              timeout: 20,
+            },
+          };
+        if (!input.includes("Background execution finished.")) {
+          taskId = tools[0]!.content.match(/"task_id":"([a-f0-9]{64})"/)?.[1];
+          expect(taskId).toBeDefined();
+          return "Task started.";
+        }
+        const collected = body.messages
+          .slice(latest + 1)
+          .some((message) => message.role === "tool");
+        if (!collected)
+          return { name: "execution_task", args: { action: "collect", task_id: taskId } };
+        expect(tools.at(-1)!.content).toContain("report-value");
+        if (authorization === "Bearer local-only") {
+          oldFailures++;
+          return { unauthorized: true };
+        }
+        expect(authorization).toBe("Bearer next-test-credential");
+        newReports++;
+        return "Task reported after credential replacement.";
+      });
+      const cwd = await realpath(fixture.cwd);
+      const { ConversationEventHub } = await import("../events/conversation-event-hub.js");
+      const { AgentCoreSessionService } = await import("./agent-core-session-service.js");
+      const service = new AgentCoreSessionService(new ConversationEventHub(), {
+        environment: async () => ({}),
+      });
+      cleanup.push(() => service.shutdownAll());
+      const created = await service.create(cwd, {
+        model: `${fixture.model.provider}/${fixture.model.modelId}`,
+        thinking: "off",
+        skills: [],
+        extensions: [],
+      });
+      if (!("id" in created)) throw new Error(created.error);
+      const runtime = service.liveRuntime(cwd)!;
+      expect(
+        await runHiddenPrompt(
+          runtime,
+          "Launch background work",
+          "retry-background",
+          Date.now() + 20_000,
+          approveBashOnce(runtime),
+        ),
+      ).toBe("Task started.");
+      await writeFile(join(cwd, "release"), "");
+      await vi.waitFor(
+        async () => {
+          expect(await runtime.sendCommand("get_state")).toMatchObject({
+            data: {
+              lastResult: { operationId: `background-execution-${taskId}`, status: "failed" },
+            },
+          });
+          expect(runtime.hasPendingExecutionNotifications).toBe(true);
+        },
+        { timeout: 10_000 },
+      );
+      await vi.waitFor(() => expect(runtime.hasReadyExecutionNotifications).toBe(false));
+      expect(oldFailures).toBeGreaterThan(0);
+      const modelConfig = new ModelConfigService();
+      if (action === "delete") {
+        expect(await service.delete(cwd, created.id)).toMatchObject({ success: true });
+        expect(service.liveRuntime(cwd)).toBeNull();
+        return;
       }
-      const collected = body.messages.slice(latest + 1).some((message) => message.role === "tool");
-      if (!collected)
-        return { name: "execution_task", args: { action: "collect", task_id: taskId } };
-      expect(tools.at(-1)!.content).toContain("report-value");
-      if (authorization === "Bearer local-only") {
-        oldFailures++;
-        return { unauthorized: true };
-      }
-      expect(authorization).toBe("Bearer next-test-credential");
-      newReports++;
-      return "Task reported after credential replacement.";
-    });
-    const cwd = await realpath(fixture.cwd);
-    const { ConversationEventHub } = await import("../events/conversation-event-hub.js");
-    const { AgentCoreSessionService } = await import("./agent-core-session-service.js");
-    const service = new AgentCoreSessionService(new ConversationEventHub(), {
-      environment: async () => ({}),
-    });
-    cleanup.push(() => service.shutdownAll());
-    const created = await service.create(cwd, {
-      model: `${fixture.model.provider}/${fixture.model.modelId}`,
-      thinking: "off",
-      skills: [],
-      extensions: [],
-    });
-    if (!("id" in created)) throw new Error(created.error);
-    const runtime = service.liveRuntime(cwd)!;
-    expect(
-      await runHiddenPrompt(
-        runtime,
-        "Launch background work",
-        "retry-background",
-        Date.now() + 20_000,
-        approveBashOnce(runtime),
-      ),
-    ).toBe("Task started.");
-    await writeFile(join(cwd, "release"), "");
-    await vi.waitFor(
-      async () => {
-        expect(await runtime.sendCommand("get_state")).toMatchObject({
-          data: { lastResult: { operationId: `background-execution-${taskId}`, status: "failed" } },
-        });
-        expect(runtime.hasPendingExecutionNotifications).toBe(true);
-      },
-      { timeout: 10_000 },
-    );
-    expect(oldFailures).toBeGreaterThan(0);
-    const modelConfig = new ModelConfigService();
-    const snapshot = await modelConfig.setCredential(
-      fixture.model.provider,
-      modelConfig.readSync().revision,
-      {
+      // A same-revision reload can retire the worker even if its durable reply
+      // was deferred. The next publication must still find the cold session.
+      await service.reloadConfiguration();
+      expect(service.liveRuntime(cwd)).toBeNull();
+      service.configureBeforeStart(async () => {
+        throw new Error("Injected Worker startup failure");
+      });
+      await modelConfig.setCredential(fixture.model.provider, modelConfig.readSync().revision, {
         source: "managed",
-        secret: "next-test-credential",
-      },
-    );
-    await service.reloadConfiguration();
-    await vi.waitFor(() =>
-      expect(service.liveRuntime(cwd)?.modelConfigRevision).toBe(snapshot.revision),
-    );
+        secret: "unready-test-credential",
+      });
+      await expect(service.reloadConfiguration()).rejects.toThrow();
+      expect(service.liveRuntime(cwd)).toBeNull();
+      service.configureBeforeStart(null);
+      const snapshot = await modelConfig.setCredential(
+        fixture.model.provider,
+        modelConfig.readSync().revision,
+        {
+          source: "managed",
+          secret: "next-test-credential",
+        },
+      );
+      await service.reloadConfiguration();
+      await vi.waitFor(() =>
+        expect(service.liveRuntime(cwd)?.modelConfigRevision).toBe(snapshot.revision),
+      );
 
-    const repository = new AgentSessionRepository();
-    await vi.waitFor(
-      async () => {
-        expect(await repository.messages(cwd, created.id)).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              role: "assistant",
-              content: expect.arrayContaining([
-                expect.objectContaining({ text: "Task reported after credential replacement." }),
-              ]),
-            }),
-          ]),
-        );
-        expect(service.liveRuntime(cwd)?.hasPendingExecutionNotifications).toBe(false);
-      },
-      { timeout: 10_000 },
-    );
-    expect(service.liveRuntime(cwd)?.modelConfigRevision).toBe(snapshot.revision);
-    expect(newReports).toBe(1);
-    expect(await readFile(join(cwd, "runs.txt"), "utf8")).toBe("run\n");
-  }, 45_000);
+      const repository = new AgentSessionRepository();
+      await vi.waitFor(
+        async () => {
+          expect(await repository.messages(cwd, created.id)).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                role: "assistant",
+                content: expect.arrayContaining([
+                  expect.objectContaining({ text: "Task reported after credential replacement." }),
+                ]),
+              }),
+            ]),
+          );
+          expect(service.liveRuntime(cwd)?.hasPendingExecutionNotifications).toBe(false);
+        },
+        { timeout: 10_000 },
+      );
+      expect(service.liveRuntime(cwd)?.modelConfigRevision).toBe(snapshot.revision);
+      expect(newReports).toBe(1);
+      expect(await readFile(join(cwd, "runs.txt"), "utf8")).toBe("run\n");
+    },
+    45_000,
+  );
 
   it("does not attribute workspace changes to either of two overlapping Bash invocations", async () => {
     const fixture = await modelFixture((body) => {

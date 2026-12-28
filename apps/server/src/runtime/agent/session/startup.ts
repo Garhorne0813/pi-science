@@ -40,6 +40,7 @@ export type SessionStartupContext = Pick<
   | "hooks"
   | "live"
   | "manager"
+  | "notificationHandoffs"
   | "opening"
   | "open"
   | "recover"
@@ -262,6 +263,7 @@ export async function attach(
     const activated = await runtime.sendCommand("activate");
     if (!activated.success) throw new Error(String(activated.error));
     item.idlePhase = "ready";
+    context.notificationHandoffs.delete(identity(runtime.cwd, runtime.sessionId));
     context.scheduleWatchdog(item);
   } catch (error) {
     item.suppressRecovery = true;

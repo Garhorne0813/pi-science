@@ -185,6 +185,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   private closed = false;
   private executionActivity = false;
   private notificationsPending = false;
+  private notificationsReady = false;
   private modelRevision = 0;
   private currentSessionId = "";
   private stderrTail = "";
@@ -310,6 +311,10 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
 
   get hasPendingExecutionNotifications(): boolean {
     return this.notificationsPending;
+  }
+
+  get hasReadyExecutionNotifications(): boolean {
+    return this.notificationsReady;
   }
 
   get modelConfigRevision(): number {
@@ -442,6 +447,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     if (value.type === "execution_activity") {
       this.executionActivity = value.running;
       this.notificationsPending = value.notifications;
+      this.notificationsReady = value.ready;
       if (!value.running) this.emit("tasksIdle");
       return;
     }

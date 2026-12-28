@@ -289,7 +289,7 @@ export class AgentRuntimeManager {
         dispatchDrain.isBusy() ||
         (!runtime.isClosed &&
           (runtime.hasActiveExecutions ||
-            (includeNotifications && runtime.hasPendingExecutionNotifications))) ||
+            (includeNotifications && runtime.hasReadyExecutionNotifications))) ||
         (runtime.isClosed && this.dispatchDrains.has(runtime)),
     });
     this.owners.set(ownerKey, key);

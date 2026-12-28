@@ -99,6 +99,7 @@ export class AgentCoreSessionService {
         executions: dependencies?.executions ?? executionRepository,
         approvalRetirements: this.approvalRetirements,
         live: this.live,
+        notificationHandoffs: new Map(),
         opening: this.opening,
         mutations: this.mutations,
         recovering: this.recovering,

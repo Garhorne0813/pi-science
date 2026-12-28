@@ -93,7 +93,7 @@ export type WorkerCommand =
 export type WorkerEvent =
   | { type: "environment_request"; id: string; operation: EnvironmentOperation }
   | { type: "environment_cancel"; id: string }
-  | { type: "execution_activity"; running: boolean; notifications: boolean }
+  | { type: "execution_activity"; running: boolean; notifications: boolean; ready: boolean }
   | { type: "approval_acquire"; id: string; key: string }
   | { type: "approval_release"; id: string }
   | { type: "ready"; sessionId: string }
@@ -191,6 +191,7 @@ export const workerEventSchema = z.discriminatedUnion("type", [
       type: z.literal("execution_activity"),
       running: z.boolean(),
       notifications: z.boolean(),
+      ready: z.boolean(),
     })
     .strict(),
 

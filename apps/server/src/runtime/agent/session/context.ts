@@ -10,6 +10,13 @@ import type { DurableTurnLifecycle } from "../../artifacts/turn-lifecycle.js";
 import type { Live, ProductHooks, SessionServerOptions } from "./types.js";
 import type { ExecutionRepository } from "../../executions/execution-repository.js";
 
+export type NotificationHandoff = {
+  cwd: string;
+  sessionId: string;
+  config: PiConfig;
+  modelRevision: number;
+};
+
 export interface SessionContext {
   readonly manager: AgentRuntimeManager;
   readonly repository: AgentSessionRepository;
@@ -21,6 +28,7 @@ export interface SessionContext {
   readonly executions: ExecutionRepository;
   readonly approvalRetirements: Map<string, Live | null>;
   readonly live: Map<string, Live>;
+  readonly notificationHandoffs: Map<string, NotificationHandoff>;
   readonly opening: Map<string, Promise<Live | RuntimeResult>>;
   readonly mutations: Map<string, Promise<unknown>>;
   readonly recovering: Map<string, Promise<void>>;

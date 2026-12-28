@@ -214,7 +214,11 @@ export class SessionRuntime {
     acquireApproval?: AcquireApproval,
     executionStore?: SqliteStateStore,
     requestEnvironment?: RequestEnvironment,
-    publishExecutionActivity: (running: boolean, notifications: boolean) => void = () => {},
+    publishExecutionActivity: (
+      running: boolean,
+      notifications: boolean,
+      ready: boolean,
+    ) => void = () => {},
   ): Promise<SessionRuntime> {
     if (options.initialApproval) initialSessionApprovalSchema.parse(options.initialApproval);
     const runtimeEpoch = randomUUID();
@@ -1419,7 +1423,7 @@ export class SessionRuntime {
     const tasks = this.backgroundExecutions;
     if (!tasks || this.closed || !this.activated || this.aborting || this.approvalBarrier) return;
     const snapshot = await this.resnapshot();
-    if (snapshot.operation || snapshot.faulted || this.closed || this.aborting) return;
+    if (snapshot.operation || this.closed || this.aborting) return;
 
     for (let task = tasks.nextNotification(); task; task = tasks.nextNotification()) {
       const originalId = `background-execution-${task.task_id}`;
@@ -1439,6 +1443,7 @@ export class SessionRuntime {
         tasks.deferNotification(task.task_id);
         continue;
       }
+      if (snapshot.faulted) return;
       const operationId = prior
         ? `${originalId}-r${revision}`
         : (task.notification_attempt?.operationId ?? originalId);
@@ -1489,6 +1494,10 @@ export class SessionRuntime {
     } catch (error) {
       if (this.closed || this.mcpController?.signal.aborted) return;
       throw error;
+    } finally {
+      // The terminal event can reach the watcher before the lane clears its
+      // active operation. Recheck once drive has actually returned.
+      this.scheduleBackgroundWake();
     }
   }
 
