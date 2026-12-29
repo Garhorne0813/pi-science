@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { homedir } from "node:os";
-import { canonicalDirectory, identifyPolicy, isWithin, type SandboxPolicy } from "./policy.js";
+import { canonicalDirectory, isWithin } from "./path-policy.js";
 
 export const srtCli = fileURLToPath(import.meta.resolve("@anthropic-ai/sandbox-runtime")).replace(
   /index\.js$/,
@@ -288,16 +288,4 @@ export async function runtimeDependencyGrants(
       throw new Error("Runtime dependency is outside the shared operator read policy");
   }
   return [...roots];
-}
-
-/** Bind the effective operator policy before recording/using a kernel policy.
- * Reusing an already-bound admission after a config change must fail closed. */
-export async function bindRuntimeReadPolicy(policy: SandboxPolicy): Promise<SandboxPolicy> {
-  if (policy.mode !== "required") return policy;
-  if (process.env.PI_SCIENCE_SANDBOX_READ_POLICY === undefined && !policy.operatorReadPolicyId)
-    return policy;
-  const id = runtimeReadPolicyId(await runtimeReadPolicy());
-  if (policy.operatorReadPolicyId && policy.operatorReadPolicyId !== id)
-    throw new Error("Operator read policy changed after admission");
-  return identifyPolicy({ ...policy, operatorReadPolicyId: id });
 }

@@ -9,11 +9,13 @@ import {
   revokeNetworkGrant,
 } from "../../runtime/sandbox/network-grants.js";
 import {
-  BUILTIN_DENIED_DOMAINS,
+  analysisNetworkPolicy,
   DEFAULT_SCIENCE_DOMAINS,
   SCIENCE_NETWORK_DEFAULTS_VERSION,
   profileConfiguration,
 } from "../../runtime/sandbox/profiles.js";
+
+import { SHARED_ALLOWED_DOMAINS } from "../../runtime/sandbox/shared-network-preset.js";
 
 export function registerNetworkGrantRoutes(app: FastifyInstance) {
   app.get("/api/settings/network", async () => {
@@ -21,18 +23,18 @@ export function registerNetworkGrantRoutes(app: FastifyInstance) {
     return {
       ...state,
       defaultsVersion: SCIENCE_NETWORK_DEFAULTS_VERSION,
+      ...(config.networkPreset ? { networkPreset: config.networkPreset } : {}),
       profiles: Object.fromEntries(
-        ["analysis", "mcp"].map((profile) => {
-          const policy = config.profiles[profile as "analysis" | "mcp"];
-          return [
-            profile,
-            {
-              defaultDomains: DEFAULT_SCIENCE_DOMAINS[profile as "analysis" | "mcp"],
-              allowedDomains: policy?.allowedDomains ?? [],
-              deniedDomains: [...BUILTIN_DENIED_DOMAINS, ...(policy?.deniedDomains ?? [])],
-            },
-          ];
-        }),
+        (["analysis", "mcp"] as const).map((profile) => [
+          profile,
+          {
+            defaultDomains: config.networkPreset
+              ? SHARED_ALLOWED_DOMAINS
+              : DEFAULT_SCIENCE_DOMAINS[profile],
+            allowedDomains: config.profiles[profile]?.allowedDomains ?? [],
+            deniedDomains: analysisNetworkPolicy(config, profile).deniedDomains,
+          },
+        ]),
       ),
     };
   });

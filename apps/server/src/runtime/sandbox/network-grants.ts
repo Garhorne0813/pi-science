@@ -2,10 +2,12 @@ import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { configRoot, withFileWriteLock, writeJsonAtomic } from "../../storage/persistence.js";
-import { profileConfiguration } from "./profiles.js";
+import { analysisNetworkPolicy, profileConfiguration } from "./profiles.js";
 import {
-  BUILTIN_DENIED_DOMAINS,
   networkGrantTargetKey,
+  isPublicHostnameGrant,
+  SHARED_HTTP_PORTS,
+  SHARED_TLS_PORTS,
   networkDomain,
   networkGrantsSchema,
   networkRuleInput,
@@ -14,8 +16,10 @@ import {
   readNetworkGrantFile,
   privateNetworkTarget,
   type NetworkGrantProfile,
+  type NetworkGrants,
 } from "./network-grant-state.js";
 export * from "./network-grant-state.js";
+import { matchesNetworkDomain } from "./network.js";
 
 export function networkGrantsPath() {
   const directory = join(realpathSync(configRoot()), "network-permissions");
@@ -37,29 +41,45 @@ export function domainMatches(domain: string, pattern: string, port = 443): bool
     domain = target.host;
     port = target.port;
   }
-  const [name, rawPort] = pattern.split(":");
-  if (rawPort && Number(rawPort) !== port) return false;
-  const host = name!.toLowerCase();
-  return (
-    host === "*" || host === domain || (host.startsWith("*.") && domain.endsWith(host.slice(1)))
-  );
+  return matchesNetworkDomain(domain.toLowerCase(), port, pattern);
 }
 export async function assertGrantable(profile: NetworkGrantProfile, domain: string) {
   domain = networkSettingsTarget.parse(domain);
   const config = await profileConfiguration();
+  const policy = analysisNetworkPolicy(config, profile);
+  const ports =
+    policy.preset === "shared-analysis" && isPublicHostnameGrant(domain)
+      ? SHARED_HTTP_PORTS
+      : [443];
   if (
-    [...BUILTIN_DENIED_DOMAINS, ...(config.profiles[profile]?.deniedDomains ?? [])].some(
-      (pattern) => domainMatches(domain, pattern, 443),
+    ports.every((port) =>
+      policy.deniedDomains.some((pattern) => domainMatches(domain, pattern, port)),
     )
   )
     throw new Error("Domain is blocked by the operator network policy");
 }
+/** A shared public hostname overlaps both roles and each covered URL endpoint.
+ * Use their exact ledger keys, including the revision left by a revoked rule. */
+export function sharedHostnameRevision(state: NetworkGrants, hostname: string): number {
+  const domains = [
+    hostname,
+    ...SHARED_HTTP_PORTS.map((port) => `http://${hostname}:${port}`),
+    ...SHARED_TLS_PORTS.map((port) => `https://${hostname}:${port}`),
+  ];
+  return Math.max(
+    0,
+    ...(["analysis", "mcp"] as const).flatMap((role) =>
+      domains.map((domain) => state.targetRevisions[networkGrantTargetKey(role, domain)] ?? 0),
+    ),
+  );
+}
+
 /** Service-owned durable decisions. Revision fencing prevents a pending approval
  * from overwriting a newer denial/revocation recorded in Settings. */
 export async function changeNetworkGrant(
   input: z.infer<typeof networkRuleInput>,
   source: "settings" | "approval",
-  expectedRevision?: number | { targetRevision: number },
+  expectedRevision?: number | { targetRevision: number } | { sharedHostnameRevision: number },
   reason?: string,
 ) {
   const value = networkRuleInput.parse(input);
@@ -73,7 +93,10 @@ export async function changeNetworkGrant(
       typeof expectedRevision === "number"
         ? state.revision !== expectedRevision
         : expectedRevision !== undefined &&
-          (state.targetRevisions[targetKey] ?? 0) !== expectedRevision.targetRevision;
+          ("sharedHostnameRevision" in expectedRevision
+            ? sharedHostnameRevision(state, value.domain) !==
+              expectedRevision.sharedHostnameRevision
+            : (state.targetRevisions[targetKey] ?? 0) !== expectedRevision.targetRevision);
     if (changed)
       throw new Error(
         "Network permissions changed while approval was pending; request access again",

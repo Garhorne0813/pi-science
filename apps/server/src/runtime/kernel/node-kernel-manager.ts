@@ -7,8 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface, type Interface } from "node:readline";
 import { metadataRoot } from "../../storage/persistence.js";
 import { toolEnvironment } from "../agent/agent-runtime-environment.js";
-import { workspacePolicy, type SandboxPolicy } from "../sandbox/policy.js";
-import { bindRuntimeReadPolicy } from "../sandbox/read-grants.js";
+import { bindRuntimeReadPolicy, workspacePolicy, type SandboxPolicy } from "../sandbox/policy.js";
 import {
   killSandboxGroup,
   retireSandboxGroup,

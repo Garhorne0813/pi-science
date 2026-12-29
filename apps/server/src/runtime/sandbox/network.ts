@@ -168,6 +168,20 @@ export function clientHelloServerName(records: Buffer): string | null | undefine
   return undefined;
 }
 
+export function matchesNetworkDomain(host: string, port: number, pattern: string) {
+  const [name = "", rawPort] = pattern.toLowerCase().split(":");
+  if (rawPort && Number(rawPort) !== port) return false;
+  if (name === "*" || name === host) return true;
+  if (name.startsWith("*.")) return host.endsWith(name.slice(1)) && host !== name.slice(2);
+  const parts = name.split(".*.");
+  if (parts.length !== 2) return false;
+  const prefix = `${parts[0]}.`;
+  const suffix = `.${parts[1]}`;
+  return (
+    host.startsWith(prefix) && host.endsWith(suffix) && host.length > prefix.length + suffix.length
+  );
+}
+
 export function domainAllowed(
   host: string,
   port: number,
@@ -177,15 +191,7 @@ export function domainAllowed(
   if (network.mode !== "allowlist") return false;
   host = normalizeHost(host);
   if (!/^[a-z0-9.-]+$/.test(host) || !host.includes(".")) return false;
-  const matches = (pattern: string) => {
-    const [name, rawPort] = pattern.split(":");
-    if (rawPort && Number(rawPort) !== port) return false;
-    return (
-      name === "*" ||
-      name === host ||
-      (name?.startsWith("*.") && host.endsWith(name.slice(1)) && host !== name.slice(2))
-    );
-  };
+  const matches = (pattern: string) => matchesNetworkDomain(host, port, pattern);
   const rules = (network.urlRules ?? []).filter((rule) =>
     urlRuleMatches(rule, host, port, transport),
   );
@@ -196,7 +202,8 @@ export function domainAllowed(
   if (isIP(host)) return hasLiteralAllow(host, port, network.allowedDomains);
   return (
     network.allowedDomains.some(matches) ||
-    (transport === "https" && (network.httpsOnlyDomains ?? []).some(matches))
+    (transport === "https" && (network.httpsOnlyDomains ?? []).some(matches)) ||
+    (transport === "http" && (network.httpOnlyDomains ?? []).some(matches))
   );
 }
 
@@ -330,13 +337,15 @@ export async function startSandboxNetwork(
     )
       return false;
     if (domainAllowed(host, port, network, transport)) return true;
-    // Never prompt for a policy denial, malformed authority or unsupported transport.
-    const publicTls = transport === "https" && port === 443;
+    // Check policy denials and transport before asking for a new grant.
+    const shared = network.mode === "allowlist" && network.preset === "shared-analysis";
+    const publicTls = transport === "https" && (port === 443 || (shared && port === 8443));
     if (
       !approve ||
       !/^[a-zA-Z0-9.-]+$/.test(host) ||
       !host.includes(".") ||
-      (!publicTls && !isIP(host))
+      (!publicTls && !isIP(host)) ||
+      (shared && !!isIP(host))
     )
       return false;
     if (

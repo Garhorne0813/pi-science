@@ -75,6 +75,67 @@ Example (replace directory examples with existing canonical directories):
 }
 ```
 
+### Shared analysis network preset
+
+Set `"networkPreset": "shared-analysis"` in the operator JSON selected by
+`PI_SCIENCE_SANDBOX_PROFILES`. The preset uses the same default public destinations and
+hard deny patterns for Bash, Notebook,
+background analysis and local MCP. For example, a minimal configuration is
+`{"schemaVersion":1,"networkPreset":"shared-analysis"}`. Existing profile
+configuration outside the preset continues to use pi-science defaults.
+
+Public hostname permissions apply across analysis and local MCP, including
+existing hostname decisions from either role. Role-specific URL and private
+endpoint allows remain local to their original role. Public URL denials and
+operator denials from either participating role veto the corresponding
+connections. Public hostname permissions cover HTTP ports 80, 443, 8080 and
+8443 and CONNECT or SOCKS TLS tunnels on 443 and 8443. pi-science still checks
+TLS ClientHello authority and the resolved destination. Explicit role-specific
+operator and Settings rules retain their existing transport and address controls.
+
+The workspace agent can proactively call `request_network_access` for a concrete
+public hostname. Under the preset, the approval states that it applies to
+analysis and local MCP across projects. Private addresses require an explicit
+role-specific rule and are ineligible for this hostname approval. Installation,
+control, BYOC and candidate/confined network policy stay separate. The preset
+also retains its network limits when a session selects Auto or Full access.
+
+After selecting the preset, restart existing analysis kernels and reconnect local
+MCP to apply the new base policy. Subsequent grant changes flow through the live
+decision ledger and close affected connections. See the
+[behavior matrix](sandbox-behavior-matrix.md) for the source version and platform
+verification status.
+
+### Workspace-specific directory grants
+
+Use `workspaceGrants` to bind input and output directories to a single workspace.
+Keys are the exact canonical workspace roots. A workspace receives only its own
+entry, including when another workspace lives under the same parent. Global
+`userReadPaths` and `userWritePaths` still apply independently.
+
+```json
+{
+  "schemaVersion": 1,
+  "workspaceGrants": {
+    "/srv/research/workspace-a": {
+      "readPaths": ["/srv/datasets/reference-a"],
+      "writePaths": ["/srv/results/project-a"]
+    }
+  }
+}
+```
+
+Bash, Python Notebook, background analysis jobs and user-configured local stdio
+MCP use the selected workspace's grants. Write roots also permit reads.
+Use existing canonical, narrow directories outside the service configuration
+and protected trees. Builtin MCP, candidate and confined workloads, installers,
+control helpers and BYOC helpers keep their own filesystem boundaries.
+
+An external output directory is available to the subprocess. Artifact discovery
+continues to operate on workspace files. A filesystem configuration change
+affects new admissions and makes the next Python cell recreate its kernel.
+Stop or reconnect already running subprocesses when revoking their access.
+
 A missing port means HTTPS port 443. An explicit port permits that destination
 port; `*.example.org` matches subdomains only. Exact RFC1918 IPv4 addresses
 with optional ports are accepted. Bare `*`, other IP literals, localhost, local
@@ -93,14 +154,16 @@ service-owned data.
 ## User-approved network access
 
 Settings → Network manages persistent domain decisions for `analysis` and local
-`mcp` independently. Decisions apply to every workspace served by this user’s
-server. Entering a full HTTP(S) URL authorizes its scheme, hostname and port
+`mcp`. The default profile keeps their decisions independent. The Shared analysis
+preset shares public hostname decisions. Decisions apply to every workspace
+served by this user’s server. Entering a full HTTP(S) URL authorizes its scheme, hostname and port
 across all paths. HTTP defaults to port 80 and HTTPS to port 443. For example,
 `https://api.company.internal/v1` is stored as `https://api.company.internal:443`
 and `http://nas.company.local:9000/api` as `http://nas.company.local:9000`.
 Use a dotted DNS hostname or an RFC1918 IPv4 address. Expand short names such
 as `nas` with their DNS search suffix before adding the URL.
-A bare public hostname grants a ClientHello-inspected TCP tunnel on port 443.
+Under the default profile, a bare public hostname grants a ClientHello-inspected
+TCP tunnel on port 443.
 A bare RFC1918 IPv4 address allows HTTP and a tunnel on its specified port
 (default 443). A URL block applies to its scheme, host and port. Bare hostname
 blocks apply on all ports and operator port-specific blocks apply to both
@@ -117,8 +180,9 @@ delegated workers have separate protected channels that forward requests to thei
 authenticated Parent session, including nested delegation. Parent approval does
 not inherit its filesystem grants or session approval mode into the child.
 Closing the Parent, stopping the child or aborting an MCP request cancels pending
-authorizations. Permission cards accept bare public hostnames and exact RFC1918
-IPv4 endpoints. Add a full URL in Settings to grant access to an internal
+authorizations. With the default profile, proxy-triggered permission cards accept
+bare public hostnames and exact RFC1918 IPv4 endpoints. The Shared analysis preset
+prompts only for public hostnames. Add a full URL in Settings to grant access to an internal
 hostname or to select a specific scheme.
 
 MCP discovery begins before the first model generation of an admitted operation,
@@ -133,9 +197,9 @@ private context ID: discovery and RPC active-time limits pause only while that
 connection waits for network approval. The 120-second authorization wait and the
 host task deadline still apply; unrelated connectors do not receive extra time.
 
-There is no model-facing `request_network_access` tool. Approval holds the
-original proxy request; after approval, the proxy reloads policy before continuing
-that connection. No Bash command or MCP operation is replayed. Denials, closed
+The top-level interactive agent can use `request_network_access` to ask for a
+public hostname before attempting a connection. Proxy-triggered approval holds
+the original request and reloads policy before continuing that connection. No Bash command or MCP operation is replayed. Denials, closed
 connections, missing session channels and unreadable policy fail closed. The
 channel token lives only in service-owned state and the private launcher manifest,
 never in workload arguments or environment. Remote MCP services' own internal
@@ -351,3 +415,25 @@ matching SNI. After that check the proxy forwards raw TCP bytes without verifyin
 a TLS handshake. These permissions therefore authorize TCP access to the exact
 approved endpoint, not an HTTPS-only protocol boundary. UDP remains blocked.
 Settings help and the approval card disclose this scope before access is granted.
+
+### User-managed folder access
+
+Open **Settings → Folder access** from a workspace to add an absolute directory
+on the pi-science server. Choose read-only or read/write, and edit or remove a
+grant from the same tab. Administrator entries are displayed separately and
+remain effective until the administrator updates the configuration. Another
+covering permission can still authorize a path after an individual grant is
+removed.
+
+The interactive workspace agent can list grants via `list_host_grants` and
+request a specific folder via `request_host_access`. The user's chosen access
+level is stored for that workspace. An intervening settings change invalidates
+a pending approval.
+
+User-managed grants are bound to the workspace and the approved directory
+identities. Active sandboxes that received user-managed grants monitor their
+revision. A change triggers process retirement through the existing watchdog,
+so running Bash commands, kernels, jobs and local user MCP processes can
+stop. The next agent turn reconnects local MCP after the grant revision changes.
+A later Bash or Notebook execution receives the current policy. The page
+accepts paths on the server, including when the browser runs on another host.

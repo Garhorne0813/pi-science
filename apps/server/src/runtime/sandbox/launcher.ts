@@ -20,6 +20,7 @@ const manifest = JSON.parse(readFileSync(manifestPath!, "utf8")) as {
     deadline: number;
     budget: { path: string; nodeId: string; ownerHash: string };
   };
+  hostGrantRevision?: { file: string; revision: number };
   networkApproval?: { port: number; token: string; contextId?: string };
   networkGrants?: { path: string; profile: NetworkGrantProfile };
 };
@@ -36,6 +37,9 @@ const kill = () => {
 process.once("disconnect", kill);
 const validGrant = () => {
   try {
+    const host = manifest.hostGrantRevision;
+    if (host && JSON.parse(readFileSync(host.file, "utf8")).revision !== host.revision)
+      return false;
     const grant = manifest.executionGrant;
     if (!grant) return true;
     if (
@@ -77,7 +81,7 @@ const { startSandboxNetwork } = await import(
   new URL(import.meta.url.endsWith(".ts") ? "./network.ts" : "./network.js", import.meta.url).href
 );
 const configured = JSON.parse(readFileSync(manifest.settings, "utf8"));
-const baseNetwork =
+const baseNetwork: NonNullable<typeof manifest.networkPolicy> =
   manifest.networkPolicy ??
   (!configured.network.deniedDomains.includes("*")
     ? {
@@ -104,7 +108,12 @@ const approveNetwork =
   manifest.networkApproval && manifest.networkGrants
     ? (host: string, port: number, transport: "http" | "https", signal: AbortSignal) => {
         const ip = /^\d+\.\d+\.\d+\.\d+$/.test(host);
-        if ((transport === "http" || port !== 443) && !ip) return Promise.resolve(false);
+        const shared = baseNetwork.mode === "allowlist" && baseNetwork.preset === "shared-analysis";
+        if (
+          (shared && ip) ||
+          (!ip && (transport !== "https" || (port !== 443 && !(shared && port === 8443))))
+        )
+          return Promise.resolve(false);
         return requestNetworkApproval(
           manifest.networkApproval!,
           ip ? `${host}:${port}` : host,

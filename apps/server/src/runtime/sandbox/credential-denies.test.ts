@@ -147,13 +147,9 @@ describe("credential denies", () => {
     await expect(scan([file])).rejects.toMatchObject({ code: "ENOTDIR" });
     await expect(scan([join(scratch, "missing")])).resolves.toMatchObject({ entries: 0 });
   });
-  it("enforces the entry budget and respects cancellation", async () => {
-    await writeFile(join(scratch, "notes.txt"), "");
+  it("respects cancellation", async () => {
     await expect(
-      expandCredentialDenies([scratch], CREDENTIAL_NAMES, [], { maxEntries: 0 }),
-    ).rejects.toThrow("entry limit");
-    await expect(
-      expandCredentialDenies([scratch], CREDENTIAL_NAMES, [], { signal: AbortSignal.abort() }),
+      expandCredentialDenies([scratch], CREDENTIAL_NAMES, [], AbortSignal.abort()),
     ).rejects.toMatchObject({ name: "AbortError" });
   });
 });

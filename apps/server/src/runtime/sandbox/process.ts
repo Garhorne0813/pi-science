@@ -137,6 +137,7 @@ export async function prepareSandbox(
         networkApproval,
         networkPolicy: policy.network,
         executionGrant: policy.executionGrant,
+        hostGrantRevision: policy.hostGrantRevision,
       }),
       { mode: 0o600 },
     );
