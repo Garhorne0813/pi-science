@@ -35,7 +35,8 @@ jobs:
   sandbox:
     name: ${{ matrix.os == 'macos-15-intel' && 'macOS Seatbelt acceptance' || 'Linux Bubblewrap acceptance' }}
     runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
-    timeout-minutes: 15
+    # Allow the Intel job to finish its benchmarks and cache upload.
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 25 || 15 }}
     strategy:
       fail-fast: false
       matrix:
