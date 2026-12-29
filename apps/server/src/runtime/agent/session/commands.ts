@@ -202,12 +202,6 @@ export async function configureOnce(
       code: "permission_transition_failed",
       error: "Retry the approval change to finish revoking old capabilities",
     };
-  if (opened.busy)
-    return {
-      success: false,
-      code: "busy",
-      error: "agent is busy; wait for the current task to finish or stop it",
-    };
   const result = await opened.runtime
     .sendCommand("configure", { ...ref, ...(level ? { level } : {}) })
     .catch(failed);

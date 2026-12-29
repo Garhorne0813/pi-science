@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT, NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
@@ -31,11 +31,15 @@ it.each(["succeeded", "failed"] as const)(
   "settles a %s Bash command once when output evidence capture fails",
   async (status) => {
     vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "trusted-host");
-    const cwd = await mkdtemp(join(tmpdir(), "pi-science-bash-evidence-"));
+    const root = await mkdtemp(join(tmpdir(), "pi-science-bash-evidence-"));
+    const target = join(root, "workspace");
+    const cwd = join(root, "alias");
     const store = new InMemorySqliteStateStore();
     const repository = new ExecutionRepository(store);
     const env = new NodeExecutionEnv({ cwd });
     try {
+      await mkdir(target);
+      await symlink(target, cwd, "junction");
       await store.start();
       const probe = vi
         .spyOn(repository, "hasOverlappingFileExecution")
@@ -79,13 +83,14 @@ it.each(["succeeded", "failed"] as const)(
         await repository.get(cwd, executionIdFor("bash", "session", "second", "second")),
       ).toMatchObject({
         status: "succeeded",
+        result: expect.not.objectContaining({ artifact_capture_error: expect.any(String) }),
         files: { written: [expect.objectContaining({ path: "isolated.csv" })] },
         artifacts: [expect.objectContaining({ relation: "output" })],
       });
     } finally {
       await env.cleanup(BACKGROUND_CONTEXT);
       await store.close();
-      await rm(cwd, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   },
   15_000,

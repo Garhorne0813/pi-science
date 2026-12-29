@@ -391,10 +391,13 @@ describe("agent-core session configuration", () => {
     });
   });
 
-  it("rejects model changes while the session is busy without touching the worker", async () => {
+  it("configures the worker when the event cache still reports a busy session", async () => {
     const cwd = resolve(join(tmpdir(), "pi-science-core-busy-test"));
     const sessionId = "busy-session";
-    const sendCommand = vi.fn();
+    const sendCommand = vi.fn().mockResolvedValue({
+      success: true,
+      data: { model: { provider: "openai", modelId: "new" }, thinkingLevel: "high" },
+    });
     const runtime = { cwd, sessionId, isClosed: false, sendCommand };
     const service = new AgentCoreSessionService({} as never, {} as never);
     (service as unknown as { live: Map<string, unknown> }).live.set(
@@ -410,8 +413,12 @@ describe("agent-core session configuration", () => {
     );
     expect(
       await service.configure(cwd, sessionId, "openai/new", "high", { skills: [], extensions: [] }),
-    ).toMatchObject({ success: false, code: "busy" });
-    expect(sendCommand).not.toHaveBeenCalled();
+    ).toMatchObject({ success: true });
+    expect(sendCommand).toHaveBeenCalledExactlyOnceWith("configure", {
+      provider: "openai",
+      modelId: "new",
+      level: "high",
+    });
   });
 
   it("preserves a worker's authoritative busy rejection", async () => {

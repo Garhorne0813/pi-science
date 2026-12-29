@@ -545,7 +545,12 @@ test.describe("touch file tree", () => {
       const tree = page.getByRole("tree", { name: "Drop files here to upload to the workspace root" });
       for (const path of ["p", "p/q", "p/q/r"]) await row(tree, path).tap();
       const scroller = tree.locator('[data-virtuoso-scroller="true"]');
-      await scrollTree(scroller, 44 * 30);
+      const scrollTop = 44 * 30;
+      // Expanding a folder admits an async listing and a height transition.
+      // Chromium clamps scrollTop if the list has not grown far enough yet.
+      await expect.poll(() => scroller.evaluate((element) => element.scrollHeight - element.clientHeight))
+        .toBeGreaterThanOrEqual(scrollTop);
+      await scrollTree(scroller, scrollTop);
       await expect(sticky(tree)).toHaveCount(2);
       await expect(sticky(tree).last()).toHaveAttribute("data-file-tree-sticky", "p/q");
       await expect(tree.locator(".file-tree-scroll")).not.toHaveAttribute("data-mouse-hover");
