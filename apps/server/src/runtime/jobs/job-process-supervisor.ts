@@ -1,11 +1,18 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import {
+  workspaceWriterInvocation,
+  type WorkspaceActivityHandle,
+} from "../artifacts/workspace-execution-capture.js";
+import { windowsWorkspaceWriter } from "../artifacts/windows-workspace-writer.js";
 import type { JobChildIdentity, JobProcessIdentity } from "./job-types.js";
 
 const KILL_GRACE_MS = 2_000;
 const PROCESS_CLOSE_FAILSAFE_MS = 5_000;
 const WINDOWS_EXIT_DRAIN_MS = 1_000;
 const MAX_OUTPUT_BYTES = 100_000;
+const posixJobLauncher = fileURLToPath(new URL("./launch-workspace-job.sh", import.meta.url));
 
 export interface SpawnedJobProcess {
   child: ChildProcess;
@@ -40,16 +47,30 @@ export class ProcessSupervisor {
   spawn(
     jobId: string,
     command: string[],
+    workspaceActivity: WorkspaceActivityHandle,
     cwd: string,
     environment: NodeJS.ProcessEnv,
     timeoutMs: number,
   ): SpawnedJobProcess {
-    const child = spawn(command[0]!, command.slice(1), {
+    const options: SpawnOptions = {
       cwd,
       env: environment,
       stdio: ["ignore", "pipe", "pipe"],
       detached: this.platform !== "win32",
-    });
+    };
+    // Only the checked-in launchers can run here. The workload reaches them as
+    // positional arguments after the workspace writer fence has been registered.
+    const { node, loader, entry, path, id } = workspaceWriterInvocation(workspaceActivity);
+    const child =
+      process.platform === "win32"
+        ? spawn(windowsWorkspaceWriter, ["--run", String(process.pid), id, ...command], options)
+        : spawn("/bin/sh", [posixJobLauncher, node, loader, entry, path, id, ...command], options);
+    const pid = child.pid;
+    if (pid === undefined) {
+      // spawn reports OS launch errors asynchronously even when it has no PID.
+      child.once("error", () => {});
+      throw new Error("Could not start the workspace Job launcher");
+    }
     this.children.set(jobId, child);
 
     let stdout = Buffer.alloc(0);
@@ -118,10 +139,10 @@ export class ProcessSupervisor {
     });
 
     const identity: JobChildIdentity = {
-      pid: child.pid!,
+      pid,
       process_identity:
-        this.options.childStartIdentity?.(child.pid!, this.platform) ??
-        childProcessIdentity(child.pid!, this.platform),
+        this.options.childStartIdentity?.(pid, this.platform) ??
+        childProcessIdentity(pid, this.platform),
       process_group: this.platform !== "win32",
       platform: this.platform,
       ownership_generation: 0,

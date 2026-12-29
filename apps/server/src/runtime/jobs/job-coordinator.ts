@@ -1,4 +1,3 @@
-import { windowsWorkspaceWriter } from "../artifacts/windows-workspace-writer.js";
 import { ApplicationError, type ApplicationErrorKind } from "../../modules/application-error.js";
 import { workspaceIdentity } from "../agent/workspace-session-identity.js";
 import { ExecutionBudgetLedger, watchExecutionDeadline } from "../executions/execution-budget.js";
@@ -50,10 +49,7 @@ import {
 import { prepareSandbox, launcherPath, type PreparedSandbox } from "../sandbox/process.js";
 import { skillResourcePolicy } from "../sandbox/skill-resources.js";
 import { snapshotSandboxOutputs } from "../sandbox/artifacts.js";
-import {
-  beginWorkspaceExecution,
-  workspaceWriterGuard,
-} from "../artifacts/workspace-execution-capture.js";
+import { beginWorkspaceExecution } from "../artifacts/workspace-execution-capture.js";
 import { diffWorkspaceSnapshots } from "../artifacts/workspace-artifact-snapshot.js";
 import { bashDependencies, SANDBOX_RUNTIME } from "../sandbox/settings.js";
 
@@ -829,7 +825,12 @@ export class JobCoordinator {
           throw new Error("Job execution mode changed after admission; resubmit the job");
       };
       validateExecutionMode();
-      activity = await beginWorkspaceExecution(record.cwd, undefined, process.platform === "win32");
+      const workspaceActivity = await beginWorkspaceExecution(
+        record.cwd,
+        undefined,
+        process.platform === "win32",
+      );
+      activity = workspaceActivity;
       if (conversation && admittedPolicy) {
         const revision =
           typeof record.environment.revision === "string" ? record.environment.revision : undefined;
@@ -895,16 +896,6 @@ export class JobCoordinator {
         );
       }
       const command = sandbox ? [process.execPath, launcherPath, sandbox.manifest] : record.command;
-      const launchCommand =
-        process.platform === "win32"
-          ? [windowsWorkspaceWriter, "--run", String(process.pid), activity.handle.id, ...command]
-          : [
-              "/bin/sh",
-              "-c",
-              `${workspaceWriterGuard(activity.handle)}\nexec "$@"`,
-              "workspace-job",
-              ...command,
-            ];
       const launchEnvironment = sandbox?.env ?? environment;
       const spawned = this.repository
         ? await this.repository.locked(record.job_id, async () => {
@@ -925,7 +916,8 @@ export class JobCoordinator {
             validateExecutionMode();
             spawnedProcess = this.processes.spawn(
               record.job_id,
-              launchCommand,
+              command,
+              workspaceActivity.handle,
               record.execution_cwd ?? record.cwd,
               launchEnvironment,
               Math.max(
@@ -980,7 +972,8 @@ export class JobCoordinator {
             validateExecutionMode();
             spawnedProcess = this.processes.spawn(
               record.job_id,
-              launchCommand,
+              command,
+              workspaceActivity.handle,
               record.execution_cwd ?? record.cwd,
               launchEnvironment,
               Math.max(

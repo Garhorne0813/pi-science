@@ -13,3 +13,6 @@ const sandboxTarget = join(here, "../dist/runtime/sandbox");
 mkdirSync(sandboxTarget, { recursive: true });
 cpSync(join(here, "../src/runtime/sandbox/macos-supervisor.c"), join(sandboxTarget, "macos-supervisor.c"));
 cpSync(join(here, "../src/runtime/sandbox/file-write-helper.mjs"), join(sandboxTarget, "file-write-helper.mjs"));
+const jobsTarget = join(here, "../dist/runtime/jobs");
+mkdirSync(jobsTarget, { recursive: true });
+cpSync(join(here, "../src/runtime/jobs/launch-workspace-job.sh"), join(jobsTarget, "launch-workspace-job.sh"));

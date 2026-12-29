@@ -239,6 +239,9 @@ export function registerKernelExecutionRoutes(
       }
     }
     try {
+      // Older writers are tracked by the execution repository. Include the
+      // entire baseline snapshot in the overlap window.
+      const since = new Date().toISOString();
       started = await startKernelExecution(
         executions,
         cwd,
@@ -250,7 +253,6 @@ export function registerKernelExecutionRoutes(
         operationId,
       );
       const { execution, activity } = started;
-      const since = new Date().toISOString();
       overlappingExecution = await executions.hasOverlappingFileExecution(
         cwd,
         execution.execution_id,

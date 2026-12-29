@@ -135,23 +135,27 @@ export interface WorkspaceActivityHandle {
   id: string;
 }
 
+export function workspaceWriterInvocation(handle: WorkspaceActivityHandle) {
+  const source = import.meta.url.endsWith(".ts");
+  return {
+    node: process.execPath,
+    loader: source ? import.meta.resolve("tsx") : "",
+    entry: fileURLToPath(
+      new URL(
+        source ? "./workspace-writer-entry.ts" : "./workspace-writer-entry.js",
+        import.meta.url,
+      ),
+    ),
+    path: handle.path,
+    id: handle.id,
+  };
+}
+
 /** The POSIX launcher retains its process group through exec. No work starts
  * until the child has fenced that group against recovery by another worker. */
 export function workspaceWriterGuard(handle: WorkspaceActivityHandle): string {
-  const source = import.meta.url.endsWith(".ts");
-  const entry = fileURLToPath(
-    new URL(
-      source ? "./workspace-writer-entry.ts" : "./workspace-writer-entry.js",
-      import.meta.url,
-    ),
-  );
-  const argv = [
-    process.execPath,
-    ...(source ? ["--import", import.meta.resolve("tsx")] : []),
-    entry,
-    handle.path,
-    handle.id,
-  ];
+  const { node, loader, entry, path, id } = workspaceWriterInvocation(handle);
+  const argv = [node, ...(loader ? ["--import", loader] : []), entry, path, id];
   const command = argv.map((value) => `'${value.replaceAll("'", "'\\''")}'`).join(" ");
   return `${command} "$$" || exit 125`;
 }
@@ -167,7 +171,7 @@ function activityWriterAlive(entry: Entry) {
   return entry.windowsJob ? windowsWriterMayBeAlive(entry.id) : writerAlive(entry.writer);
 }
 
-interface WorkspaceExecutionEvidence {
+export interface WorkspaceExecutionEvidence {
   files: { written: ExecutionFileEvidence[] };
   artifacts: ExecutionArtifactRef[];
   failures: WorkspaceArtifactPublishFailure[];
