@@ -21,6 +21,8 @@ import { parseExecutionRecord } from "./execution-search.js";
 import { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import type { SqlStatement } from "../../storage/sqlite/protocol.js";
 
+export const WORKSPACE_FILE_MUTATION_PRODUCER = "workspace-file-mutation";
+
 const TERMINAL_STATUSES = new Set<ExecutionStatus>([
   "succeeded",
   "failed",
@@ -118,6 +120,7 @@ export class ExecutionRepository {
         SELECT execution_id, created_at, record_json, json_extract(record_json, '$.status') AS status
         FROM execution_records
         WHERE workspace_path = ?1
+          AND json_extract(record_json, '$.producer') IS NOT '${WORKSPACE_FILE_MUTATION_PRODUCER}'
           ${session_id ? "AND json_extract(record_json, '$.correlation.session_id') = ?5" : ""}
       ), counts AS (
         SELECT status, count(*) AS total FROM scope GROUP BY status
@@ -171,23 +174,23 @@ export class ExecutionRepository {
         `SELECT DISTINCT
            CASE WHEN json_extract(record_json, '$.ended_at') IS NULL
                   AND json_extract(record_json, '$.started_at') < ?3
-                  AND (json_extract(record_json, '$.kind') = 'kernel_cell' OR json_extract(record_json, '$.producer') = 'workspace-file-mutation')
+                  AND (json_extract(record_json, '$.kind') = 'kernel_cell' OR json_extract(record_json, '$.producer') = '${WORKSPACE_FILE_MUTATION_PRODUCER}')
              THEN coalesce(json_extract(record_json, '$.runtime.file_owner.pid'), json_extract(record_json, '$.runtime.gateway_owner.pid')) ELSE NULL END AS pid,
            CASE WHEN json_extract(record_json, '$.ended_at') IS NULL
                   AND json_extract(record_json, '$.started_at') < ?3
-                  AND (json_extract(record_json, '$.kind') = 'kernel_cell' OR json_extract(record_json, '$.producer') = 'workspace-file-mutation')
+                  AND (json_extract(record_json, '$.kind') = 'kernel_cell' OR json_extract(record_json, '$.producer') = '${WORKSPACE_FILE_MUTATION_PRODUCER}')
              THEN coalesce(json_extract(record_json, '$.runtime.file_owner.identity.value'), json_extract(record_json, '$.runtime.gateway_owner.identity.value')) ELSE NULL END AS identity
          FROM execution_records
          WHERE workspace_path = ?1 AND execution_id != ?2
            AND json_extract(record_json, '$.started_at') IS NOT NULL
            AND (?5 IS NULL OR coalesce(json_extract(record_json, '$.correlation.operation_id'), '') != ?5)
-           AND (json_extract(record_json, '$.producer') IN ('bash', 'workspace-file-mutation')
+           AND (json_extract(record_json, '$.producer') IN ('bash', '${WORKSPACE_FILE_MUTATION_PRODUCER}')
              OR json_extract(record_json, '$.kind') IN ('kernel_cell', 'job'))
            AND (json_extract(record_json, '$.ended_at') >= ?3
              OR (json_extract(record_json, '$.ended_at') IS NULL AND (
                (json_extract(record_json, '$.producer') = 'bash' AND created_at >= ?4)
                OR json_extract(record_json, '$.kind') = 'job'
-               OR ((json_extract(record_json, '$.kind') = 'kernel_cell' OR json_extract(record_json, '$.producer') = 'workspace-file-mutation')
+               OR ((json_extract(record_json, '$.kind') = 'kernel_cell' OR json_extract(record_json, '$.producer') = '${WORKSPACE_FILE_MUTATION_PRODUCER}')
                  AND coalesce(json_extract(record_json, '$.runtime.file_owner.pid'), json_extract(record_json, '$.runtime.gateway_owner.pid')) IS NOT NULL))))`,
         [workspaceIdentity(cwd), executionId, since, oldestUnfinishedBash, operationId ?? null],
       );
@@ -198,7 +201,10 @@ export class ExecutionRepository {
   }
 
   async get(cwd: string, executionId: string): Promise<ExecutionRecord | null> {
-    return this.withStore((store) => this.readRecord(store, cwd, executionId));
+    return this.withStore(async (store) => {
+      const record = await this.readRecord(store, cwd, executionId);
+      return record?.producer === WORKSPACE_FILE_MUTATION_PRODUCER ? null : record;
+    });
   }
 
   private async readRow(store: SqliteStateStore, cwd: string, executionId: string) {
@@ -220,7 +226,7 @@ export class ExecutionRepository {
       const result = await store.run(...statementArgs(executionRecordInsert(record)));
       const saved = await this.readRecord(store, cwd, executionId);
       if (!saved) throw new Error(`Execution start was not persisted: ${executionId}`);
-      if (Number(result.changes) > 0)
+      if (Number(result.changes) > 0 && record.producer !== WORKSPACE_FILE_MUTATION_PRODUCER)
         emitExecutionEvent(cwd, eventFromRecord(record, "execution.started"));
       return saved;
     });
@@ -254,7 +260,7 @@ export class ExecutionRepository {
             [JSON.stringify(next), Date.now(), executionId, current.workspace_id, row.record_json],
           );
           if (Number(result.changes) === 0) continue;
-          emitExecutionEvent(cwd, event);
+          if (current.producer !== WORKSPACE_FILE_MUTATION_PRODUCER) emitExecutionEvent(cwd, event);
           return next;
         }
       }),

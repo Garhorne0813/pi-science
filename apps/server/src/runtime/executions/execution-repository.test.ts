@@ -2,7 +2,11 @@ import { mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { ExecutionRepository, executionIdFor } from "./execution-repository.js";
+import {
+  ExecutionRepository,
+  executionIdFor,
+  WORKSPACE_FILE_MUTATION_PRODUCER,
+} from "./execution-repository.js";
 import { InMemorySqliteStateStore, SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { subscribeExecutionEvents } from "./execution-events.js";
 
@@ -46,6 +50,40 @@ describe("ExecutionRepository", () => {
       ended_at: "2020-01-01T23:59:59.000Z",
     });
     expect(await repository.hasOverlappingFileExecution(cwd, "other", since)).toBe(false);
+  });
+
+  it("uses file mutation evidence for overlap without exposing it to execution consumers", async () => {
+    const cwd = await workspace();
+    const repository = await sqliteRepository();
+    const producer = WORKSPACE_FILE_MUTATION_PRODUCER;
+    const received: string[] = [];
+    const unsubscribe = subscribeExecutionEvents(cwd, (event) => received.push(event.event_type));
+    try {
+      const record = await repository.start(cwd, {
+        kind: "tool",
+        surface: "local",
+        producer,
+        correlation: { session_id: "session", operation_id: "writer" },
+        runtime: { file_owner: { pid: process.pid } },
+      });
+      const since = record.started_at!;
+      expect(await repository.hasOverlappingFileExecution(cwd, "other", since)).toBe(true);
+      expect(await repository.hasOverlappingFileExecution(cwd, "other", since, "writer")).toBe(
+        false,
+      );
+      await repository.finish(cwd, record.execution_id, { status: "succeeded", producer });
+      expect(await repository.hasOverlappingFileExecution(cwd, "other", since)).toBe(true);
+      expect(await repository.get(cwd, record.execution_id)).toBeNull();
+      expect(await repository.query(cwd, { session_id: "session" })).toMatchObject({
+        executions: [],
+        total: 0,
+        filtered_total: 0,
+        status_counts: {},
+      });
+      expect(received).toEqual([]);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("stores non-Job executions in SQLite when the application state store is enabled", async () => {

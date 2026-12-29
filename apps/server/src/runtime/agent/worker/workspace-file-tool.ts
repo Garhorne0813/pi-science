@@ -2,7 +2,10 @@ import {
   executionWriterOwner,
   withExecutionEvidenceLock,
 } from "../../artifacts/execution-output-evidence.js";
-import type { ExecutionRepository } from "../../executions/execution-repository.js";
+import {
+  WORKSPACE_FILE_MUTATION_PRODUCER,
+  type ExecutionRepository,
+} from "../../executions/execution-repository.js";
 import { homedir } from "node:os";
 import { isUtf8 } from "node:buffer";
 import { realpath } from "node:fs/promises";
@@ -241,7 +244,7 @@ async function recordMutation<T>(
   execute: () => Promise<T>,
 ): Promise<T> {
   const executions = await getExecutions();
-  const producer = "workspace-file-mutation";
+  const producer = WORKSPACE_FILE_MUTATION_PRODUCER;
   const record = await withExecutionEvidenceLock(cwd, () =>
     executions.start(cwd, {
       kind: "tool",

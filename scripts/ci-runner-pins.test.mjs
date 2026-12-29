@@ -21,7 +21,7 @@ test("every Linux leg runs on the verified Ubuntu 24.04 image", () => {
 });
 
 test("the pin keeps the Windows and macOS legs", () => {
-  for (const label of ["windows-latest", "macos-latest"]) assert.ok(labels("quality.yml").includes(label), `quality.yml requests no ${label} runner`);
+  for (const label of ["windows-latest", "macos-15"]) assert.ok(labels("quality.yml").includes(label), `quality.yml requests no ${label} runner`);
   assert.ok(labels("sandbox-acceptance.yml").includes("macos-latest"), "sandbox-acceptance.yml requests no macos-latest runner");
 });
 
