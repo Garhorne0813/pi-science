@@ -1,5 +1,5 @@
 import {
-  captureKernelOutputs,
+  captureKernelWorkspaceChanges,
   executeCellRequestSchema,
   preview,
   startKernelExecution,
@@ -146,7 +146,7 @@ export function registerKernelExecutionRoutes(
       config.upstreamTimeoutMs,
       (body.timeout_seconds ?? 120) * 1_000 + 5_000,
     );
-    const { before, execution } = await startKernelExecution(
+    const { before, execution, activity } = await startKernelExecution(
       executions,
       cwd,
       body,
@@ -171,6 +171,7 @@ export function registerKernelExecutionRoutes(
       }
       const result = await kernels.execute({
         sandboxPolicy: policy,
+        workspaceActivity: activity.handle,
         authorize: () =>
           authorizeCurrentRevision(
             cwd,
@@ -195,13 +196,14 @@ export function registerKernelExecutionRoutes(
             }
           : {}),
       });
-      const outputEvidence = await captureKernelOutputs(
+      const { observedPaths, files, artifacts, failures } = await captureKernelWorkspaceChanges(
         cwd,
         before,
-        execution.execution_id,
-        body,
-        app.log,
         policy,
+        activity,
+        body,
+        execution.execution_id,
+        result.ok && !result.interrupted ? (result.result ?? null) : undefined,
       );
       const error = result.error;
       await executions.finish(cwd, execution.execution_id, {
@@ -216,33 +218,26 @@ export function registerKernelExecutionRoutes(
           mime: result.mime,
           outputs: result.outputs ?? [],
           ...(error ? { error } : {}),
-          ...(outputEvidence.failures.length > 0
-            ? { artifact_publish_errors: outputEvidence.failures }
-            : {}),
+          workspace_changes_observed: observedPaths,
+          ...(failures.length ? { artifact_publish_errors: failures } : {}),
         },
-        files: { written: outputEvidence.written },
-        artifacts: outputEvidence.artifacts,
+        files,
+        artifacts,
       });
+      await activity.close();
+      const warnings = failures.length ? { artifact_publish_errors: failures } : {};
+      const published = body.result_artifact ? { artifact_refs: artifacts } : {};
       if (!stream)
         return reply.send(
-          withExecutionId(
-            {
-              ...result,
-              ...(outputEvidence.failures.length > 0
-                ? { artifact_publish_errors: outputEvidence.failures }
-                : {}),
-            },
-            execution.execution_id,
-          ),
+          withExecutionId({ ...result, ...warnings, ...published }, execution.execution_id),
         );
       if (!reply.raw.destroyed) {
         reply.raw.write(
           JSON.stringify({
             type: "result",
             ...result,
-            ...(outputEvidence.failures.length > 0
-              ? { artifact_publish_errors: outputEvidence.failures }
-              : {}),
+            ...warnings,
+            ...published,
             execution_id: execution.execution_id,
           }) + "\n",
         );
@@ -256,13 +251,13 @@ export function registerKernelExecutionRoutes(
         : error instanceof Error
           ? error.message
           : "kernel unavailable";
-      const outputEvidence = await captureKernelOutputs(
+      const { observedPaths, files, artifacts, failures } = await captureKernelWorkspaceChanges(
         cwd,
         before,
-        execution.execution_id,
-        body,
-        app.log,
         policy,
+        activity,
+        body,
+        execution.execution_id,
       );
       await executions.finish(cwd, execution.execution_id, {
         status: timedOut ? "timed_out" : "failed",
@@ -270,13 +265,13 @@ export function registerKernelExecutionRoutes(
         result: {
           ok: false,
           error: message,
-          ...(outputEvidence.failures.length > 0
-            ? { artifact_publish_errors: outputEvidence.failures }
-            : {}),
+          workspace_changes_observed: observedPaths,
+          ...(failures.length ? { artifact_publish_errors: failures } : {}),
         },
-        files: { written: outputEvidence.written },
-        artifacts: outputEvidence.artifacts,
+        files,
+        artifacts,
       });
+      await activity.close();
       if (!stream)
         return reply
           .code(timedOut ? 504 : 500)
@@ -287,9 +282,6 @@ export function registerKernelExecutionRoutes(
             type: "result",
             ok: false,
             error: message,
-            ...(outputEvidence.failures.length > 0
-              ? { artifact_publish_errors: outputEvidence.failures }
-              : {}),
             execution_id: execution.execution_id,
           }) + "\n",
         );
@@ -298,6 +290,7 @@ export function registerKernelExecutionRoutes(
       return reply;
     } finally {
       reply.raw.removeListener("close", disconnect);
+      await activity.close();
     }
   }
   app.post("/api/kernels/execute", (request, reply) => execute(request, reply, false));

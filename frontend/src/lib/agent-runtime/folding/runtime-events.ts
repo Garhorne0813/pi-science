@@ -11,6 +11,7 @@ export function reduceRuntimeEvent(event: PiScienceEvent, { foldState, blocks, i
       foldState.activeTurnId = stringValue(event.turnId) ?? `turn-${foldState.turnOrdinal}`;
       foldState.activeRunId = stringValue(event.runId);
       foldState.activeItemKey = undefined;
+      foldState.backgroundWaitRunId = undefined;
       stampCurrentUser(blocks, foldState.activeTurnId, foldState.activeRunId);
       break;
     }
@@ -43,6 +44,12 @@ export function reduceRuntimeEvent(event: PiScienceEvent, { foldState, blocks, i
 
     case "plan.updated":
     case "status.updated": {
+      if (event.status === "background-wait") {
+        const runId = stringValue(event.runId);
+        if (runId && runId === foldState.activeRunId)
+          foldState.backgroundWaitRunId = event.waiting === true ? runId : undefined;
+        break;
+      }
       const blockId = `runtime-status-${String(event.status || "status")}`;
       const block: ThreadBlock = {
         kind: "status-line",
@@ -68,6 +75,7 @@ export function reduceRuntimeEvent(event: PiScienceEvent, { foldState, blocks, i
 
     case "operation.settled": {
       const completedRunId = runIdentity(event, foldState);
+      if (foldState.backgroundWaitRunId === completedRunId) foldState.backgroundWaitRunId = undefined;
       markTerminalRun(foldState, completedRunId, numberValue(event.seq));
       foldState.activeItemKey = undefined;
       foldState.activeRunId = undefined;

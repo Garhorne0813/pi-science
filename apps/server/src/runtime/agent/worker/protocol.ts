@@ -1,6 +1,11 @@
 import { productInputSchema } from "../../events/product-input.js";
 import type { PromptConfiguration } from "../prompts/compose.js";
 import { z } from "zod";
+import {
+  backgroundExecutionOperationSchema,
+  backgroundExecutionResponseSchema,
+  type BackgroundExecutionOperation,
+} from "./background-bash-contract.js";
 import { initialSessionApprovalSchema, type CreateSessionRequest } from "@pi-science/contracts";
 import {
   resultSchema,
@@ -49,6 +54,7 @@ export interface AgentRuntimeStartOptions {
   /** The session service binds events and applies its snapshot before activation. */
   deferActivation?: boolean;
   environmentOperations?: boolean;
+  backgroundBash?: boolean;
 }
 
 const environmentBindingSchema = z
@@ -68,6 +74,10 @@ const environmentOperationSchema = z.discriminatedUnion("action", [
     })
     .strict(),
 ]);
+const serviceOperationSchema = z.union([
+  environmentOperationSchema,
+  backgroundExecutionOperationSchema,
+]);
 const environmentResponseSchema = z
   .object({
     type: z.literal("environment_result"),
@@ -75,6 +85,11 @@ const environmentResponseSchema = z
     result: z.union([
       z.object({ binding: environmentBindingSchema.nullable() }).strict(),
       z.object({ error: z.string() }).strict(),
+      z
+        .object({
+          job: backgroundExecutionResponseSchema,
+        })
+        .strict(),
     ]),
   })
   .strict();
@@ -91,7 +106,11 @@ export type WorkerCommand =
   | { type: "shutdown" };
 
 export type WorkerEvent =
-  | { type: "environment_request"; id: string; operation: EnvironmentOperation }
+  | {
+      type: "environment_request";
+      id: string;
+      operation: EnvironmentOperation | BackgroundExecutionOperation;
+    }
   | { type: "environment_cancel"; id: string }
   | { type: "approval_acquire"; id: string; key: string }
   | { type: "approval_release"; id: string }
@@ -145,6 +164,7 @@ const startOptionsSchema = z
     executionDatabasePath: z.string().min(1).optional(),
     deferActivation: z.boolean().optional(),
     environmentOperations: z.boolean().optional(),
+    backgroundBash: z.boolean().optional(),
     initialApproval: initialSessionApprovalSchema.optional(),
   })
   .strict();
@@ -181,7 +201,7 @@ export const workerEventSchema = z.discriminatedUnion("type", [
     .object({
       type: z.literal("environment_request"),
       id: z.string().uuid(),
-      operation: environmentOperationSchema,
+      operation: serviceOperationSchema,
     })
     .strict(),
   z.object({ type: z.literal("environment_cancel"), id: z.string().uuid() }).strict(),

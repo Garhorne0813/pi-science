@@ -1,6 +1,9 @@
 import { AgentCoreSessionService } from "../runtime/agent/agent-core-session-service.js";
 import { withWorkspaceAdmission } from "../runtime/workspace/workspace-lifecycle.js";
-import { AgentRuntimeManager } from "../runtime/agent/agent-runtime-manager.js";
+import {
+  AgentRuntimeManager,
+  hasAgentWorkerOwner,
+} from "../runtime/agent/agent-runtime-manager.js";
 import { AgentSessionRegistry } from "../runtime/agent/agent-session-registry.js";
 import { DurableTurnLifecycle } from "../runtime/artifacts/turn-lifecycle.js";
 import { DurableEventStore } from "../runtime/events/event-store.js";
@@ -19,6 +22,8 @@ import type { RuntimeCatalogService } from "../runtime/agent/runtime-catalog.js"
 import { AgentCoreCatalogService } from "../runtime/agent/agent-core-catalog.js";
 import { AgentSessionRepository } from "../runtime/agent/agent-session-repository.js";
 import { SettingsStore } from "../storage/settings-store.js";
+import { BackgroundNotebookRuns } from "../runtime/agent/background-notebook.js";
+import { backgroundBashHandler } from "../runtime/agent/background-bash.js";
 import { JobCoordinator } from "../runtime/jobs/job-coordinator.js";
 import type { ServerConfig } from "../config/config.js";
 import { WorkspaceEnvironmentService } from "../runtime/workspace/workspace-environment.js";
@@ -46,6 +51,7 @@ export interface ServerModules {
   readonly environments: WorkspaceEnvironmentService;
   readonly kernels: NodeKernelManager;
   readonly notebooks: NotebookService;
+  readonly backgroundNotebooks?: BackgroundNotebookRuns;
   readonly memory: MemoryService;
   readonly memoryBackground: MemoryBackground;
   readonly stateStore: SqliteStateStore;
@@ -85,6 +91,12 @@ export function createServerModules(
     config?.micromambaExecutable,
     sqliteEnabled ? environmentRepository : undefined,
   );
+  const jobs = new JobCoordinator(
+    environments,
+    {},
+    executions,
+    sqliteEnabled ? jobRepository : undefined,
+  );
   const kernels = new NodeKernelManager();
   const notebooks = new NotebookService({
     micromambaExecutable: config?.micromambaExecutable,
@@ -92,6 +104,17 @@ export function createServerModules(
     environments,
   });
   const settings = new SettingsStore();
+  const backgroundNotebooks =
+    config?.internalToken && config.nodeExecutions !== false
+      ? new BackgroundNotebookRuns(
+          executions,
+          events,
+          () => sessionServer.backendUrl!,
+          config.internalToken,
+          (cwd, owner) => kernels.shutdownOwner(cwd, owner),
+          hasAgentWorkerOwner,
+        )
+      : undefined;
   const sessionServer: SessionServerOptions &
     Required<
       Pick<
@@ -101,9 +124,28 @@ export function createServerModules(
     > = {
     backendUrl: config ? `http://127.0.0.1:${config.port}` : undefined,
     internalToken: config?.internalToken,
-    onWorkerExit: (cwd: string, owner: string) => kernels.shutdownOwner(cwd, owner),
-    hasApprovalResources: (cwd: string, owner: string) => kernels.hasOwner(cwd, owner),
-    revokeApprovalResources: (cwd: string, owner: string) => kernels.revokeOwner(cwd, owner),
+    onWorkerExit: async (cwd: string, owner: string) => {
+      if (backgroundNotebooks) await backgroundNotebooks.retireIdleOwner(cwd, owner);
+      else if (!hasAgentWorkerOwner(cwd, owner)) await kernels.shutdownOwner(cwd, owner);
+    },
+    cancelSessionJobs: async (cwd, owner) => {
+      await Promise.all([
+        jobs.cancelConversationBash(cwd, owner),
+        backgroundNotebooks?.cancelOwner(cwd, owner),
+      ]);
+      await kernels.shutdownOwner(cwd, owner);
+    },
+    hasApprovalResources: (cwd: string, owner: string) =>
+      kernels.hasOwner(cwd, owner) ||
+      jobs.hasConversationBash(cwd, owner) ||
+      !!backgroundNotebooks?.hasOwner(cwd, owner),
+    revokeApprovalResources: async (cwd: string, owner: string) => {
+      await Promise.all([
+        jobs.cancelConversationBash(cwd, owner),
+        backgroundNotebooks?.cancelOwner(cwd, owner),
+      ]);
+      return kernels.revokeOwner(cwd, owner);
+    },
   };
   const memory = new MemoryService(
     stateStore,
@@ -138,6 +180,15 @@ export function createServerModules(
             }
           : null;
       },
+      config?.nodeJobs === false && !backgroundNotebooks
+        ? undefined
+        : backgroundBashHandler(
+            jobs,
+            executions,
+            events,
+            backgroundNotebooks,
+            config?.nodeJobs !== false,
+          ),
     ),
     repository: sessionRepository,
     registry: new AgentSessionRegistry(),
@@ -166,12 +217,6 @@ export function createServerModules(
     sqliteEnabled ? { mcp, events } : undefined,
     (message, code) => console.warn(message, code),
   );
-  const jobs = new JobCoordinator(
-    environments,
-    {},
-    executions,
-    sqliteEnabled ? jobRepository : undefined,
-  );
   const memoryBackground = new MemoryBackground(memory, sessions, jobs);
   sessions.configureScienceReview(async (cwd, sessionId, turnId, status) => {
     if (status === "completed" && scienceReviewEnabled())
@@ -192,6 +237,7 @@ export function createServerModules(
     environments,
     kernels,
     notebooks,
+    backgroundNotebooks,
     stateStore,
     workspaces,
     environmentRepository,

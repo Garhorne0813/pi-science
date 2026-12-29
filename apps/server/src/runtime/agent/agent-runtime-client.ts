@@ -1,3 +1,7 @@
+import type {
+  BackgroundExecutionOperation,
+  BackgroundExecutionResponse,
+} from "./worker/background-bash-contract.js";
 import { modelConfigSnapshotSchema } from "@pi-science/contracts";
 import {
   ModelConfigService,
@@ -32,6 +36,13 @@ import {
   type CommandParams,
   type CommandResult,
 } from "./worker/command-contract.js";
+
+export type HandleBackgroundExecution = (
+  cwd: string,
+  sessionId: string,
+  operation: BackgroundExecutionOperation,
+  signal: AbortSignal,
+) => Promise<BackgroundExecutionResponse>;
 
 export type HandleEnvironmentOperation = (
   cwd: string,
@@ -197,6 +208,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     readonly cwd: string,
     timeoutMs: number,
     private readonly handleEnvironment?: HandleEnvironmentOperation,
+    private readonly handleBackgroundBash?: HandleBackgroundExecution,
   ) {
     super();
     this.timeoutMs = timeoutMs;
@@ -214,6 +226,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     options: AgentRuntimeStartOptions,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     handleEnvironment?: HandleEnvironmentOperation,
+    handleBackgroundBash?: HandleBackgroundExecution,
   ): Promise<AgentCoreRuntimeClient> {
     // Bind all Worker callers (sessions, titles, research and subagents) at one
     // trusted boundary. Parent tasks may retain their already validated revision.
@@ -237,9 +250,14 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       !options.parentSessionId &&
       !options.budgetNodeId;
     const environmentOperations = workspaceOwner ? handleEnvironment : undefined;
+    const backgroundBash =
+      workspaceOwner && (process.platform === "darwin" || process.platform === "linux")
+        ? handleBackgroundBash
+        : undefined;
     const launch = {
       ...options,
       environmentOperations: !!environmentOperations,
+      backgroundBash: !!backgroundBash,
       executionDatabasePath: options.executionDatabasePath ?? configPath("state.sqlite"),
       settings: {
         ...options.settings,
@@ -262,7 +280,13 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       execArgv: entry.execArgv,
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
-    const client = new AgentCoreRuntimeClient(child, options.cwd, timeoutMs, environmentOperations);
+    const client = new AgentCoreRuntimeClient(
+      child,
+      options.cwd,
+      timeoutMs,
+      environmentOperations,
+      backgroundBash,
+    );
     try {
       const result = await client.request(
         { type: "initialize", options: { ...launch, env: env as Record<string, string> } },
@@ -433,14 +457,23 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       this.environmentRequests.set(value.id, controller);
       void (async () => {
         try {
-          if (!this.handleEnvironment || !this.currentSessionId)
-            throw new Error("Workspace environment operations are unavailable for this session");
-          const binding = await this.handleEnvironment(
-            this.cwd,
-            value.operation,
-            controller.signal,
-          );
-          await this.send({ type: "environment_result", id: value.id, result: { binding } });
+          const operation = value.operation;
+          if (!this.currentSessionId) throw new Error("Session is unavailable");
+          if (operation.action === "binding" || operation.action === "install") {
+            if (!this.handleEnvironment)
+              throw new Error("Workspace environment operations are unavailable");
+            const binding = await this.handleEnvironment(this.cwd, operation, controller.signal);
+            await this.send({ type: "environment_result", id: value.id, result: { binding } });
+          } else {
+            if (!this.handleBackgroundBash) throw new Error("Background Bash is unavailable");
+            const job = await this.handleBackgroundBash(
+              this.cwd,
+              this.currentSessionId,
+              operation,
+              controller.signal,
+            );
+            await this.send({ type: "environment_result", id: value.id, result: { job } });
+          }
         } catch (error) {
           if (!this.closed && !controller.signal.aborted) {
             await this.send({

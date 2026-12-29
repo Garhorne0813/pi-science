@@ -125,6 +125,17 @@ jobs:
         if: runner.os == 'Linux'
         run: node .github/scripts/probe-linux-seccomp.mjs
 
+      - name: Build and test the Windows workspace writer
+        if: runner.os == 'Windows'
+        run: |
+          node apps/server/scripts/build-workspace-writer-windows.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm --filter @pi-science/server exec vitest run src/runtime/artifacts/workspace-writer-windows.test.ts --fileParallelism=false
+
+      - name: Verify Windows Bash deadlines and credential isolation
+        if: runner.os == 'Windows'
+        run: pnpm --filter @pi-science/server exec vitest run src/runtime/agent/agent-core-tools.test.ts src/runtime/agent/worker/session-runtime.test.ts --fileParallelism=false --testTimeout=15000 -t "task-specific numerical evaluator|exact pip request|does not give ordinary bash"
+
       - name: Test native Windows file read boundary
         if: runner.os == 'Windows'
         run: pnpm --filter @pi-science/server exec vitest run src/runtime/sandbox/file-read.test.ts src/runtime/agent/worker/workspace-file-tool.test.ts

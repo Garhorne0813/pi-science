@@ -26,10 +26,13 @@ async function workspace(
   }
 }
 
+import type { BackgroundNotebookRuns } from "../../runtime/agent/background-notebook.js";
+
 export function registerExecutionRoutes(
   app: FastifyInstance,
   jobs?: Pick<JobCoordinator, "logs"> & Partial<Pick<JobCoordinator, "get">>,
   executions: ExecutionRepository = executionRepository,
+  backgroundNotebooks?: BackgroundNotebookRuns,
 ): void {
   app.get("/api/executions/events", async (request, reply) => {
     const cwd = await workspace(request, reply);
@@ -66,11 +69,14 @@ export function registerExecutionRoutes(
       session_id?: string;
       search?: string;
       only_errors?: string;
+      background?: string;
     };
     if (typeof query.session_id !== "string" || !query.session_id.trim())
       return reply.code(400).send({ error: "Missing execution session_id" });
     if (query.only_errors !== undefined && !["true", "false"].includes(query.only_errors))
       return reply.code(400).send({ error: "Invalid execution only_errors filter" });
+    if (query.background !== undefined && !["true", "false"].includes(query.background))
+      return reply.code(400).send({ error: "Invalid execution background filter" });
     const limit = Number(query.limit ?? 100);
     const offset = Number(query.offset ?? 0);
     if (
@@ -88,6 +94,7 @@ export function registerExecutionRoutes(
       session_id: query.session_id,
       search: typeof query.search === "string" ? query.search : undefined,
       only_errors: query.only_errors === "true",
+      background: query.background === "true",
     };
     // Lists read the execution projection. SQLite updates Job and Execution together.
     return executionListResponseSchema.parse(await executions.query(cwd, options));
@@ -108,6 +115,27 @@ export function registerExecutionRoutes(
         : reply.code(404).send({ error: "Execution not found" });
     },
   );
+
+  app.post<{ Params: { execution_id: string } }>(
+    "/api/executions/:execution_id/detach",
+    async (request, reply) => {
+      const cwd = await workspace(request, reply);
+      if (!cwd) return;
+      const record = await executions.releaseForegroundWait(cwd, request.params.execution_id);
+      return record ?? reply.code(404).send({ error: "Managed execution not found" });
+    },
+  );
+
+  if (backgroundNotebooks)
+    app.post<{ Params: { execution_id: string } }>(
+      "/api/executions/:execution_id/cancel",
+      async (request, reply) => {
+        const cwd = await workspace(request, reply);
+        if (!cwd) return;
+        const record = await backgroundNotebooks.cancel(cwd, request.params.execution_id);
+        return record ?? reply.code(404).send({ error: "Background Notebook execution not found" });
+      },
+    );
 
   app.get<{ Params: { execution_id: string } }>(
     "/api/executions/:execution_id/logs",

@@ -483,7 +483,11 @@ describe("Node control plane", () => {
       status: "succeeded",
       request: { notebook_id: "analysis", code: "write-output" },
       correlation: { session_id: "session-notebook" },
-      files: { written: [{ path: "cell-output.csv", detection: "snapshot" }] },
+      result: { workspace_changes_observed: [] },
+      files: {
+        written: [expect.objectContaining({ path: "cell-output.csv", detection: "snapshot" })],
+      },
+      artifacts: [expect.objectContaining({ relation: "output" })],
     });
     await rm(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }, 30_000);

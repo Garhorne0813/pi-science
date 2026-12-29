@@ -421,6 +421,16 @@ export class ConversationProjection {
         turn.lastRuntimeError = message;
         return [{ type: "error", sessionId, ...turnFields(turn), message: cap(message) }];
       }
+      case "background.wait":
+        return [
+          {
+            type: "status.updated",
+            status: "background-wait",
+            waiting: event.waiting,
+            sessionId,
+            ...turnFields(turn),
+          },
+        ];
       case "retry.start":
       case "retry.update":
       case "retry.end":

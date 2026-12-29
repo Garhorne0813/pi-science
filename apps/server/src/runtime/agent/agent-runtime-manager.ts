@@ -1,3 +1,4 @@
+import type { HandleBackgroundExecution } from "./agent-runtime-client.js";
 import { workspaceIdentity } from "./workspace-session-identity.js";
 import { pathIsInside } from "../../support/platform-utils.js";
 import {
@@ -26,6 +27,10 @@ function workerLimit(): number {
 
 function sessionKey(cwd: string, sessionId: string): string {
   return `${resolve(cwd)}\0${sessionId}`;
+}
+
+export function hasAgentWorkerOwner(cwd: string, sessionId: string): boolean {
+  return processOwners.has(sessionKey(workspaceIdentity(cwd), sessionId));
 }
 
 function idleTimeoutMs(): number {
@@ -75,6 +80,7 @@ export class AgentRuntimeManager {
     private readonly onWorkerExit?: (cwd: string, sessionId: string) => Promise<void>,
     private readonly executionDatabasePath?: string,
     private readonly handleEnvironment?: HandleEnvironmentOperation,
+    private readonly handleBackgroundBash?: HandleBackgroundExecution,
   ) {}
   private readonly retirements = new Map<
     string,
@@ -234,6 +240,7 @@ export class AgentRuntimeManager {
         },
         undefined,
         this.handleEnvironment,
+        this.handleBackgroundBash,
       );
     } catch (error) {
       capacity.delete(slot);

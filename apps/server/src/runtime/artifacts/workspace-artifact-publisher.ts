@@ -9,7 +9,7 @@ import {
   workspaceFile,
 } from "../../storage/persistence.js";
 import { resolveWorkspaceFile, validateWorkspaceCwd } from "../../security/workspace-security.js";
-import { persistArtifactFile } from "./artifact-content-store.js";
+import { persistArtifactBytes, persistArtifactFile } from "./artifact-content-store.js";
 import { previewKind, previewMime } from "./workspace-artifact-snapshot.js";
 
 const MAX_PUBLISH_BYTES = 2 * 1024 * 1024 * 1024;
@@ -167,11 +167,46 @@ async function publishWorkspaceArtifact(
   }
 
   const path = relative(workspace, target).replaceAll("\\", "/");
-  const artifactId = createHash("sha256").update(`${workspace}:${path}`).digest("hex").slice(0, 24);
   // Capture the exact bytes addressed by the manifest hash before publishing
   // metadata. If the file changes between hashing and capture, fail rather
   // than creating a version whose historical preview points at other bytes.
   if (!options.captureFile) await persistArtifactFile(workspace, target, digest.sha256);
+  return publishArtifactVersion(workspace, path, digest, options);
+}
+
+export const executionArtifactNamePattern = "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$";
+
+/** Publish text received from this execution, without reading a mutable workspace file. */
+export async function publishExecutionOutput(
+  cwd: string,
+  name: string,
+  text: string,
+  options: PublishWorkspaceArtifactOptions & { executionId: string },
+) {
+  if (!new RegExp(executionArtifactNamePattern).test(name))
+    throw new Error("Invalid artifact filename");
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length > 8 * 1024 * 1024)
+    throw new Error("Execution output exceeds the artifact limit");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const workspace = await validateWorkspaceCwd(cwd);
+  await persistArtifactBytes(workspace, sha256, bytes);
+  const result = await publishArtifactVersion(
+    workspace,
+    `execution-outputs/${options.executionId}/${name}`,
+    { sha256, size: bytes.length },
+    options,
+  );
+  return { artifact_id: result.artifact_id, version: result.version, relation: "output" as const };
+}
+
+async function publishArtifactVersion(
+  cwd: string,
+  path: string,
+  digest: { sha256: string; size: number },
+  options: PublishWorkspaceArtifactOptions,
+): Promise<PublishedWorkspaceArtifact> {
+  const artifactId = createHash("sha256").update(`${cwd}:${path}`).digest("hex").slice(0, 24);
   return withFileWriteLock(workspaceFile(cwd, "artifacts.jsonl"), async () => {
     const artifacts = await readJsonLines<ArtifactManifest>(workspaceFile(cwd, "artifacts.jsonl"));
     const previous = artifacts.filter((item) => item.artifact_id === artifactId).at(-1);

@@ -1,3 +1,12 @@
+import { Type } from "typebox";
+import {
+  executionArtifactNamePattern,
+  publishExecutionOutput,
+} from "../../artifacts/workspace-artifact-publisher.js";
+import {
+  findWindowsBash,
+  windowsWorkspaceWriter,
+} from "../../artifacts/windows-workspace-writer.js";
 import { delimiter, join } from "node:path";
 import { createHash } from "node:crypto";
 import { withTaskDescription } from "./task-description.js";
@@ -19,9 +28,13 @@ import { bashDependencies, SANDBOX_RUNTIME } from "../../sandbox/settings.js";
 import { executionGrantPolicy } from "../../sandbox/execution-grants.js";
 import { type SandboxIdentity } from "./confined-read-tool.js";
 import { toolEnvironment } from "../agent-runtime-environment.js";
-import { snapshotSandboxOutputs, sandboxArtifactCapture } from "../../sandbox/artifacts.js";
+import { snapshotSandboxOutputs } from "../../sandbox/artifacts.js";
+import {
+  beginWorkspaceExecution,
+  workspaceWriterGuard,
+} from "../../artifacts/workspace-execution-capture.js";
 import { diffWorkspaceSnapshots } from "../../artifacts/workspace-artifact-snapshot.js";
-import { publishWorkspaceArtifactsDetailed } from "../../artifacts/workspace-artifact-publisher.js";
+import { previewWorkspaceChanges } from "../../executions/workspace-change-preview.js";
 import { ToolProgressCollector } from "./progress/collector.js";
 import { DEFAULT_PROGRESS_ADAPTERS } from "./progress/registry.js";
 import { readToolProgressStream } from "./tool-progress-stream.js";
@@ -35,6 +48,13 @@ type EnvironmentOperations = {
   request: RequestEnvironment;
   confirm: InteractionBridge["confirmPermission"];
 };
+import type { RequestBackgroundExecution } from "./background-bash-contract.js";
+import {
+  awaitBackgroundExecution,
+  backgroundExecutionResult,
+  waitSecondsParameter,
+} from "./background-bash-tool.js";
+
 type Tool = AgentHarnessTool<{ env: NodeExecutionEnv }>;
 /** Require a display description and run upstream Bash with the selected OS backend. */
 export function sandboxBashTool(
@@ -44,12 +64,27 @@ export function sandboxBashTool(
   getExecutions: () => Promise<ExecutionRepository> = async () => executionRepository,
   environments?: EnvironmentOperations,
   interactions?: InteractionBridge,
+  background?: RequestBackgroundExecution,
 ): Tool {
   const original = createBashTool();
+  const parameters = withTaskDescription(original.parameters);
+  Object.assign((parameters as { properties: object }).properties, {
+    output_artifact: Type.Optional(
+      Type.String({
+        pattern: executionArtifactNamePattern,
+        description:
+          "Archive this synchronous command's combined UTF-8 output under this filename. Use stdout for result data. The live workspace is not read for this artifact.",
+      }),
+    ),
+  });
+  if (background)
+    Object.assign((parameters as { properties: object }).properties, {
+      wait_seconds: waitSecondsParameter,
+    });
   return {
     ...original,
-    parameters: withTaskDescription(original.parameters),
-    description: `Use for running programs, scripts, tests, builds, scientific computations and operations that require a shell. When available, prefer the dedicated ls tool for directory browsing, glob for finding files by name, grep for searching file contents, and read for inspecting a known file. Keep routine file inspection in those tools rather than combining ls/find/rg/grep/cat into a Bash command for convenience. Use Bash when the task requires program execution or shell processing beyond those tools' supported operations. A dedicated tool's access_denied result is not a reason to retry the same access through Bash.\n${original.description}${environments ? "\nFor Python dependencies, use a separate python -m pip install <package> call to request confirmation for a workspace environment change. Quote package specs containing extras or comparison operators." : ""}\nSandbox paths: use "$TMPDIR" or Python tempfile for temporary files within this call; they are removed afterwards. For cross-call intermediates use a normal workspace directory such as data/work/. Do not hard-code /tmp or hidden .tmp/. Skill resource directories, when granted, are read-only; place helper outputs in the workspace or "$TMPDIR". HTTP downloads must check failure status and use timeouts. Progress is read automatically from tqdm bars, \`pv --format '%b/%s '\`, \`rsync --info=progress2\` and \`dd status=progress\`. Any other program can report its own count by writing a complete line starting with <<pi-progress>> followed by a space and a JSON object such as {"version":1,"scopeId":"process-files:1","scopeLabel":"Processing files","current":72,"total":100,"unit":"files","totalKind":"fixed"}.`,
+    parameters,
+    description: `Use for running programs, scripts, tests, builds, scientific computations and operations that require a shell. For one-level directory listings, use the ls command. When available, prefer glob for finding files by name, grep for searching file contents, and read for inspecting a known file. A dedicated tool's access_denied result is not a reason to retry the same access through Bash.\n${original.description}${background ? "\nSet wait_seconds to start a managed Bash task and return after that wait. Use execution_control to inspect or cancel it." : ""}${environments ? "\nFor Python dependencies, use a separate python -m pip install <package> call to request confirmation for a workspace environment change. Quote package specs containing extras or comparison operators." : ""}\nSandbox paths: use "$TMPDIR" or Python tempfile for temporary files within this call; they are removed afterwards. For cross-call intermediates use a normal workspace directory such as data/work/. Do not hard-code /tmp or hidden .tmp/. Skill resource directories, when granted, are read-only; place helper outputs in the workspace or "$TMPDIR". HTTP downloads must check failure status and use timeouts. Progress is read automatically from tqdm bars, \`pv --format '%b/%s '\`, \`rsync --info=progress2\` and \`dd status=progress\`. Any other program can report its own count by writing a complete line starting with <<pi-progress>> followed by a space and a JSON object such as {"version":1,"scopeId":"process-files:1","scopeLabel":"Processing files","current":72,"total":100,"unit":"files","totalKind":"fixed"}.`,
     async execute(id, params, update, ctx, invocation, context) {
       const confined =
         !!identity.executionGrantId ||
@@ -60,12 +95,37 @@ export function sandboxBashTool(
         throw new Error(
           "Candidate execution requires a server-bound candidate or generic execution grant",
         );
-      const values = params as { command: string; timeout?: number };
+      const values = params as {
+        command: string;
+        description?: string;
+        timeout?: number;
+        wait_seconds?: number;
+        output_artifact?: string;
+      };
       const timeout = values.timeout ?? 600;
       if (!Number.isFinite(timeout) || timeout <= 0)
         throw new Error("Invalid timeout: must be a finite number of seconds");
       const operations = !confined && !identity.delegatedAgent ? environments : undefined;
       const packages = operations ? parsePythonInstallCommand(values.command) : null;
+      const outputArtifact = values.output_artifact;
+      const wait = values.wait_seconds;
+      if (outputArtifact !== undefined) {
+        if (
+          typeof outputArtifact !== "string" ||
+          !new RegExp(executionArtifactNamePattern).test(outputArtifact)
+        )
+          throw new Error("Invalid artifact filename");
+        if (wait !== undefined || packages)
+          throw new Error("Output artifacts require a synchronous Bash command");
+      }
+      if (wait !== undefined) {
+        if (!background || confined || identity.delegatedAgent || !interactions)
+          throw new Error("Background Bash is unavailable in this session");
+        if (!Number.isFinite(wait) || wait < 0 || wait > 600)
+          throw new Error("Invalid wait_seconds");
+        if (parsePythonInstallCommand(values.command))
+          throw new Error("Use synchronous Bash for managed package installation");
+      }
       if (!confined && !identity.delegatedAgent && !packages && interactions) {
         update({ content: [], details: { approval: "waiting" } });
         try {
@@ -102,6 +162,7 @@ export function sandboxBashTool(
         environment.PI_SCIENCE_ENVIRONMENT_ID = current.environmentId;
       }
       const revision = environment.PI_SCIENCE_ENVIRONMENT_REVISION_ID;
+      const resources = confined ? [] : await skillDirectories();
       const policy = confined
         ? await executionGrantPolicy(identity, revision, "bash")
         : await skillResourcePolicy(
@@ -112,8 +173,32 @@ export function sandboxBashTool(
               identity.delegatedAgent ? undefined : identity.sessionId,
               context.abortSignal,
             ),
-            await skillDirectories(),
+            resources,
           );
+      if (wait !== undefined && background) {
+        const job = await background(
+          {
+            action: "bash_submit",
+            command: values.command,
+            description: values.description ?? "Bash execution",
+            timeout: Math.min(timeout, 600),
+            waitSeconds: wait,
+            operationId: invocation.operationId,
+            invocationId: invocation.invocationId,
+            toolCallId: id,
+            turnId: invocation.turnId,
+            policyId: policy.id,
+            skillDirectories: resources,
+          },
+          context.abortSignal,
+        );
+        if (Array.isArray(job) || !("execution_id" in job))
+          throw new Error("Invalid background Bash submission response");
+        return backgroundExecutionResult(
+          await awaitBackgroundExecution(background, job, wait, context.abortSignal, true),
+          true,
+        );
+      }
       const binding = confined ? { directory: policy.cwd } : undefined;
       const evidencePolicy = packages
         ? { admission_policy_id: policy.id }
@@ -133,39 +218,34 @@ export function sandboxBashTool(
         let installationTimeout: AbortSignal | undefined;
         let outcome: { exitCode?: number | null; errorCode?: string } = {};
         let before: Awaited<ReturnType<typeof snapshotSandboxOutputs>> | undefined;
-        const outputs = async () => {
+        let activity: Awaited<ReturnType<typeof beginWorkspaceExecution>> | undefined;
+        let captured: ReturnType<typeof captureOutputs> | undefined;
+        async function captureOutputs() {
           await env?.cleanup(context);
           const after = before ? await snapshotSandboxOutputs(identity.cwd, policy) : null;
           const diff =
             before && after ? diffWorkspaceSnapshots(before, after) : { created: [], modified: [] };
-          const entries = [...diff.created, ...diff.modified];
-          const published = await publishWorkspaceArtifactsDetailed(
-            identity.cwd,
-            entries.map((entry) => entry.path),
-            {
-              tool: "bash",
-              executionId,
-              sessionId: identity.sessionId,
-              ...(policy.mode === "required"
-                ? { captureFile: sandboxArtifactCapture(identity.cwd, policy) }
-                : {}),
-            },
-          );
+          const paths = [...diff.created, ...diff.modified].map(({ path }) => path);
+          const attribution = await activity?.capture(policy, paths, {
+            tool: "bash",
+            executionId,
+            sessionId: identity.sessionId,
+          });
+          const published = new Set(attribution?.files.written.map(({ path }) => path));
           return {
-            files: {
-              written: entries.map((entry) => ({
-                path: entry.path,
-                detection: "snapshot" as const,
-              })),
-            },
-            artifacts: published.artifacts.map((artifact) => ({
-              artifact_id: artifact.artifact_id,
-              version: artifact.version,
-              relation: "output" as const,
-            })),
-            failures: published.failures,
+            observedPaths: paths.filter((path) => !published.has(path)),
+            artifacts: attribution?.artifacts ?? [],
+            files: attribution?.files,
+            failures: attribution?.failures ?? [],
           };
-        };
+        }
+        const outputs = () =>
+          (captured ??= captureOutputs().catch((error) => ({
+            observedPaths: [],
+            files: undefined,
+            artifacts: [],
+            failures: [{ path: "", error: String(error) }],
+          })));
         const executions = await getExecutions();
         try {
           if (await executions.get(identity.cwd, executionId))
@@ -186,6 +266,7 @@ export function sandboxBashTool(
             request: {
               ...(packages ? { operation: "environment_install", source: "pypi", packages } : {}),
               ...(policy.executionGrant ? { execution_grant_id: policy.executionGrant.id } : {}),
+              ...(outputArtifact ? { output_artifact: outputArtifact } : {}),
               command: ["/bin/bash", "-c", values.command],
               timeout_seconds: Math.min(timeout, 600),
             },
@@ -248,6 +329,11 @@ export function sandboxBashTool(
               ...bashDependencies(),
             ]),
           ];
+          const windows = process.platform === "win32";
+          const windowsBash = windows ? await findWindowsBash() : undefined;
+          activity = await beginWorkspaceExecution(identity.cwd, undefined, windows);
+          const guard = windows ? undefined : workspaceWriterGuard(activity.handle);
+          const writerId = activity.handle.id;
           prepared =
             policy.mode === "required"
               ? await prepareSandbox(
@@ -267,17 +353,23 @@ export function sandboxBashTool(
                     : {},
                   { cwd: identity.cwd, sessionId: identity.sessionId },
                   context.abortSignal,
+                  guard,
                 )
               : undefined;
           env = new NodeExecutionEnv({
             cwd: policy.cwd,
-            ...(prepared ? { shellPath: prepared.shell } : {}),
+            ...(prepared || windows
+              ? { shellPath: prepared?.shell ?? windowsWorkspaceWriter }
+              : {}),
           });
           // Upstream throws on nonzero exits and omits the code from the thrown
           // error. Observe its structured OS result without parsing output text.
           const exec = env.exec.bind(env);
-          env.exec = async (...args) => {
-            const result = await exec(...args);
+          env.exec = async (command, ...args) => {
+            const result = await exec(
+              guard && !prepared ? `${guard}\n${command}` : command,
+              ...args,
+            );
             outcome = result.ok
               ? { exitCode: result.value.exitCode }
               : { errorCode: result.error.code };
@@ -287,6 +379,12 @@ export function sandboxBashTool(
           const safeOriginal = createBashTool({
             prepare(execution) {
               execution.env = prepared?.env ?? toolEnvironment(environment);
+              if (windowsBash)
+                Object.assign(execution.env, {
+                  PI_SCIENCE_WRITER_SHELL: windowsBash,
+                  PI_SCIENCE_WRITER_OWNER: String(process.pid),
+                  PI_SCIENCE_WRITER_ID: writerId,
+                });
               execution.inheritEnv = false;
             },
           });
@@ -349,7 +447,25 @@ export function sandboxBashTool(
                 : part,
             ),
           };
-          const evidence = await outputs();
+          const { observedPaths, files, artifacts: capturedArtifacts, failures } = await outputs();
+          const artifacts = [...capturedArtifacts];
+          if (outputArtifact) {
+            try {
+              if (rawResult.details?.truncation) throw new Error("Command output was truncated");
+              const capturedText =
+                latestUpdate?.[0].content.find((part) => part.type === "text")?.text ?? "";
+              artifacts.push(
+                await publishExecutionOutput(identity.cwd, outputArtifact, capturedText, {
+                  tool: "bash",
+                  executionId,
+                  sessionId: identity.sessionId,
+                  source: "command_output",
+                }),
+              );
+            } catch (error) {
+              failures.push({ path: outputArtifact, error: String(error) });
+            }
+          }
           await executions.finish(identity.cwd, executionId, {
             status: "succeeded",
             producer: "bash",
@@ -361,12 +477,18 @@ export function sandboxBashTool(
                 .map((part) => (part.type === "text" ? part.text : ""))
                 .join("\n")
                 .slice(0, 16 * 1024),
-              ...(evidence.failures.length ? { artifact_publish_errors: evidence.failures } : {}),
+              workspace_changes_observed: observedPaths,
+              ...(failures.length ? { artifact_publish_errors: failures } : {}),
             },
-            files: evidence.files,
-            artifacts: evidence.artifacts,
+            files,
+            artifacts,
           });
-          const references = { execution_id: executionId, artifact_refs: evidence.artifacts };
+          const references = {
+            execution_id: executionId,
+            artifact_refs: artifacts,
+            ...(outputArtifact && failures.length ? { artifact_publish_errors: failures } : {}),
+            ...previewWorkspaceChanges(observedPaths),
+          };
           const details = {
             ...result.details,
             execution_id: executionId,
@@ -377,7 +499,7 @@ export function sandboxBashTool(
               ? { exit_code: outcome.exitCode, exitCode: outcome.exitCode }
               : {}),
           };
-          return binding || evidence.artifacts.length
+          return binding || outputArtifact || artifacts.length || observedPaths.length
             ? {
                 ...result,
                 content: [
@@ -397,7 +519,7 @@ export function sandboxBashTool(
             (context.abortSignal?.reason instanceof Error &&
               context.abortSignal.reason.message === "Execution time budget exhausted");
           if (started) {
-            const evidence = await outputs();
+            const { observedPaths, files, artifacts, failures } = await outputs();
             await executions.finish(identity.cwd, executionId, {
               status: timedOut
                 ? "timed_out"
@@ -410,20 +532,25 @@ export function sandboxBashTool(
                 ...evidencePolicy,
                 ...(outcome.exitCode !== undefined ? { exit_code: outcome.exitCode } : {}),
                 ...(outcome.errorCode ? { execution_error_code: outcome.errorCode } : {}),
-                ...(evidence.failures.length ? { artifact_publish_errors: evidence.failures } : {}),
+                workspace_changes_observed: observedPaths,
+                ...(failures.length ? { artifact_publish_errors: failures } : {}),
               },
-              files: evidence.files,
-              artifacts: evidence.artifacts,
+              files,
+              artifacts,
             });
             throw new Error(
-              `${message}\n${JSON.stringify({ execution_id: executionId, artifact_refs: evidence.artifacts })}`,
+              `${message}\n${JSON.stringify({ execution_id: executionId, artifact_refs: artifacts, ...previewWorkspaceChanges(observedPaths) })}`,
               { cause: error },
             );
           }
           throw error;
         } finally {
-          await env?.cleanup(context);
-          await prepared?.cleanup();
+          try {
+            await env?.cleanup(context);
+            await prepared?.cleanup();
+          } finally {
+            await activity?.close();
+          }
         }
       };
       // Retain the legacy lock filename so old/new producers cannot race on one root.

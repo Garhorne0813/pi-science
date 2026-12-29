@@ -11,17 +11,20 @@ import { sessionKey } from "../../lib/client/session-key";
 import { useUiStore } from "../../lib/ui";
 import { AstryxTestWrapper } from "../../test-utils/AstryxTestWrapper";
 import { RunsPage } from "./RunsPage";
+import { BackgroundExecutionDock, BackgroundExecutionsProvider, useBackgroundExecution } from "../../components/conversation/BackgroundExecutions";
 
 vi.mock("../../lib/workspace", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../lib/workspace")>(),
   useRequiredWorkspaceCwd: () => "/workspace",
 }));
 
+const subscribeExecutionInvalidation = vi.hoisted(() => vi.fn((_cwd: string, options: { onConnectionChange: (connected: boolean) => void }) => {
+  options.onConnectionChange(true);
+  return () => undefined;
+}));
+
 vi.mock("../../lib/runs/execution-events", () => ({
-  subscribeExecutionInvalidation: (_cwd: string, options: { onConnectionChange: (connected: boolean) => void }) => {
-    options.onConnectionChange(true);
-    return () => undefined;
-  },
+  subscribeExecutionInvalidation,
 }));
 
 vi.mock("../../components/feedback/feedback-context", () => ({
@@ -90,7 +93,7 @@ const sessions = [
   { id: "B", cwd: "/workspace", name: "Conversation B", updated_at: "2026-08-15T11:00:00.000Z" },
 ];
 let records: ExecutionRecord[];
-const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
   const { pathname, searchParams } = new URL(String(input), "http://localhost");
   if (pathname === "/api/executions") {
     const scoped = records.filter((run) => run.correlation.session_id === searchParams.get("session_id"));
@@ -104,6 +107,24 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const status_counts: Record<string, number> = {};
     for (const run of scoped) status_counts[run.status] = (status_counts[run.status] ?? 0) + 1;
     return json({ executions: filtered.slice(offset, offset + limit), total: scoped.length, filtered_total: filtered.length, offset, limit, status_counts });
+  }
+  if (pathname === "/api/executions/exec_managed/detach" && init?.method === "POST") {
+    records = records.map((record) => record.execution_id === "exec_managed"
+      ? { ...record, request: { ...record.request, foreground_wait_until: 0 } }
+      : record);
+    return json(records.find((record) => record.execution_id === "exec_managed"));
+  }
+  if (pathname === "/api/jobs/job_background123456/cancel" && init?.method === "POST") {
+    records = records.map((record) => record.correlation.job_id === "job_background123456"
+      ? { ...record, status: "cancelled", ended_at: "2026-08-15T03:00:05.000Z" }
+      : record);
+    return json({ job_id: "job_background123456", status: "cancelled" });
+  }
+  if (pathname === "/api/executions/exec_notebook/cancel" && init?.method === "POST") {
+    records = records.map((record) => record.execution_id === "exec_notebook"
+      ? { ...record, status: "cancelled", ended_at: "2026-08-15T03:00:05.000Z" }
+      : record);
+    return json({ execution_id: "exec_notebook", status: "cancelled" });
   }
   if (pathname.endsWith("/logs")) return json({ stdout: "long recorded output\n".repeat(60), stderr: "recorded stderr", source: "preview", complete: false });
   if (pathname === "/api/artifacts/artifact-result") return json({ path: "outputs/result.csv", artifact_id: "artifact-result", version: 2, sha256: "example-artifact-hash" });
@@ -453,4 +474,99 @@ it("keeps Load more in flight when a live update refreshes the history", async (
   expect(screen.getByText("Task 51")).toBeVisible();
   expect(screen.getAllByText("Task 49")).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+});
+
+it("cancels an active background Bash job from its execution details", async () => {
+  records.push({
+    ...jobExecution,
+    execution_id: "exec_background",
+    status: "running",
+    ended_at: undefined,
+    correlation: { session_id: "B", job_id: "job_background123456" },
+    request: { tool: "bash", command: ["/bin/bash", "-c", "sleep 10"] },
+    result: {},
+  });
+  show("/workspace/%2Fworkspace/runs?execution=exec_background");
+  const button = await screen.findByRole("button", { name: "Cancel execution" });
+  fireEvent.click(button);
+  await waitFor(() => expect(button).not.toBeInTheDocument());
+  expect(fetchMock.mock.calls).toEqual(expect.arrayContaining([
+    [expect.stringContaining("/api/jobs/job_background123456/cancel"), expect.objectContaining({ method: "POST" })],
+  ]));
+});
+
+it("shows completed cell progress and cancels a background Notebook from Runs", async () => {
+  records.push({
+    ...kernelExecution,
+    kind: "tool",
+    execution_id: "exec_notebook",
+    status: "running",
+    ended_at: undefined,
+    request: { tool: "notebook_run", background: true, path: "analysis.ipynb" },
+    result: { progress: { current: 1, total: 3 } },
+  });
+  show("/workspace/%2Fworkspace/runs?execution=exec_notebook");
+  expect(await screen.findByText("1/3 cells completed")).toBeInTheDocument();
+  const button = screen.getByRole("button", { name: "Cancel execution" });
+  fireEvent.click(button);
+  await waitFor(() => expect(button).not.toBeInTheDocument());
+  expect(fetchMock.mock.calls).toEqual(expect.arrayContaining([
+    [expect.stringContaining("/api/executions/exec_notebook/cancel"), expect.objectContaining({ method: "POST" })],
+  ]));
+});
+
+it("opens, detaches, and cancels conversation executions without a separate event stream", async () => {
+  subscribeExecutionInvalidation.mockClear();
+  const onOpen = vi.fn();
+  records = [
+    {
+      ...jobExecution, execution_id: "exec_managed", status: "running", ended_at: undefined,
+      correlation: { session_id: "B", operation_id: "run-1", tool_call_id: "provider-call", job_id: "job_background123456" },
+      request: { tool: "bash", description: "Generate report", foreground_wait_until: Date.now() + 60_000 },
+    },
+    {
+      ...toolExecution, execution_id: "exec_notebook",
+      request: { tool: "notebook_run", background: true },
+      result: { progress: { current: 1, total: 4 } },
+    },
+  ];
+  function ToolLink() {
+    const background = useBackgroundExecution({
+      kind: "tool", id: "block", runId: "run-1", operationId: "tool-operation",
+      callId: "provider-call", tool: "bash", status: "running",
+    });
+    return background && <button onClick={background.open}>Open tool execution</button>;
+  }
+  render(<AstryxTestWrapper>
+    <BackgroundExecutionsProvider cwd="/workspace" sessionId="B" working onOpen={onOpen}>
+      <ToolLink />
+      <BackgroundExecutionDock waiting />
+    </BackgroundExecutionsProvider>
+  </AstryxTestWrapper>);
+
+  expect(screen.getByRole("status")).toHaveTextContent("Waiting for background tasks");
+  fireEvent.click(await screen.findByRole("button", { name: "Open tool execution" }));
+  expect(onOpen).toHaveBeenLastCalledWith("exec_managed");
+  expect(listRequests().some((url) => url.searchParams.get("background") === "true")).toBe(true);
+  expect(subscribeExecutionInvalidation).not.toHaveBeenCalled();
+
+  const openTasks = async (count: number) => {
+    fireEvent.click(await screen.findByRole("button", { name: `${count} running` }));
+    return within(await screen.findByRole("list"));
+  };
+  let tasks = await openTasks(2);
+  expect(tasks.getByText("1/4 cells completed")).toBeVisible();
+  fireEvent.click(tasks.getAllByRole("button", { name: "View logs" })[0]!);
+  expect(onOpen).toHaveBeenLastCalledWith("exec_managed");
+
+  tasks = await openTasks(2);
+  fireEvent.click(tasks.getByRole("button", { name: "Run in background" }));
+  await waitFor(() => expect(tasks.queryByRole("button", { name: "Run in background" })).toBeNull());
+  expect(tasks.getByText("Generate report")).toBeVisible();
+  fireEvent.click(tasks.getAllByRole("button", { name: "Cancel execution" })[0]!);
+  expect(await screen.findByRole("button", { name: "1 running" })).toBeVisible();
+  expect(tasks.queryByText("Generate report")).toBeNull();
+  fireEvent.click(tasks.getByRole("button", { name: "Cancel execution" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "1 running" })).toBeNull());
+  expect(screen.getByRole("status")).toHaveTextContent("Waiting for background tasks");
 });

@@ -29,6 +29,7 @@ export interface ProcessSupervisorOptions {
 
 /** Owns child-process lifecycle and output buffering for one coordinator. */
 export class ProcessSupervisor {
+  private readonly outputs = new Map<string, () => Omit<JobProcessResult, "timed_out" | "code">>();
   private readonly children = new Map<string, ChildProcess>();
   private readonly platform: NodeJS.Platform;
 
@@ -36,7 +37,13 @@ export class ProcessSupervisor {
     this.platform = options.platform ?? process.platform;
   }
 
-  spawn(jobId: string, command: string[], cwd: string, environment: NodeJS.ProcessEnv, timeoutMs: number): SpawnedJobProcess {
+  spawn(
+    jobId: string,
+    command: string[],
+    cwd: string,
+    environment: NodeJS.ProcessEnv,
+    timeoutMs: number,
+  ): SpawnedJobProcess {
     const child = spawn(command[0]!, command.slice(1), {
       cwd,
       env: environment,
@@ -54,9 +61,23 @@ export class ProcessSupervisor {
       if (combined.length > MAX_OUTPUT_BYTES) markTruncated();
       return combined.subarray(-MAX_OUTPUT_BYTES);
     };
-    child.stdout?.on("data", (chunk: Buffer) => { stdout = appendTail(stdout, chunk, () => { stdoutTruncated = true; }); });
-    child.stderr?.on("data", (chunk: Buffer) => { stderr = appendTail(stderr, chunk, () => { stderrTruncated = true; }); });
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdout = appendTail(stdout, chunk, () => {
+        stdoutTruncated = true;
+      });
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr = appendTail(stderr, chunk, () => {
+        stderrTruncated = true;
+      });
+    });
 
+    this.outputs.set(jobId, () => ({
+      stdout: stdout.toString("utf8"),
+      stderr: stderr.toString("utf8"),
+      stdout_truncated: stdoutTruncated,
+      stderr_truncated: stderrTruncated,
+    }));
     let timedOut = false;
     const result = new Promise<JobProcessResult>((resolve) => {
       let timeoutTimer: NodeJS.Timeout | undefined;
@@ -84,18 +105,23 @@ export class ProcessSupervisor {
           closeFailsafe.unref();
         }
       });
-      timeoutTimer = setTimeout(() => {
-        timedOut = true;
-        this.terminate(child);
-        closeFailsafe = setTimeout(() => finish(null), PROCESS_CLOSE_FAILSAFE_MS);
-        closeFailsafe.unref();
-      }, Math.max(1, timeoutMs));
+      timeoutTimer = setTimeout(
+        () => {
+          timedOut = true;
+          this.terminate(child);
+          closeFailsafe = setTimeout(() => finish(null), PROCESS_CLOSE_FAILSAFE_MS);
+          closeFailsafe.unref();
+        },
+        Math.max(1, timeoutMs),
+      );
       timeoutTimer.unref();
     });
 
     const identity: JobChildIdentity = {
       pid: child.pid!,
-      process_identity: this.options.childStartIdentity?.(child.pid!, this.platform) ?? childProcessIdentity(child.pid!, this.platform),
+      process_identity:
+        this.options.childStartIdentity?.(child.pid!, this.platform) ??
+        childProcessIdentity(child.pid!, this.platform),
       process_group: this.platform !== "win32",
       platform: this.platform,
       ownership_generation: 0,
@@ -115,7 +141,12 @@ export class ProcessSupervisor {
     if (child) terminate(child);
   }
 
+  output(jobId: string) {
+    return this.outputs.get(jobId)?.();
+  }
+
   forget(jobId: string): void {
+    this.outputs.delete(jobId);
     this.children.delete(jobId);
   }
 
@@ -144,10 +175,18 @@ function terminate(child: ChildProcess): void {
 
 function killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   if (process.platform !== "win32" && child.pid) {
-    try { process.kill(-child.pid, signal); return; } catch { /* the group is already gone or was never created */ }
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch {
+      /* the group is already gone or was never created */
+    }
   }
   if (process.platform === "win32" && child.pid) {
-    const killer = spawn("taskkill", windowsTaskkillArgs(child.pid), { stdio: "ignore", windowsHide: true });
+    const killer = spawn("taskkill", windowsTaskkillArgs(child.pid), {
+      stdio: "ignore",
+      windowsHide: true,
+    });
     killer.once("error", () => child.kill(signal));
     return;
   }
@@ -160,19 +199,51 @@ function childProcessIdentity(pid: number, platform: NodeJS.Platform): JobProces
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8").trim();
     const commandStart = stat.indexOf("(");
     const commandEnd = stat.lastIndexOf(")");
-    if (commandStart < 1 || commandEnd <= commandStart || !/^\d+\s$/.test(stat.slice(0, commandStart))) return null;
-    const fieldsAfterCommand = stat.slice(commandEnd + 1).trim().split(/\s+/);
+    if (
+      commandStart < 1 ||
+      commandEnd <= commandStart ||
+      !/^\d+\s$/.test(stat.slice(0, commandStart))
+    )
+      return null;
+    const fieldsAfterCommand = stat
+      .slice(commandEnd + 1)
+      .trim()
+      .split(/\s+/);
     const startTicks = fieldsAfterCommand[19];
-    return startTicks && /^\d+$/.test(startTicks) ? { kind: "linux-proc-start-ticks", value: startTicks } : null;
+    return startTicks && /^\d+$/.test(startTicks)
+      ? { kind: "linux-proc-start-ticks", value: startTicks }
+      : null;
   } catch {
     return null;
   }
 }
 
-function reapPersistedChild(identity: JobChildIdentity, platform: NodeJS.Platform): "reaped" | "identity-mismatch" | "unverifiable" | "missing" {
-  try { process.kill(identity.pid, 0); } catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH" ? "missing" : "unverifiable"; }
-  if (platform !== identity.platform || platform !== "linux" || identity.process_identity?.kind !== "linux-proc-start-ticks") return "unverifiable";
+function reapPersistedChild(
+  identity: JobChildIdentity,
+  platform: NodeJS.Platform,
+): "reaped" | "identity-mismatch" | "unverifiable" | "missing" {
+  try {
+    process.kill(identity.pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH" ? "missing" : "unverifiable";
+  }
+  if (
+    platform !== identity.platform ||
+    platform !== "linux" ||
+    identity.process_identity?.kind !== "linux-proc-start-ticks"
+  )
+    return "unverifiable";
   const current = childProcessIdentity(identity.pid, platform);
-  if (!current || current.kind !== identity.process_identity.kind || current.value !== identity.process_identity.value) return "identity-mismatch";
-  try { process.kill(identity.process_group ? -identity.pid : identity.pid, "SIGKILL"); return "reaped"; } catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH" ? "missing" : "unverifiable"; }
+  if (
+    !current ||
+    current.kind !== identity.process_identity.kind ||
+    current.value !== identity.process_identity.value
+  )
+    return "identity-mismatch";
+  try {
+    process.kill(identity.process_group ? -identity.pid : identity.pid, "SIGKILL");
+    return "reaped";
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH" ? "missing" : "unverifiable";
+  }
 }
