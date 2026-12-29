@@ -96,21 +96,29 @@ allocate a fresh budget.
 ## Background Bash and Notebook execution
 
 In a top-level conversation, `bash` and `notebook_run` accept an optional
-`wait_seconds`. Omit it to wait for the normal tool result. Use `0` to get a
-`task_id` after admission, or use a positive value to wait that many seconds
-before the same execution continues in the background. Local approval still
+`wait_seconds`. Omit it to wait for the normal tool result. Use `0` to get an
+ID after admission, or use a positive value to wait that many seconds before
+the same execution continues in the background. Local approval still
 happens before the wait starts. Bash `timeout`, Notebook `timeout_seconds`, and
 the host execution budget retain their execution limits.
 
-Use the `execution_task` tool in the owning session with `action: "list"`,
-`"status"`, `"collect"`, or `"cancel"`. The last three take a `task_id`.
-Collection waits up to 30 seconds by default and may return a running task.
-These actions consume no execution admissions. Each session can have up to four
-active executions created with `wait_seconds`. Notebook execution keeps the
-same kernel generation and environment revision across the batch, and saves
-outputs with notebook revision checks after each cell. A competing execution
-using that session's kernel is rejected until the batch finishes, even when it
-targets another notebook or requests a clean kernel. If the environment changes
+When the server provides its background task bridge, use `execution_control`
+with the returned `execution_id`. The tool can list, inspect, collect, and cancel
+tasks, and page through workspace change observations. Managed Notebook runs
+use a kernel scoped to the session and notebook path.
+
+When the bridge is unavailable, use `execution_task` in the owning session with
+`action: "list"`, `"status"`, `"collect"`, or `"cancel"`. The last three take a
+`task_id`. Collection waits up to 30 seconds by default and may return a running
+task. These actions consume no execution admissions. Each session can have up to
+four active worker tasks created with `wait_seconds`. Worker Notebook runs use
+the session kernel, so a competing run can be rejected even if it targets
+another notebook or requests a clean kernel.
+
+Notebook execution keeps the same kernel generation and environment revision
+across the batch, and saves outputs with notebook revision checks after each
+cell. A competing execution using the same kernel is rejected until the batch
+finishes. If the environment changes
 or the kernel stops, restart the batch before running the remaining cells. Bash
 and Notebook cells can overlap. Both skip automatic artifact attribution when a
 shared workspace snapshot cannot identify the writer, including overlap with
@@ -118,8 +126,8 @@ file edits, notebook edits, and notebook output saves. Conversation turns also s
 artifact cards when another operation may have written the files. The files
 remain in the workspace.
 
-Tasks can outlive a conversation turn. When a detached task completes, fails,
-or hits its execution limit, it queues a new Agent reply in the owning
+Worker tasks can outlive a conversation turn. When a detached worker task
+completes, fails, or hits its execution limit, it queues a new Agent reply in the owning
 conversation. The reply starts once the current turn finishes. The model
 collects the task result, and its reply appears as a separate assistant turn. If
 the active turn already collects the result, the separate reply is skipped.
