@@ -16,12 +16,17 @@ export const executeCellRequestSchema = z.object({
   notebook_id: z.string().optional().nullable(),
   session_id: z.string().min(1).optional().nullable(),
   environment_revision_id: z.string().min(1).optional().nullable(),
+  batch_id: z.uuid().optional(),
   kernel_instance_id: z.string().min(1).optional().nullable(),
   source: z.enum(["agent", "session_notebook", "file_notebook", "terminal", "chat"]).optional(),
   notebook_path: z.string().optional().nullable(),
   cell_id: z.string().optional().nullable(),
   timeout_seconds: z.number().min(1).max(600).optional(),
 });
+
+export const beginKernelBatchRequestSchema = executeCellRequestSchema
+  .pick({ language: true, session_id: true })
+  .extend({ notebook_id: z.string().min(1), clean_kernel: z.boolean().optional() });
 
 const gatewayOwner = {
   pid: process.pid,

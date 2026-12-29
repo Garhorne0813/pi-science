@@ -10,11 +10,17 @@ import {
 import type { NotebookEditOperation } from "../../runtime/notebooks/notebook-document.js";
 import {
   authorizeKernelPolicy,
+  authorizeKernelExecution,
   SANDBOX_GRANT_HEADER,
 } from "../../runtime/sandbox/kernel-authorization.js";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
 import { recordProvenance } from "../../runtime/artifacts/provenance.js";
+import { recordWorkspaceMutation } from "../../runtime/artifacts/execution-output-evidence.js";
+import {
+  executionRepository,
+  type ExecutionRepository,
+} from "../../runtime/executions/execution-repository.js";
 import type { NotebookService } from "../../runtime/notebooks/notebook-service.js";
 async function cwdFromQuery(query: { cwd?: unknown }, fallback = "."): Promise<string> {
   const value = query.cwd ?? fallback;
@@ -128,6 +134,7 @@ export function registerNotebookRoutes(
   app: FastifyInstance,
   notebooks: NotebookService,
   internalToken?: string,
+  executions: ExecutionRepository = executionRepository,
 ): void {
   app.get("/api/notebooks/document", async (request, reply) => {
     const query = request.query as { cwd?: unknown; path?: unknown; include_outputs?: unknown };
@@ -190,22 +197,27 @@ export function registerNotebookRoutes(
 
     try {
       const grant = request.headers[SANDBOX_GRANT_HEADER];
-      const policy =
+      const authorization =
         grant === undefined
           ? undefined
-          : await authorizeKernelPolicy(root, undefined, grant, internalToken, "notebook_edit");
-      const result = await editNotebook(
+          : await authorizeKernelExecution(root, undefined, grant, internalToken, "notebook_edit");
+      const session =
+        authorization?.policy.owner ?? (typeof body.session_id === "string" ? body.session_id : "");
+      const policy = authorization?.policy;
+      const result = await recordWorkspaceMutation(
+        executions,
         root,
-        path,
-        policy,
-        expectedSha,
-        operations,
-        expectedCellRevisions,
+        "notebook_edit",
+        {
+          ...(session ? { session_id: session } : {}),
+          ...(authorization?.operationId ? { operation_id: authorization.operationId } : {}),
+        },
+        () => editNotebook(root, path, policy, expectedSha, operations, expectedCellRevisions),
       );
       await recordProvenance(root, {
         path: result.path,
         tool: "notebook_edit",
-        session_id: typeof body.session_id === "string" ? body.session_id : "",
+        session_id: session,
         content: result.serialized,
         diff: `changed cells: ${result.changed_cell_ids.join(", ")}`,
       });
@@ -275,19 +287,32 @@ export function registerNotebookRoutes(
 
     try {
       const grant = request.headers[SANDBOX_GRANT_HEADER];
-      const policy =
+      const authorization =
         grant === undefined
           ? undefined
-          : await authorizeKernelPolicy(root, undefined, grant, internalToken, "notebook_run");
-      const result = await writeNotebookOutput(root, path, policy, expectedSha, {
-        cell_id: cellId,
-        execution_count: executionCount,
-        outputs,
-      });
+          : await authorizeKernelExecution(root, undefined, grant, internalToken, "notebook_run");
+      const session =
+        authorization?.policy.owner ?? (typeof body.session_id === "string" ? body.session_id : "");
+      const policy = authorization?.policy;
+      const result = await recordWorkspaceMutation(
+        executions,
+        root,
+        "notebook_run",
+        {
+          ...(session ? { session_id: session } : {}),
+          ...(authorization?.operationId ? { operation_id: authorization.operationId } : {}),
+        },
+        () =>
+          writeNotebookOutput(root, path, policy, expectedSha, {
+            cell_id: cellId,
+            execution_count: executionCount,
+            outputs,
+          }),
+      );
       await recordProvenance(root, {
         path: result.path,
         tool: "notebook_run",
-        session_id: typeof body.session_id === "string" ? body.session_id : "",
+        session_id: session,
         ...(typeof body.execution_id === "string" ? { execution_id: body.execution_id } : {}),
         content: result.serialized,
         diff: `updated execution output for cell ${cellId}${typeof body.execution_id === "string" ? ` (${body.execution_id})` : ""}`,

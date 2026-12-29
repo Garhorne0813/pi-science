@@ -248,7 +248,7 @@ export function buildApp(
   if (config.nodeExecutions !== false) registerExecutionRoutes(app, jobs, modules.executions);
   if (config.nodeExecutions !== false)
     registerKernelExecutionRoutes(app, config, environments, kernels, modules.executions);
-  registerNotebookRoutes(app, notebooks, config.internalToken);
+  registerNotebookRoutes(app, notebooks, config.internalToken, modules.executions);
   if (config.nodeCatalog !== false) registerCitationRoutes(app);
   if (config.nodeCatalog !== false)
     registerCatalogRoutes(

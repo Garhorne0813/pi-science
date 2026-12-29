@@ -6,6 +6,13 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+function batchResponse(url: string): Response | undefined {
+  if (url.includes("/api/kernels/batches?"))
+    return Response.json({ batch_id: "batch-test", environment_revision_id: "revision-1" });
+  if (url.includes("/api/kernels/batches/")) return new Response(null, { status: 204 });
+  return undefined;
+}
+
 describe("Pi-Science notebook extension", () => {
   it("reads, edits, and runs through the Node control plane", async () => {
     vi.stubEnv("PI_SCIENCE_INTERNAL_TOKEN", "test-control-token");
@@ -15,6 +22,8 @@ describe("Pi-Science notebook extension", () => {
       vi.fn(async (input: string | URL, init: RequestInit = {}) => {
         const url = String(input);
         calls.push({ url, init });
+        const batch = batchResponse(url);
+        if (batch) return batch;
         if (url.includes("/api/notebooks/document")) {
           return new Response(
             JSON.stringify({
@@ -165,6 +174,28 @@ describe("Pi-Science notebook extension", () => {
     expect(
       JSON.parse(String(calls.find((call) => call.url.includes("/api/notebooks/edit"))?.init.body)),
     ).toMatchObject({ session_id: "session-1", expected_sha256: "a".repeat(64) });
+    expect(
+      calls
+        .filter((call) => call.url.includes("/api/kernels/execute"))
+        .map((call) => JSON.parse(String(call.init.body))),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          cell_id: "c1",
+          batch_id: "batch-test",
+          environment_revision_id: "revision-1",
+        }),
+        expect.objectContaining({
+          cell_id: "c2",
+          batch_id: "batch-test",
+          environment_revision_id: "revision-1",
+        }),
+      ]),
+    );
+    expect(calls.at(-1)).toMatchObject({
+      url: expect.stringContaining("/api/kernels/batches/batch-test?"),
+      init: { method: "DELETE" },
+    });
     const outputCalls = calls.filter((call) => call.url.includes("/api/notebooks/output"));
     expect(outputCalls).toHaveLength(2);
     expect(JSON.parse(String(outputCalls[0]!.init.body))).toMatchObject({
@@ -199,6 +230,8 @@ describe("Pi-Science notebook extension", () => {
         "fetch",
         vi.fn(async (input: string | URL) => {
           const url = String(input);
+          const batch = batchResponse(url);
+          if (batch) return batch;
           if (url.includes("/api/notebooks/document"))
             return new Response(
               JSON.stringify({
@@ -248,6 +281,57 @@ describe("Pi-Science notebook extension", () => {
     },
   );
 
+  it("stops after an environment revision conflict even when continue_on_error is set", async () => {
+    let cells = 0;
+    let saves = 0;
+    const fetcher = vi.fn(async (input: string | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      const batch = batchResponse(url);
+      if (batch) return batch;
+      if (url.includes("/api/notebooks/document"))
+        return Response.json({
+          path: "batch.ipynb",
+          sha256: "a".repeat(64),
+          document: {
+            cells: ["c1", "c2", "c3"].map((id) => ({ id, cell_type: "code", source: "1" })),
+          },
+        });
+      if (url.includes("/api/kernels/execute")) {
+        expect(JSON.parse(String(init.body)).environment_revision_id).toBe("revision-1");
+        cells += 1;
+        if (cells === 1) return Response.json({ ok: true });
+        return Response.json(
+          { error: "The workspace environment changed. Restart the Notebook batch." },
+          { status: 409 },
+        );
+      }
+      if (url.includes("/api/notebooks/output")) {
+        saves += 1;
+        return Response.json({ sha256: "b".repeat(64) });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const tools = new Map<string, any>();
+    registerNotebook({ registerTool: (tool: any) => tools.set(tool.name, tool) });
+    const result = await tools.get("notebook_run").execute(
+      "run",
+      {
+        path: "batch.ipynb",
+        cell_ids: ["c1", "c2", "c3"],
+        continue_on_error: true,
+      },
+      undefined,
+      undefined,
+      { cwd: "/workspace" },
+    );
+    expect(result.details.execution_task_status).toBe("failed");
+    expect(result.content[0].text).toContain("Restart the Notebook batch");
+    expect(cells).toBe(2);
+    expect(saves).toBe(1);
+    expect(String(fetcher.mock.calls.at(-1)?.[0])).toContain("/api/kernels/batches/batch-test?");
+  });
+
   it("marks control-plane failures as tool errors", async () => {
     vi.stubEnv("PI_SCIENCE_INTERNAL_TOKEN", "test-control-token");
     vi.stubGlobal(
@@ -280,6 +364,8 @@ describe("Pi-Science notebook extension", () => {
       vi.fn(async (input: string | URL, init: RequestInit = {}) => {
         const url = String(input);
         calls.push({ url, init });
+        const batch = batchResponse(url);
+        if (batch) return batch;
         if (url.includes("/api/notebooks/document")) {
           return new Response(
             JSON.stringify({
@@ -355,6 +441,8 @@ describe("Pi-Science notebook extension", () => {
       "fetch",
       vi.fn(async (input: string | URL) => {
         const url = String(input);
+        const batch = batchResponse(url);
+        if (batch) return batch;
         if (url.includes("/api/notebooks/document")) {
           return new Response(
             JSON.stringify({

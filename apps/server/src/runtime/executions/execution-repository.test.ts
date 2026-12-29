@@ -1,7 +1,7 @@
-import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ExecutionRepository,
   executionIdFor,
@@ -9,6 +9,8 @@ import {
 } from "./execution-repository.js";
 import { InMemorySqliteStateStore, SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { subscribeExecutionEvents } from "./execution-events.js";
+
+import { recordWorkspaceMutation } from "../artifacts/execution-output-evidence.js";
 
 const workspaces: string[] = [];
 const stores: InMemorySqliteStateStore[] = [];
@@ -83,6 +85,31 @@ describe("ExecutionRepository", () => {
       expect(received).toEqual([]);
     } finally {
       unsubscribe();
+    }
+  });
+
+  it("reconciles failed mutation settlement while its worker remains alive", async () => {
+    const cwd = await workspace();
+    const repository = await sqliteRepository();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const finish = vi.spyOn(repository, "finish").mockRejectedValueOnce(new Error("SQLite busy"));
+    try {
+      const since = new Date().toISOString();
+      await expect(
+        recordWorkspaceMutation(repository, cwd, "write", { operation_id: "writer" }, async () => {
+          await writeFile(join(cwd, "report.csv"), "value\n1\n");
+          return "written";
+        }),
+      ).resolves.toBe("written");
+      expect(finish).toHaveBeenCalledTimes(2);
+      expect(finish.mock.calls[0]?.[2]).toEqual(finish.mock.calls[1]?.[2]);
+      expect(await repository.hasOverlappingFileExecution(cwd, "old", since)).toBe(true);
+      const endedAt = Date.parse(finish.mock.calls[0]![2].ended_at!);
+      const nextBaseline = new Date(endedAt + 1).toISOString();
+      expect(await repository.hasOverlappingFileExecution(cwd, "next", nextBaseline)).toBe(false);
+    } finally {
+      warn.mockRestore();
+      finish.mockRestore();
     }
   });
 

@@ -26,7 +26,7 @@ type LegacyNotebookTool = {
     params: unknown,
     signal: AbortSignal | undefined,
     onUpdate: unknown,
-    context: { cwd: string; sessionId: string; sandboxGrant?: string },
+    context: { cwd: string; sessionId: string; sandboxGrant?: string; onBatchReady?: () => void },
   ) => Promise<{
     content: Array<{ type: "text"; text: string }>;
     details?: unknown;
@@ -113,7 +113,10 @@ export function notebookHarnessTools(
           invocation.operationId,
           process.env.PI_SCIENCE_INTERNAL_TOKEN,
         );
-      } else if (tool.name === "notebook_run" && process.env.PI_SCIENCE_INTERNAL_TOKEN) {
+      } else if (
+        (tool.name === "notebook_run" || tool.name === "notebook_edit") &&
+        process.env.PI_SCIENCE_INTERNAL_TOKEN
+      ) {
         sandboxGrant = await workerKernelGrant(
           identity ?? { cwd, sessionId },
           invocation.operationId,
@@ -125,6 +128,7 @@ export function notebookHarnessTools(
           cwd,
           sessionId,
           sandboxGrant,
+          onBatchReady: () => onExecutionReady?.(invocation.invocationId),
         });
         return { ...result, details: result.details };
       };
@@ -147,7 +151,6 @@ export function notebookHarnessTools(
       });
       try {
         context.abortSignal?.throwIfAborted();
-        onExecutionReady?.(invocation.invocationId);
         return await execute({ ...values, path: relative(cwd, target) });
       } finally {
         await unlock();

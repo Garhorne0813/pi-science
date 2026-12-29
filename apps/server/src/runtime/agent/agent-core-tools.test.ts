@@ -2737,13 +2737,13 @@ describe("background execution tools", () => {
         }
         if (latestInput.includes("Try an overlapping run")) {
           if (body.messages.slice(lastInput + 1).some((message) => message.role === "tool")) {
-            expect(tools.at(-1)!.content).toContain("This notebook already has an active run");
+            expect(tools.at(-1)!.content).toContain("This kernel is busy");
             return "Overlapping Notebook run rejected.";
           }
           return {
             name: "notebook_run",
             args: {
-              path: "./background.ipynb",
+              path: "./other.ipynb",
               cell_ids: ["prepare", "read-state"],
               description: "Try to restart the same kernel",
               clean_kernel: true,
@@ -2828,6 +2828,7 @@ describe("background execution tools", () => {
           },
         }),
       );
+      await writeFile(join(workspace, "other.ipynb"), await readFile(notebookPath));
       const { buildApp } = await import("../../app/app.js");
       const { createServerModules } = await import("../../app/server-modules.js");
       const config = {

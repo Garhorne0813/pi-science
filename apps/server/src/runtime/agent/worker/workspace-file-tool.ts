@@ -1,11 +1,5 @@
-import {
-  executionWriterOwner,
-  withExecutionEvidenceLock,
-} from "../../artifacts/execution-output-evidence.js";
-import {
-  WORKSPACE_FILE_MUTATION_PRODUCER,
-  type ExecutionRepository,
-} from "../../executions/execution-repository.js";
+import { recordWorkspaceMutation } from "../../artifacts/execution-output-evidence.js";
+import type { ExecutionRepository } from "../../executions/execution-repository.js";
 import { homedir } from "node:os";
 import { isUtf8 } from "node:buffer";
 import { realpath } from "node:fs/promises";
@@ -214,7 +208,17 @@ export function workspaceFileTool(
       const execute = () =>
         original.execute(id, params, update, { ...ctx, env }, invocation, context);
       const result = await (mutation && evidence && isWithin(cwd, checkedPath)
-        ? recordMutation(evidence, cwd, original.name, invocation.operationId, id, execute)
+        ? recordWorkspaceMutation(
+            await evidence.getExecutions(),
+            cwd,
+            original.name,
+            {
+              session_id: evidence.sessionId,
+              operation_id: invocation.operationId,
+              tool_call_id: id,
+            },
+            execute,
+          )
         : execute());
       if (!mutation || before === undefined) return result;
       const after = await mutationSnapshot(checkedPath);
@@ -230,45 +234,4 @@ export function workspaceFileTool(
       };
     },
   };
-}
-
-async function recordMutation<T>(
-  {
-    sessionId,
-    getExecutions,
-  }: { sessionId: string; getExecutions: () => Promise<ExecutionRepository> },
-  cwd: string,
-  tool: string,
-  operationId: string,
-  toolCallId: string,
-  execute: () => Promise<T>,
-): Promise<T> {
-  const executions = await getExecutions();
-  const producer = WORKSPACE_FILE_MUTATION_PRODUCER;
-  const record = await withExecutionEvidenceLock(cwd, () =>
-    executions.start(cwd, {
-      kind: "tool",
-      surface: "local",
-      producer,
-      correlation: { session_id: sessionId, operation_id: operationId, tool_call_id: toolCallId },
-      request: { tool },
-      runtime: { file_owner: executionWriterOwner() },
-    }),
-  );
-  let status: "failed" | "succeeded" = "failed";
-  try {
-    const result = await execute();
-    status = "succeeded";
-    return result;
-  } finally {
-    await executions
-      .finish(cwd, record.execution_id, { producer, status })
-      .catch((error: unknown) => {
-        console.warn(
-          "Could not settle workspace file mutation evidence",
-          record.execution_id,
-          error,
-        );
-      });
-  }
 }

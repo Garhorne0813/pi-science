@@ -107,19 +107,21 @@ Use the `execution_task` tool in the owning session with `action: "list"`,
 Collection waits up to 30 seconds by default and may return a running task.
 These actions consume no execution admissions. Each session can have up to four
 active executions created with `wait_seconds`. Notebook execution keeps the
-original kernel and still commits outputs with revision checks after each cell.
-A second Agent run of the same notebook is rejected until the active batch
-finishes, including when the second call requests a clean kernel. Bash and
-Notebook cells can overlap. Both skip automatic artifact attribution when
-the shared workspace snapshot cannot identify the writer. This includes overlap
-with Agent file writes and edits. Conversation turns also skip snapshot-based
+same kernel generation and environment revision across the batch, and saves
+outputs with notebook revision checks after each cell. A competing execution
+using that session's kernel is rejected until the batch finishes, even when it
+targets another notebook or requests a clean kernel. If the environment changes
+or the kernel stops, restart the batch before running the remaining cells. Bash
+and Notebook cells can overlap. Both skip automatic artifact attribution when a
+shared workspace snapshot cannot identify the writer, including overlap with
+file edits, notebook edits, and notebook output saves. Conversation turns also skip snapshot-based
 artifact cards when another operation may have written the files. The files
 remain in the workspace.
 
 Tasks can outlive a conversation turn. When a detached task completes, fails,
 or hits its execution limit, it queues a new Agent reply in the owning
 conversation. The reply starts once the current turn finishes. The model
-collects the task result, and its reply appears as an assistant message. If
+collects the task result, and its reply appears as a separate assistant turn. If
 the active turn already collects the result, the separate reply is skipped.
 Explicitly cancelled tasks do not queue replies.
 

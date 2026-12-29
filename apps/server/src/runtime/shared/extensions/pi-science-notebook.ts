@@ -341,8 +341,15 @@ function executionText(result: Record<string, unknown>, cellId: string): string 
         ? result.execution.result.stderr_preview
         : ""),
   );
+  const error = text(
+    result.error ||
+      (isRecord(result.execution) && isRecord(result.execution.result)
+        ? result.execution.result.error
+        : ""),
+  );
   return [
     `${cellId}: ${status}${executionId ? ` (${executionId})` : ""}`,
+    error ? truncate(error, MAX_OUTPUT_CHARS) : "",
     stdout ? `stdout:\n${truncate(stdout, MAX_OUTPUT_CHARS)}` : "",
     stderr ? `stderr:\n${truncate(stderr, MAX_OUTPUT_CHARS)}` : "",
   ]
@@ -555,7 +562,10 @@ export default function registerPiScienceNotebook(pi: any) {
           `/api/notebooks/edit?cwd=${encodeURIComponent(cwd)}`,
           {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: {
+              "content-type": "application/json",
+              ...(ctx?.sandboxGrant ? { "x-pi-science-sandbox-grant": ctx.sandboxGrant } : {}),
+            },
             body: JSON.stringify(body),
           },
           signal,
@@ -603,6 +613,8 @@ export default function registerPiScienceNotebook(pi: any) {
       _onUpdate: unknown,
       ctx: any,
     ) {
+      const cwd = workspaceCwd(ctx);
+      let batchId: string | undefined;
       try {
         if (
           !isRecord(params) ||
@@ -611,7 +623,6 @@ export default function registerPiScienceNotebook(pi: any) {
           params.cell_ids.length === 0
         )
           throw new Error("path and at least one cell_id are required");
-        const cwd = workspaceCwd(ctx);
         const notebook = notebookDocument(
           await requestJson(
             `/api/notebooks/document?${documentQuery(cwd, params.path, false)}`,
@@ -632,13 +643,27 @@ export default function registerPiScienceNotebook(pi: any) {
         });
         const language = notebookLanguage(notebook.document);
         const notebookId = stableNotebookId(notebook.path);
-        if (params.clean_kernel === true) {
-          await requestJson(
-            `/api/kernels/${encodeURIComponent(notebookId)}/shutdown?cwd=${encodeURIComponent(cwd)}&language=${language}`,
-            { method: "POST" },
-            signal,
-          );
-        }
+        const batch = await requestJson<{ batch_id: string; environment_revision_id?: string }>(
+          `/api/kernels/batches?cwd=${encodeURIComponent(cwd)}`,
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              ...(ctx?.sandboxGrant ? { "x-pi-science-sandbox-grant": ctx.sandboxGrant } : {}),
+            },
+            body: JSON.stringify({
+              language,
+              notebook_id: notebookId,
+              session_id: sessionId(ctx),
+              clean_kernel: params.clean_kernel === true,
+            }),
+          },
+          signal,
+        );
+        if (!batch.batch_id) throw new Error("Control plane returned no Notebook batch ID");
+        batchId = batch.batch_id;
+        signal?.throwIfAborted();
+        ctx?.onBatchReady?.();
         const results: Record<string, unknown>[] = [];
         // The last cell counted is the value the settled row keeps, so the
         // returned details carry it for history and for a client that missed
@@ -659,6 +684,7 @@ export default function registerPiScienceNotebook(pi: any) {
         for (const [index, cell] of cells.entries()) {
           const cellId = requestedIds[index]!;
           let result: Record<string, unknown>;
+          let batchRejected = false;
           try {
             result = await requestJson<Record<string, unknown>>(
               `/api/kernels/execute?cwd=${encodeURIComponent(cwd)}`,
@@ -673,6 +699,8 @@ export default function registerPiScienceNotebook(pi: any) {
                   code: sourceText(cell.source),
                   notebook_id: notebookId,
                   source: "agent",
+                  batch_id: batchId,
+                  environment_revision_id: batch.environment_revision_id,
                   notebook_path: notebook.path,
                   cell_id: cellId,
                   timeout_seconds:
@@ -685,6 +713,7 @@ export default function registerPiScienceNotebook(pi: any) {
           } catch (error) {
             signal?.throwIfAborted();
             if (error instanceof Error && error.name === "AbortError") throw error;
+            batchRejected = (error as { status?: number }).status === 409;
             const rawPayload = (error as Error & { payload?: unknown }).payload;
             const payload = isRecord(rawPayload) ? rawPayload : {};
             result = {
@@ -717,7 +746,7 @@ export default function registerPiScienceNotebook(pi: any) {
           const executionCount = nextExecutionCount;
           nextExecutionCount += 1;
           let outputPersistenceError: string | undefined;
-          if (notebookRevision) {
+          if (notebookRevision && !batchRejected) {
             try {
               const persisted: Record<string, unknown> = await requestJson<Record<string, unknown>>(
                 `/api/notebooks/output?cwd=${encodeURIComponent(cwd)}`,
@@ -753,7 +782,7 @@ export default function registerPiScienceNotebook(pi: any) {
             ...combined,
             cell_id: cellId,
             execution_count: executionCount,
-            notebook_output_persisted: !outputPersistenceError,
+            notebook_output_persisted: !batchRejected && !outputPersistenceError,
             ...(outputPersistenceError
               ? { notebook_output_persistence_error: outputPersistenceError }
               : {}),
@@ -769,7 +798,7 @@ export default function registerPiScienceNotebook(pi: any) {
           };
           lastProgress = progress;
           if (typeof _onUpdate === "function") _onUpdate({ content: [], details: { progress } });
-          if (outputPersistenceError) break;
+          if (batchRejected || outputPersistenceError) break;
           if (executionFailed(combined) && params.continue_on_error !== true) break;
         }
         const persistenceWarning = results.find(
@@ -803,6 +832,16 @@ export default function registerPiScienceNotebook(pi: any) {
         });
       } catch (error) {
         return errorToolResult(error);
+      } finally {
+        if (batchId) {
+          await requestJson(
+            `/api/kernels/batches/${encodeURIComponent(batchId)}?cwd=${encodeURIComponent(cwd)}`,
+            { method: "DELETE" },
+            AbortSignal.timeout(5_000),
+          ).catch((error: unknown) => {
+            console.warn("Could not release Notebook batch", batchId, error);
+          });
+        }
       }
     },
   });

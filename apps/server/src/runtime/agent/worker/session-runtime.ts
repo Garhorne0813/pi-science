@@ -12,7 +12,10 @@ import { AgentMemoryClient } from "./memory-tools.js";
 import { loadPrompt } from "../prompts/compose.js";
 import { runtimeContext } from "../prompts/runtime-context.js";
 import { workspaceInstructions } from "../prompts/workspace-instructions.js";
-import { initialSessionApprovalSchema } from "@pi-science/contracts";
+import {
+  backgroundNotificationOperationId,
+  initialSessionApprovalSchema,
+} from "@pi-science/contracts";
 import {
   readSessionApproval,
   saveSessionApproval,
@@ -1439,7 +1442,7 @@ export class SessionRuntime {
 
     const model = `${snapshot.configuration.model.provider}/${snapshot.configuration.model.modelId}`;
     for (let task = tasks.nextNotification(); task; task = tasks.nextNotification()) {
-      const originalId = `background-execution-${task.task_id}`;
+      const originalId = backgroundNotificationOperationId(task.task_id);
       const prior = await this.lane.getResult(
         task.notification_attempt?.operationId ?? originalId,
         context,

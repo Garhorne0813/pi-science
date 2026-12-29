@@ -1,5 +1,6 @@
 import { snapshotExecutionBaseline } from "../../runtime/artifacts/execution-output-evidence.js";
 import {
+  beginKernelBatchRequestSchema,
   captureKernelOutputs,
   executeCellRequestSchema,
   preview,
@@ -20,9 +21,10 @@ import {
 } from "../../runtime/executions/execution-repository.js";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
 import type { WorkspaceEnvironmentService } from "../../runtime/workspace/workspace-environment.js";
-import type {
-  KernelStreamEvent,
-  NodeKernelManager,
+import {
+  KernelBatchConflict,
+  type KernelStreamEvent,
+  type NodeKernelManager,
 } from "../../runtime/kernel/node-kernel-manager.js";
 
 /**
@@ -41,12 +43,18 @@ export function registerKernelExecutionRoutes(
     cwd: string,
     revision: string | undefined,
     grant: string | string[] | undefined,
+    batchId?: string,
   ) => {
     const binding = await environments.binding(cwd);
-    if (binding?.revision_id !== revision)
+    if (binding?.revision_id !== revision) {
+      if (batchId)
+        throw new KernelBatchConflict(
+          "The workspace environment changed. Restart the Notebook batch.",
+        );
       throw new Error(
         "The workspace environment changed while this cell was queued. Run the cell again.",
       );
+    }
     return authorizeKernelPolicy(cwd, revision, grant, config.internalToken, "notebook_run");
   };
 
@@ -104,6 +112,51 @@ export function registerKernelExecutionRoutes(
     return { ok: interrupted };
   });
 
+  app.post("/api/kernels/batches", async (request, reply) => {
+    const parsed = beginKernelBatchRequestSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid Notebook batch request" });
+    try {
+      const cwd = await validateWorkspaceCwd(
+        String((request.query as { cwd?: unknown }).cwd ?? "."),
+      );
+      const environment = await environments.ensure(cwd);
+      const { policy, operationId } = await authorizeKernelExecution(
+        cwd,
+        environment.revision_id,
+        request.headers[SANDBOX_GRANT_HEADER],
+        config.internalToken,
+        "notebook_run",
+      );
+      const batch = await kernels.beginBatch(
+        {
+          cwd,
+          language: parsed.data.language,
+          notebookId: parsed.data.notebook_id,
+          sessionId: policy.owner ?? parsed.data.session_id,
+        },
+        { revision: environment.revision_id, owner: policy.owner, operationId },
+        parsed.data.clean_kernel,
+      );
+      if (reply.raw.destroyed) {
+        kernels.endBatch(cwd, batch);
+        return reply;
+      }
+      return { batch_id: batch, environment_revision_id: environment.revision_id };
+    } catch (error) {
+      if (!(error instanceof KernelBatchConflict))
+        request.log.warn({ err: error }, "Notebook batch admission failed");
+      return reply
+        .code(error instanceof KernelBatchConflict ? 409 : 403)
+        .send({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  app.delete("/api/kernels/batches/:id", async (request, reply) => {
+    const cwd = await validateWorkspaceCwd(String((request.query as { cwd?: unknown }).cwd ?? "."));
+    kernels.endBatch(cwd, (request.params as { id: string }).id);
+    return reply.code(204).send();
+  });
+
   async function execute(request: FastifyRequest, reply: FastifyReply, stream: boolean) {
     const parsed = executeCellRequestSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "Invalid kernel execution request" });
@@ -120,9 +173,11 @@ export function registerKernelExecutionRoutes(
     const body = parsed.data;
     const environment = await environments.ensure(cwd);
     if (body.environment_revision_id && environment.revision_id !== body.environment_revision_id) {
-      return reply
-        .code(409)
-        .send({ error: "Requested environment revision is not bound to this workspace" });
+      return reply.code(409).send({
+        error: body.batch_id
+          ? "The workspace environment changed. Restart the Notebook batch."
+          : "Requested environment revision is not bound to this workspace",
+      });
     }
     let policy: SandboxPolicy;
     let operationId: string | undefined;
@@ -207,6 +262,7 @@ export function registerKernelExecutionRoutes(
             cwd,
             environment.revision_id,
             request.headers[SANDBOX_GRANT_HEADER],
+            body.batch_id,
           ),
         abortSignal: controller.signal,
         language: body.language,
@@ -216,6 +272,8 @@ export function registerKernelExecutionRoutes(
         notebookId: body.notebook_id,
         sessionId: body.session_id,
         kernelInstanceId: body.kernel_instance_id,
+        batchId: body.batch_id,
+        batchOperationId: operationId,
         environmentRevisionId: environment.revision_id,
         timeoutMs: (body.timeout_seconds ?? 120) * 1_000,
         ...(stream
@@ -277,6 +335,7 @@ export function registerKernelExecutionRoutes(
       }
       return reply;
     } catch (error) {
+      const batchConflict = error instanceof KernelBatchConflict;
       const timedOut = error instanceof Error && error.name === "KernelTimeoutError";
       const message = timedOut
         ? "kernel timed out"
@@ -303,7 +362,7 @@ export function registerKernelExecutionRoutes(
         });
       if (!streaming)
         return reply
-          .code(timedOut ? 504 : 500)
+          .code(batchConflict ? 409 : timedOut ? 504 : 500)
           .send({ error: message, execution_id: execution?.execution_id, request_id: request.id });
       if (!reply.raw.destroyed) {
         reply.raw.write(

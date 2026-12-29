@@ -1,3 +1,4 @@
+import { isBackgroundNotificationOperation } from "@pi-science/contracts";
 import type { ThreadBlock } from "../../../types/thread";
 import type { PiScienceEvent } from "../../client/pi-science-client";
 import { stampCurrentUser } from "./narration";
@@ -77,10 +78,16 @@ export function reduceRuntimeEvent(event: PiScienceEvent, { foldState, blocks, i
         const idleIso = new Date().toISOString();
         for (let i = 0; i < blocks.length; i += 1) {
           const block = blocks[i];
-          if ((block.kind === "agent" || block.kind === "thinking") && block.partial && block.runId === completedRunId) {
+          if (!("runId" in block) || block.runId !== completedRunId) continue;
+          if ((block.kind === "agent" || block.kind === "thinking") && block.partial) {
             blocks[i] = block.kind === "thinking"
               ? { ...block, partial: false, endedAt: block.endedAt ?? idleIso }
               : { ...block, partial: false };
+          }
+          if (isBackgroundNotificationOperation(completedRunId) &&
+              (block.kind === "agent" || block.kind === "thinking" || block.kind === "tool") &&
+              (event.status === "completed" || event.status === "failed" || event.status === "aborted" || event.status === "declined")) {
+            blocks[i] = { ...blocks[i], turnStatus: event.status, turnEndedAt: idleIso } as ThreadBlock;
           }
         }
       } else {

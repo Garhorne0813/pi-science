@@ -62,6 +62,8 @@ export interface KernelExecuteOptions {
   /** Re-resolve signed authority after queueing and immediately before dispatch. */
   authorize?: () => Promise<SandboxPolicy>;
   abortSignal?: AbortSignal;
+  batchId?: string;
+  batchOperationId?: string;
 }
 
 export interface KernelSessionSnapshot {
@@ -123,8 +125,34 @@ interface KernelShutdownScope {
   language?: string;
 }
 
-function kernelIdentity(options: KernelExecuteOptions): string {
+type KernelTarget = Pick<
+  KernelExecuteOptions,
+  "cwd" | "language" | "notebookId" | "sessionId" | "kernelInstanceId"
+>;
+
+interface KernelBatchBinding {
+  revision?: string;
+  owner?: string;
+  operationId?: string;
+}
+
+interface KernelBatch extends KernelBatchBinding {
+  id: string;
+  target: KernelTarget;
+  expiresAt: number;
+  kernel?: NodeKernelSession;
+}
+
+const BATCH_IDLE_MS = 600_000;
+
+export class KernelBatchConflict extends Error {}
+
+function kernelIdentity(options: KernelTarget): string {
   return options.kernelInstanceId ?? options.sessionId ?? options.notebookId ?? "default";
+}
+
+function logicalKernelKey(options: KernelTarget): string {
+  return [resolve(options.cwd), kernelIdentity(options), options.language].join("\0");
 }
 
 function sessionKey(options: KernelExecuteOptions): string {
@@ -137,7 +165,7 @@ function sessionKey(options: KernelExecuteOptions): string {
   ].join("\0");
 }
 
-function matchesShutdown(options: KernelExecuteOptions, scope: KernelShutdownScope): boolean {
+function matchesShutdown(options: KernelTarget, scope: KernelShutdownScope): boolean {
   const identity = options.kernelInstanceId ?? options.sessionId ?? options.notebookId;
   return (
     (options.notebookId === scope.notebookId || identity === scope.notebookId) &&
@@ -167,6 +195,7 @@ function defaultKillProcessTree(pid: number): void {
 }
 
 export class NodeKernelManager {
+  private readonly batches = new Map<string, KernelBatch>();
   private readonly admissionTails = new Map<string, Promise<void>>();
   private readonly requests = new Set<KernelStartState>();
   private readonly sessions = new Map<string, NodeKernelSession>();
@@ -190,17 +219,85 @@ export class NodeKernelManager {
     };
   }
 
+  async beginBatch(
+    target: KernelTarget,
+    binding: KernelBatchBinding,
+    clean = false,
+  ): Promise<string> {
+    const key = logicalKernelKey(target);
+    if (
+      this.activeBatch(key) ||
+      this.admissionTails.has(key) ||
+      this.stoppingAll ||
+      [...this.notebookShutdowns].some((scope) => matchesShutdown(target, scope))
+    )
+      throw new KernelBatchConflict(
+        "This kernel is busy. Wait for its active execution to finish.",
+      );
+    const batch: KernelBatch = {
+      id: randomUUID(),
+      target,
+      ...binding,
+      expiresAt: Date.now() + BATCH_IDLE_MS,
+    };
+    this.batches.set(key, batch);
+    try {
+      if (clean)
+        await this.shutdownNotebook(kernelIdentity(target), target.cwd, target.language, batch.id);
+      if (this.batches.get(key) !== batch)
+        throw new KernelBatchConflict("Notebook batch was cancelled during kernel shutdown.");
+      return batch.id;
+    } catch (error) {
+      if (this.batches.get(key) === batch) this.batches.delete(key);
+      throw error;
+    }
+  }
+
+  endBatch(cwd: string, id: string): void {
+    for (const [key, batch] of this.batches)
+      if (batch.target.cwd === cwd && batch.id === id) this.batches.delete(key);
+  }
+
+  private activeBatch(key: string): KernelBatch | undefined {
+    const batch = this.batches.get(key);
+    if (batch && batch.expiresAt <= Date.now() && !this.admissionTails.has(key)) {
+      this.batches.delete(key);
+      return undefined;
+    }
+    return batch;
+  }
+
+  private checkBatch(options: KernelExecuteOptions): KernelBatch | undefined {
+    const batch = this.activeBatch(logicalKernelKey(options));
+    if (options.batchId) {
+      if (
+        !batch ||
+        batch.id !== options.batchId ||
+        batch.owner !== options.sandboxPolicy?.owner ||
+        batch.operationId !== options.batchOperationId ||
+        batch.revision !== (options.environmentRevisionId ?? options.environment.revision_id) ||
+        batch.target.notebookId !== options.notebookId
+      )
+        throw new KernelBatchConflict("Notebook batch expired or its kernel binding changed.");
+      batch.expiresAt = Date.now() + BATCH_IDLE_MS;
+    } else if (batch) {
+      throw new KernelBatchConflict("This kernel is reserved by an active Notebook batch.");
+    }
+    return batch;
+  }
+
   async execute(options: KernelExecuteOptions): Promise<KernelResult> {
     if (
       this.stoppingAll ||
       [...this.notebookShutdowns].some((scope) => matchesShutdown(options, scope))
     )
       throw new Error("Kernel shutdown is in progress");
+    this.checkBatch(options);
     const request: KernelStartState = { options, controller: new AbortController() };
     this.requests.add(request);
     // Reserve submission order before any async policy or cold-start work.
     // Include policy/environment transitions in the same logical-kernel queue.
-    const key = [resolve(options.cwd), kernelIdentity(options), options.language].join("\0");
+    const key = logicalKernelKey(options);
     const run = (this.admissionTails.get(key) ?? Promise.resolve()).then(() =>
       this.executeAuthorized({
         ...options,
@@ -218,6 +315,8 @@ export class NodeKernelManager {
       return await run;
     } finally {
       this.requests.delete(request);
+      const batch = this.batches.get(key);
+      if (batch && batch.id === options.batchId) batch.expiresAt = Date.now() + BATCH_IDLE_MS;
       if (this.admissionTails.get(key) === tail) this.admissionTails.delete(key);
     }
   }
@@ -238,6 +337,11 @@ export class NodeKernelManager {
     options.sandboxPolicy = await bindRuntimeReadPolicy(options.sandboxPolicy!);
     options.abortSignal?.throwIfAborted();
     const key = sessionKey(options);
+    const batch = this.checkBatch(options);
+    if (batch?.kernel && (batch.kernel.exited || this.sessions.get(key) !== batch.kernel))
+      throw new KernelBatchConflict(
+        "The Notebook batch's kernel changed or stopped. Restart the batch.",
+      );
     // A changed authorization/environment must retire the old namespace and process.
     for (const [oldKey, old] of this.sessions)
       if (
@@ -261,6 +365,7 @@ export class NodeKernelManager {
       }
     options.abortSignal?.throwIfAborted();
     const session = await this.ensureSession(key, options);
+    if (batch) batch.kernel = session;
     const abort = () => {
       void this.retireSession(key, session).catch(() => undefined);
     };
@@ -269,6 +374,7 @@ export class NodeKernelManager {
       options.abortSignal?.throwIfAborted();
       if (options.authorize && (await options.authorize()).id !== options.sandboxPolicy!.id)
         throw new Error("Kernel approval changed before dispatch");
+      if (batch) this.checkBatch(options);
       return await session.execute(options);
     } catch (error) {
       try {
@@ -380,12 +486,27 @@ export class NodeKernelManager {
     };
   }
 
-  async shutdownNotebook(notebookId: string, cwd?: string, language?: string): Promise<void> {
+  async shutdownNotebook(
+    notebookId: string,
+    cwd?: string,
+    language?: string,
+    preserveBatchId?: string,
+  ): Promise<void> {
     const scope: KernelShutdownScope = {
       notebookId,
       ...(cwd ? { cwd: resolve(cwd) } : {}),
       ...(language ? { language } : {}),
     };
+    for (const [key, batch] of this.batches) {
+      if (batch.id === preserveBatchId) continue;
+      if (
+        matchesShutdown(batch.target, scope) ||
+        this.managedSessions().some(
+          ([, session]) => matchesShutdown(session, scope) && logicalKernelKey(session) === key,
+        )
+      )
+        this.batches.delete(key);
+    }
     this.notebookShutdowns.add(scope);
     for (const request of this.requests)
       if (matchesShutdown(request.options, scope)) request.controller.abort();
@@ -459,6 +580,8 @@ export class NodeKernelManager {
 
   /** Called by the owning server when a Worker exits, including unexpected death. */
   async shutdownOwner(cwd: string, owner: string): Promise<void> {
+    for (const [key, batch] of this.batches)
+      if (batch.target.cwd === cwd && batch.owner === owner) this.batches.delete(key);
     for (const request of this.requests)
       if (request.options.cwd === cwd && request.options.sandboxPolicy?.owner === owner)
         request.controller.abort();
@@ -491,6 +614,7 @@ export class NodeKernelManager {
   }
 
   private async stopAll(): Promise<void> {
+    this.batches.clear();
     for (const request of this.requests) request.controller.abort();
     const starts = [...this.starting.values()];
     for (const { state } of starts) state.controller.abort();
