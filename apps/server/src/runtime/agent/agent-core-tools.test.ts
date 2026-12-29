@@ -2302,7 +2302,7 @@ describe("background execution tools", () => {
     },
     35_000,
   );
-  it.each(["recover", "delete"])(
+  it.each(["recover", "delete", "switch model"])(
     "allows %s with a deferred completion",
     async (action) => {
       let taskId: string | undefined;
@@ -2334,14 +2334,17 @@ describe("background execution tools", () => {
         if (!collected)
           return { name: "execution_task", args: { action: "collect", task_id: taskId } };
         expect(tools.at(-1)!.content).toContain("report-value");
-        if (authorization === "Bearer local-only") {
+        if (authorization === "Bearer local-only" && body.model !== "lab-b") {
           oldFailures++;
           return { unauthorized: true };
         }
-        expect(authorization).toBe("Bearer next-test-credential");
+        expect(authorization).toBe(
+          action === "switch model" ? "Bearer local-only" : "Bearer next-test-credential",
+        );
+        if (action === "switch model") expect(body.model).toBe("lab-b");
         newReports++;
-        return "Task reported after credential replacement.";
-      });
+        return "Task reported after recovery.";
+      }, action === "switch model");
       const cwd = await realpath(fixture.cwd);
       const { ConversationEventHub } = await import("../events/conversation-event-hub.js");
       const { AgentCoreSessionService } = await import("./agent-core-session-service.js");
@@ -2386,32 +2389,56 @@ describe("background execution tools", () => {
         expect(service.liveRuntime(cwd)).toBeNull();
         return;
       }
-      // A same-revision reload can retire the worker even if its durable reply
-      // was deferred. The next publication must still find the cold session.
-      await service.reloadConfiguration();
-      expect(service.liveRuntime(cwd)).toBeNull();
-      service.configureBeforeStart(async () => {
-        throw new Error("Injected Worker startup failure");
-      });
-      await modelConfig.setCredential(fixture.model.provider, modelConfig.readSync().revision, {
-        source: "managed",
-        secret: "unready-test-credential",
-      });
-      await expect(service.reloadConfiguration()).rejects.toThrow();
-      expect(service.liveRuntime(cwd)).toBeNull();
-      service.configureBeforeStart(null);
-      const snapshot = await modelConfig.setCredential(
-        fixture.model.provider,
-        modelConfig.readSync().revision,
-        {
+      let expectedRevision = modelConfig.readSync().revision;
+      if (action === "switch model") {
+        const config = {
+          model: `${fixture.model.provider}/lab`,
+          thinking: "off",
+          skills: [],
+          extensions: [],
+        };
+        expect(
+          await service.configure(cwd, created.id, `${fixture.model.provider}/lab`, "off", config),
+        ).toMatchObject({ success: true });
+        expect(runtime.hasReadyExecutionNotifications).toBe(false);
+        expect(
+          await service.configure(
+            cwd,
+            created.id,
+            `${fixture.model.provider}/lab-b`,
+            "off",
+            config,
+          ),
+        ).toMatchObject({ success: true });
+      } else {
+        // A same-revision reload can retire the worker even if its durable reply
+        // was deferred. The next publication must still find the cold session.
+        await service.reloadConfiguration();
+        expect(service.liveRuntime(cwd)).toBeNull();
+        service.configureBeforeStart(async () => {
+          throw new Error("Injected Worker startup failure");
+        });
+        await modelConfig.setCredential(fixture.model.provider, modelConfig.readSync().revision, {
           source: "managed",
-          secret: "next-test-credential",
-        },
-      );
-      await service.reloadConfiguration();
-      await vi.waitFor(() =>
-        expect(service.liveRuntime(cwd)?.modelConfigRevision).toBe(snapshot.revision),
-      );
+          secret: "unready-test-credential",
+        });
+        await expect(service.reloadConfiguration()).rejects.toThrow();
+        expect(service.liveRuntime(cwd)).toBeNull();
+        service.configureBeforeStart(null);
+        const snapshot = await modelConfig.setCredential(
+          fixture.model.provider,
+          modelConfig.readSync().revision,
+          {
+            source: "managed",
+            secret: "next-test-credential",
+          },
+        );
+        expectedRevision = snapshot.revision;
+        await service.reloadConfiguration();
+        await vi.waitFor(() =>
+          expect(service.liveRuntime(cwd)?.modelConfigRevision).toBe(snapshot.revision),
+        );
+      }
 
       const repository = new AgentSessionRepository();
       await vi.waitFor(
@@ -2421,7 +2448,7 @@ describe("background execution tools", () => {
               expect.objectContaining({
                 role: "assistant",
                 content: expect.arrayContaining([
-                  expect.objectContaining({ text: "Task reported after credential replacement." }),
+                  expect.objectContaining({ text: "Task reported after recovery." }),
                 ]),
               }),
             ]),
@@ -2430,7 +2457,8 @@ describe("background execution tools", () => {
         },
         { timeout: 10_000 },
       );
-      expect(service.liveRuntime(cwd)?.modelConfigRevision).toBe(snapshot.revision);
+      expect(service.liveRuntime(cwd)?.modelConfigRevision).toBe(expectedRevision);
+      if (action === "switch model") expect(service.liveRuntime(cwd)).toBe(runtime);
       expect(newReports).toBe(1);
       expect(await readFile(join(cwd, "runs.txt"), "utf8")).toBe("run\n");
     },

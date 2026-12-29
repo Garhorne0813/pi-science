@@ -16,7 +16,7 @@ type Task = {
   result?: Result;
   error?: string;
   notification_pending?: true;
-  notification_attempt?: { operationId: string; revision: number };
+  notification_attempt?: { operationId: string; revision: number; model?: string };
 };
 type ActiveTask = {
   task: Task;
@@ -154,6 +154,12 @@ export class BackgroundExecutions {
 
   deferNotification(id: string): void {
     this.deferred.add(id);
+    this.publishActivity();
+  }
+
+  reconsiderDeferredNotifications(): void {
+    if (!this.deferred.size) return;
+    this.deferred.clear();
     this.publishActivity();
   }
 

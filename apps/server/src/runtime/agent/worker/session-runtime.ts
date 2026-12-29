@@ -1372,6 +1372,13 @@ export class SessionRuntime {
       // that were in force before this call rather than the ones being rolled back.
       const snapshot = await this.resnapshot();
       this.applied = applied;
+      if (
+        snapshot.configuration.model.provider !== before.configuration.model.provider ||
+        snapshot.configuration.model.modelId !== before.configuration.model.modelId
+      ) {
+        this.backgroundExecutions?.reconsiderDeferredNotifications();
+        this.scheduleBackgroundWake();
+      }
       return {
         success: true,
         data: {
@@ -1425,6 +1432,7 @@ export class SessionRuntime {
     const snapshot = await this.resnapshot();
     if (snapshot.operation || this.closed || this.aborting) return;
 
+    const model = `${snapshot.configuration.model.provider}/${snapshot.configuration.model.modelId}`;
     for (let task = tasks.nextNotification(); task; task = tasks.nextNotification()) {
       const originalId = `background-execution-${task.task_id}`;
       const prior = await this.lane.getResult(
@@ -1438,16 +1446,23 @@ export class SessionRuntime {
       const revision = this.settings.modelConfigSnapshot!.revision;
       if (new ModelConfigService().readSync().revision !== revision || this.closed || this.aborting)
         return;
-      if (prior && task.notification_attempt?.revision === revision) {
-        // Keep the result available for retry under a refreshed model snapshot.
+      if (
+        prior &&
+        task.notification_attempt?.revision === revision &&
+        task.notification_attempt.model === model
+      ) {
+        // Keep the result available for retry with a different model or snapshot.
         tasks.deferNotification(task.task_id);
         continue;
       }
       if (snapshot.faulted) return;
       const operationId = prior
-        ? `${originalId}-r${revision}`
+        ? `${originalId}-${createHash("sha256")
+            .update(JSON.stringify([prior.operationId, revision, model]))
+            .digest("hex")
+            .slice(0, 24)}`
         : (task.notification_attempt?.operationId ?? originalId);
-      await tasks.recordNotificationAttempt(task.task_id, { operationId, revision });
+      await tasks.recordNotificationAttempt(task.task_id, { operationId, revision, model });
       const admitted = await this.lane.accept(
         {
           kind: "prompt",

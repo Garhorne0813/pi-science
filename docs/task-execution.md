@@ -129,8 +129,8 @@ is never automatically rerun. Model selection can change between conversation
 turns while a task is running. A model configuration change waits for producers
 and the current turn to finish. If the worker has an older model snapshot,
 pending replies are handed to its replacement. A failed reply remains available
-for a newer model configuration or manual collection, while the worker can
-retire and the session can be deleted. If a replacement cannot start, the
+for a different session model, a newer model configuration, or manual
+collection, while the worker can retire and the session can be deleted. If a replacement cannot start, the
 server retries the handoff on a later configuration publication.
 
 ## MCP scheduling

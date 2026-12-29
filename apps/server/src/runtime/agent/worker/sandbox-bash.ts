@@ -135,13 +135,31 @@ export function sandboxBashTool(
         let installationTimeout: AbortSignal | undefined;
         let outcome: { exitCode?: number | null; errorCode?: string } = {};
         let baseline: Awaited<ReturnType<typeof snapshotExecutionBaseline>> | undefined;
-        const outputs = async () => {
-          await env?.cleanup(context);
-          return captureExecutionOutputs(executions, identity.cwd, policy, baseline, executionId, {
-            tool: "bash",
-            sessionId: identity.sessionId,
-          });
+        let evidenceError: string | undefined;
+        const noteEvidenceError = (error: unknown) => {
+          evidenceError = error instanceof Error ? error.message : String(error);
         };
+        let evidencePromise: ReturnType<typeof captureExecutionOutputs> | undefined;
+        const outputs = () =>
+          (evidencePromise ??= (async () => {
+            await env?.cleanup(context);
+            return captureExecutionOutputs(
+              executions,
+              identity.cwd,
+              policy,
+              baseline,
+              executionId,
+              {
+                tool: "bash",
+                sessionId: identity.sessionId,
+              },
+            );
+          })().catch((error: unknown): Awaited<ReturnType<typeof captureExecutionOutputs>> => {
+            noteEvidenceError(error);
+            return { files: { written: [] }, artifacts: [], failures: [] };
+          }));
+        const evidenceWarning = () =>
+          evidenceError ? { artifact_capture_error: evidenceError } : {};
         const executions = await getExecutions();
         try {
           if (await executions.get(identity.cwd, executionId))
@@ -260,7 +278,15 @@ export function sandboxBashTool(
               : { errorCode: result.error.code };
             return result;
           };
-          baseline = await snapshotExecutionBaseline(executions, identity.cwd, policy, executionId);
+          baseline = await snapshotExecutionBaseline(
+            executions,
+            identity.cwd,
+            policy,
+            executionId,
+          ).catch((error: unknown) => {
+            noteEvidenceError(error);
+            return undefined;
+          });
           context.abortSignal?.throwIfAborted();
           const safeOriginal = createBashTool({
             prepare(execution) {
@@ -340,6 +366,7 @@ export function sandboxBashTool(
                 .map((part) => (part.type === "text" ? part.text : ""))
                 .join("\n")
                 .slice(0, 16 * 1024),
+              ...evidenceWarning(),
               ...(evidence.failures.length ? { artifact_publish_errors: evidence.failures } : {}),
               ...(evidence.attributionSkipped
                 ? { artifact_attribution_skipped: evidence.attributionSkipped }
@@ -352,6 +379,7 @@ export function sandboxBashTool(
           const details = {
             ...result.details,
             execution_id: executionId,
+            ...evidenceWarning(),
             ...(evidence.attributionSkipped
               ? { artifact_attribution_skipped: evidence.attributionSkipped }
               : {}),
@@ -395,6 +423,7 @@ export function sandboxBashTool(
                 ...evidencePolicy,
                 ...(outcome.exitCode !== undefined ? { exit_code: outcome.exitCode } : {}),
                 ...(outcome.errorCode ? { execution_error_code: outcome.errorCode } : {}),
+                ...evidenceWarning(),
                 ...(evidence.failures.length ? { artifact_publish_errors: evidence.failures } : {}),
                 ...(evidence.attributionSkipped
                   ? { artifact_attribution_skipped: evidence.attributionSkipped }

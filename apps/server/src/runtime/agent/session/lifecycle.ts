@@ -40,12 +40,6 @@ type ReloadContext = Pick<
   | "withMutation"
 >;
 
-function sessionHasWork(context: Pick<SessionLifecycleContext, "manager">, item: Live): boolean {
-  return (
-    item.busy || Boolean(item.expectedOperationId) || context.manager.hasActiveTasks(item.runtime)
-  );
-}
-
 function rememberNotificationHandoff(
   context: Pick<SessionLifecycleContext, "notificationHandoffs">,
   item: Live,
@@ -328,7 +322,7 @@ export async function deleteOnce(
       error: "Finish capability revocation before deleting the session",
     };
   const live = context.live.get(key);
-  if (live && sessionHasWork(context, live))
+  if (live && context.manager.hasActiveTasks(live.runtime))
     return {
       success: false,
       code: "busy",
@@ -337,7 +331,7 @@ export async function deleteOnce(
   if (live && !live.runtime.isClosed) {
     const snapshot = await live.runtime.sendCommand("get_state").catch(failed);
     if (!snapshot.success) return snapshot;
-    if (snapshot.data?.busy || sessionHasWork(context, live))
+    if (snapshot.data?.busy || context.manager.hasActiveTasks(live.runtime))
       return {
         success: false,
         code: "busy",
