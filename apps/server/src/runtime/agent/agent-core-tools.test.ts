@@ -1545,14 +1545,16 @@ fs.writeFileSync('research/quant/result.json', JSON.stringify(result)); console.
       },
       "owner",
     );
-    const result = runHiddenPrompt(parent, "Delegate and wait", "cancel-once", Date.now() + 10000);
+    // Keep the deadline beyond the child startup wait so the explicit abort
+    // remains the event that ends the parent operation.
+    const result = runHiddenPrompt(parent, "Delegate and wait", "cancel-once", Date.now() + 30_000);
     void result.catch(() => undefined);
-    await vi.waitFor(() => expect(fixture.requests()).toBe(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(fixture.requests()).toBe(2), { timeout: 15_000 });
     expect(manager.processCount).toBe(2);
     expect(await parent.sendCommand("abort")).toMatchObject({ success: true });
     await expect(result).rejects.toThrow("aborted");
-    await vi.waitFor(() => expect(manager.processCount).toBe(1), { timeout: 5000 });
-  }, 20000);
+    await vi.waitFor(() => expect(manager.processCount).toBe(1), { timeout: 15_000 });
+  }, 45_000);
 
   it("waits for host-side child result persistence before shutdown completes", async () => {
     const fixture = await modelFixture((_body, index) =>
