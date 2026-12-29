@@ -1,3 +1,4 @@
+import type { ExecutionArtifactRef, ExecutionFileEvidence } from "@pi-science/contracts";
 import { windowsProcessIdentity, windowsWriterMayBeAlive } from "./windows-workspace-writer.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -12,6 +13,7 @@ import type { SandboxPolicy } from "../sandbox/policy.js";
 import {
   publishWorkspaceArtifactsDetailed,
   type PublishWorkspaceArtifactOptions,
+  type WorkspaceArtifactPublishFailure,
 } from "./workspace-artifact-publisher.js";
 
 const pidSchema = z
@@ -165,6 +167,13 @@ function activityWriterAlive(entry: Entry) {
   return entry.windowsJob ? windowsWriterMayBeAlive(entry.id) : writerAlive(entry.writer);
 }
 
+interface WorkspaceExecutionEvidence {
+  files: { written: ExecutionFileEvidence[] };
+  artifacts: ExecutionArtifactRef[];
+  failures: WorkspaceArtifactPublishFailure[];
+  attributionSkipped?: "concurrent_execution";
+}
+
 export async function beginWorkspaceExecution(
   cwd: string,
   parent?: WorkspaceActivityHandle,
@@ -206,9 +215,10 @@ export async function beginWorkspaceExecution(
       policy: SandboxPolicy,
       paths: string[],
       options: PublishWorkspaceArtifactOptions,
-    ) {
-      if (!beganAlone || !paths.length)
-        return { files: { written: [] }, artifacts: [], failures: [] };
+    ): Promise<WorkspaceExecutionEvidence> {
+      const empty = { files: { written: [] }, artifacts: [], failures: [] };
+      const skipped = { ...empty, attributionSkipped: "concurrent_execution" as const };
+      if (!beganAlone) return skipped;
       return withFileWriteLock(path, async () => {
         const state = await readActivity(path);
         if (
@@ -216,7 +226,8 @@ export async function beginWorkspaceExecution(
           state.active.some((entry) => entry.family !== id) ||
           !state.active.some((entry) => entry.id === id && !activityWriterAlive(entry))
         )
-          return { files: { written: [] }, artifacts: [], failures: [] };
+          return skipped;
+        if (!paths.length) return empty;
 
         const published = await publishWorkspaceArtifactsDetailed(cwd, paths, {
           ...options,

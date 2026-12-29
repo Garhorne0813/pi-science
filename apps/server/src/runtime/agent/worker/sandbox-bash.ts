@@ -65,6 +65,7 @@ export function sandboxBashTool(
   environments?: EnvironmentOperations,
   interactions?: InteractionBridge,
   background?: RequestBackgroundExecution,
+  onExecutionReady?: (invocationId: string) => void,
 ): Tool {
   const original = createBashTool();
   const parameters = withTaskDescription(original.parameters);
@@ -220,19 +221,45 @@ export function sandboxBashTool(
         let before: Awaited<ReturnType<typeof snapshotSandboxOutputs>> | undefined;
         let activity: Awaited<ReturnType<typeof beginWorkspaceExecution>> | undefined;
         let captured: ReturnType<typeof captureOutputs> | undefined;
+        let evidenceSince: string | undefined;
+        let overlappingExecution = false;
+        let evidenceError: string | undefined;
+        const noteEvidenceError = (error: unknown) => {
+          evidenceError = error instanceof Error ? error.message : String(error);
+        };
+        const evidenceWarning = () =>
+          evidenceError ? { artifact_capture_error: evidenceError } : {};
         async function captureOutputs() {
           await env?.cleanup(context);
           const after = before ? await snapshotSandboxOutputs(identity.cwd, policy) : null;
           const diff =
             before && after ? diffWorkspaceSnapshots(before, after) : { created: [], modified: [] };
           const paths = [...diff.created, ...diff.modified].map(({ path }) => path);
-          const attribution = await activity?.capture(policy, paths, {
-            tool: "bash",
-            executionId,
-            sessionId: identity.sessionId,
-          });
+          // The activity fence covers current writers. Retain the execution check
+          // for writers admitted by workers using the older evidence protocol.
+          const overlap =
+            overlappingExecution ||
+            (evidenceSince !== undefined &&
+              (await executions.hasOverlappingFileExecution(
+                identity.cwd,
+                executionId,
+                evidenceSince,
+              )));
+          const attribution = overlap
+            ? {
+                attributionSkipped: "concurrent_execution" as const,
+                artifacts: [],
+                files: { written: [] },
+                failures: [],
+              }
+            : await activity?.capture(policy, paths, {
+                tool: "bash",
+                executionId,
+                sessionId: identity.sessionId,
+              });
           const published = new Set(attribution?.files.written.map(({ path }) => path));
           return {
+            attributionSkipped: attribution?.attributionSkipped,
             observedPaths: paths.filter((path) => !published.has(path)),
             artifacts: attribution?.artifacts ?? [],
             files: attribution?.files,
@@ -240,12 +267,16 @@ export function sandboxBashTool(
           };
         }
         const outputs = () =>
-          (captured ??= captureOutputs().catch((error) => ({
-            observedPaths: [],
-            files: undefined,
-            artifacts: [],
-            failures: [{ path: "", error: String(error) }],
-          })));
+          (captured ??= captureOutputs().catch((error: unknown) => {
+            noteEvidenceError(error);
+            return {
+              attributionSkipped: undefined,
+              observedPaths: [],
+              files: undefined,
+              artifacts: [],
+              failures: [{ path: "", error: String(error) }],
+            };
+          }));
         const executions = await getExecutions();
         try {
           if (await executions.get(identity.cwd, executionId))
@@ -291,6 +322,7 @@ export function sandboxBashTool(
             update({ content: [], details: { approval: "resolved" } });
             context.abortSignal?.throwIfAborted();
             if (!approved) throw new Error("Python package installation was declined");
+            onExecutionReady?.(invocation.invocationId);
             installationTimeout = AbortSignal.timeout(Math.ceil(Math.min(timeout, 600) * 1000));
             const signal = context.abortSignal
               ? AbortSignal.any([installationTimeout, context.abortSignal])
@@ -375,7 +407,18 @@ export function sandboxBashTool(
               : { errorCode: result.error.code };
             return result;
           };
-          before = await snapshotSandboxOutputs(identity.cwd, policy);
+          context.abortSignal?.throwIfAborted();
+          try {
+            evidenceSince = new Date().toISOString();
+            overlappingExecution = await executions.hasOverlappingFileExecution(
+              identity.cwd,
+              executionId,
+              evidenceSince,
+            );
+            before = await snapshotSandboxOutputs(identity.cwd, policy);
+          } catch (error) {
+            noteEvidenceError(error);
+          }
           const safeOriginal = createBashTool({
             prepare(execution) {
               execution.env = prepared?.env ?? toolEnvironment(environment);
@@ -395,6 +438,7 @@ export function sandboxBashTool(
           let latestUpdate:
             | [Parameters<typeof update>[0], Parameters<typeof update>[1]]
             | undefined;
+          onExecutionReady?.(invocation.invocationId);
           const rawResult = await safeOriginal.execute(
             id,
             { ...values, timeout: Math.min(timeout, 600) },
@@ -447,7 +491,13 @@ export function sandboxBashTool(
                 : part,
             ),
           };
-          const { observedPaths, files, artifacts: capturedArtifacts, failures } = await outputs();
+          const {
+            attributionSkipped,
+            observedPaths,
+            files,
+            artifacts: capturedArtifacts,
+            failures,
+          } = await outputs();
           const artifacts = [...capturedArtifacts];
           if (outputArtifact) {
             try {
@@ -478,6 +528,8 @@ export function sandboxBashTool(
                 .join("\n")
                 .slice(0, 16 * 1024),
               workspace_changes_observed: observedPaths,
+              ...evidenceWarning(),
+              ...(attributionSkipped ? { artifact_attribution_skipped: attributionSkipped } : {}),
               ...(failures.length ? { artifact_publish_errors: failures } : {}),
             },
             files,
@@ -519,7 +571,8 @@ export function sandboxBashTool(
             (context.abortSignal?.reason instanceof Error &&
               context.abortSignal.reason.message === "Execution time budget exhausted");
           if (started) {
-            const { observedPaths, files, artifacts, failures } = await outputs();
+            const { attributionSkipped, observedPaths, files, artifacts, failures } =
+              await outputs();
             await executions.finish(identity.cwd, executionId, {
               status: timedOut
                 ? "timed_out"
@@ -533,15 +586,19 @@ export function sandboxBashTool(
                 ...(outcome.exitCode !== undefined ? { exit_code: outcome.exitCode } : {}),
                 ...(outcome.errorCode ? { execution_error_code: outcome.errorCode } : {}),
                 workspace_changes_observed: observedPaths,
+                ...evidenceWarning(),
+                ...(attributionSkipped ? { artifact_attribution_skipped: attributionSkipped } : {}),
                 ...(failures.length ? { artifact_publish_errors: failures } : {}),
               },
               files,
               artifacts,
             });
-            throw new Error(
+            const failure = new Error(
               `${message}\n${JSON.stringify({ execution_id: executionId, artifact_refs: artifacts, ...previewWorkspaceChanges(observedPaths) })}`,
               { cause: error },
             );
+            if (timedOut) failure.name = "ExecutionTimeoutError";
+            throw failure;
           }
           throw error;
         } finally {

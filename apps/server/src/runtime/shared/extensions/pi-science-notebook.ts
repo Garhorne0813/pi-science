@@ -363,8 +363,15 @@ function executionText(result: Record<string, unknown>, cellId: string): string 
         ? result.execution.result.stderr_preview
         : ""),
   );
+  const error = text(
+    result.error ||
+      (isRecord(result.execution) && isRecord(result.execution.result)
+        ? result.execution.result.error
+        : ""),
+  );
   return [
     `${cellId}: ${status}${executionId ? ` (${executionId})` : ""}`,
+    error ? truncate(error, MAX_OUTPUT_CHARS) : "",
     stdout ? `stdout:\n${truncate(stdout, MAX_OUTPUT_CHARS)}` : "",
     stderr ? `stderr:\n${truncate(stderr, MAX_OUTPUT_CHARS)}` : "",
     Array.isArray(result.artifact_refs)
@@ -654,7 +661,7 @@ export async function runWorkspaceNotebookCells(...args: Parameters<typeof runNo
         params,
         signal,
         onUpdate,
-        { ...ctx, kernelInstanceId },
+        { ...ctx, kernelInstanceId: ctx.sharedSessionKernel ? undefined : kernelInstanceId },
         request,
       );
     } finally {
@@ -677,6 +684,8 @@ export async function runNotebookCells(
     sandboxGrant?: string;
     kernelInstanceId?: string;
     observeWorkspaceChanges?: boolean;
+    sharedSessionKernel?: boolean;
+    onBatchReady?: () => void;
     onCell?: (
       result: Record<string, unknown>,
       progress: { current: number; total: number },
@@ -684,6 +693,8 @@ export async function runNotebookCells(
   },
   request: typeof requestJson = requestJson,
 ) {
+  let batchId: string | undefined;
+  const cwd = workspaceCwd(ctx);
   try {
     if (
       !isRecord(params) ||
@@ -692,7 +703,6 @@ export async function runNotebookCells(
       params.cell_ids.length === 0
     )
       throw new Error("path and at least one cell_id are required");
-    const cwd = workspaceCwd(ctx);
     const notebook = notebookDocument(
       await request(
         `/api/notebooks/document?${documentQuery(cwd, params.path, false)}`,
@@ -713,13 +723,28 @@ export async function runNotebookCells(
     });
     const language = notebookLanguage(notebook.document);
     const notebookId = stableNotebookId(notebook.path);
-    if (params.clean_kernel === true) {
-      await request(
-        `/api/kernels/${encodeURIComponent(ctx.kernelInstanceId ?? notebookId)}/shutdown?cwd=${encodeURIComponent(cwd)}&language=${language}`,
-        { method: "POST" },
-        signal,
-      );
-    }
+    const batch = await request<{ batch_id: string; environment_revision_id?: string }>(
+      `/api/kernels/batches?cwd=${encodeURIComponent(cwd)}`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(ctx.sandboxGrant ? { "x-pi-science-sandbox-grant": ctx.sandboxGrant } : {}),
+        },
+        body: JSON.stringify({
+          language,
+          notebook_id: notebookId,
+          session_id: sessionId(ctx),
+          kernel_instance_id: ctx.kernelInstanceId,
+          clean_kernel: params.clean_kernel === true,
+        }),
+      },
+      signal,
+    );
+    if (!batch.batch_id) throw new Error("Control plane returned no Notebook batch ID");
+    batchId = batch.batch_id;
+    signal?.throwIfAborted();
+    ctx.onBatchReady?.();
     const results: Record<string, unknown>[] = [];
     // The last cell counted is the value the settled row keeps, so the
     // returned details carry it for history and for a client that missed
@@ -751,6 +776,7 @@ export async function runNotebookCells(
       }
       const cellId = requestedIds[index]!;
       let result: Record<string, unknown>;
+      let batchRejected = false;
       try {
         result = await request<Record<string, unknown>>(
           `/api/kernels/execute?cwd=${encodeURIComponent(cwd)}`,
@@ -765,6 +791,8 @@ export async function runNotebookCells(
               code: sourceText(cell.source),
               notebook_id: notebookId,
               kernel_instance_id: ctx.kernelInstanceId,
+              batch_id: batchId,
+              environment_revision_id: batch.environment_revision_id,
               observe_workspace_changes: ctx.observeWorkspaceChanges,
               source: "agent",
               notebook_path: notebook.path,
@@ -781,6 +809,7 @@ export async function runNotebookCells(
       } catch (error) {
         signal?.throwIfAborted();
         if (error instanceof Error && error.name === "AbortError") throw error;
+        batchRejected = (error as { status?: number }).status === 409;
         const rawPayload = (error as Error & { payload?: unknown }).payload;
         const payload = isRecord(rawPayload) ? rawPayload : {};
         result = {
@@ -812,7 +841,7 @@ export async function runNotebookCells(
       const executionCount = nextExecutionCount;
       nextExecutionCount += 1;
       let outputPersistenceError: string | undefined;
-      if (notebookRevision) {
+      if (notebookRevision && !batchRejected) {
         try {
           const persisted: Record<string, unknown> = await request<Record<string, unknown>>(
             `/api/notebooks/output?cwd=${encodeURIComponent(cwd)}`,
@@ -846,7 +875,7 @@ export async function runNotebookCells(
         ...combined,
         cell_id: cellId,
         execution_count: executionCount,
-        notebook_output_persisted: !outputPersistenceError,
+        notebook_output_persisted: !batchRejected && !outputPersistenceError,
         ...(outputPersistenceError
           ? { notebook_output_persistence_error: outputPersistenceError }
           : {}),
@@ -882,7 +911,7 @@ export async function runNotebookCells(
         results.push({ ...cellResult, execution });
       }
       if (typeof _onUpdate === "function") _onUpdate({ content: [], details: { progress } });
-      if (outputPersistenceError) break;
+      if (batchRejected || outputPersistenceError) break;
       if (executionFailed(combined) && params.continue_on_error !== true) break;
     }
     const persistenceWarning = results.find(
@@ -904,8 +933,25 @@ export async function runNotebookCells(
       ...(notebookRevision ? { notebook_revision: notebookRevision } : {}),
       ...(lastProgress ? { progress: lastProgress } : {}),
       results,
+      ...(results.some(
+        (result) =>
+          result.status === "timed_out" ||
+          (isRecord(result.execution) && result.execution.status === "timed_out"),
+      )
+        ? { execution_task_status: "timed_out" }
+        : persistenceWarning || results.some(executionFailed)
+          ? { execution_task_status: "failed" }
+          : {}),
     });
   } catch (error) {
     return errorToolResult(error);
+  } finally {
+    if (batchId) {
+      await request(
+        `/api/kernels/batches/${encodeURIComponent(batchId)}?cwd=${encodeURIComponent(cwd)}`,
+        { method: "DELETE" },
+        AbortSignal.timeout(5_000),
+      ).catch((error: unknown) => console.warn("Could not release Notebook batch", batchId, error));
+    }
   }
 }

@@ -4,6 +4,7 @@ import {
 } from "../artifacts/workspace-artifact-publisher.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { ownerProcessIdentity } from "../jobs/job-lease-manager.js";
 import { beginWorkspaceExecution } from "../artifacts/workspace-execution-capture.js";
 import { diffWorkspaceSnapshots } from "../artifacts/workspace-artifact-snapshot.js";
 import type { ExecutionRepository } from "../executions/execution-repository.js";
@@ -20,6 +21,7 @@ export const executeCellRequestSchema = z.object({
   operation_id: z.string().min(1).optional().nullable(),
   environment_revision_id: z.string().min(1).optional().nullable(),
   observe_workspace_changes: z.boolean().optional(),
+  batch_id: z.uuid().optional(),
   kernel_instance_id: z.string().min(1).optional().nullable(),
   source: z.enum(["agent", "session_notebook", "file_notebook", "terminal", "chat"]).optional(),
   notebook_path: z.string().optional().nullable(),
@@ -28,6 +30,14 @@ export const executeCellRequestSchema = z.object({
   timeout_seconds: z.number().min(1).max(600).optional(),
 });
 
+export const beginKernelBatchRequestSchema = executeCellRequestSchema
+  .pick({ language: true, session_id: true, kernel_instance_id: true })
+  .extend({ notebook_id: z.string().min(1), clean_kernel: z.boolean().optional() });
+
+const gatewayOwner = {
+  pid: process.pid,
+  identity: ownerProcessIdentity(process.pid, process.platform),
+};
 const MAX_RECORDED_CODE_CHARS = 64 * 1024;
 const MAX_RESULT_PREVIEW_CHARS = 16 * 1024;
 
@@ -39,7 +49,9 @@ export async function startKernelExecution(
   environment: Awaited<ReturnType<WorkspaceEnvironmentService["ensure"]>>,
   kernelTimeoutMs: number,
   requestId: string,
+  operationId?: string,
 ) {
+  const correlatedOperation = operationId ?? body.operation_id;
   const code = body.code.slice(0, MAX_RECORDED_CODE_CHARS);
   const activity = await beginWorkspaceExecution(cwd);
   try {
@@ -51,7 +63,7 @@ export async function startKernelExecution(
       correlation: {
         request_id: requestId,
         ...(body.session_id ? { session_id: body.session_id } : {}),
-        ...(body.operation_id ? { operation_id: body.operation_id } : {}),
+        ...(correlatedOperation ? { operation_id: correlatedOperation } : {}),
       },
       request: {
         language: body.language,
@@ -72,6 +84,7 @@ export async function startKernelExecution(
         sandbox: policy.mode === "required" ? SANDBOX_RUNTIME : "trusted-host",
         cwd,
         gateway_timeout_ms: kernelTimeoutMs,
+        gateway_owner: gatewayOwner,
         environment_id: environment.environment_id ?? "workspace-environment",
         environment_revision_id: environment.revision_id ?? "workspace-environment",
         environment_prefix: environment.prefix,
@@ -92,22 +105,36 @@ export async function captureKernelWorkspaceChanges(
   activity: Awaited<ReturnType<typeof beginWorkspaceExecution>>,
   body: z.infer<typeof executeCellRequestSchema>,
   executionId: string,
-  cellResult?: string | null,
+  cellResult: string | null | undefined,
+  overlappingExecution: boolean,
 ) {
   const after = await snapshotSandboxOutputs(cwd, policy);
   const diff = after ? diffWorkspaceSnapshots(before, after) : { created: [], modified: [] };
   const paths = [...diff.created, ...diff.modified].map(({ path }) => path);
-  const evidence = body.observe_workspace_changes
-    ? { files: { written: [] }, artifacts: [], failures: [] }
-    : await activity.capture(policy, paths, {
-        tool: "node-kernel-gateway",
-        executionId,
-        sessionId: body.session_id,
-        source: body.source,
-        notebookPath: body.notebook_path,
-        cellId: body.cell_id,
-        environment: { language: body.language },
-      });
+  const evidence: Awaited<ReturnType<typeof activity.capture>> =
+    body.observe_workspace_changes || overlappingExecution
+      ? {
+          files: { written: [] },
+          artifacts: [],
+          failures: [],
+          ...(overlappingExecution ? { attributionSkipped: "concurrent_execution" } : {}),
+        }
+      : await activity.capture(policy, paths, {
+          tool: "node-kernel-gateway",
+          executionId,
+          sessionId: body.session_id,
+          source: body.source,
+          notebookPath: body.notebook_path,
+          cellId: body.cell_id,
+          environment: {
+            language: body.language,
+            ...(body.environment_revision_id
+              ? { environment_revision_id: body.environment_revision_id }
+              : {}),
+            ...(body.notebook_path ? { notebook_path: body.notebook_path } : {}),
+            ...(body.cell_id ? { cell_id: body.cell_id } : {}),
+          },
+        });
   if (body.result_artifact && cellResult !== undefined) {
     try {
       if (cellResult === null) throw new Error("The cell did not return a value");
@@ -126,7 +153,10 @@ export async function captureKernelWorkspaceChanges(
     }
   }
   const published = new Set(evidence.files.written.map(({ path }) => path));
-  return { ...evidence, observedPaths: paths.filter((path) => !published.has(path)) };
+  return {
+    ...evidence,
+    observedPaths: paths.filter((path) => !published.has(path)),
+  };
 }
 
 export function preview(value: unknown): string {

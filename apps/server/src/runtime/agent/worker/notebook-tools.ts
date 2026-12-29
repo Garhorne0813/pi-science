@@ -49,6 +49,7 @@ export function notebookHarnessTools(
   identity?: SandboxIdentity,
   interactions?: InteractionBridge,
   background?: RequestBackgroundExecution,
+  onExecutionReady?: (invocationId: string) => void,
 ): AgentHarnessTool<{ env: NodeExecutionEnv }>[] {
   const registered: LegacyNotebookTool[] = [];
   registerNotebookTools({ registerTool: (tool: LegacyNotebookTool) => registered.push(tool) });
@@ -136,7 +137,10 @@ export function notebookHarnessTools(
             invocation.operationId,
             process.env.PI_SCIENCE_INTERNAL_TOKEN,
           );
-        } else if (tool.name === "notebook_run" && process.env.PI_SCIENCE_INTERNAL_TOKEN) {
+        } else if (
+          (tool.name === "notebook_run" || tool.name === "notebook_edit") &&
+          process.env.PI_SCIENCE_INTERNAL_TOKEN
+        ) {
           sandboxGrant = await workerKernelGrant(
             identity ?? { cwd, sessionId },
             invocation.operationId,
@@ -190,6 +194,8 @@ export function notebookHarnessTools(
           sessionId,
           operationId: invocation.operationId,
           sandboxGrant,
+          sharedSessionKernel: !background && !!onExecutionReady,
+          onBatchReady: () => onExecutionReady?.(invocation.invocationId),
         });
         return { ...result, details: result.details };
       },

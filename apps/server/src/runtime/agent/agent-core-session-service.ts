@@ -86,7 +86,7 @@ export class AgentCoreSessionService {
     this.manager = dependencies?.manager ?? new AgentRuntimeManager(server.onWorkerExit);
     this.repository = dependencies?.repository ?? new AgentSessionRepository();
     this.registry = dependencies?.registry ?? new AgentSessionRegistry();
-    this.turns = dependencies?.turns ?? new DurableTurnLifecycle(events);
+    this.turns = dependencies?.turns ?? new DurableTurnLifecycle(events, dependencies?.executions);
     this.context = createSessionContext(
       {
         manager: this.manager,
@@ -99,6 +99,7 @@ export class AgentCoreSessionService {
         executions: dependencies?.executions ?? executionRepository,
         approvalRetirements: this.approvalRetirements,
         live: this.live,
+        notificationHandoffs: new Map(),
         opening: this.opening,
         mutations: this.mutations,
         recovering: this.recovering,
@@ -261,8 +262,8 @@ export class AgentCoreSessionService {
   reloadConfiguration(): Promise<void> {
     return reloadConfiguration(this.context);
   }
-  private stopForReload(item: Live): Promise<void> {
-    return stopForReload(this.context, item);
+  private stopForReload(item: Live, handoffNotifications?: boolean): Promise<void> {
+    return stopForReload(this.context, item, handoffNotifications);
   }
   resume(cwd: string, sessionId: string, config: PiConfig): Promise<RuntimeResult> {
     return resume(this.context, cwd, sessionId, config);

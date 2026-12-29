@@ -194,6 +194,10 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   private commandSequence = 0;
   private readonly timeoutMs: number;
   private closed = false;
+  private executionActivity = false;
+  private notificationsPending = false;
+  private notificationsReady = false;
+  private modelRevision = 0;
   private currentSessionId = "";
   private stderrTail = "";
   private readonly environmentRequests = new Map<string, AbortController>();
@@ -300,6 +304,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       if (typeof sessionId !== "string" || !sessionId)
         throw new Error("agent runtime returned no session ID");
       client.currentSessionId = sessionId;
+      client.modelRevision = snapshot.revision;
       client.startupMsValue = Date.now() - forkedAt;
       if (!options.deferActivation) {
         const activated = await client.sendCommand("activate");
@@ -322,6 +327,22 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   }
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  get hasActiveExecutions(): boolean {
+    return this.executionActivity;
+  }
+
+  get hasPendingExecutionNotifications(): boolean {
+    return this.notificationsPending;
+  }
+
+  get hasReadyExecutionNotifications(): boolean {
+    return this.notificationsReady;
+  }
+
+  get modelConfigRevision(): number {
+    return this.modelRevision;
   }
 
   /** An idle probe needs an empty IPC queue and no intervening command. */
@@ -447,6 +468,13 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       return;
     }
     const value = decoded.data;
+    if (value.type === "execution_activity") {
+      this.executionActivity = value.running;
+      this.notificationsPending = value.notifications;
+      this.notificationsReady = value.ready;
+      if (!value.running) this.emit("tasksIdle");
+      return;
+    }
     if (value.type === "environment_cancel") {
       this.environmentRequests.get(value.id)?.abort();
       return;

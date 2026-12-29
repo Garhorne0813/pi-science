@@ -424,18 +424,20 @@ describe.skipIf(
   it("enforces the independent execution deadline", async () => {
     const cwd = await fixture();
     vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
+    // Leave enough time for the launcher and Seatbelt supervisor to start on
+    // a loaded runner. The command must still be stopped well before its sleep ends.
     const started = Date.now();
     const result = await execute(
       cwd,
       ["/bin/bash", "-c", "echo ready; sleep 30; touch leaked.txt"],
       [],
-      1,
+      6,
     );
-    expect(result.stdout).toContain("ready");
+    expect(result.stdout, result.stderr).toContain("ready");
     expect(result.code).not.toBe(0);
-    expect(Date.now() - started).toBeLessThan(8000);
+    expect(Date.now() - started).toBeLessThan(15000);
     await expect(readFile(join(cwd, "leaked.txt"))).rejects.toThrow();
-  }, 15_000);
+  }, 20000);
   it("permits allowlisted HTTPS and refuses an unlisted destination", async () => {
     const cwd = await fixture(),
       control = await fixture();

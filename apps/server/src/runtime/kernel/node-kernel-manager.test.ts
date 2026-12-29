@@ -389,6 +389,72 @@ describe("NodeKernelManager native execution", () => {
   });
 
   it.skipIf(python === null)(
+    "reserves a shared kernel across different notebook paths and pins its batch generation",
+    async () => {
+      const cwd = await mkdtemp(join(tmpdir(), "kernel-batch-"));
+      cleanup.push(cwd);
+      const prefix = join(cwd, "env");
+      await createTestEnvironment(prefix);
+      const environment = status(cwd, prefix);
+      const manager = new NodeKernelManager();
+      const options = {
+        cwd,
+        environment,
+        language: "python" as const,
+        sessionId: "shared",
+        notebookId: "a.ipynb",
+        timeoutMs: 10_000,
+      };
+      const other = { ...options, notebookId: "b.ipynb" };
+      try {
+        // Leave an existing shared kernel associated with B. Clean admission
+        // for A must retire it by session identity.
+        await manager.execute({ ...other, code: "old_batch_variable = 99" });
+        const batchId = await manager.beginBatch(
+          options,
+          { revision: environment.revision_id },
+          true,
+        );
+        const first = await manager.execute({
+          ...options,
+          batchId,
+          code: "assert 'old_batch_variable' not in globals()\nx = 1",
+        });
+        expect(first.ok).toBe(true);
+
+        // A has returned its first cell and is between execution and save.
+        await expect(
+          manager.beginBatch(other, { revision: environment.revision_id }),
+        ).rejects.toThrow("busy");
+        await expect(manager.execute({ ...other, code: "x = 99" })).rejects.toThrow("reserved");
+        const changed = { ...environment, revision_id: "changed" };
+        await expect(
+          manager.execute({ ...options, batchId, environment: changed, code: "x" }),
+        ).rejects.toThrow("binding changed");
+        expect(await manager.execute({ ...options, batchId, code: "x" })).toMatchObject({
+          ok: true,
+          result: "1",
+        });
+
+        await manager.shutdownNotebook("shared", cwd, "python");
+        await expect(manager.execute({ ...options, batchId, code: "x" })).rejects.toThrow(
+          "expired",
+        );
+        expect((await manager.execute({ ...other, code: "x = 99" })).ok).toBe(true);
+        const next = await manager.beginBatch(other, { revision: environment.revision_id });
+        manager.endBatch(cwd, next);
+        expect(await manager.execute({ ...other, code: "x" })).toMatchObject({
+          ok: true,
+          result: "99",
+        });
+      } finally {
+        await manager.shutdownAll();
+      }
+    },
+    20_000,
+  );
+
+  it.skipIf(python === null)(
     "reports active sessions and shuts a notebook down natively",
     async () => {
       const workspace = await mkdtemp(join(tmpdir(), "pi-science-native-kernel-shutdown-"));

@@ -5,11 +5,15 @@
  *  its own replayed segments, its own materialized block. These cases are the
  *  acceptance matrix for that boundary. */
 
+import { backgroundNotificationOperationId } from "@pi-science/contracts";
 import { describe, expect, it } from "vitest";
 
-import { emptyThread, foldEvent, type Thread } from "./event-fold";
+import { emptyThread, foldEvent, mergeHistoryWindow, threadFromMessages, type Thread } from "./event-fold";
 import type { PiScienceEvent } from "../client/types";
 import type { ThreadBlock } from "../../types/thread";
+import { buildTurnPresentations } from "../conversation/turn-presentation";
+import { agentActionTextByTurns } from "../conversation/message-actions";
+import type { HistoryMessage } from "../client/pi-science-client";
 import { installRuntimeTestEnvironment } from "./test-helpers";
 
 installRuntimeTestEnvironment();
@@ -40,6 +44,35 @@ function agentTexts(thread: Thread): string[] {
 }
 
 describe("run-scoped fold ownership", () => {
+  it("keeps an automatic notification separate on SSE, history reload and reconnect", () => {
+    const question: ThreadBlock = { kind: "user", id: "question", text: "Independent question" };
+    const operation = backgroundNotificationOperationId("a".repeat(64));
+    let thread: Thread = { ...emptyThread(), blocks: [question], index: { question: 0 } };
+    const ids = { runId: operation, turnId: operation };
+    const push = (event: Record<string, unknown>) => { thread = foldEvent(thread, envelope(event)); };
+    push({ seq: 1 });
+    push({ seq: 2, type: "message.delta", itemId: "answer", payload: { partId: "answer:0", revision: 1, text: "Foreground answer" } });
+    push({ seq: 3, type: "operation.settled", status: "completed" });
+    push({ ...ids, seq: 4 });
+    expect(buildTurnPresentations(thread.blocks, { lastTurnId: operation, lastTurnLifecycle: "active" })[0].lifecycle).toBe("settled");
+    push({ ...ids, seq: 5, type: "message.delta", itemId: "report", payload: { partId: "report:0", revision: 1, text: "Background task completed" } });
+    expect(buildTurnPresentations(thread.blocks, { lastTurnId: operation, lastTurnLifecycle: "active" }).map((turn) => turn.lifecycle)).toEqual(["settled", "active"]);
+    push({ ...ids, seq: 6, type: "operation.settled", status: "completed" });
+
+    const timestamp = "2026-09-08T00:00:00.000Z";
+    const messages: HistoryMessage[] = [
+      { id: "question", role: "user", content: [{ type: "text", text: "Independent question" }], turnId: "turn-1", runId: "run-1", timestamp },
+      { id: "answer", itemId: "answer", role: "assistant", content: [{ type: "text", text: "Foreground answer" }], turnId: "turn-1", runId: "run-1", timestamp },
+      { id: "report", itemId: "report", role: "assistant", content: [{ type: "text", text: "Background task completed" }], ...ids, timestamp, turnStatus: "completed" },
+    ];
+    for (const view of [thread, threadFromMessages(messages), mergeHistoryWindow(thread, messages, { keepLiveExtras: true }).thread]) {
+      const turns = buildTurnPresentations(view.blocks);
+      expect(turns.map((turn) => [turn.user?.id ?? null, turn.lifecycle])).toEqual([["question", "settled"], [null, "settled"]]);
+      expect(turns.map((turn) => turn.finalAgent?.parts[0].text)).toEqual(["Foreground answer", "Background task completed"]);
+      expect([...agentActionTextByTurns(turns).values()]).toEqual(["Foreground answer", "Background task completed"]);
+    }
+  });
+
   it("starts each run's content from an empty revision waterline (case A)", () => {
     let thread = emptyThread();
     thread = foldEvent(thread, envelope({ seq: 1, runId: "run-1", turnId: "turn-1" }));

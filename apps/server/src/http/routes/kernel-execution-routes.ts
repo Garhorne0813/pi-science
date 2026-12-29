@@ -1,4 +1,5 @@
 import {
+  beginKernelBatchRequestSchema,
   captureKernelWorkspaceChanges,
   executeCellRequestSchema,
   preview,
@@ -7,6 +8,7 @@ import {
 export { executeCellRequestSchema } from "../../runtime/kernel/kernel-execution.js";
 import {
   authorizeKernelPolicy,
+  authorizeKernelExecution,
   SANDBOX_GRANT_HEADER,
 } from "../../runtime/sandbox/kernel-authorization.js";
 import type { SandboxPolicy } from "../../runtime/sandbox/policy.js";
@@ -18,9 +20,10 @@ import {
 } from "../../runtime/executions/execution-repository.js";
 import { validateWorkspaceCwd } from "../../security/workspace-security.js";
 import type { WorkspaceEnvironmentService } from "../../runtime/workspace/workspace-environment.js";
-import type {
-  KernelStreamEvent,
-  NodeKernelManager,
+import {
+  KernelBatchConflict,
+  type KernelStreamEvent,
+  type NodeKernelManager,
 } from "../../runtime/kernel/node-kernel-manager.js";
 
 /**
@@ -39,12 +42,18 @@ export function registerKernelExecutionRoutes(
     cwd: string,
     revision: string | undefined,
     grant: string | string[] | undefined,
+    batchId?: string,
   ) => {
     const binding = await environments.binding(cwd);
-    if (binding?.revision_id !== revision)
+    if (binding?.revision_id !== revision) {
+      if (batchId)
+        throw new KernelBatchConflict(
+          "The workspace environment changed. Restart the Notebook batch.",
+        );
       throw new Error(
         "The workspace environment changed while this cell was queued. Run the cell again.",
       );
+    }
     return authorizeKernelPolicy(cwd, revision, grant, config.internalToken, "notebook_run");
   };
 
@@ -102,6 +111,52 @@ export function registerKernelExecutionRoutes(
     return { ok: interrupted };
   });
 
+  app.post("/api/kernels/batches", async (request, reply) => {
+    const parsed = beginKernelBatchRequestSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid Notebook batch request" });
+    try {
+      const cwd = await validateWorkspaceCwd(
+        String((request.query as { cwd?: unknown }).cwd ?? "."),
+      );
+      const environment = await environments.ensure(cwd);
+      const { policy, operationId } = await authorizeKernelExecution(
+        cwd,
+        environment.revision_id,
+        request.headers[SANDBOX_GRANT_HEADER],
+        config.internalToken,
+        "notebook_run",
+      );
+      const batch = await kernels.beginBatch(
+        {
+          cwd,
+          language: parsed.data.language,
+          notebookId: parsed.data.notebook_id,
+          sessionId: policy.owner ?? parsed.data.session_id,
+          kernelInstanceId: parsed.data.kernel_instance_id,
+        },
+        { revision: environment.revision_id, owner: policy.owner, operationId },
+        parsed.data.clean_kernel,
+      );
+      if (reply.raw.destroyed) {
+        kernels.endBatch(cwd, batch);
+        return reply;
+      }
+      return { batch_id: batch, environment_revision_id: environment.revision_id };
+    } catch (error) {
+      if (!(error instanceof KernelBatchConflict))
+        request.log.warn({ err: error }, "Notebook batch admission failed");
+      return reply
+        .code(error instanceof KernelBatchConflict ? 409 : 403)
+        .send({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  app.delete("/api/kernels/batches/:id", async (request, reply) => {
+    const cwd = await validateWorkspaceCwd(String((request.query as { cwd?: unknown }).cwd ?? "."));
+    kernels.endBatch(cwd, (request.params as { id: string }).id);
+    return reply.code(204).send();
+  });
+
   async function execute(request: FastifyRequest, reply: FastifyReply, stream: boolean) {
     const parsed = executeCellRequestSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "Invalid kernel execution request" });
@@ -118,19 +173,22 @@ export function registerKernelExecutionRoutes(
     const body = parsed.data;
     const environment = await environments.ensure(cwd);
     if (body.environment_revision_id && environment.revision_id !== body.environment_revision_id) {
-      return reply
-        .code(409)
-        .send({ error: "Requested environment revision is not bound to this workspace" });
+      return reply.code(409).send({
+        error: body.batch_id
+          ? "The workspace environment changed. Restart the Notebook batch."
+          : "Requested environment revision is not bound to this workspace",
+      });
     }
     let policy: SandboxPolicy;
+    let operationId: string | undefined;
     try {
-      policy = await authorizeKernelPolicy(
+      ({ policy, operationId } = await authorizeKernelExecution(
         cwd,
         environment.revision_id,
         request.headers[SANDBOX_GRANT_HEADER],
         config.internalToken,
         "notebook_run",
-      );
+      ));
     } catch (error) {
       return reply
         .code(403)
@@ -146,17 +204,63 @@ export function registerKernelExecutionRoutes(
       config.upstreamTimeoutMs,
       (body.timeout_seconds ?? 120) * 1_000 + 5_000,
     );
-    const { before, execution, activity } = await startKernelExecution(
-      executions,
-      cwd,
-      body,
-      policy,
-      environment,
-      kernelTimeoutMs,
-      request.id,
-    );
-    if (stream) reply.hijack();
+    let started: Awaited<ReturnType<typeof startKernelExecution>> | undefined;
+    let streaming = false;
+    let evidenceSince: string | undefined;
+    let overlappingExecution = false;
+    let outputEvidence: ReturnType<typeof captureOutputs> | undefined;
+    async function captureOutputs(cellResult?: string | null) {
+      if (!started || evidenceSince === undefined) return undefined;
+      const { before, execution, activity } = started;
+      try {
+        const overlap =
+          overlappingExecution ||
+          (await executions.hasOverlappingFileExecution(
+            cwd,
+            execution.execution_id,
+            evidenceSince,
+          ));
+        return await captureKernelWorkspaceChanges(
+          cwd,
+          before,
+          policy,
+          activity,
+          body,
+          execution.execution_id,
+          cellResult,
+          overlap,
+        );
+      } catch (error) {
+        request.log.warn(
+          { err: error, execution_id: execution.execution_id },
+          "Kernel output evidence capture failed",
+        );
+        return undefined;
+      }
+    }
     try {
+      started = await startKernelExecution(
+        executions,
+        cwd,
+        body,
+        policy,
+        environment,
+        kernelTimeoutMs,
+        request.id,
+        operationId,
+      );
+      const { execution, activity } = started;
+      const since = new Date().toISOString();
+      overlappingExecution = await executions.hasOverlappingFileExecution(
+        cwd,
+        execution.execution_id,
+        since,
+      );
+      evidenceSince = since;
+      if (stream) {
+        reply.hijack();
+        streaming = true;
+      }
       if (stream) {
         reply.raw.writeHead(200, {
           "content-type": "application/x-ndjson; charset=utf-8",
@@ -177,6 +281,7 @@ export function registerKernelExecutionRoutes(
             cwd,
             environment.revision_id,
             request.headers[SANDBOX_GRANT_HEADER],
+            body.batch_id,
           ),
         abortSignal: controller.signal,
         language: body.language,
@@ -186,6 +291,8 @@ export function registerKernelExecutionRoutes(
         notebookId: body.notebook_id,
         sessionId: body.session_id,
         kernelInstanceId: body.kernel_instance_id,
+        batchId: body.batch_id,
+        batchOperationId: operationId,
         environmentRevisionId: environment.revision_id,
         timeoutMs: (body.timeout_seconds ?? 120) * 1_000,
         ...(stream
@@ -196,15 +303,15 @@ export function registerKernelExecutionRoutes(
             }
           : {}),
       });
-      const { observedPaths, files, artifacts, failures } = await captureKernelWorkspaceChanges(
-        cwd,
-        before,
-        policy,
-        activity,
-        body,
-        execution.execution_id,
+      const {
+        observedPaths,
+        files,
+        artifacts,
+        failures = [],
+        attributionSkipped,
+      } = (await (outputEvidence ??= captureOutputs(
         result.ok && !result.interrupted ? (result.result ?? null) : undefined,
-      );
+      ))) ?? {};
       const error = result.error;
       await executions.finish(cwd, execution.execution_id, {
         status: result.interrupted ? "interrupted" : result.ok ? "succeeded" : "failed",
@@ -219,6 +326,7 @@ export function registerKernelExecutionRoutes(
           outputs: result.outputs ?? [],
           ...(error ? { error } : {}),
           workspace_changes_observed: observedPaths,
+          ...(attributionSkipped ? { artifact_attribution_skipped: attributionSkipped } : {}),
           ...(failures.length ? { artifact_publish_errors: failures } : {}),
         },
         files,
@@ -226,7 +334,7 @@ export function registerKernelExecutionRoutes(
       });
       await activity.close();
       const warnings = failures.length ? { artifact_publish_errors: failures } : {};
-      const published = body.result_artifact ? { artifact_refs: artifacts } : {};
+      const published = body.result_artifact ? { artifact_refs: artifacts ?? [] } : {};
       if (!stream)
         return reply.send(
           withExecutionId({ ...result, ...warnings, ...published }, execution.execution_id),
@@ -245,44 +353,48 @@ export function registerKernelExecutionRoutes(
       }
       return reply;
     } catch (error) {
+      const batchConflict = error instanceof KernelBatchConflict;
       const timedOut = error instanceof Error && error.name === "KernelTimeoutError";
       const message = timedOut
         ? "kernel timed out"
         : error instanceof Error
           ? error.message
           : "kernel unavailable";
-      const { observedPaths, files, artifacts, failures } = await captureKernelWorkspaceChanges(
-        cwd,
-        before,
-        policy,
-        activity,
-        body,
-        execution.execution_id,
-      );
-      await executions.finish(cwd, execution.execution_id, {
-        status: timedOut ? "timed_out" : "failed",
-        producer: "node-kernel-gateway",
-        result: {
-          ok: false,
-          error: message,
-          workspace_changes_observed: observedPaths,
-          ...(failures.length ? { artifact_publish_errors: failures } : {}),
-        },
-        files,
-        artifacts,
-      });
-      await activity.close();
-      if (!stream)
+      if (started) {
+        const { execution } = started;
+        const {
+          observedPaths,
+          files,
+          artifacts,
+          failures = [],
+          attributionSkipped,
+        } = (batchConflict ? undefined : await (outputEvidence ??= captureOutputs())) ?? {};
+        await executions.finish(cwd, execution.execution_id, {
+          status: timedOut ? "timed_out" : "failed",
+          producer: "node-kernel-gateway",
+          result: {
+            ok: false,
+            error: message,
+            workspace_changes_observed: observedPaths,
+            ...(attributionSkipped ? { artifact_attribution_skipped: attributionSkipped } : {}),
+            ...(failures.length ? { artifact_publish_errors: failures } : {}),
+          },
+          files,
+          artifacts,
+        });
+      }
+      const executionId = started?.execution.execution_id;
+      if (!streaming)
         return reply
-          .code(timedOut ? 504 : 500)
-          .send({ error: message, execution_id: execution.execution_id, request_id: request.id });
+          .code(batchConflict ? 409 : timedOut ? 504 : 500)
+          .send({ error: message, execution_id: executionId, request_id: request.id });
       if (!reply.raw.destroyed) {
         reply.raw.write(
           JSON.stringify({
             type: "result",
             ok: false,
             error: message,
-            execution_id: execution.execution_id,
+            execution_id: executionId,
           }) + "\n",
         );
         reply.raw.end();
@@ -290,7 +402,7 @@ export function registerKernelExecutionRoutes(
       return reply;
     } finally {
       reply.raw.removeListener("close", disconnect);
-      await activity.close();
+      await started?.activity.close();
     }
   }
   app.post("/api/kernels/execute", (request, reply) => execute(request, reply, false));
