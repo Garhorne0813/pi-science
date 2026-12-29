@@ -1,5 +1,6 @@
 import { inputLimitMiB as limits } from "@pi-science/contracts/viewers";
 import { request } from "@/lib/client/http";
+import { sha256Hex } from "@/lib/client/random-id";
 import { previewUrl } from "@/lib/files";
 import type { Panel } from "@pi-science/contracts/workbench";
 
@@ -93,9 +94,7 @@ export async function readBytes(
     }
     const buffer = size === bytes.length ? bytes.buffer : bytes.buffer.slice(0, size);
     if (observe) {
-      const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", buffer)), (n) =>
-        n.toString(16).padStart(2, "0"),
-      ).join("");
+      const hash = await sha256Hex(new Uint8Array(buffer));
       signal.throwIfAborted();
       observe(url, hash, response.headers.get("etag"), size);
     }

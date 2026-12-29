@@ -26,6 +26,7 @@ import { PreviewZoomControls, PreviewZoomItems, clampPreviewScale } from "./Prev
 import { ProvenancePanel } from "./ProvenancePanel";
 import { ArtifactDiffPanel } from "./ArtifactDiffPanel";
 import { preloadTablePreview } from "./table-preview-loader";
+import { randomUUID } from "@/lib/client/random-id";
 const DocxView = lazy(() => import("./OfficePreview").then((module) => ({ default: module.DocxView })));
 const PptxView = lazy(() => import("./OfficePreview").then((module) => ({ default: module.PptxView })));
 const XlsxView = lazy(() => import("./OfficePreview").then((module) => ({ default: module.XlsxView })));
@@ -348,7 +349,7 @@ export function FilePreviewInspector({
         {showTitle && <span className="min-w-0 truncate text-sm font-medium text-text">{data.filename}</span>}
         {!compactHeader && versionLabel && <span className="min-w-0 truncate text-ui-caption text-muted">{versionLabel}</span>}
         {browsing && (!data.root||data.root==="workspace") && (scienceKind(data.filename)||/\.(fa|faa|fna|fasta)$/i.test(data.filename)) &&
-          <button type="button" className="preview-action preview-touch-control" title={t("science.add")} aria-label={t("science.add")} onClick={()=>useUiStore.getState().openInspector({variant:"workbench",cwd,path:data.path,sha256:data.sha256,title:t("science.title"),token:crypto.randomUUID()})}><PanelsTopLeft size={16}/></button>}
+          <button type="button" className="preview-action preview-touch-control" title={t("science.add")} aria-label={t("science.add")} onClick={()=>useUiStore.getState().openInspector({variant:"workbench",cwd,path:data.path,sha256:data.sha256,title:t("science.title"),token:randomUUID()})}><PanelsTopLeft size={16}/></button>}
         {browsing && canToggle && (narrow ? (
           <DropdownMenu menuWidth={144} renderTrigger={(props) => (
             <button {...props} className="preview-action preview-touch-control px-2" type="button">
