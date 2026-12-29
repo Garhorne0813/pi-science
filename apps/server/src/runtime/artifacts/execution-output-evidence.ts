@@ -1,5 +1,6 @@
 import type { ExecutionArtifactRef, ExecutionFileEvidence } from "@pi-science/contracts";
 import { workspaceFile, withFileWriteLock } from "../../storage/persistence.js";
+import { ownerProcessIdentity } from "../jobs/job-lease-manager.js";
 import type { ExecutionRepository } from "../executions/execution-repository.js";
 import { sandboxArtifactCapture, snapshotSandboxOutputs } from "../sandbox/artifacts.js";
 import type { SandboxPolicy } from "../sandbox/policy.js";
@@ -10,7 +11,16 @@ import {
 } from "./workspace-artifact-publisher.js";
 import { diffWorkspaceSnapshots } from "./workspace-artifact-snapshot.js";
 
-const lock = (cwd: string) => workspaceFile(cwd, "execution-output-evidence");
+export const withExecutionEvidenceLock = <T>(cwd: string, operation: () => Promise<T>) =>
+  withFileWriteLock(workspaceFile(cwd, "execution-output-evidence"), operation);
+
+let writerOwner: { pid: number; identity: ReturnType<typeof ownerProcessIdentity> } | undefined;
+export function executionWriterOwner() {
+  return (writerOwner ??= {
+    pid: process.pid,
+    identity: ownerProcessIdentity(process.pid, process.platform),
+  });
+}
 
 export async function snapshotExecutionBaseline(
   executions: ExecutionRepository,
@@ -18,7 +28,7 @@ export async function snapshotExecutionBaseline(
   policy: SandboxPolicy,
   executionId: string,
 ) {
-  return withFileWriteLock(lock(cwd), async () => {
+  return withExecutionEvidenceLock(cwd, async () => {
     const since = new Date().toISOString();
     const overlapping = await executions.hasOverlappingFileExecution(cwd, executionId, since);
     return {
@@ -48,7 +58,7 @@ export async function captureExecutionOutputs(
   if (baseline?.overlapping) return { ...empty, attributionSkipped: "concurrent_execution" };
   const before = baseline?.files;
   if (!before) return empty;
-  return withFileWriteLock(lock(cwd), async () => {
+  return withExecutionEvidenceLock(cwd, async () => {
     const after = await snapshotSandboxOutputs(cwd, policy);
     if (!after) return empty;
     if (await executions.hasOverlappingFileExecution(cwd, executionId, baseline.since))

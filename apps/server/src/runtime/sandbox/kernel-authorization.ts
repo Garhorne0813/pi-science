@@ -13,6 +13,7 @@ const bindingSchema = z
     cwd: z.string(),
     sessionId: z.string(),
     budgetOperationId: z.string(),
+    operationId: z.string().optional(),
     candidateId: z.string().optional(),
     executionGrantId: z
       .string()
@@ -57,6 +58,7 @@ export async function workerKernelGrant(
         ? "candidate"
         : (identity.executionScope ?? "workspace"),
     budgetOperationId: identity.budgetOperationId ?? operationId,
+    operationId,
     expires: Date.now() + 600_000,
   });
   const payload = Buffer.from(JSON.stringify(binding)).toString("base64url");
@@ -69,7 +71,18 @@ export async function authorizeKernelPolicy(
   secret: string | undefined,
   tool?: string,
 ) {
-  return bindRuntimeReadPolicy(await authorizedKernelPolicy(cwd, revision, grant, secret, tool));
+  return (await authorizeKernelExecution(cwd, revision, grant, secret, tool)).policy;
+}
+
+export async function authorizeKernelExecution(
+  cwd: string,
+  revision: string | undefined,
+  grant: unknown,
+  secret: string | undefined,
+  tool?: string,
+) {
+  const authorized = await authorizedKernelPolicy(cwd, revision, grant, secret, tool);
+  return { ...authorized, policy: await bindRuntimeReadPolicy(authorized.policy) };
 }
 
 async function authorizedKernelPolicy(
@@ -79,7 +92,8 @@ async function authorizedKernelPolicy(
   secret: string | undefined,
   tool?: string,
 ) {
-  if (grant === undefined) return workspacePolicy(cwd, revision);
+  if (grant === undefined)
+    return { policy: await workspacePolicy(cwd, revision), operationId: undefined };
   if (typeof grant !== "string" || grant.length > 4096 || !secret)
     throw new Error("Invalid kernel sandbox authorization");
   const [payload, signature, extra] = grant.split(".");
@@ -101,7 +115,11 @@ async function authorizedKernelPolicy(
   if (binding.delegatedAgent && !binding.executionScope)
     throw new Error("Legacy delegated kernel authorization requires a fresh scope binding");
   assertApprovalDispatchAvailable(cwd, binding.sessionId);
-  if (binding.executionGrantId) return executionGrantPolicy(binding, revision, tool);
+  if (binding.executionGrantId)
+    return {
+      policy: await executionGrantPolicy(binding, revision, tool),
+      operationId: binding.operationId,
+    };
   if (
     binding.candidateId ||
     binding.executionScope === "candidate" ||
@@ -116,13 +134,16 @@ async function authorizedKernelPolicy(
       (await readSessionApproval(cwd, binding.sessionId)).revision !== binding.approvalRevision)
   )
     throw new Error("Kernel approval revision changed; request a fresh capability");
-  return identifyPolicy({
-    ...(await workspacePolicy(
-      cwd,
-      revision,
-      "analysis",
-      binding.delegatedAgent ? undefined : binding.sessionId,
-    )),
-    owner: binding.sessionId,
-  });
+  return {
+    operationId: binding.operationId,
+    policy: identifyPolicy({
+      ...(await workspacePolicy(
+        cwd,
+        revision,
+        "analysis",
+        binding.delegatedAgent ? undefined : binding.sessionId,
+      )),
+      owner: binding.sessionId,
+    }),
+  };
 }

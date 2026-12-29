@@ -8,6 +8,7 @@ import {
 export { executeCellRequestSchema } from "../../runtime/kernel/kernel-execution.js";
 import {
   authorizeKernelPolicy,
+  authorizeKernelExecution,
   SANDBOX_GRANT_HEADER,
 } from "../../runtime/sandbox/kernel-authorization.js";
 import type { SandboxPolicy } from "../../runtime/sandbox/policy.js";
@@ -124,14 +125,15 @@ export function registerKernelExecutionRoutes(
         .send({ error: "Requested environment revision is not bound to this workspace" });
     }
     let policy: SandboxPolicy;
+    let operationId: string | undefined;
     try {
-      policy = await authorizeKernelPolicy(
+      ({ policy, operationId } = await authorizeKernelExecution(
         cwd,
         environment.revision_id,
         request.headers[SANDBOX_GRANT_HEADER],
         config.internalToken,
         "notebook_run",
-      );
+      ));
     } catch (error) {
       return reply
         .code(403)
@@ -179,6 +181,7 @@ export function registerKernelExecutionRoutes(
         environment,
         kernelTimeoutMs,
         request.id,
+        operationId,
       );
       baseline = await snapshotExecutionBaseline(executions, cwd, policy, execution.execution_id);
       if (stream) {

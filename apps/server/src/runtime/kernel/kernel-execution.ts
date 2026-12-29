@@ -38,6 +38,7 @@ export async function startKernelExecution(
   environment: Awaited<ReturnType<WorkspaceEnvironmentService["ensure"]>>,
   kernelTimeoutMs: number,
   requestId: string,
+  operationId?: string,
 ) {
   const code = body.code.slice(0, MAX_RECORDED_CODE_CHARS);
   const execution = await executions.start(cwd, {
@@ -46,6 +47,7 @@ export async function startKernelExecution(
     producer: "node-kernel-gateway",
     correlation: {
       request_id: requestId,
+      ...(operationId === undefined ? {} : { operation_id: operationId }),
       ...(body.session_id ? { session_id: body.session_id } : {}),
     },
     request: {

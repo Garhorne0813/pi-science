@@ -111,8 +111,10 @@ original kernel and still commits outputs with revision checks after each cell.
 A second Agent run of the same notebook is rejected until the active batch
 finishes, including when the second call requests a clean kernel. Bash and
 Notebook cells can overlap. Both skip automatic artifact attribution when
-the shared workspace snapshot cannot identify the writer. The files remain
-in the workspace.
+the shared workspace snapshot cannot identify the writer. This includes overlap
+with Agent file writes and edits. Conversation turns also skip snapshot-based
+artifact cards when another operation may have written the files. The files
+remain in the workspace.
 
 Tasks can outlive a conversation turn. When a detached task completes, fails,
 or hits its execution limit, it queues a new Agent reply in the owning

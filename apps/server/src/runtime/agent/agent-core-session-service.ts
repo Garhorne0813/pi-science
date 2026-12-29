@@ -86,7 +86,7 @@ export class AgentCoreSessionService {
     this.manager = dependencies?.manager ?? new AgentRuntimeManager(server.onWorkerExit);
     this.repository = dependencies?.repository ?? new AgentSessionRepository();
     this.registry = dependencies?.registry ?? new AgentSessionRegistry();
-    this.turns = dependencies?.turns ?? new DurableTurnLifecycle(events);
+    this.turns = dependencies?.turns ?? new DurableTurnLifecycle(events, dependencies?.executions);
     this.context = createSessionContext(
       {
         manager: this.manager,

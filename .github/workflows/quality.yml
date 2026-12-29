@@ -349,7 +349,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        # Keep production smoke on an ARM64 macOS pool separate from Seatbelt acceptance.
+        os: [ubuntu-24.04, windows-latest, macos-15]
     env:
       PI_SCIENCE_BIN_DIR: ${{ github.workspace }}/work/production-install/pi-science-bin
       PNPM_STORE_DIR: ${{ github.workspace }}/work/production-install/pi-science-store

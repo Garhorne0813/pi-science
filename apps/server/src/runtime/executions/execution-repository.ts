@@ -161,6 +161,7 @@ export class ExecutionRepository {
     cwd: string,
     executionId: string,
     since: string,
+    operationId?: string,
   ): Promise<boolean> {
     // A crashed agent can leave a running Bash record behind. Its host
     // tool deadline still bounds how long it could have written files.
@@ -170,26 +171,29 @@ export class ExecutionRepository {
         `SELECT DISTINCT
            CASE WHEN json_extract(record_json, '$.ended_at') IS NULL
                   AND json_extract(record_json, '$.started_at') < ?3
-                  AND json_extract(record_json, '$.kind') = 'kernel_cell'
-             THEN json_extract(record_json, '$.runtime.gateway_owner.pid') ELSE NULL END AS pid,
+                  AND (json_extract(record_json, '$.kind') = 'kernel_cell' OR json_extract(record_json, '$.producer') = 'workspace-file-mutation')
+             THEN coalesce(json_extract(record_json, '$.runtime.file_owner.pid'), json_extract(record_json, '$.runtime.gateway_owner.pid')) ELSE NULL END AS pid,
            CASE WHEN json_extract(record_json, '$.ended_at') IS NULL
                   AND json_extract(record_json, '$.started_at') < ?3
-                  AND json_extract(record_json, '$.kind') = 'kernel_cell'
-             THEN json_extract(record_json, '$.runtime.gateway_owner.identity.value') ELSE NULL END AS identity
+                  AND (json_extract(record_json, '$.kind') = 'kernel_cell' OR json_extract(record_json, '$.producer') = 'workspace-file-mutation')
+             THEN coalesce(json_extract(record_json, '$.runtime.file_owner.identity.value'), json_extract(record_json, '$.runtime.gateway_owner.identity.value')) ELSE NULL END AS identity
          FROM execution_records
          WHERE workspace_path = ?1 AND execution_id != ?2
            AND json_extract(record_json, '$.started_at') IS NOT NULL
-           AND (json_extract(record_json, '$.producer') = 'bash'
+           AND (?5 IS NULL OR coalesce(json_extract(record_json, '$.correlation.operation_id'), '') != ?5)
+           AND (json_extract(record_json, '$.producer') IN ('bash', 'workspace-file-mutation')
              OR json_extract(record_json, '$.kind') IN ('kernel_cell', 'job'))
            AND (json_extract(record_json, '$.ended_at') >= ?3
              OR (json_extract(record_json, '$.ended_at') IS NULL AND (
                (json_extract(record_json, '$.producer') = 'bash' AND created_at >= ?4)
                OR json_extract(record_json, '$.kind') = 'job'
-               OR (json_extract(record_json, '$.kind') = 'kernel_cell'
-                 AND json_extract(record_json, '$.runtime.gateway_owner.pid') IS NOT NULL))))`,
-        [workspaceIdentity(cwd), executionId, since, oldestUnfinishedBash],
+               OR ((json_extract(record_json, '$.kind') = 'kernel_cell' OR json_extract(record_json, '$.producer') = 'workspace-file-mutation')
+                 AND coalesce(json_extract(record_json, '$.runtime.file_owner.pid'), json_extract(record_json, '$.runtime.gateway_owner.pid')) IS NOT NULL))))`,
+        [workspaceIdentity(cwd), executionId, since, oldestUnfinishedBash, operationId ?? null],
       );
-      return rows.some(({ pid, identity }) => pid === null || kernelGatewayAlive(pid, identity));
+      return rows.some(
+        ({ pid, identity }) => pid === null || fileExecutionOwnerAlive(pid, identity),
+      );
     });
   }
 
@@ -260,7 +264,7 @@ export class ExecutionRepository {
 
 /** Running kernel rows without an owner predate the gateway ownership record.
  * A live owner protects admitted cells for their whole queue and run lifetime. */
-function kernelGatewayAlive(pid: number, identity: string | null): boolean {
+function fileExecutionOwnerAlive(pid: number, identity: string | null): boolean {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);

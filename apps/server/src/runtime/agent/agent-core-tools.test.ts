@@ -2588,6 +2588,125 @@ describe("background execution tools", () => {
     });
   }, 45_000);
 
+  it("keeps a background Bash and later conversation turns from claiming each other's files", async () => {
+    let reading!: () => void;
+    let finishReading!: () => void;
+    const readStarted = new Promise<void>((resolve) => {
+      reading = resolve;
+    });
+    const readGate = new Promise<void>((resolve) => {
+      finishReading = resolve;
+    });
+    const fixture = await modelFixture(async (body) => {
+      const last = body.messages.findLastIndex((message) => message.role === "user");
+      const input = JSON.stringify(body.messages[last]?.content);
+      const usedTool = body.messages.slice(last + 1).some((message) => message.role === "tool");
+      if (input.includes("Background execution finished.")) return "Background done.";
+      if (input.includes("Ask a question")) {
+        reading();
+        await readGate;
+        return "Answer without files.";
+      }
+      if (input.includes("Write a report"))
+        return usedTool
+          ? "Report written."
+          : {
+              name: "write",
+              args: { path: "report.csv", content: "foreground\n" },
+            };
+      return usedTool
+        ? "Background started."
+        : {
+            name: "bash",
+            args: {
+              command: "while [ ! -f release ]; do sleep .02; done; echo background > a.csv",
+              description: "Write in the background",
+              timeout: 25,
+              wait_seconds: 0,
+            },
+          };
+    });
+    const cwd = await realpath(fixture.cwd);
+    const { ConversationEventHub } = await import("../events/conversation-event-hub.js");
+    const { AgentCoreSessionService } = await import("./agent-core-session-service.js");
+    const { DurableTurnLifecycle } = await import("../artifacts/turn-lifecycle.js");
+    const { turnArtifactRepository } = await import("../artifacts/turn-artifact-repository.js");
+    const { executionRepository } = await import("../executions/execution-repository.js");
+    const events = new ConversationEventHub();
+    const service = new AgentCoreSessionService(events, { environment: async () => ({}) });
+    cleanup.push(async () => {
+      finishReading();
+      await service.shutdownAll();
+    });
+    const config = {
+      model: `${fixture.model.provider}/lab`,
+      thinking: "off",
+      skills: [],
+      extensions: [],
+    };
+    const created = await service.create(cwd, config);
+    if (!("id" in created)) throw new Error(created.error);
+    const sessionId = created.id;
+    const runtime = service.liveRuntime(cwd)!;
+    expect(
+      await runHiddenPrompt(
+        runtime,
+        "Launch Bash",
+        "launch-overlap",
+        Date.now() + 20_000,
+        approveBashOnce(runtime),
+      ),
+    ).toBe("Background started.");
+
+    const turns = new DurableTurnLifecycle(events);
+    const prompt = async (message: string, id: string) => {
+      const operationId = promptOperationId(sessionId, id);
+      expect(
+        await service.command(cwd, sessionId, "prompt", { message, client_message_id: id }, config),
+      ).toMatchObject({ success: true });
+      return operationId;
+    };
+    const settled = async (operationId: string) =>
+      vi.waitFor(
+        async () => {
+          expect(await runtime.sendCommand("get_operation_result", { operationId })).toMatchObject({
+            data: { status: "completed" },
+          });
+          expect(await turns.unfinished(cwd, sessionId, operationId)).toBe(false);
+        },
+        { timeout: 10_000 },
+      );
+
+    await settled(await prompt("Write a report", "write-overlap"));
+    expect(await readFile(join(cwd, "report.csv"), "utf8")).toBe("foreground\n");
+
+    const question = await prompt("Ask a question", "question-overlap");
+    await readStarted;
+    await writeFile(join(cwd, "release"), "");
+    await vi.waitFor(
+      async () => {
+        const record = (await executionRepository.list(cwd)).find(
+          (entry) => entry.producer === "bash",
+        );
+        expect(record).toMatchObject({
+          status: "succeeded",
+          files: { written: [] },
+          artifacts: [],
+          result: { artifact_attribution_skipped: "concurrent_execution" },
+        });
+      },
+      { timeout: 10_000 },
+    );
+    finishReading();
+    await settled(question);
+    expect(await readFile(join(cwd, "a.csv"), "utf8")).toBe("background\n");
+    expect(
+      (await turnArtifactRepository.forSession(cwd, sessionId)).filter(
+        (record) => record.turn_id === question,
+      ),
+    ).toEqual([]);
+  }, 45_000);
+
   const python = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], {
     encoding: "utf8",
   });

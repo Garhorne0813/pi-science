@@ -237,6 +237,10 @@ export class SessionRuntime {
     const executions = executionStore
       ? new ExecutionRepository(executionStore)
       : executionRepository;
+    const getExecutions = async () => {
+      await executionStore?.start();
+      return executions;
+    };
     const executionEnv = new NodeExecutionEnv({ cwd: options.cwd, shellEnv: environment });
     useCurrentSessionHeaders(executionEnv, requiredRoot);
     const repo = new JsonlSessionRepo({ fileSystem: executionEnv, sessionsRoot: requiredRoot });
@@ -491,10 +495,7 @@ export class SessionRuntime {
                 sandboxIdentity,
                 environment,
                 currentSkillDirectories,
-                async () => {
-                  await executionStore?.start();
-                  return executions;
-                },
+                getExecutions,
                 requestEnvironment
                   ? {
                       request: requestEnvironment,
@@ -510,12 +511,16 @@ export class SessionRuntime {
               options.cwd,
               skillPaths,
               !candidateScoped && !options.delegatedAgent ? session.metadata.id : undefined,
+              undefined,
+              { sessionId: session.metadata.id, getExecutions },
             ),
             workspaceFileTool(
               createWriteTool(),
               options.cwd,
               skillPaths,
               !candidateScoped && !options.delegatedAgent ? session.metadata.id : undefined,
+              undefined,
+              { sessionId: session.metadata.id, getExecutions },
             ),
             todoHarnessTool(session),
             subagentControlTool(subagents),

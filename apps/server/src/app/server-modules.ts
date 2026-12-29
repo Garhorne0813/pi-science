@@ -141,7 +141,7 @@ export function createServerModules(
     ),
     repository: sessionRepository,
     registry: new AgentSessionRegistry(),
-    turns: new DurableTurnLifecycle(events),
+    turns: new DurableTurnLifecycle(events, executions),
     executions,
   });
   const sessions = new NodeSessionService(
