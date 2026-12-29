@@ -60,6 +60,31 @@ export function InteractionPrompt({
     ? interaction.kind === "permission"
     : /\b(permission|approval|allow|deny)\b/i.test(`${interaction.title} ${interaction.message ?? ""}`);
 
+  if (interaction.presentation?.titleKey === "researchPlan.title") {
+    const { titleParams, messageParams } = interaction.presentation;
+    const steps = String(messageParams?.steps ?? "").split("\n").filter(Boolean);
+    const deliverables = String(messageParams?.deliverables ?? "").split("\n").filter(Boolean);
+    return <section aria-label={t("researchPlan.review")} className="space-y-3 rounded-card border border-accent/30 bg-surface p-4 text-sm">
+      <div>
+        <h3 className="font-semibold text-text">{t("researchPlan.title", titleParams)}</h3>
+        <p className="break-words text-muted">{messageParams?.goal}</p>
+      </div>
+      <ol className="list-decimal space-y-1 break-words pl-5 text-text">{steps.map((step, index) => <li key={index}>{step}</li>)}</ol>
+      <div><p className="font-medium text-text">{t("researchPlan.deliverables")}</p>
+        <ul className="list-disc break-words pl-5 text-muted">{deliverables.map((item, index) => <li key={index}>{item}</li>)}</ul>
+      </div>
+      <textarea value={value} onChange={(event) => setValue(event.target.value)} rows={2} maxLength={2000} disabled={submitting}
+        aria-label={t("researchPlan.feedback")} placeholder={t("researchPlan.feedback")}
+        className="w-full rounded-input border border-border bg-surface px-3 py-2 text-text outline-none focus:border-accent" />
+      <div className="flex flex-wrap gap-2">
+        <button type="button" disabled={submitting} onClick={() => void respond({ confirmed: true })} className="rounded-input bg-accent-fill px-3 py-1.5 text-xs text-accent-fg disabled:opacity-50">{t("researchPlan.approve")}</button>
+        <button type="button" disabled={submitting || !value.trim()} onClick={() => void respond({ value: `revise:${value.trim()}` })} className="rounded-input border border-border px-3 py-1.5 text-xs text-text disabled:opacity-50">{t("researchPlan.requestChanges")}</button>
+        <button type="button" disabled={submitting} onClick={() => void respond({ cancelled: true })} className="rounded-input px-3 py-1.5 text-xs text-muted disabled:opacity-50">{t("common.cancel")}</button>
+      </div>
+      {error && <p role="alert" className="text-xs text-error-text">{error}</p>}
+    </section>;
+  }
+
   if (permission) {
     return <>
       <PermissionCard interaction={interaction} submitting={submitting} selectedOption={selectedOption} selectedConfirmation={selectedConfirmation} selectedAlwaysAllow={selectedAlwaysAllow} onRespond={(response) => { void respond(response); }} />

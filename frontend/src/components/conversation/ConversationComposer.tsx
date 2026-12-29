@@ -7,7 +7,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "re
 import { useLocation, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useMediaQuery } from "@astryxdesign/core/hooks";
-import { ArrowUp, File, FolderOpen, Plus, Square, X } from "lucide-react";
+import { ArrowUp, File, FolderOpen, ListChecks, Plus, Square, X } from "lucide-react";
 import type { QueuedMessage, SessionStats } from "../../lib/client/pi-science-client";
 import type { useComposer } from "../../hooks/useComposer";
 import type { useModelConfig } from "../../hooks/useModelConfig";
@@ -98,7 +98,12 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
   const clearQuote = useMessageQuoteStore((state) => state.clearQuote);
   // The retry lookup matches the request the server recorded, which carried the
   // quote too. A draft-only digest would miss it after a failed send.
-  const composedDraft = quote ? composeQuotedPrompt(quote, input.trim()) : input.trim();
+  const draftText = input.trim();
+  const planCommand = /^\/plan(?:\s|$)/;
+  const planRequested = composer.reviewPlan || planCommand.test(draftText);
+  const body = draftText.replace(planCommand, "").trimStart();
+  const quotedDraft = quote ? composeQuotedPrompt(quote, body) : body;
+  const composedDraft = planRequested ? `/plan\n${quotedDraft}` : quotedDraft;
   const retryRequest = activeSessionId && composedDraft
     ? findLocalPromptRequest(workspaceCwd, activeSessionId, promptContentDigest(composedDraft))
     : null;
@@ -353,6 +358,13 @@ export function ConversationComposer({ workspaceCwd, status, activeSessionId, se
                 <Plus size={15} />
               </button>
               <ApprovalModeMenu cwd={workspaceCwd} sessionId={activeSessionId} disabled={working || interactionPending} noticeTarget={approvalNoticeTarget} />
+              <button type="button" aria-label={t("researchPlan.reviewFirst")} title={t("researchPlan.reviewFirst")}
+                aria-pressed={composer.reviewPlan === true} disabled={working || interactionPending}
+                onClick={() => composer.setReviewPlan(!composer.reviewPlan)}
+                className={cn("flex min-h-7 items-center gap-1 rounded-input px-2 py-1 text-xs disabled:opacity-50", composer.reviewPlan ? "bg-accent/10 text-accent" : "text-muted hover:bg-surface-2 hover:text-text")}>
+                <ListChecks size={14} aria-hidden />
+                <span className="hidden sm:inline">{t("researchPlan.reviewFirst")}</span>
+              </button>
             </div>
             <input ref={composer.fileInputRef} type="file" multiple className="hidden" onChange={composer.handleFilePick} />
             <div className="composer-toolbar-end ml-auto flex min-w-0 items-center justify-end gap-1.5">

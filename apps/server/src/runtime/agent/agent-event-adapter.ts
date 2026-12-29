@@ -170,7 +170,10 @@ export class AgentCoreEventAdapter {
     return { type: "operation.started", runId, turnId: runId, recovery: true };
   }
 
-  adapt(event: HarnessEvent): ProductInput[] {
+  adapt(
+    event: HarnessEvent,
+    timing?: { startedAt?: string; completedAt?: string },
+  ): ProductInput[] {
     if (event.type === "tool_start") this.toolArgs.set(event.toolCallId, event.args);
     let toolEnd: ProductInput[] | undefined;
     if (event.type === "tool_end") {
@@ -187,6 +190,7 @@ export class AgentCoreEventAdapter {
           result: event.result,
           details: event.result.details,
           isError: event.isError,
+          ...(timing?.completedAt ? { completedAt: timing.completedAt } : {}),
         },
       ];
     }
@@ -229,7 +233,13 @@ export class AgentCoreEventAdapter {
             },
           ];
     }
-    const mapped = toolEnd ?? adaptHarnessEvent(event);
+    const mapped =
+      toolEnd ??
+      adaptHarnessEvent(event).map((item) =>
+        item.type === "tool.started" && timing?.startedAt
+          ? { ...item, startedAt: timing.startedAt }
+          : item,
+      );
     if (event.type === "run_end" && this.pendingRunId === event.runId) {
       const early = this.earlyEvents;
       const start: ProductInput[] = this.started

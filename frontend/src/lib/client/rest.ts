@@ -3,6 +3,7 @@ import { clearLocalPromptRequests } from "./prompt-request-cache";
  *  client's base URL (empty string = relative URLs through the Vite proxy). */
 
 import { request, responseError, RUNTIME_START_TIMEOUT_MS } from "./http";
+import { apiRequest } from "./api";
 import { cacheMessages } from "./message-cache";
 import type { HistoryMessage, InteractionResponse, PromptRequestStatus, QueuedMessage, QueueDispatchReceipt, SessionInfo, SessionListPage, SessionMessagePage, SessionQueue, SessionState, SessionStats, SessionUserMessageIndex, SteerDeliveryStatus, TurnArtifactTurn } from "./types";
 import type { CreateSessionRequest } from "@pi-science/contracts";
@@ -393,16 +394,36 @@ export async function generateSessionTitle(baseUrl: string, sessionId: string, c
   return { status: "failed" };
 }
 
-/** Request a review and return its queue status or skip reason. */
-export async function requestScienceReview(baseUrl: string, sessionId: string, cwd: string, trigger: "manual" | "auto", turnId?: string): Promise<{ id: string; status: string; reason?: string }> {
-    const response = await request(`${baseUrl}/api/project-knowledge/science-review`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cwd, session_id: sessionId, trigger, ...(turnId ? { turn_id: turnId } : {}) }),
-    });
-    const data = await response.json();
-    if (!response.ok) throw new Error(responseError(data, `Science review failed: ${response.statusText}`));
-    return data;
+export type ScienceReview = {
+  id: string;
+  status: string;
+  reason?: string;
+  executionIds: string[];
+  findings: Array<{ id: string; title: string; body: string }>;
+};
+
+const scienceReviewRoute = "/api/project-knowledge/science-review";
+
+function scienceReviewParams(cwd: string, sessionId: string, turnId?: string, messageId?: string): Record<string, string> {
+  return {
+    cwd, session_id: sessionId,
+    ...(turnId ? { turn_id: turnId } : {}),
+    ...(messageId ? { message_id: messageId } : {}),
+  };
+}
+
+export function readScienceReview(baseUrl: string, sessionId: string, cwd: string, target: { turnId?: string; messageId?: string }, signal?: AbortSignal) {
+  const search = new URLSearchParams(scienceReviewParams(cwd, sessionId, target.turnId, target.messageId));
+  return apiRequest<{ review: ScienceReview | null }>(`${baseUrl}${scienceReviewRoute}?${search}`, { signal });
+}
+
+/** Request a review and return the current result for that report. */
+export function requestScienceReview(baseUrl: string, sessionId: string, cwd: string, trigger: "manual" | "auto", turnId?: string, messageId?: string) {
+  return apiRequest<ScienceReview>(`${baseUrl}${scienceReviewRoute}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...scienceReviewParams(cwd, sessionId, turnId, messageId), trigger }),
+  });
 }
 
 function queueError(

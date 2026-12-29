@@ -32,7 +32,7 @@ export function selectActivityTask(blocks: ThreadBlock[]): ActivityTask {
 
   const narration = blocks.findLast((block) => block.kind === "agent" && block.presentationRole !== "final" && block.parts.some((part) => part.text.trim()));
   const plan = extractTodoSnapshot(blocks)?.tasks.find((task) => task.status === "in_progress");
-  const planIndex = blocks.findLastIndex((block) => block.kind === "tool" && block.tool === "todo");
+  const planIndex = blocks.findLastIndex((block) => block.kind === "tool" && (block.tool === "todo" || block.tool === "propose_plan"));
   const planText = purpose(plan?.activeForm) || purpose(plan?.subject);
   if (planText && (!narration || planIndex > blocks.indexOf(narration))) return { text: planText, fallback, responding: false, currentTool: current ?? null };
   const prose = narration?.kind === "agent" ? narration.parts.map((part) => part.text).join("").trim() : "";

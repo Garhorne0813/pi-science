@@ -10,7 +10,7 @@ type Response = { value?: string; confirmed?: boolean; cancelled?: boolean; alwa
 type Props = {
   interaction: PendingInteraction | null;
   questionnaire: PendingQuestionnaire | null;
-  onRespond: (response: Response) => void | Promise<void>;
+  onRespond: (response: Response, expectedRequestId?: string) => void | Promise<void>;
   onComplete?: () => void;
 };
 export function ConversationInteractionDock(props: Props) {
@@ -37,7 +37,12 @@ function InteractionDockContent({ interaction, questionnaire, onRespond, onCompl
     restoreFocus.current = false;
   }, [collapsed]);
   const collapse = () => { restoreFocus.current = true; setCollapsed(true); };
-  const respond = async (response: Response) => { await onRespond(response); onComplete?.(); };
+  const isPlan = interaction.presentation?.titleKey === "researchPlan.title";
+  const respond = async (response: Response) => {
+    if (isPlan) await onRespond(response, interaction.requestId);
+    else await onRespond(response);
+    onComplete?.();
+  };
   return (
     <section ref={rootRef} aria-label={t("interaction.waiting")} className="shrink-0 px-4 pb-2 sm:px-8" onKeyDown={(event) => {
       if (event.key === "Escape" && !event.nativeEvent.isComposing) {
@@ -53,7 +58,7 @@ function InteractionDockContent({ interaction, questionnaire, onRespond, onCompl
         </button>}
         <div id={id} hidden={collapsed}>
           {interaction.questionnaire && questionnaire ? <QuestionnairePrompt questionnaire={questionnaire} interaction={interaction} onRespond={respond} onProgress={setAnswered} onCollapse={collapse} active={!collapsed} /> : <>
-            <div className="mb-1 flex items-center justify-between gap-3 px-3 text-xs text-muted"><span className="truncate">{interaction.title}</span><button type="button" aria-label={t("interaction.collapse")} onClick={collapse} className="rounded-input p-1 hover:bg-surface-2"><ChevronDown size={15} /></button></div>
+            <div className="mb-1 flex items-center justify-between gap-3 px-3 text-xs text-muted"><span className="truncate">{isPlan ? t("researchPlan.review") : interaction.title}</span><button type="button" aria-label={t("interaction.collapse")} onClick={collapse} className="rounded-input p-1 hover:bg-surface-2"><ChevronDown size={15} /></button></div>
             <div className="max-h-[50dvh] overflow-y-auto"><InteractionPrompt interaction={interaction} onRespond={respond} /></div>
           </>}
         </div>

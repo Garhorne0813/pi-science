@@ -673,6 +673,7 @@ export async function runNotebookCells(
   ctx: {
     cwd?: string;
     sessionId?: string;
+    operationId?: string;
     sandboxGrant?: string;
     kernelInstanceId?: string;
     observeWorkspaceChanges?: boolean;
@@ -772,6 +773,7 @@ export async function runNotebookCells(
               timeout_seconds:
                 typeof params.timeout_seconds === "number" ? params.timeout_seconds : 120,
               ...(sessionId(ctx) ? { session_id: sessionId(ctx) } : {}),
+              ...(ctx.operationId ? { operation_id: ctx.operationId } : {}),
             }),
           },
           signal,

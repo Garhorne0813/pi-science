@@ -50,7 +50,14 @@ export const productInputSchema = z.discriminatedUnion("type", [
       content,
     })
     .passthrough(),
-  z.object({ type: z.literal("tool.started"), ...tool, args: z.unknown() }).passthrough(),
+  z
+    .object({
+      type: z.literal("tool.started"),
+      ...tool,
+      args: z.unknown(),
+      startedAt: z.iso.datetime().optional(),
+    })
+    .passthrough(),
   z.object({ type: z.literal("tool.updated"), ...tool, partialResult: z.unknown() }).passthrough(),
   z
     .object({
@@ -58,6 +65,7 @@ export const productInputSchema = z.discriminatedUnion("type", [
       ...tool,
       result: z.unknown(),
       isError: z.boolean(),
+      completedAt: z.iso.datetime().optional(),
     })
     .passthrough(),
   z
@@ -131,6 +139,8 @@ export type ProductInput = (
       type: "tool.started" | "tool.updated" | "tool.completed";
       toolCallId: string;
       toolName: string;
+      startedAt?: string;
+      completedAt?: string;
     } & Identity)
   | ({
       type:

@@ -217,6 +217,20 @@ describe("useComposer onSend", () => {
     expect(apiRequest).not.toHaveBeenCalled();
   });
 
+  it("requests plan review for just the selected turn", async () => {
+    const sendPrompt = vi.mocked(useRuntimeStore.getState().sendPrompt);
+    const { result } = renderHook(() => useComposer({ cwd: "/w", conversationKey: "s1", selectedModel: "m", research: { mode: null, setMode: () => undefined } }));
+    act(() => {
+      result.current.setInput("Compare two groups");
+      result.current.setReviewPlan(true);
+    });
+    await act(() => result.current.handleSend());
+    expect(sendPrompt).toHaveBeenLastCalledWith("/plan\nCompare two groups");
+    expect(result.current.reviewPlan).toBe(false);
+    act(() => result.current.setInput("Summarize the results"));
+    await act(() => result.current.handleSend());
+    expect(sendPrompt).toHaveBeenLastCalledWith("Summarize the results");
+  });
   it("retains the prompt while a session model change is still being committed", async () => {
     const sendPrompt = vi.fn(async (): Promise<string | null> => null);
     useRuntimeStore.setState({ composerDrafts: { [blankDraftKey]: { ...EMPTY_COMPOSER_DRAFT, value: "hello" } }, sendPrompt });

@@ -64,6 +64,8 @@ export interface ExecutionQuery {
   offset?: number;
   session_id?: string;
   operation_id?: string;
+  /** Only executions that had finished before this timestamp. */
+  ended_before?: string;
   search?: string;
   only_errors?: boolean;
   background?: boolean;
@@ -110,7 +112,7 @@ export class ExecutionRepository {
     limit: number,
     offset: number,
   ) {
-    const { session_id, operation_id, only_errors, background } = options;
+    const { session_id, operation_id, ended_before, only_errors, background } = options;
     const needle = options.search?.trim().toLocaleLowerCase() || null;
     const filtered = Boolean(needle || only_errors);
     const errorStatuses = EXECUTION_ERROR_STATUSES.map((status) => `'${status}'`).join(", ");
@@ -128,6 +130,7 @@ export class ExecutionRepository {
           ${background ? `AND ${backgroundExecutions}` : ""}
           ${session_id ? "AND json_extract(record_json, '$.correlation.session_id') = ?5" : ""}
           ${operation_id ? `AND json_extract(record_json, '$.correlation.operation_id') = ?${session_id ? 6 : 5}` : ""}
+          ${ended_before ? `AND julianday(json_extract(record_json, '$.ended_at')) < julianday(?${5 + Number(Boolean(session_id)) + Number(Boolean(operation_id))})` : ""}
       ), counts AS (
         SELECT status, count(*) AS total FROM scope GROUP BY status
       ), matched AS ${filtered ? "MATERIALIZED" : "NOT MATERIALIZED"} (
@@ -153,6 +156,7 @@ export class ExecutionRepository {
         needle,
         ...(session_id ? [session_id] : []),
         ...(operation_id ? [operation_id] : []),
+        ...(ended_before ? [ended_before] : []),
       ],
     );
     if (!row) throw new Error("Execution page query returned no summary");

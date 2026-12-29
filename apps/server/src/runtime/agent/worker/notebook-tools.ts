@@ -34,7 +34,7 @@ type LegacyNotebookTool = {
     params: unknown,
     signal: AbortSignal | undefined,
     onUpdate: unknown,
-    context: { cwd: string; sessionId: string; sandboxGrant?: string },
+    context: { cwd: string; sessionId: string; operationId?: string; sandboxGrant?: string },
   ) => Promise<{
     content: Array<{ type: "text"; text: string }>;
     details?: unknown;
@@ -188,6 +188,7 @@ export function notebookHarnessTools(
         const result = await execute(toolCallId, params, context.abortSignal, onUpdate, {
           cwd,
           sessionId,
+          operationId: invocation.operationId,
           sandboxGrant,
         });
         return { ...result, details: result.details };
