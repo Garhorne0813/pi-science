@@ -59,19 +59,20 @@ try {
     const paths = [];
     globalThis.fetch = async (input, init) => {
       const url = new URL(String(input)); paths.push(url.pathname);
+      if (url.origin === "https://93.184.216.34") {
+        return new Response("Public fetch evidence. ".repeat(100), { headers: { "content-type": "text/plain" } });
+      }
       assert.equal(url.origin, "https://api.deepseek.com");
       assert.equal(init.headers.Authorization, "Bearer deepseek-smoke-key");
-      return Response.json(url.pathname.endsWith("/search")
-        ? { results: [{ title: "DeepSeek fixture", url: "https://example.com", snippet: "Evidence", summary: "Search evidence" }] }
-        : { title: "DeepSeek fixture", content: "# Fetch evidence" });
+      return Response.json({ results: [{ title: "DeepSeek fixture", url: "https://example.com", snippet: "Evidence", summary: "Search evidence" }] });
     };
     const search = await call("web_search", { query: "science" });
     assert.ok(JSON.stringify(search.content).includes("Search evidence"));
     const page = await call("web_fetch", { url: "https://93.184.216.34/page" });
-    assert.ok(JSON.stringify(page.content).includes("# Fetch evidence"));
+    assert.ok(JSON.stringify(page.content).includes("Public fetch evidence"));
     const cached = await call("web_fetch", { responseId: page.details.responseId, offset: 0, limit: 100 });
-    assert.ok(JSON.stringify(cached.content).includes("# Fetch evidence"));
-    assert.deepEqual(paths, ["/v1/tools/search", "/v1/tools/fetch"]);
+    assert.ok(JSON.stringify(cached.content).includes("Public fetch evidence"));
+    assert.deepEqual(paths, ["/v1/tools/search", "/page"]);
   }
-  console.log("Native web_search/web_fetch: compiled core, DeepSeek Search/Fetch, extraction, isolated configuration and SSRF guard OK");
+  console.log("Native web_search/web_fetch: compiled core, DeepSeek Search, extraction, isolated configuration and SSRF guard OK");
 } finally { await rm(root, { recursive: true, force: true }); }
