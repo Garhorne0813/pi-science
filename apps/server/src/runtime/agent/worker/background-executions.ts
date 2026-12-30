@@ -274,15 +274,21 @@ export class BackgroundExecutions {
             result.status === "running"
           )
             throw new Error("Invalid background execution completion");
-          const settled = { ...task, status: managedStatus(result.status) };
-          if (settled.status !== "cancelled" && !result.unavailable)
-            settled.notification_pending = true;
-          await this.save(settled);
-          if (!settled.notification_pending) await this.acknowledgeManaged(executionId);
-          if (settled.notification_pending) {
+          const acknowledge = await this.writeNotification(async () => {
+            signal.throwIfAborted();
+            const current = await this.load(task.task_id);
+            if (!current) return false;
+            if (current.status !== "running") return !current.notification_pending;
+            const settled = { ...current, status: managedStatus(result.status) };
+            if (settled.status !== "cancelled" && !result.unavailable)
+              settled.notification_pending = true;
+            await this.save(settled);
+            if (!settled.notification_pending) return true;
             this.notifications.set(task.task_id, settled);
             this.wake();
-          }
+            return false;
+          });
+          if (acknowledge) await this.acknowledgeManaged(executionId, signal);
           return;
         } catch (error) {
           if (signal.aborted) return;
@@ -310,17 +316,28 @@ export class BackgroundExecutions {
     operationId: string,
   ): Promise<void> {
     const id = digest(result.execution_id);
-    const observer = this.managed.get(id);
-    if (observer) {
-      observer.controller.abort();
-      await observer.finished;
-    }
-    const task = await this.load(id);
-    if (task?.status === "running") {
-      await this.save({ ...task, status: managedStatus(result.status) });
-    }
-    if (!task?.notification_pending) await this.acknowledgeManaged(result.execution_id);
-    await this.acknowledgeNotification(id, operationId);
+    const collected = await this.writeNotification(async () => {
+      const task = await this.load(id);
+      if (task?.notification_pending && (await this.isNoticeDelivery(task, operationId)))
+        return undefined;
+      // Persist a terminal record even if reconciliation has not registered the
+      // execution yet. A stale list or observer response cannot reopen it.
+      await this.clearNotification({
+        ...(task ?? {
+          task_id: id,
+          execution_id: result.execution_id,
+          tool: result.tool ?? "execution_control",
+        }),
+        status: managedStatus(result.status),
+      });
+      // The observer may be waiting for this lock to publish its result.
+      // Signal it here without joining it.
+      this.managed.get(id)?.controller.abort();
+      return { discardQueued: task?.notification_pending === true };
+    });
+    if (!collected) return;
+    if (collected.discardQueued) await this.discardQueuedNotice?.(id);
+    await this.acknowledgeManaged(result.execution_id);
   }
 
   pendingNotifications(): Task[] {
@@ -358,25 +375,31 @@ export class BackgroundExecutions {
     this.publishActivity();
   }
 
+  private async isNoticeDelivery(task: Task, operationId: string): Promise<boolean> {
+    const attempt = task.notification_attempt;
+    return (
+      attempt?.operationId === operationId &&
+      (!attempt.active || (await this.noticeConsumed?.(task.task_id, operationId)) === true)
+    );
+  }
+
+  // Called inside writeNotification so durable and in-memory state change together.
+  private async clearNotification(task: Task): Promise<void> {
+    await this.save({ ...task, notification_pending: undefined, notification_attempt: undefined });
+    this.notifications.delete(task.task_id);
+    this.deferred.delete(task.task_id);
+    this.publishActivity();
+  }
+
   async acknowledgeNotification(id: string, collectingOperation?: string): Promise<void> {
     const acknowledged = await this.writeNotification(async () => {
       const task = this.notifications.get(id);
-      if (!task) return;
-      const attempt = task.notification_attempt;
       if (
-        collectingOperation &&
-        collectingOperation === attempt?.operationId &&
-        (!attempt.active || (await this.noticeConsumed?.(id, collectingOperation)))
+        !task ||
+        (collectingOperation && (await this.isNoticeDelivery(task, collectingOperation)))
       )
         return;
-      await this.save({
-        ...task,
-        notification_pending: undefined,
-        notification_attempt: undefined,
-      });
-      this.notifications.delete(id);
-      this.deferred.delete(id);
-      this.publishActivity();
+      await this.clearNotification(task);
       return task;
     });
     if (!acknowledged) return;
