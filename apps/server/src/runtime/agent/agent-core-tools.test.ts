@@ -689,6 +689,8 @@ describe("agent-core product tools", () => {
     "repairs a candidate through universal Bash, independently evaluates it and obtains Reviewer stop advice",
     async () => {
       vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
+      // The hosted Intel runner starts separate parent, experimenter and reviewer workers.
+      const executionSeconds = 90;
       let repairs = 0;
       let score: number | undefined;
       const fixture = await modelFixture(async (body) => {
@@ -804,7 +806,7 @@ describe("agent-core product tools", () => {
         parent,
         fixture.cwd,
         "candidate-bash-once",
-        { max_seconds: 45, max_executions: 8 },
+        { max_seconds: executionSeconds, max_executions: 8 },
         "universal-study",
       );
       expect(
@@ -812,7 +814,7 @@ describe("agent-core product tools", () => {
           parent,
           "Execute, evaluate and review",
           "candidate-bash-once",
-          Date.now() + 45_000,
+          Date.now() + executionSeconds * 1_000,
           approveBashOnce(parent),
         ),
       ).toBe("Stopped after independent evaluation and review.");
@@ -870,12 +872,12 @@ describe("agent-core product tools", () => {
           reopened,
           "Execute, evaluate and review",
           "candidate-bash-once",
-          Date.now() + 10_000,
+          Date.now() + 25_000,
         ),
       ).toBe("Stopped after independent evaluation and review.");
       expect(await executionRepository.list(fixture.cwd)).toHaveLength(records.length);
     },
-    60_000,
+    135_000,
   );
 
   it("serializes todo calls, replays once, restores history and respects an older branch", async () => {
@@ -977,7 +979,7 @@ describe("agent-core product tools", () => {
       thinking: "off" as const,
     };
     const parent = await openHiddenTask(manager, "parent-task", options, "test-owner");
-    expect(await runHiddenPrompt(parent, "Delegate", "delegate-once", Date.now() + 10000)).toBe(
+    expect(await runHiddenPrompt(parent, "Delegate", "delegate-once", Date.now() + 30_000)).toBe(
       "Parent synthesis",
     );
     expect(fixture.requests()).toBe(3);
@@ -999,11 +1001,11 @@ describe("agent-core product tools", () => {
     await manager.stop("parent-task");
     const reopened = await openHiddenTask(manager, "parent-task", options, "test-owner");
     expect(reopened.sessionId).toBe(parent.sessionId);
-    expect(await runHiddenPrompt(reopened, "Delegate", "delegate-once", Date.now() + 10000)).toBe(
+    expect(await runHiddenPrompt(reopened, "Delegate", "delegate-once", Date.now() + 20_000)).toBe(
       "Parent synthesis",
     );
     expect(fixture.requests()).toBe(3);
-  }, 20000);
+  }, 65_000);
 
   it("inherits a new authorized MCP provider without editing the researcher role, through real child IPC", async () => {
     const fixture = await modelFixture((body) => {

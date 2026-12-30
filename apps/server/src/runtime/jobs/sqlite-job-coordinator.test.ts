@@ -6,6 +6,7 @@ import { JobRepository } from "../../storage/sqlite/repositories/job-repository.
 import { WorkspaceRepository } from "../../storage/sqlite/repositories/workspace-repository.js";
 import { InMemorySqliteStateStore, SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import { JobCoordinator } from "./job-coordinator.js";
+import { ProcessSupervisor } from "./job-process-supervisor.js";
 
 const coordinators: JobCoordinator[] = [];
 const stores: SqliteStateStore[] = [];
@@ -24,6 +25,27 @@ afterEach(async () => {
 });
 
 describe("SQLite-backed job coordination", () => {
+  it("leaves local process state alone when the scoped job lookup misses", async () => {
+    const state = new InMemorySqliteStateStore();
+    stores.push(state);
+    await state.start();
+    const repository = new JobRepository(state);
+    const owner = new JobCoordinator(repository);
+    coordinators.push(owner);
+    const lookup = vi.spyOn(repository, "get").mockResolvedValueOnce(null);
+    const localProcess = vi.spyOn(ProcessSupervisor.prototype, "get");
+    try {
+      const cwd = await mkdtemp(join(tmpdir(), "pi-science-sqlite-job-scope-"));
+      directories.push(cwd);
+      expect(await owner.cancel(cwd, "job_missing")).toBeNull();
+      expect(lookup).toHaveBeenCalledWith(cwd, "job_missing");
+      expect(localProcess).not.toHaveBeenCalled();
+    } finally {
+      localProcess.mockRestore();
+      lookup.mockRestore();
+    }
+  });
+
   it("does not persist cancellation between spawn authorization and child registration", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "pi-science-sqlite-job-race-"));
     directories.push(cwd);

@@ -459,19 +459,16 @@ export class JobCoordinator {
       : null;
   }
   async cancel(cwd: string, id: string): Promise<JobRecord | null> {
-    this.cancelled.add(id);
-    const child = this.processes.get(id);
-    if (child) this.processes.terminate(child);
-    return await this.repository.locked(id, async () => {
+    return this.repository.locked(id, async () => {
       const current = await this.repository.get(cwd, id);
-      if (!current) {
-        this.cancelled.delete(id);
-        return null;
-      }
+      if (!current) return null;
+      const child = this.processes.get(id);
       if (isTerminal(current.status)) {
-        if (current.status !== "cancelled") this.cancelled.delete(id);
+        if (current.status === "cancelled" && child) this.processes.terminate(child);
         return current;
       }
+      if (this.jobs.has(id)) this.cancelled.add(id);
+      if (child) this.processes.terminate(child);
       const diagnostic =
         !child && current.status === "running"
           ? `cancellation cleanup: ${current.ownership?.child ? this.reapOrphanChild(current.ownership) : "no persisted child identity was available; no process was signalled"}`
