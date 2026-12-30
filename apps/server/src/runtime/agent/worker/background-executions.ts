@@ -17,11 +17,12 @@ type Task = {
   tool: string;
   description?: string;
   execution_id?: string;
+  source_operation_id?: string;
   status: "running" | "completed" | "failed" | "cancelled" | "interrupted" | "timed_out";
   result?: Result;
   error?: string;
   notification_pending?: true;
-  notification_attempt?: { operationId: string; revision: number; model?: string };
+  notification_attempt?: { operationId: string; revision: number; model?: string; active?: true };
 };
 type ActiveTask = {
   task: Task;
@@ -39,6 +40,7 @@ const digest = (value: string) => createHash("sha256").update(value).digest("hex
 function taskResult(task: Task, includeResult = false, progress?: unknown): Result {
   const {
     result,
+    source_operation_id: _source,
     notification_pending: _pending,
     notification_attempt: _attempt,
     ...details
@@ -86,6 +88,7 @@ export class BackgroundExecutions {
   private readonly notifications = new Map<string, Task>();
   private readonly deferred = new Set<string>();
   private closed = false;
+  private notificationWrites: Promise<unknown> = Promise.resolve();
 
   constructor(
     cwd: string,
@@ -94,6 +97,7 @@ export class BackgroundExecutions {
     private readonly wake: () => void,
     private readonly requestManaged?: RequestBackgroundExecution,
     private readonly discardQueuedNotice?: (taskId: string) => Promise<void>,
+    private readonly noticeConsumed?: (taskId: string, operationId: string) => Promise<boolean>,
   ) {
     this.directory = workspaceFile(cwd, `agent-executions/${digest(sessionId)}`);
   }
@@ -149,27 +153,50 @@ export class BackgroundExecutions {
   }
 
   async restoreNotifications(): Promise<void> {
+    const due = await this.requestManaged?.({ action: "execution_notifications" });
+    if (due && !Array.isArray(due)) throw new Error("Invalid background notification list");
     for (const id of await this.taskIds()) {
       const task = await this.load(id);
       if (task?.notification_pending) this.notifications.set(id, task);
       if (task?.status === "running" && task.execution_id)
         this.watchManaged(task, task.execution_id);
     }
+    for (const execution of due ?? []) {
+      if (execution.tool)
+        await this.trackManaged(execution.tool, execution, execution.source_operation_id);
+    }
     this.publishActivity();
   }
 
-  async trackManaged(tool: string, result: BackgroundExecutionResult): Promise<void> {
-    if (result.status !== "pending" && result.status !== "running") return;
+  async trackManaged(
+    tool: string,
+    result: BackgroundExecutionResult,
+    sourceOperationId?: string,
+  ): Promise<void> {
     const id = digest(result.execution_id);
-    if (await this.load(id)) return;
+    const existing = await this.load(id);
+    if (existing) {
+      if (existing.status === "running") this.watchManaged(existing, result.execution_id);
+      else if (!existing.notification_pending) await this.acknowledgeManaged(result.execution_id);
+      return;
+    }
     const task: Task = {
       task_id: id,
       tool,
       execution_id: result.execution_id,
+      source_operation_id: sourceOperationId,
       status: "running",
     };
     await this.save(task);
     this.watchManaged(task, result.execution_id);
+  }
+
+  private async acknowledgeManaged(executionId: string): Promise<void> {
+    await this.requestManaged?.({ action: "execution_acknowledge", executionId });
+  }
+
+  async notificationIsPending(id: string): Promise<boolean> {
+    return (await this.load(id))?.notification_pending === true;
   }
 
   private watchManaged(task: Task, executionId: string): void {
@@ -178,7 +205,7 @@ export class BackgroundExecutions {
     const controller = new AbortController();
     const { signal } = controller;
     const finished = (async () => {
-      while (!signal.aborted) {
+      for (let attempt = 0; attempt < 5 && !signal.aborted; attempt++) {
         try {
           const result = await request({ action: "execution_wait", executionId }, signal);
           signal.throwIfAborted();
@@ -189,8 +216,10 @@ export class BackgroundExecutions {
           )
             throw new Error("Invalid background execution completion");
           const settled = { ...task, status: managedStatus(result.status) };
-          if (settled.status !== "cancelled") settled.notification_pending = true;
+          if (settled.status !== "cancelled" && !result.unavailable)
+            settled.notification_pending = true;
           await this.save(settled);
+          if (!settled.notification_pending) await this.acknowledgeManaged(executionId);
           if (settled.notification_pending) {
             this.notifications.set(task.task_id, settled);
             this.wake();
@@ -199,7 +228,8 @@ export class BackgroundExecutions {
         } catch (error) {
           if (signal.aborted) return;
           console.warn("Could not observe background execution", executionId, error);
-          await delay(2_000, undefined, { signal }).catch(() => undefined);
+          if (attempt < 4)
+            await delay(1_000 * 2 ** attempt, undefined, { signal }).catch(() => undefined);
         }
       }
     })().finally(() => {
@@ -221,8 +251,10 @@ export class BackgroundExecutions {
       await observer.finished;
     }
     const task = await this.load(id);
-    if (task?.status === "running")
+    if (task?.status === "running") {
       await this.save({ ...task, status: managedStatus(result.status) });
+    }
+    if (!task?.notification_pending) await this.acknowledgeManaged(result.execution_id);
     await this.acknowledgeNotification(id, operationId);
   }
 
@@ -230,12 +262,24 @@ export class BackgroundExecutions {
     return [...this.notifications.values()].filter((task) => !this.deferred.has(task.task_id));
   }
 
-  async recordNotificationAttempt(id: string, attempt: NonNullable<Task["notification_attempt"]>) {
-    const task = this.notifications.get(id);
-    if (!task) return;
-    const updated = { ...task, notification_attempt: attempt };
-    await this.save(updated);
-    this.notifications.set(id, updated);
+  private writeNotification<T>(write: () => Promise<T>): Promise<T> {
+    const result = this.notificationWrites.then(write);
+    this.notificationWrites = result.catch(() => undefined);
+    return result;
+  }
+
+  recordNotificationAttempt(
+    id: string,
+    attempt: NonNullable<Task["notification_attempt"]>,
+  ): Promise<boolean> {
+    return this.writeNotification(async () => {
+      const task = this.notifications.get(id);
+      if (!task) return false;
+      const updated = { ...task, notification_attempt: attempt };
+      await this.save(updated);
+      this.notifications.set(id, updated);
+      return true;
+    });
   }
 
   deferNotification(id: string): void {
@@ -250,17 +294,29 @@ export class BackgroundExecutions {
   }
 
   async acknowledgeNotification(id: string, collectingOperation?: string): Promise<void> {
-    const task = this.notifications.get(id);
-    if (
-      !task ||
-      (collectingOperation && collectingOperation === task.notification_attempt?.operationId)
-    )
-      return;
-    await this.save({ ...task, notification_pending: undefined, notification_attempt: undefined });
-    this.notifications.delete(id);
-    this.deferred.delete(id);
-    this.publishActivity();
+    const acknowledged = await this.writeNotification(async () => {
+      const task = this.notifications.get(id);
+      if (!task) return;
+      const attempt = task.notification_attempt;
+      if (
+        collectingOperation &&
+        collectingOperation === attempt?.operationId &&
+        (!attempt.active || (await this.noticeConsumed?.(id, collectingOperation)))
+      )
+        return;
+      await this.save({
+        ...task,
+        notification_pending: undefined,
+        notification_attempt: undefined,
+      });
+      this.notifications.delete(id);
+      this.deferred.delete(id);
+      this.publishActivity();
+      return task;
+    });
+    if (!acknowledged) return;
     if (collectingOperation) await this.discardQueuedNotice?.(id);
+    if (acknowledged.execution_id) await this.acknowledgeManaged(acknowledged.execution_id);
   }
 
   wrap(tool: Tool): Tool {
@@ -300,6 +356,7 @@ export class BackgroundExecutions {
           task_id: id,
           tool: tool.name,
           description: values.description,
+          source_operation_id: invocation.operationId,
           status: "running",
         };
         const controller = new AbortController();

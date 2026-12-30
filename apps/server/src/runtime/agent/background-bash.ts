@@ -203,14 +203,33 @@ export function backgroundBashHandler(
       return page;
     }
 
+    if (operation.action === "execution_notifications")
+      return (await executions.pendingBackgroundNotifications(cwd, sessionId)).map((record) => ({
+        execution_id: record.execution_id,
+        status: record.status,
+        source_operation_id: record.correlation.operation_id,
+        tool: record.kind === "job" ? ("bash" as const) : ("notebook_run" as const),
+      }));
+
+    if (operation.action === "execution_acknowledge") {
+      await executions.acknowledgeBackgroundNotification(cwd, sessionId, operation.executionId);
+      return [];
+    }
+
+    if (operation.action === "execution_detach") {
+      const record = await executions.releaseForegroundWait(cwd, operation.executionId, sessionId);
+      if (!record) throw new Error("Background execution not found in this session");
+    }
+
     if (operation.action === "execution_wait") {
       return waitForExecution(
         cwd,
         operation.executionId,
         async () => {
           const result = view(await executions.get(cwd, operation.executionId));
-          if (!result) throw new Error("Background execution not found in this session");
-          return { execution_id: result.execution_id, status: result.status };
+          return result
+            ? { execution_id: result.execution_id, status: result.status }
+            : { execution_id: operation.executionId, status: "lost" as const, unavailable: true };
         },
         signal,
       );

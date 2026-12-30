@@ -367,6 +367,7 @@ export class JobCoordinator {
               tool: "bash",
               description: body.description,
               background: true,
+              ...(conversation.waitSeconds ? {} : { completion_notification: "pending" }),
               foreground_wait_until: conversation.waitSeconds
                 ? Date.now() + conversation.waitSeconds * 1000
                 : 0,

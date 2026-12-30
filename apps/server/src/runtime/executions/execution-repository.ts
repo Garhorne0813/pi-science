@@ -278,12 +278,49 @@ export class ExecutionRepository {
     });
   }
 
-  async releaseForegroundWait(cwd: string, id: string): Promise<ExecutionRecord | null> {
+  async pendingBackgroundNotifications(cwd: string, sessionId: string): Promise<ExecutionRecord[]> {
+    return this.withStore(async (store) => {
+      const rows = await store.all<{ record_json: string }>(
+        `SELECT record_json FROM execution_records
+         WHERE workspace_path = ? AND ${backgroundExecutions}
+           AND json_extract(record_json, '$.correlation.session_id') = ?
+           AND json_extract(record_json, '$.request.completion_notification') = 'pending'
+           AND json_extract(record_json, '$.status') != 'cancelled'
+         ORDER BY created_at, execution_id`,
+        [workspaceIdentity(cwd), sessionId],
+      );
+      return rows.map((row) => parseExecutionRecord(row.record_json)).filter(isRecord);
+    });
+  }
+
+  async acknowledgeBackgroundNotification(
+    cwd: string,
+    sessionId: string,
+    id: string,
+  ): Promise<void> {
+    await this.withStore((store) =>
+      store.run(
+        `UPDATE execution_records
+       SET record_json = json_set(record_json, '$.request.completion_notification', 'handled'), updated_at = ?
+       WHERE execution_id = ? AND workspace_path = ? AND ${backgroundExecutions}
+         AND json_extract(record_json, '$.correlation.session_id') = ?
+         AND json_extract(record_json, '$.request.completion_notification') = 'pending'`,
+        [Date.now(), id, workspaceIdentity(cwd), sessionId],
+      ),
+    );
+  }
+
+  async releaseForegroundWait(
+    cwd: string,
+    id: string,
+    sessionId?: string,
+  ): Promise<ExecutionRecord | null> {
     return this.withStore((store) =>
       store.serialized(`execution:${id}`, async () => {
         const record = await this.readRecord(store, cwd, id);
         if (
           !record ||
+          (sessionId !== undefined && record.correlation.session_id !== sessionId) ||
           !(
             (record.kind === "job" && record.request.tool === "bash") ||
             (record.kind === "tool" &&
@@ -294,7 +331,12 @@ export class ExecutionRepository {
           return null;
         if (record.status !== "pending" && record.status !== "running") return record;
         await store.run(
-          "UPDATE execution_records SET record_json = json_set(record_json, '$.request.foreground_wait_until', 0), updated_at = ? WHERE execution_id = ? AND workspace_path = ?",
+          `UPDATE execution_records
+           SET record_json = json_set(record_json, '$.request.foreground_wait_until', 0,
+             '$.request.completion_notification',
+             coalesce(json_extract(record_json, '$.request.completion_notification'), 'pending')), updated_at = ?
+           WHERE execution_id = ? AND workspace_path = ?
+             AND json_extract(record_json, '$.status') IN ('pending', 'running')`,
           [Date.now(), id, record.workspace_id],
         );
         const updated = await this.readRecord(store, cwd, id);

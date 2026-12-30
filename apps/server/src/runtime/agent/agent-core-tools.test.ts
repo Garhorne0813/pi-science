@@ -2103,14 +2103,166 @@ it("approves an exact pip request over Worker IPC and refreshes the next Bash in
 }, 50_000);
 
 describe("background execution tools", () => {
+  it.each(["admission", "idle"] as const)(
+    "restores managed notifications after the worker is killed during %s",
+    async (phase) => {
+      const executionId = "exec_123456789abc123456789abc";
+      const fixture = await modelFixture((body) => {
+        const latest = body.messages.findLast((message) => message.role === "user");
+        if (JSON.stringify(latest).includes("Background execution finished."))
+          return "Recovered execution reported.";
+        if (body.messages.some(({ role }) => role === "tool")) return "Execution dispatched.";
+        return {
+          name: "bash",
+          args: { command: "echo result", description: "Run detached", wait_seconds: 0 },
+        };
+      });
+      const cwd = await realpath(fixture.cwd);
+      const { ConversationEventHub } = await import("../events/conversation-event-hub.js");
+      const { DurableTurnLifecycle } = await import("../artifacts/turn-lifecycle.js");
+      const { AgentCoreSessionService } = await import("./agent-core-session-service.js");
+      const { AgentSessionRegistry } = await import("./agent-session-registry.js");
+      const { executionRepository: executions } = await import(
+        "../executions/execution-repository.js"
+      );
+      const { backgroundBashHandler } = await import("./background-bash.js");
+      const { JobCoordinator } = await import("../jobs/job-coordinator.js");
+      const { JobRepository } = await import("../../storage/sqlite/repositories/job-repository.js");
+      const { SqliteStateStore } = await import("../../storage/sqlite/state-store.js");
+      const store = new SqliteStateStore({ path: ":memory:" });
+      cleanup.push(() => store.close());
+      const events = new ConversationEventHub();
+      const bridge = backgroundBashHandler(
+        new JobCoordinator(new JobRepository(store)),
+        executions,
+        events,
+      );
+      let admitted!: () => void;
+      let releaseReply!: () => void;
+      const admittedGate = new Promise<void>((resolve) => {
+        admitted = resolve;
+      });
+      const replyGate = new Promise<void>((resolve) => {
+        releaseReply = resolve;
+      });
+      let submissions = 0;
+      const manager = new AgentRuntimeManager(
+        undefined,
+        undefined,
+        undefined,
+        async (workspace, sessionId, operation, signal) => {
+          if (operation.action !== "bash_submit")
+            return bridge(workspace, sessionId, operation, signal);
+          const record = await executions.start(workspace, {
+            execution_id: executionId,
+            kind: "job",
+            surface: "pi",
+            producer: "fixture",
+            correlation: {
+              job_id: "fixture-job",
+              session_id: sessionId,
+              operation_id: operation.operationId,
+            },
+            request: { tool: "bash", background: true, completion_notification: "pending" },
+          });
+          if (++submissions === 1) {
+            admitted();
+            if (phase === "admission") await replyGate;
+          }
+          return { execution_id: executionId, status: record.status };
+        },
+      );
+      const repository = new AgentSessionRepository();
+      const service = new AgentCoreSessionService(
+        events,
+        { environment: async () => ({}) },
+        {},
+        {
+          manager,
+          repository,
+          registry: new AgentSessionRegistry(),
+          turns: new DurableTurnLifecycle(events, executions),
+          executions,
+        },
+      );
+      cleanup.push(async () => {
+        releaseReply();
+        await service.shutdownAll();
+      });
+      service.configureProductLifecycle({
+        observe(workspace, _sessionId, event) {
+          const worker = service.liveRuntime(workspace);
+          if (event.type === "interaction.requested" && event.title === "Run bash?")
+            void worker?.sendNotification("extension_ui_response", { id: event.id, value: "once" });
+        },
+      });
+      const created = await service.create(cwd, {
+        model: `${fixture.model.provider}/lab`,
+        thinking: "off",
+        skills: [],
+        extensions: [],
+      });
+      if (!("id" in created)) throw new Error(created.error);
+      const original = service.liveRuntime(cwd)!;
+      expect(await original.sendCommand("prompt", { message: "Launch" })).toMatchObject({
+        success: true,
+      });
+      await admittedGate;
+      if (phase === "idle") {
+        await vi.waitFor(
+          async () => {
+            expect(await original.sendCommand("get_state")).toMatchObject({
+              data: { busy: false },
+            });
+            expect(original.hasActiveExecutions).toBe(true);
+          },
+          { timeout: 10_000 },
+        );
+      } else {
+        expect(original.hasActiveExecutions).toBe(false);
+      }
+      original.child.kill("SIGKILL");
+      await vi.waitFor(() => expect(original.isClosed).toBe(true));
+      releaseReply();
+      await vi.waitFor(
+        async () => {
+          const replacement = service.liveRuntime(cwd);
+          expect(replacement).not.toBeNull();
+          expect(replacement).not.toBe(original);
+          expect(await replacement!.sendCommand("get_state")).toMatchObject({
+            data: { busy: false },
+          });
+          expect(replacement!.hasActiveExecutions).toBe(true);
+        },
+        { timeout: 40_000 },
+      );
+
+      await executions.finish(cwd, executionId, { status: "succeeded", producer: "fixture" });
+      await vi.waitFor(
+        async () => {
+          const messages = await repository.messages(cwd, created.id);
+          expect(JSON.stringify(messages).match(/Recovered execution reported\./g)).toHaveLength(1);
+          expect(await executions.pendingBackgroundNotifications(cwd, created.id)).toEqual([]);
+        },
+        { timeout: 10_000 },
+      );
+      expect(await executions.list(cwd, { background: true, session_id: created.id })).toHaveLength(
+        1,
+      );
+    },
+    85_000,
+  );
+
   it.each([
     { wait: 0, busy: false },
     { wait: 0.05, busy: true },
+    { wait: 0.05, busy: true, failAfterCollect: true },
   ])(
-    "automatically reports a Bash task once with wait_seconds=$wait and busy=$busy",
-    async ({ wait, busy }) => {
+    "automatically reports a Bash task once with wait_seconds=$wait and busy=$busy failAfterCollect=$failAfterCollect",
+    async ({ wait, busy, failAfterCollect }) => {
       let taskId: string | undefined;
       let wakeRequests = 0;
+      let failed = false;
       let releaseUserTurn!: () => void;
       const holdUserTurn = new Promise<void>((resolve) => {
         releaseUserTurn = resolve;
@@ -2138,6 +2290,10 @@ describe("background execution tools", () => {
           }
           expect(tools.at(-1)!.content).toContain('"status":"completed"');
           expect(tools.at(-1)!.content).toContain("bash-result");
+          if (failAfterCollect && !failed) {
+            failed = true;
+            return { unauthorized: true };
+          }
           return "Bash finished automatically.";
         }
         if (!tools.length)
@@ -2233,11 +2389,13 @@ describe("background execution tools", () => {
         );
         expect(wakeRequests).toBe(0);
         releaseUserTurn();
-        expect(await userTurn).toBe("Bash finished automatically.");
+        if (failAfterCollect) await expect(userTurn).rejects.toThrow();
+        else expect(await userTurn).toBe("Bash finished automatically.");
       }
-      const operationId = busy
-        ? promptOperationId(runtime.sessionId, "hold-bash")
-        : `background-execution-${taskId}`;
+      const operationId =
+        busy && !failAfterCollect
+          ? promptOperationId(runtime.sessionId, "hold-bash")
+          : `background-execution-${taskId}`;
       await vi.waitFor(() => expect(settled).toContain(operationId), { timeout: 10000 });
       expect(wakeRequests).toBe(1);
       expect(JSON.stringify(rendered)).toContain("Bash finished automatically.");
@@ -2248,7 +2406,8 @@ describe("background execution tools", () => {
       expect(JSON.stringify(history.filter((message) => message.role === "assistant"))).toContain(
         "Bash finished automatically.",
       );
-      if (busy) expect(settled).not.toContain(`background-execution-${taskId}`);
+      if (busy && !failAfterCollect)
+        expect(settled).not.toContain(`background-execution-${taskId}`);
 
       const sessionId = runtime.sessionId;
       await manager.stop("background-bash");

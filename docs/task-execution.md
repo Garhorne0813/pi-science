@@ -132,9 +132,14 @@ When the execution finishes, the Agent receives a completion message in the owni
 conversation. An active run picks up the message at its next follow-up boundary.
 An idle conversation starts a new assistant turn. The Agent can collect the result
 using the corresponding execution tool. Collecting the result directly clears a
-completion message that is still queued. Explicitly cancelled tasks do not queue replies.
+completion message that is still queued. A reply triggered by a completion message
+acknowledges delivery once its Agent run succeeds. A cancelled Research Plan keeps
+execution status updates and suppresses Agent completion replies for its tasks.
+A run awaiting plan approval receives completion messages after it becomes eligible.
 
-A session abort cancels its active tasks. While an execution or its completion
+Session abort stops the current run and cancels active worker-local tasks. Managed
+Bash and Notebook tasks that have already detached continue under their execution
+limits and can be stopped through their execution controls. While an execution or its completion
 notification is pending, idle retirement and workspace lifecycle changes are
 blocked. Results and queued notifications survive reopening a session. A task
 whose worker exited before recording its result is reported as interrupted and

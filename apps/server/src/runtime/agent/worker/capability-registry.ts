@@ -135,7 +135,9 @@ export async function createCapabilityRegistry({
         const result = await bounded.execute(...args);
         if ((result.details as { background?: boolean } | undefined)?.background === true) {
           const execution = backgroundExecutionResultSchema.parse(result.details);
-          await backgroundExecutions.trackManaged(tool.name, execution);
+          if (execution.status === "pending" || execution.status === "running")
+            await backgroundExecutions.trackManaged(tool.name, execution, args[4].operationId);
+          else await backgroundExecutions.managedResultCollected(execution, args[4].operationId);
         }
         return result;
       },

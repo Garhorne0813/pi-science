@@ -223,10 +223,32 @@ export async function attach(
       if (item.watchdog) clearTimeout(item.watchdog);
       if (context.live.get(identity(runtime.cwd, runtime.sessionId)) === item)
         context.live.delete(identity(runtime.cwd, runtime.sessionId));
-      if (item.expectedOperationId && !item.suppressRecovery && !context.stopping)
-        queueMicrotask(() => {
-          void context.recover(item);
-        });
+      if (item.suppressRecovery || context.stopping) return;
+      if (
+        item.expectedOperationId ||
+        runtime.hasActiveExecutions ||
+        runtime.hasReadyExecutionNotifications
+      )
+        context.events.expectExit(runtime);
+      queueMicrotask(() => {
+        void (async () => {
+          await runtime.waitForExecutionAdmissions();
+          if (item.suppressRecovery || context.stopping) return;
+          const pending =
+            item.expectedOperationId ||
+            runtime.hasActiveExecutions ||
+            runtime.hasReadyExecutionNotifications ||
+            (
+              await context.executions.pendingBackgroundNotifications(
+                runtime.cwd,
+                runtime.sessionId,
+              )
+            ).length;
+          if (pending) await context.recover(item);
+        })().catch((error) =>
+          console.warn("Could not check background work after worker exit", error),
+        );
+      });
     },
   });
   try {

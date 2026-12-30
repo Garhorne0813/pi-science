@@ -19,6 +19,7 @@ import {
   type AgentHarness,
   type NodeExecutionEnv,
   type Session,
+  type JsonlSessionMetadata,
 } from "@earendil-works/pi-agent-core/node";
 import { loadTodoState, todoStateAddress } from "./todo-tool.js";
 import { researchPlanAddress } from "./research-plan-state.js";
@@ -43,6 +44,7 @@ import { AgentMcpTools } from "./mcp-tools.js";
 import { networkGrantsPath, readNetworkGrants } from "../../sandbox/network-grants.js";
 import { networkApprovalEndpoint } from "../../sandbox/network-approval-channel.js";
 import { InteractionBridge } from "./interaction-bridge.js";
+import { workspaceFile } from "../../../storage/persistence.js";
 
 const roots: string[] = [];
 const runtimes: SessionRuntime[] = [];
@@ -279,7 +281,7 @@ it("compacts superseded plan tasks when approving a revision near the snapshot l
 });
 
 it("does not wait for outstanding background work after cancelling a revision", async () => {
-  const background = vi.fn(async () => []) as unknown as RequestBackgroundExecution;
+  const background = vi.fn<RequestBackgroundExecution>(async () => []);
   const { instance, events, parts } = await runtime(
     undefined,
     { allowedTools: ["todo", "propose_plan"] },
@@ -3009,7 +3011,7 @@ it("queries from durable prompt, steer and follow-up messages in delivery order"
   );
 }, 15000);
 
-it.each(["idle", "active"] as const)(
+it.each(["idle", "active", "awaiting-plan", "cancelled-source", "unavailable"] as const)(
   "notifies an %s conversation after a detached execution finishes",
   async (state) => {
     const executionId = "exec_0123456789abcdef01234567";
@@ -3018,11 +3020,18 @@ it.each(["idle", "active"] as const)(
       complete = resolve;
     });
     const request = vi.fn<RequestBackgroundExecution>(async (operation) => {
+      if (
+        operation.action === "execution_notifications" ||
+        operation.action === "execution_acknowledge"
+      )
+        return [];
       if (operation.action === "bash_submit")
         return { execution_id: executionId, status: "running" };
       expect(operation).toEqual({ action: "execution_wait", executionId });
       await completed;
-      return { execution_id: executionId, status: "succeeded" };
+      return state === "unavailable"
+        ? { execution_id: executionId, status: "lost", unavailable: true }
+        : { execution_id: executionId, status: "succeeded" };
     });
     const { instance, parts, events } = await runtime(
       undefined,
@@ -3041,6 +3050,7 @@ it.each(["idle", "active"] as const)(
       [{ type: "text", text: "Analysis is running." }],
     ]);
     const admitted = await instance.command("prompt", { message: "Analyze the data." });
+    const { session } = instance as unknown as { session: Session };
     try {
       await approveBashOnce(instance, events, "background-bash", 8_000);
       await vi.waitFor(
@@ -3048,7 +3058,7 @@ it.each(["idle", "active"] as const)(
           expect(
             request.mock.calls.map(([operation]) => operation.action),
             JSON.stringify(requests),
-          ).toEqual(["bash_submit", "execution_wait"]);
+          ).toEqual(["execution_notifications", "bash_submit", "execution_wait"]);
           expect(events).toContainEqual(
             expect.objectContaining({
               type: "operation.settled",
@@ -3060,7 +3070,13 @@ it.each(["idle", "active"] as const)(
         { timeout: 8_000 },
       );
 
-      if (state === "active") {
+      if (state === "cancelled-source")
+        await session.setValue(
+          researchPlanAddress(String(admitted.operationId)),
+          { status: "cancelled", revision: 1, invocationId: "cancelled-plan" },
+          context,
+        );
+      if (state === "active" || state === "awaiting-plan") {
         let release!: () => void;
         const resume = new Promise<void>((resolve) => {
           release = resolve;
@@ -3078,11 +3094,18 @@ it.each(["idle", "active"] as const)(
           const next = await instance.command("prompt", { message: "Check the report format." });
           expect(next.success).toBe(true);
           await entered;
+          if (state === "awaiting-plan")
+            await session.setValue(
+              researchPlanAddress(String(next.operationId)),
+              { status: "required", revision: 0 },
+              context,
+            );
           complete();
           await vi.waitFor(
             async () => {
+              expect(parts.backgroundExecutions?.pendingNotifications()).toHaveLength(1);
               expect((await instance.command("get_state", {})).data).toMatchObject({
-                queues: [expect.objectContaining({ kind: "followUp" })],
+                queues: state === "active" ? [expect.objectContaining({ kind: "followUp" })] : [],
               });
             },
             { timeout: 8_000 },
@@ -3098,14 +3121,65 @@ it.each(["idle", "active"] as const)(
 
     await vi.waitFor(
       async () => {
-        expect(requests).toHaveLength(state === "active" ? 4 : 3);
-        expect(JSON.stringify(requests.at(-1)?.messages)).toContain(executionId);
-        expect(events.filter((event) => event.type === "operation.settled")).toHaveLength(2);
+        const suppressed = state === "cancelled-source" || state === "unavailable";
+        expect(
+          request.mock.calls.some(([operation]) => operation.action === "execution_acknowledge"),
+        ).toBe(true);
+        expect(requests).toHaveLength(suppressed ? 2 : state === "idle" ? 3 : 4);
+        if (!suppressed) expect(JSON.stringify(requests.at(-1)?.messages)).toContain(executionId);
+        expect(events.filter((event) => event.type === "operation.settled")).toHaveLength(
+          suppressed ? 1 : state === "awaiting-plan" ? 3 : 2,
+        );
         expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
         expect(parts.backgroundExecutions?.pendingNotifications()).toEqual([]);
+        expect(parts.backgroundExecutions?.busy).toBe(false);
       },
       { timeout: 8_000 },
     );
   },
   30_000,
 );
+
+it("drops an acknowledged notice left in the durable queue before resuming", async () => {
+  const { instance, parts } = await runtime(undefined, { allowedTools: ["bash"] });
+  const { session } = instance as unknown as { session: Session<JsonlSessionMetadata> };
+  const { id, cwd } = session.metadata;
+  const operationId = "recover-acknowledged-notice";
+  expect(
+    await parts.lane.accept({ kind: "prompt", operationId, prompt: "Resume" }, context),
+  ).toMatchObject({ ok: true });
+  const taskId = "a".repeat(64);
+  const dir = workspaceFile(
+    cwd,
+    `agent-executions/${createHash("sha256").update(id).digest("hex")}`,
+  );
+  await mkdir(dir, { recursive: true });
+  // This is the durable state immediately after acknowledgement and before queue deletion.
+  await writeFile(
+    join(dir, `${taskId}.json`),
+    JSON.stringify({ task_id: taskId, tool: "bash", status: "completed" }),
+  );
+  expect(
+    await parts.lane.followUp(
+      {
+        role: "custom",
+        customType: "background-execution-completed",
+        display: false,
+        timestamp: Date.now(),
+        details: { taskId, operationId },
+        content: "Stale completion notice",
+      },
+      undefined,
+      context,
+    ),
+  ).toMatchObject({ ok: true });
+  expect(await instance.command("get_state", {})).toMatchObject({
+    data: { queues: [expect.anything()] },
+  });
+  await (
+    instance as unknown as { reconcileBackgroundQueue(): Promise<void> }
+  ).reconcileBackgroundQueue();
+  expect(await instance.command("get_state", {})).toMatchObject({
+    data: { operation: { id: operationId }, queues: [] },
+  });
+});

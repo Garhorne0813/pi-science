@@ -116,7 +116,7 @@ export function recover(
       const exhausted = attempt > 3;
       item.suppressRecovery = true;
       if (item.watchdog) clearTimeout(item.watchdog);
-      if (!exhausted)
+      if (!exhausted && item.expectedOperationId)
         await context.events.publish(cwd, sessionId, {
           type: "error",
           sessionId,
@@ -166,7 +166,7 @@ export function recover(
           timer.unref?.();
           context.recoveryTimers.set(key, timer);
         }
-      } else if (!opened.busy) {
+      } else if (!opened.busy && item.expectedOperationId) {
         // A replacement can be idle because Core already persisted the result
         // before the previous worker lost its terminal event. Reconcile from
         // that authoritative result; process liveness alone cannot settle it.

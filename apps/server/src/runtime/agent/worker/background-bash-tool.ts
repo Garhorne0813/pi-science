@@ -42,6 +42,14 @@ export async function awaitBackgroundExecution(
   } catch (error) {
     if (signal?.aborted || !wake.aborted) throw error;
   }
+  if (returnWhenDetached && (job.status === "pending" || job.status === "running")) {
+    const detached = await request(
+      { action: "execution_detach", executionId: job.execution_id },
+      signal,
+    );
+    if (!("execution_id" in detached)) throw new Error("Invalid background execution status");
+    return detached;
+  }
   return job;
 }
 

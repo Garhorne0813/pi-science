@@ -200,6 +200,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   private modelRevision = 0;
   private currentSessionId = "";
   private stderrTail = "";
+  private readonly executionAdmissions = new Set<Promise<void>>();
   private readonly environmentRequests = new Map<string, AbortController>();
   private readonly approvalLeases = new Map<
     string,
@@ -327,6 +328,10 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   }
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  async waitForExecutionAdmissions(): Promise<void> {
+    await Promise.allSettled(this.executionAdmissions);
   }
 
   get hasActiveExecutions(): boolean {
@@ -483,7 +488,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       if (this.closed || this.environmentRequests.has(value.id)) return;
       const controller = new AbortController();
       this.environmentRequests.set(value.id, controller);
-      void (async () => {
+      const work = (async () => {
         try {
           const operation = value.operation;
           if (!this.currentSessionId) throw new Error("Session is unavailable");
@@ -514,6 +519,10 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
           this.environmentRequests.delete(value.id);
         }
       })();
+      if (["bash_submit", "notebook_submit", "execution_detach"].includes(value.operation.action)) {
+        this.executionAdmissions.add(work);
+        void work.then(() => this.executionAdmissions.delete(work));
+      }
       return;
     }
     if (value.type === "approval_acquire") {

@@ -144,7 +144,10 @@ it.skipIf(process.platform === "win32").each(modes)(
 
       await expect(
         handler(cwd, "other-session", { action: "execution_wait", executionId }, signal),
-      ).rejects.toThrow("not found");
+      ).resolves.toEqual({ execution_id: executionId, status: "lost", unavailable: true });
+      expect(await request({ action: "execution_notifications" })).toEqual([
+        expect.objectContaining({ execution_id: executionId, source_operation_id: operationId }),
+      ]);
       await new ExecutionBudgetLedger(cwd, "observer-operation").configure({});
       const observer = await request({
         ...submit,
@@ -195,6 +198,17 @@ it.skipIf(process.platform === "win32").each(modes)(
       track(completion);
       await writeFile(join(cwd, "ready"), "");
       expect(await completion).toEqual({ execution_id: executionId, status: "succeeded" });
+      await handler(cwd, "other-session", { action: "execution_acknowledge", executionId }, signal);
+      expect(await request({ action: "execution_notifications" })).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ execution_id: executionId, status: "succeeded" }),
+        ]),
+      );
+      await request({ action: "execution_acknowledge", executionId });
+      await request({ action: "execution_acknowledge", executionId });
+      expect(await request({ action: "execution_notifications" })).not.toContainEqual(
+        expect.objectContaining({ execution_id: executionId }),
+      );
       const completed = await awaitBackgroundExecution(request, job, 5, signal);
       expect(completed).toMatchObject({
         status: "succeeded",
