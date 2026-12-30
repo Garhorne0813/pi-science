@@ -80,6 +80,20 @@ const backgroundExecutions = `(
       AND json_extract(record_json, '$.request.background') = 1)
 )`;
 
+// A positive foreground wait can expire without the worker sending a detach
+// request. A result that finished before its deadline still belongs to the
+// foreground caller; a result actually received there is acknowledged explicitly.
+const expiredForegroundWait = `(
+  json_extract(record_json, '$.request.completion_notification') IS NULL
+  AND json_extract(record_json, '$.request.foreground_wait_until') > 0
+  AND json_extract(record_json, '$.request.foreground_wait_until') <= ?
+  AND (
+    json_extract(record_json, '$.status') IN ('pending', 'running')
+    OR round(unixepoch(json_extract(record_json, '$.ended_at'), 'subsec') * 1000)
+      >= json_extract(record_json, '$.request.foreground_wait_until')
+  )
+)`;
+
 export class ExecutionRepository {
   constructor(private readonly store?: SqliteStateStore) {}
 
@@ -284,10 +298,11 @@ export class ExecutionRepository {
         `SELECT record_json FROM execution_records
          WHERE workspace_path = ? AND ${backgroundExecutions}
            AND json_extract(record_json, '$.correlation.session_id') = ?
-           AND json_extract(record_json, '$.request.completion_notification') = 'pending'
+           AND (json_extract(record_json, '$.request.completion_notification') = 'pending'
+             OR ${expiredForegroundWait})
            AND json_extract(record_json, '$.status') != 'cancelled'
          ORDER BY created_at, execution_id`,
-        [workspaceIdentity(cwd), sessionId],
+        [workspaceIdentity(cwd), sessionId, Date.now()],
       );
       return rows.map((row) => parseExecutionRecord(row.record_json)).filter(isRecord);
     });
@@ -304,7 +319,9 @@ export class ExecutionRepository {
        SET record_json = json_set(record_json, '$.request.completion_notification', 'handled'), updated_at = ?
        WHERE execution_id = ? AND workspace_path = ? AND ${backgroundExecutions}
          AND json_extract(record_json, '$.correlation.session_id') = ?
-         AND json_extract(record_json, '$.request.completion_notification') = 'pending'`,
+         AND (json_extract(record_json, '$.request.completion_notification') = 'pending'
+           OR (json_extract(record_json, '$.request.completion_notification') IS NULL
+             AND json_extract(record_json, '$.request.foreground_wait_until') > 0))`,
         [Date.now(), id, workspaceIdentity(cwd), sessionId],
       ),
     );

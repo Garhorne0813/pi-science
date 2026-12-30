@@ -3011,7 +3011,14 @@ it("queries from durable prompt, steer and follow-up messages in delivery order"
   );
 }, 15000);
 
-it.each(["idle", "active", "awaiting-plan", "cancelled-source", "unavailable"] as const)(
+it.each([
+  "idle",
+  "active",
+  "awaiting-plan",
+  "cancelled-source",
+  "unavailable",
+  "observer-retry",
+] as const)(
   "notifies an %s conversation after a detached execution finishes",
   async (state) => {
     const executionId = "exec_0123456789abcdef01234567";
@@ -3019,6 +3026,7 @@ it.each(["idle", "active", "awaiting-plan", "cancelled-source", "unavailable"] a
     const completed = new Promise<void>((resolve) => {
       complete = resolve;
     });
+    let transientErrors = 0;
     const request = vi.fn<RequestBackgroundExecution>(async (operation) => {
       if (
         operation.action === "execution_notifications" ||
@@ -3029,13 +3037,17 @@ it.each(["idle", "active", "awaiting-plan", "cancelled-source", "unavailable"] a
         return { execution_id: executionId, status: "running" };
       expect(operation).toEqual({ action: "execution_wait", executionId });
       await completed;
+      if (state === "observer-retry" && transientErrors < 5) {
+        transientErrors++;
+        throw new Error("Temporary execution transport failure");
+      }
       return state === "unavailable"
         ? { execution_id: executionId, status: "lost", unavailable: true }
         : { execution_id: executionId, status: "succeeded" };
     });
     const { instance, parts, events } = await runtime(
       undefined,
-      { allowedTools: ["bash"] },
+      { allowedTools: ["bash", "propose_plan"] },
       request,
     );
     const requests = captureRequests(parts, [
@@ -3048,6 +3060,22 @@ it.each(["idle", "active", "awaiting-plan", "cancelled-source", "unavailable"] a
         },
       ],
       [{ type: "text", text: "Analysis is running." }],
+      ...(state === "awaiting-plan"
+        ? [
+            [
+              {
+                type: "toolCall" as const,
+                id: "review-plan",
+                name: "propose_plan",
+                arguments: {
+                  goal: "Check the report",
+                  steps: [{ subject: "Inspect" }],
+                  deliverables: ["Report"],
+                },
+              },
+            ],
+          ]
+        : []),
     ]);
     const admitted = await instance.command("prompt", { message: "Analyze the data." });
     const { session } = instance as unknown as { session: Session };
@@ -3056,9 +3084,11 @@ it.each(["idle", "active", "awaiting-plan", "cancelled-source", "unavailable"] a
       await vi.waitFor(
         async () => {
           expect(
-            request.mock.calls.map(([operation]) => operation.action),
+            request.mock.calls
+              .map(([operation]) => operation.action)
+              .filter((action) => action !== "execution_notifications"),
             JSON.stringify(requests),
-          ).toEqual(["execution_notifications", "bash_submit", "execution_wait"]);
+          ).toEqual(["bash_submit", "execution_wait"]);
           expect(events).toContainEqual(
             expect.objectContaining({
               type: "operation.settled",
@@ -3076,7 +3106,53 @@ it.each(["idle", "active", "awaiting-plan", "cancelled-source", "unavailable"] a
           { status: "cancelled", revision: 1, invocationId: "cancelled-plan" },
           context,
         );
-      if (state === "active" || state === "awaiting-plan") {
+      if (state === "awaiting-plan") {
+        const next = await instance.command("prompt", {
+          message: "/plan\nCheck the report format.",
+        });
+        expect(next.success).toBe(true);
+        const review = await vi.waitFor(
+          () => {
+            const event = events.find(
+              (item) => item.type === "interaction.requested" && item.toolCallId === "review-plan",
+            );
+            expect(event).toBeDefined();
+            return event!;
+          },
+          { timeout: 8_000 },
+        );
+        complete();
+        await vi.waitFor(async () => {
+          expect(parts.backgroundExecutions?.pendingNotifications()).toHaveLength(1);
+          expect((await instance.command("get_state", {})).data).toMatchObject({ queues: [] });
+        });
+        let release!: () => void;
+        const resume = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const remove = parts.harness.hooks.on("before_request", async () => {
+          await resume;
+          return undefined;
+        });
+        try {
+          expect(
+            instance.notify("extension_ui_response", { id: review.id, confirmed: true }),
+          ).toMatchObject({ success: true });
+          await vi.waitFor(
+            async () => {
+              const status = (await instance.command("get_state", {})).data;
+              expect(status).toMatchObject({ busy: true, operation: { id: next.operationId } });
+              const entries = await parts.lane.findEntries(undefined, context);
+              expect(JSON.stringify([status, entries])).toContain("background-execution-completed");
+            },
+            { timeout: 8_000 },
+          );
+        } finally {
+          remove();
+          release();
+        }
+      }
+      if (state === "active") {
         let release!: () => void;
         const resume = new Promise<void>((resolve) => {
           release = resolve;
@@ -3094,18 +3170,12 @@ it.each(["idle", "active", "awaiting-plan", "cancelled-source", "unavailable"] a
           const next = await instance.command("prompt", { message: "Check the report format." });
           expect(next.success).toBe(true);
           await entered;
-          if (state === "awaiting-plan")
-            await session.setValue(
-              researchPlanAddress(String(next.operationId)),
-              { status: "required", revision: 0 },
-              context,
-            );
           complete();
           await vi.waitFor(
             async () => {
               expect(parts.backgroundExecutions?.pendingNotifications()).toHaveLength(1);
               expect((await instance.command("get_state", {})).data).toMatchObject({
-                queues: state === "active" ? [expect.objectContaining({ kind: "followUp" })] : [],
+                queues: [expect.objectContaining({ kind: "followUp" })],
               });
             },
             { timeout: 8_000 },
@@ -3119,25 +3189,35 @@ it.each(["idle", "active", "awaiting-plan", "cancelled-source", "unavailable"] a
       complete();
     }
 
+    if (state === "observer-retry") {
+      await vi.waitFor(
+        () => {
+          expect(transientErrors).toBe(5);
+          expect(parts.backgroundExecutions?.busy).toBe(false);
+        },
+        { timeout: 20_000 },
+      );
+    }
     await vi.waitFor(
       async () => {
         const suppressed = state === "cancelled-source" || state === "unavailable";
         expect(
           request.mock.calls.some(([operation]) => operation.action === "execution_acknowledge"),
         ).toBe(true);
-        expect(requests).toHaveLength(suppressed ? 2 : state === "idle" ? 3 : 4);
+        if (state !== "awaiting-plan")
+          expect(requests).toHaveLength(suppressed ? 2 : state === "active" ? 4 : 3);
         if (!suppressed) expect(JSON.stringify(requests.at(-1)?.messages)).toContain(executionId);
         expect(events.filter((event) => event.type === "operation.settled")).toHaveLength(
-          suppressed ? 1 : state === "awaiting-plan" ? 3 : 2,
+          suppressed ? 1 : 2,
         );
         expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
         expect(parts.backgroundExecutions?.pendingNotifications()).toEqual([]);
         expect(parts.backgroundExecutions?.busy).toBe(false);
       },
-      { timeout: 8_000 },
+      { timeout: state === "observer-retry" ? 20_000 : 8_000 },
     );
   },
-  30_000,
+  55_000,
 );
 
 it("drops an acknowledged notice left in the durable queue before resuming", async () => {

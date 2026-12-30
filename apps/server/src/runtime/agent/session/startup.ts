@@ -227,7 +227,8 @@ export async function attach(
       if (
         item.expectedOperationId ||
         runtime.hasActiveExecutions ||
-        runtime.hasReadyExecutionNotifications
+        runtime.hasReadyExecutionNotifications ||
+        runtime.hasRecoveringExecutionNotifications
       )
         context.events.expectExit(runtime);
       queueMicrotask(() => {
@@ -238,6 +239,7 @@ export async function attach(
             item.expectedOperationId ||
             runtime.hasActiveExecutions ||
             runtime.hasReadyExecutionNotifications ||
+            runtime.hasRecoveringExecutionNotifications ||
             (
               await context.executions.pendingBackgroundNotifications(
                 runtime.cwd,

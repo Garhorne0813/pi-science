@@ -2103,9 +2103,12 @@ it("approves an exact pip request over Worker IPC and refreshes the next Bash in
 }, 50_000);
 
 describe("background execution tools", () => {
-  it.each(["admission", "idle"] as const)(
-    "restores managed notifications after the worker is killed during %s",
+  it
+    .skipIf(process.platform !== "linux" && process.platform !== "darwin")
+    .each(["admission", "idle", "expired wait", "expired abort"] as const)(
+    "restores managed notifications after interruption during %s",
     async (phase) => {
+      const positiveWait = phase === "expired wait" || phase === "expired abort";
       const executionId = "exec_123456789abc123456789abc";
       const fixture = await modelFixture((body) => {
         const latest = body.messages.findLast((message) => message.role === "user");
@@ -2114,7 +2117,11 @@ describe("background execution tools", () => {
         if (body.messages.some(({ role }) => role === "tool")) return "Execution dispatched.";
         return {
           name: "bash",
-          args: { command: "echo result", description: "Run detached", wait_seconds: 0 },
+          args: {
+            command: "echo result",
+            description: "Run detached",
+            wait_seconds: positiveWait ? 0.2 : 0,
+          },
         };
       });
       const cwd = await realpath(fixture.cwd);
@@ -2137,11 +2144,8 @@ describe("background execution tools", () => {
         executions,
         events,
       );
-      let admitted!: () => void;
+      let atCrashPoint = false;
       let releaseReply!: () => void;
-      const admittedGate = new Promise<void>((resolve) => {
-        admitted = resolve;
-      });
       const replyGate = new Promise<void>((resolve) => {
         releaseReply = resolve;
       });
@@ -2151,6 +2155,19 @@ describe("background execution tools", () => {
         undefined,
         undefined,
         async (workspace, sessionId, operation, signal) => {
+          if (
+            positiveWait &&
+            (operation.action === "execution_status" || operation.action === "execution_detach")
+          ) {
+            const record = await executions.get(workspace, executionId);
+            if (!record) throw new Error("Expected an admitted execution");
+            if (operation.action === "execution_detach") {
+              atCrashPoint = true;
+              await replyGate;
+              signal.throwIfAborted();
+            }
+            return { execution_id: executionId, status: record.status };
+          }
           if (operation.action !== "bash_submit")
             return bridge(workspace, sessionId, operation, signal);
           const record = await executions.start(workspace, {
@@ -2163,10 +2180,16 @@ describe("background execution tools", () => {
               session_id: sessionId,
               operation_id: operation.operationId,
             },
-            request: { tool: "bash", background: true, completion_notification: "pending" },
+            request: {
+              tool: "bash",
+              background: true,
+              ...(operation.waitSeconds
+                ? { foreground_wait_until: Date.now() + operation.waitSeconds * 1000 }
+                : { completion_notification: "pending" }),
+            },
           });
           if (++submissions === 1) {
-            admitted();
+            if (!positiveWait) atCrashPoint = true;
             if (phase === "admission") await replyGate;
           }
           return { execution_id: executionId, status: record.status };
@@ -2207,7 +2230,16 @@ describe("background execution tools", () => {
       expect(await original.sendCommand("prompt", { message: "Launch" })).toMatchObject({
         success: true,
       });
-      await admittedGate;
+      await vi.waitFor(
+        () =>
+          expect(atCrashPoint, `Managed bridge did not reach the ${phase} crash point`).toBe(true),
+        { timeout: 15_000 },
+      );
+      if (positiveWait) {
+        const record = await executions.get(cwd, executionId);
+        expect(record?.request.completion_notification).toBeUndefined();
+        expect(await executions.isForegroundWaiting(cwd, executionId)).toBe(false);
+      }
       if (phase === "idle") {
         await vi.waitFor(
           async () => {
@@ -2221,14 +2253,19 @@ describe("background execution tools", () => {
       } else {
         expect(original.hasActiveExecutions).toBe(false);
       }
-      original.child.kill("SIGKILL");
-      await vi.waitFor(() => expect(original.isClosed).toBe(true));
+      if (phase === "expired abort") {
+        expect(await original.sendCommand("abort")).toMatchObject({ success: true });
+      } else {
+        original.child.kill("SIGKILL");
+        await vi.waitFor(() => expect(original.isClosed).toBe(true));
+      }
       releaseReply();
       await vi.waitFor(
         async () => {
           const replacement = service.liveRuntime(cwd);
           expect(replacement).not.toBeNull();
-          expect(replacement).not.toBe(original);
+          if (phase === "expired abort") expect(replacement).toBe(original);
+          else expect(replacement).not.toBe(original);
           expect(await replacement!.sendCommand("get_state")).toMatchObject({
             data: { busy: false },
           });

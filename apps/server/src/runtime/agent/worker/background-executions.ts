@@ -85,6 +85,7 @@ export class BackgroundExecutions {
     string,
     { controller: AbortController; finished: Promise<void> }
   >();
+  private readonly retryingManaged = new Set<string>();
   private readonly notifications = new Map<string, Task>();
   private readonly deferred = new Set<string>();
   private closed = false;
@@ -93,7 +94,12 @@ export class BackgroundExecutions {
   constructor(
     cwd: string,
     sessionId: string,
-    private readonly activity: (running: boolean, notifications: boolean, ready: boolean) => void,
+    private readonly activity: (
+      running: boolean,
+      notifications: boolean,
+      ready: boolean,
+      recovering: boolean,
+    ) => void,
     private readonly wake: () => void,
     private readonly requestManaged?: RequestBackgroundExecution,
     private readonly discardQueuedNotice?: (taskId: string) => Promise<void>,
@@ -102,15 +108,20 @@ export class BackgroundExecutions {
     this.directory = workspaceFile(cwd, `agent-executions/${digest(sessionId)}`);
   }
 
+  private get executing(): boolean {
+    return this.active.size > 0 || this.managed.size > this.retryingManaged.size;
+  }
+
   get busy(): boolean {
-    return this.active.size + this.managed.size > 0 || this.notifications.size > this.deferred.size;
+    return this.executing || this.notifications.size > this.deferred.size;
   }
 
   private publishActivity(): void {
     this.activity(
-      this.active.size + this.managed.size > 0,
-      this.notifications.size > 0,
+      this.executing,
+      this.notifications.size > 0 || this.retryingManaged.size > 0,
       this.notifications.size > this.deferred.size,
+      this.retryingManaged.size > 0,
     );
   }
 
@@ -153,19 +164,27 @@ export class BackgroundExecutions {
   }
 
   async restoreNotifications(): Promise<void> {
-    const due = await this.requestManaged?.({ action: "execution_notifications" });
-    if (due && !Array.isArray(due)) throw new Error("Invalid background notification list");
     for (const id of await this.taskIds()) {
       const task = await this.load(id);
       if (task?.notification_pending) this.notifications.set(id, task);
       if (task?.status === "running" && task.execution_id)
         this.watchManaged(task, task.execution_id);
     }
+    await this.reconcileManagedNotifications();
+    this.publishActivity();
+  }
+
+  async reconcileManagedNotifications(sourceOperationId?: string): Promise<void> {
+    if (this.closed) return;
+    const due = await this.requestManaged?.({ action: "execution_notifications" });
+    if (due && !Array.isArray(due)) throw new Error("Invalid background notification list");
     for (const execution of due ?? []) {
-      if (execution.tool)
+      if (
+        execution.tool &&
+        (!sourceOperationId || execution.source_operation_id === sourceOperationId)
+      )
         await this.trackManaged(execution.tool, execution, execution.source_operation_id);
     }
-    this.publishActivity();
   }
 
   async trackManaged(
@@ -205,7 +224,8 @@ export class BackgroundExecutions {
     const controller = new AbortController();
     const { signal } = controller;
     const finished = (async () => {
-      for (let attempt = 0; attempt < 5 && !signal.aborted; attempt++) {
+      let failures = 0;
+      while (!signal.aborted) {
         try {
           const result = await request({ action: "execution_wait", executionId }, signal);
           signal.throwIfAborted();
@@ -228,12 +248,18 @@ export class BackgroundExecutions {
         } catch (error) {
           if (signal.aborted) return;
           console.warn("Could not observe background execution", executionId, error);
-          if (attempt < 4)
-            await delay(1_000 * 2 ** attempt, undefined, { signal }).catch(() => undefined);
+          failures = Math.min(failures + 1, 5);
+          if (failures === 5 && !this.retryingManaged.has(task.task_id)) {
+            this.retryingManaged.add(task.task_id);
+            this.publishActivity();
+          }
+          const retryMs = failures < 5 ? 1_000 * 2 ** (failures - 1) : 15_000;
+          await delay(retryMs, undefined, { signal, ref: false }).catch(() => undefined);
         }
       }
     })().finally(() => {
       this.managed.delete(task.task_id);
+      this.retryingManaged.delete(task.task_id);
       this.publishActivity();
     });
     this.managed.set(task.task_id, { controller, finished });

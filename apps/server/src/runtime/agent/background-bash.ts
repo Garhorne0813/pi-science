@@ -226,7 +226,9 @@ export function backgroundBashHandler(
         cwd,
         operation.executionId,
         async () => {
-          const result = view(await executions.get(cwd, operation.executionId));
+          const record = await executions.get(cwd, operation.executionId);
+          const result =
+            record?.request.completion_notification === "handled" ? null : view(record);
           return result
             ? { execution_id: result.execution_id, status: result.status }
             : { execution_id: operation.executionId, status: "lost" as const, unavailable: true };

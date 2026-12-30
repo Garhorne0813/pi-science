@@ -162,6 +162,7 @@ export class SessionRuntime {
   private settings: RuntimeSettings = {};
   private backgroundExecutions?: BackgroundExecutions;
   private backgroundWakeQueued = false;
+  private readonly foregroundWaitRuns = new Set<string>();
   private applied!: AppliedRuntimeSettings;
   private models!: ReturnType<typeof agentModels>;
   private runtimeEpoch = "";
@@ -212,6 +213,7 @@ export class SessionRuntime {
       running: boolean,
       notifications: boolean,
       ready: boolean,
+      recovering: boolean,
     ) => void = () => {},
   ): Promise<SessionRuntime> {
     if (options.initialApproval) initialSessionApprovalSchema.parse(options.initialApproval);
@@ -407,12 +409,21 @@ export class SessionRuntime {
       const toolCompletionTimes = new Map<string, string>();
       const toolStartTimes = new Map<string, string>();
       const toolKey = (runId: string, toolCallId: string) => JSON.stringify([runId, toolCallId]);
-      harness.hooks.on("before_tool", ({ runId, toolCallId }) => {
+      harness.hooks.on("before_tool", ({ runId, toolCallId, toolName, args }) => {
         toolStartTimes.set(toolKey(runId, toolCallId), new Date().toISOString());
+        if (
+          backgroundBash &&
+          (toolName === "bash" || toolName === "notebook_run") &&
+          typeof args.wait_seconds === "number" &&
+          args.wait_seconds > 0
+        ) {
+          runtime.foregroundWaitRuns.add(runId);
+        }
         return undefined;
       });
-      harness.hooks.on("after_tool", ({ runId, toolCallId }) => {
+      harness.hooks.on("after_tool", ({ runId, toolCallId, toolName }) => {
         toolCompletionTimes.set(toolKey(runId, toolCallId), new Date().toISOString());
+        if (toolName === "propose_plan") wakeBackgroundExecution();
         return undefined;
       });
       if (interactive && !candidateScoped && !options.delegatedAgent) {
@@ -1507,6 +1518,14 @@ export class SessionRuntime {
       // The terminal event can reach the watcher before the lane clears its
       // active operation. Recheck once drive has actually returned.
       this.scheduleBackgroundWake();
+      // A foreground wait can expire while its run is being aborted, leaving
+      // no successful detach response for the worker-side tracker.
+      if (this.foregroundWaitRuns.delete(operationId))
+        await this.backgroundExecutions
+          ?.reconcileManagedNotifications(operationId)
+          .catch((error) =>
+            console.warn("Could not reconcile managed executions after the agent run", error),
+          );
     }
   }
 

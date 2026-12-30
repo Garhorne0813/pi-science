@@ -34,6 +34,44 @@ async function workspace(): Promise<string> {
 }
 
 describe("ExecutionRepository", () => {
+  it("recovers only expired foreground waits whose results were not handled", async () => {
+    const cwd = await workspace();
+    const repository = await sqliteRepository();
+    const deadline = Date.now() - 10_000;
+    const start = async (until: number, ended?: number) => {
+      const record = await repository.start(cwd, {
+        kind: "tool",
+        surface: "pi",
+        producer: "background-notebook",
+        correlation: { session_id: "session" },
+        request: { tool: "notebook_run", background: true, foreground_wait_until: until },
+      });
+      if (ended !== undefined)
+        await repository.finish(cwd, record.execution_id, {
+          status: "succeeded",
+          producer: record.producer,
+          ended_at: new Date(ended).toISOString(),
+        });
+      return record.execution_id;
+    };
+    const running = await start(deadline);
+    const finished = await start(deadline, deadline + 1);
+    await start(deadline, deadline - 1);
+    const foreground = await start(Date.now() + 60_000);
+    await repository.acknowledgeBackgroundNotification(cwd, "session", foreground);
+    await repository.acknowledgeBackgroundNotification(cwd, "other-session", finished);
+    const pending = async () =>
+      (await repository.pendingBackgroundNotifications(cwd, "session")).map(
+        (record) => record.execution_id,
+      );
+    expect(new Set(await pending())).toEqual(new Set([running, finished]));
+    await repository.acknowledgeBackgroundNotification(cwd, "session", finished);
+    expect(await pending()).toEqual([running]);
+    expect((await repository.get(cwd, foreground))?.request.completion_notification).toBe(
+      "handled",
+    );
+  }, 15_000);
+
   it("treats an old queued cell as overlapping while its gateway is alive", async () => {
     const cwd = await workspace();
     const repository = await sqliteRepository();
