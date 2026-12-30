@@ -11,6 +11,7 @@ import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Type } from "typebox";
 import {
   BACKGROUND_CONTEXT,
   setValue,
@@ -28,7 +29,6 @@ import {
   createAssistantMessageEventStream,
   getSystemMessageText,
   normalizeContext,
-  Type,
   type AssistantMessage,
 } from "@earendil-works/pi-ai";
 import type { AgentRuntimeStartOptions } from "./protocol.js";
@@ -48,7 +48,7 @@ const runtimes: SessionRuntime[] = [];
 const proxies: Array<Awaited<ReturnType<typeof startSandboxNetwork>>> = [];
 const context = BACKGROUND_CONTEXT;
 const ensureMcp = (instance: SessionRuntime) =>
-  (instance as unknown as { ensureMcp(): Promise<void> }).ensureMcp();
+  (instance as unknown as { prepareCapabilities(): Promise<void> }).prepareCapabilities();
 
 async function runtime(
   prepare?: (cwd: string) => Promise<void>,
@@ -1009,6 +1009,43 @@ it("binds ID-free memory writes to the actual user message on each turn", async 
 }, 25000);
 
 describe("agent-core worker mutations", () => {
+  it("updates the selected tools at the next prompt without reopening the session", async () => {
+    const { instance, parts } = await runtime();
+    const catalog = new AgentMcpTools();
+    const read = (await parts.harness.getTools(context)).find((tool) => tool.name === "read")!;
+    catalog.tools.push({ ...read, name: "mcp__papers__search" });
+    const open = vi.spyOn(AgentMcpTools, "open").mockResolvedValue(catalog);
+    await ensureMcp(instance);
+    const requests = captureRequests(parts);
+    vi.spyOn(catalog, "refresh").mockImplementationOnce(async () => {
+      catalog.tools.push({ ...read, name: "mcp__reference__lookup" });
+      return true;
+    });
+    await generate(instance, requests);
+    expect(await instance.command("get_state", {})).toMatchObject({
+      data: {
+        sessionId: instance.sessionId,
+        activeTools: expect.arrayContaining(["mcp__papers__search", "mcp__reference__lookup"]),
+      },
+    });
+    expect(open).toHaveBeenCalledOnce();
+    const retire = vi.spyOn(catalog, "retire");
+    expect(await instance.command("retire_connector", { connectorId: "papers" })).toEqual({
+      success: true,
+    });
+    expect(retire).toHaveBeenCalledExactlyOnceWith("papers");
+  });
+
+  it("runs a conversation with Memory and Workbench credentials absent", async () => {
+    const { instance, parts } = await runtime(undefined, {
+      allowedTools: ["read", "notebook_read", "search_memory", "workbench_list"],
+      env: { PI_SCIENCE_BACKEND_URL: "", PI_SCIENCE_INTERNAL_TOKEN: "" },
+    });
+    const names = (await parts.harness.getTools(context)).map(({ name }) => name);
+    expect(names).toEqual(["read", "notebook_read"]);
+    const requests = captureRequests(parts);
+    await generate(instance, requests, "Continue the conversation.");
+  });
   it("registers main Memory tools from worker-only credentials while keeping tool shell credentials filtered", async () => {
     const tools = ["search_memory", "read_memory", "write_memory"];
     const { instance, parts } = await runtime(undefined, {
@@ -1099,9 +1136,11 @@ describe("agent-core worker mutations", () => {
     const { instance } = await runtime();
     const state = instance as unknown as {
       watchedBudgetOperation?: string;
-      budgetTools: ReturnType<typeof import("./execution-budget.js").executionBudgetTools>;
+      capabilities: {
+        budgets: ReturnType<typeof import("./execution-budget.js").executionBudgetTools>;
+      };
     };
-    const ledger = state.budgetTools.ledger("settled-operation");
+    const ledger = state.capabilities.budgets.ledger("settled-operation");
     await ledger.configure({ max_executions: 3 }, "settled-research");
     // Deterministically reproduce an idle lane before the watcher catches up.
     state.watchedBudgetOperation = "settled-operation";
@@ -2613,6 +2652,7 @@ it.each([false, true])(
     );
     const discover = vi.spyOn(AgentMcpTools, "open").mockResolvedValue(mcp);
     await ensureMcp(instance);
+    const availableAfterReopen = mcp.tools.slice(0, 2);
     await parts.lane.setActiveTools(
       ["read", "mcp__papers__search", "mcp__papers__revoked"],
       context,
@@ -2664,7 +2704,9 @@ it.each([false, true])(
     expect(discover).not.toHaveBeenCalled();
     // A discovered-but-disabled tool stays disabled; an unavailable tool is
     // reconciled only after discovery, before any model generation can run.
-    mcp.tools.splice(2, 1);
+    const refreshed = new AgentMcpTools();
+    refreshed.tools.push(...availableAfterReopen);
+    discover.mockResolvedValue(refreshed);
     const reopened = await SessionRuntime.open(
       options,
       () => {},
@@ -2681,6 +2723,69 @@ it.each([false, true])(
       ),
     ).toEqual(["mcp__papers__search"]);
   },
+);
+
+it.each([false, true])(
+  "restores only admitted delegated MCP tools after failed discovery (reopen: %s)",
+  async (reopen) => {
+    const allowed = "mcp__papers__search";
+    const denied = "mcp__papers__delete";
+    const delegation = { delegatedAgent: "reviewer", allowedTools: [allowed] };
+    const { instance, parts } = await runtime(undefined, delegation);
+    const catalog = new AgentMcpTools();
+    catalog.diagnostics.push("papers: discovery failed (HTTP 503)");
+    const open = vi.spyOn(AgentMcpTools, "open").mockResolvedValue(catalog);
+    await ensureMcp(instance);
+    expect(await instance.command("get_state", {})).toMatchObject({
+      data: { activeTools: [], mcpDiagnostics: catalog.diagnostics },
+    });
+
+    const recovered = new AgentMcpTools();
+    const template = {
+      name: allowed,
+      label: "Search",
+      description: "Search papers",
+      parameters: Type.Object({}),
+      execute: vi.fn(),
+    };
+    recovered.tools.push(template, { ...template, name: denied });
+    let worker = instance;
+    let harness = parts.harness;
+    if (reopen) {
+      await instance.close();
+      open.mockResolvedValue(recovered);
+      worker = await SessionRuntime.open(
+        {
+          cwd: parts.executionEnv.cwd,
+          sessionsRoot: join(parts.executionEnv.cwd, ".pi-science", "agent-sessions"),
+          sessionId: instance.sessionId,
+          model: { provider: "openai", modelId: "gpt-4.1-mini" },
+          ...delegation,
+        },
+        () => {},
+        (error) => {
+          throw error;
+        },
+      );
+      runtimes.push(worker);
+      harness = (worker as unknown as { harness: AgentHarness }).harness;
+      expect(worker.sessionId).toBe(instance.sessionId);
+      expect(await worker.command("get_state", {})).toMatchObject({ data: { activeTools: [] } });
+    } else {
+      vi.spyOn(catalog, "refresh").mockImplementationOnce(async () => {
+        catalog.tools.push(...recovered.tools);
+        catalog.diagnostics.length = 0;
+        return true;
+      });
+    }
+
+    await ensureMcp(worker);
+    expect(await worker.command("get_state", {})).toMatchObject({
+      data: { activeTools: [allowed], mcpDiagnostics: [] },
+    });
+    expect((await harness.getTools(context)).map(({ name }) => name)).toEqual([allowed]);
+  },
+  20_000,
 );
 
 it("retains new-session MCP defaults when closed before the first discovery", async () => {

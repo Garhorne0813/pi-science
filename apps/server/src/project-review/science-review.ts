@@ -11,14 +11,13 @@
  * endpoint call, which works regardless of the automatic gate.
  */
 import {
-  citationVerifyService,
   extractCitations,
   MAX_CITATIONS_PER_CALL,
   type CitationView,
 } from "../runtime/citations/citation-verify-service.js";
+import { readReportEvidence } from "../research-evidence/report-evidence.js";
 import type { ExecutionRepository } from "../runtime/executions/execution-repository.js";
-import type { MemoryService } from "../memory/service.js";
-import type { MemoryBackground } from "../memory/background.js";
+import type { AgentSessionRepository } from "../runtime/agent/agent-session-repository.js";
 import type { MemoryRun, MemorySkip } from "../modules/memory/commands.js";
 
 export const SCIENCE_REVIEW_ENV = "PI_SCIENCE_SCIENCE_REVIEW";
@@ -26,7 +25,6 @@ export const SCIENCE_REVIEW_ENV = "PI_SCIENCE_SCIENCE_REVIEW";
 const REPORT_MIN_CHARS = 1_200;
 const REPORT_MIN_CITATIONS = 3;
 const REPORT_PATH_PATTERN = /[\w./\\-]+\.(?:pdf|md|html|docx|pptx|csv|png|jpe?g|svg)\b/gi;
-const MAX_EVIDENCE_EXECUTIONS = 20;
 const REPORT_LIMIT = 4_200;
 const CITATION_LIMIT = 1_600;
 const EXECUTION_LIMIT = 1_800;
@@ -99,10 +97,13 @@ export async function buildScienceEvidence(
 ) {
   const sections: string[] = [];
 
-  const citations = extractCitations(sessionText);
-  if (citations.length) {
-    // Keep uncached citations distinct from bibliographic checks.
-    const verification = await citationVerifyService.lookupText(cwd, { text: sessionText });
+  const { citations: verification, executions } = await readReportEvidence(
+    cwd,
+    { sessionId, text: sessionText, operationId, reportTimestamp },
+    executionRepository,
+  );
+  if (verification) {
+    // Report every citation in the text, including items without cached evidence.
     const unchecked = verification.citations.filter((view) => view.status === "unchecked").length;
     sections.push(
       excerpt(
@@ -126,15 +127,6 @@ export async function buildScienceEvidence(
 
   const validBoundary =
     typeof reportTimestamp === "string" && Number.isFinite(Date.parse(reportTimestamp));
-  const executions =
-    reportTimestamp === null || (reportTimestamp !== undefined && !validBoundary)
-      ? []
-      : await executionRepository.list(cwd, {
-          session_id: sessionId,
-          ...(operationId ? { operation_id: operationId } : {}),
-          ...(validBoundary ? { ended_before: new Date(reportTimestamp!).toISOString() } : {}),
-          limit: MAX_EVIDENCE_EXECUTIONS,
-        });
   if (reportTimestamp === null || (reportTimestamp !== undefined && !validBoundary))
     sections.push(
       "Execution evidence omitted: the report has no reliable timestamp to bound its provenance.",
@@ -189,16 +181,33 @@ export function scienceReviewPrompt(
   ].join("\n");
 }
 
+interface ReviewSubmission {
+  cwd: string;
+  skip(): Promise<MemorySkip>;
+  read(messageId: string): Promise<MemoryRun | null>;
+  enqueue(
+    report: { id: string; role: string; text: string },
+    evidence: string,
+    executionIds: string[],
+  ): Promise<MemoryRun>;
+}
+
+export interface ScienceReviewDependencies {
+  sessions: Pick<AgentSessionRepository, "messages">;
+  executions: Pick<ExecutionRepository, "list">;
+  prepareSubmission(cwd: string, sessionId: string): Promise<ReviewSubmission>;
+}
+
 type ReviewTarget = { turnId?: string; messageId?: string };
 
 async function findReport(
-  memory: MemoryService,
+  review: ScienceReviewDependencies,
   cwd: string,
   sessionId: string,
   target: ReviewTarget,
 ) {
-  const bound = await memory.context(cwd, "user", sessionId);
-  const messages = await memory.sessions.messages(bound.cwd, sessionId);
+  const submission = await review.prepareSubmission(cwd, sessionId);
+  const messages = await review.sessions.messages(submission.cwd, sessionId);
   const message = messages.findLast(
     (candidate) =>
       candidate.role === "assistant" &&
@@ -209,7 +218,7 @@ async function findReport(
           (candidate.turnId === target.turnId || candidate.runId === target.turnId))) &&
       (candidate.turnStatus === "completed" || candidate.turnStatus === undefined),
   );
-  return { bound, message };
+  return { submission, message };
 }
 
 export function scienceReviewView(run: MemoryRun | MemorySkip | null) {
@@ -227,46 +236,37 @@ export function scienceReviewView(run: MemoryRun | MemorySkip | null) {
 }
 
 export async function readScienceReview(
-  memory: MemoryService,
+  review: ScienceReviewDependencies,
   cwd: string,
   sessionId: string,
   target: ReviewTarget,
 ) {
-  const { bound, message } = await findReport(memory, cwd, sessionId, target);
-  return message
-    ? memory.command(bound.context, "run.scienceReview", { messageId: message.id })
-    : null;
+  const { submission, message } = await findReport(review, cwd, sessionId, target);
+  return message ? submission.read(message.id) : null;
 }
 
 export async function queueScienceReview(
-  memory: MemoryService,
-  background: MemoryBackground,
+  review: ScienceReviewDependencies,
   cwd: string,
   sessionId: string,
   target: ReviewTarget & { manual?: boolean } = {},
 ) {
-  const { bound, message } = await findReport(memory, cwd, sessionId, target);
+  const { submission, message } = await findReport(review, cwd, sessionId, target);
   const text = message?.content
     .map((part) => (typeof part.text === "string" ? part.text : ""))
     .join("\n")
     .trim();
-  if (!message || !text || (!target.manual && !isReportTurn(text)))
-    return memory.command(bound.context, "run.skip", {
-      kind: "science_review",
-      reason: "no_report",
-    });
+  if (!message || !text || (!target.manual && !isReportTurn(text))) return submission.skip();
   const report = excerpt(text, REPORT_LIMIT);
   const evidence = await buildScienceEvidence(
-    bound.cwd,
+    submission.cwd,
     text,
     sessionId,
-    memory.executions,
+    review.executions,
     message.runId ?? message.turnId,
     message.timestamp ?? null,
   );
-  return background.enqueueScienceReview(
-    bound.context,
-    bound.cwd,
+  return submission.enqueue(
     { id: message.id, role: message.role, text: report },
     evidence.text,
     evidence.executionIds,

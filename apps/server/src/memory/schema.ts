@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { ApplicationError, type ApplicationErrorKind } from "../modules/application-error.js";
 import type { MemoryContent } from "@pi-science/contracts";
 export {
@@ -18,6 +19,9 @@ export class MemoryError extends ApplicationError {
     super(kind, `memory_${kind}`, message, undefined, options);
   }
 }
+export const memoryHash = (value: unknown) =>
+  createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
 const stopWords = new Set(
   "a an and are as at be by can do for from had has have how i in is it me of on or please so that the their them then there these this to up use was we were what when where which who will with work would you your continue previous same next task thanks hello okay ok".split(
     " ",

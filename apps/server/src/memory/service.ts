@@ -5,10 +5,7 @@ import {
   type MemoryOutput,
   type MemoryCommand,
 } from "../modules/memory/commands.js";
-import { relative } from "node:path";
-import { isArtifactSurfaceablePath } from "../runtime/artifacts/artifact-surface-policy.js";
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   contentSchema,
   memoryReference,
@@ -18,30 +15,16 @@ import {
 } from "./schema.js";
 import type { SqliteStateStore } from "../storage/sqlite/state-store.js";
 import type { WorkspaceRepository } from "../storage/sqlite/repositories/workspace-repository.js";
-import { resolveWorkspaceFile, validateWorkspaceCwd } from "../security/workspace-security.js";
-import { readJsonLines, workspaceFile } from "../storage/persistence.js";
+import { validateWorkspaceCwd } from "../security/workspace-security.js";
+import {
+  EvidenceResolutionError,
+  StaleEvidenceError,
+  resolveWorkspaceEvidence,
+} from "../research-evidence/resolver.js";
 import type { AgentSessionRepository } from "../runtime/agent/agent-session-repository.js";
 import type { ExecutionRepository } from "../runtime/executions/execution-repository.js";
 // Only verifiably invalid evidence can change a record's durable review state.
 class StaleMemoryEvidenceError extends MemoryError {}
-
-type ArtifactCatalogEntry = { artifact_id: string; version: number; sha256?: string };
-
-async function readArtifactCatalog(cwd: string, strict: boolean): Promise<ArtifactCatalogEntry[]> {
-  const path = workspaceFile(cwd, "artifacts.jsonl");
-  if (!strict) return readJsonLines<ArtifactCatalogEntry>(path);
-  try {
-    // Evidence checks need the whole catalog to distinguish a missing version from a torn write.
-    return (await readFile(path, "utf8"))
-      .split(/\r?\n/)
-      .filter((line) => line.trim())
-      .map((line) => JSON.parse(line) as ArtifactCatalogEntry);
-  } catch (error) {
-    throw new MemoryError("unavailable", "Artifact catalog could not be verified", {
-      cause: error,
-    });
-  }
-}
 
 export const LOCAL_OWNER = "local-owner";
 export class MemoryService {
@@ -235,86 +218,32 @@ export class MemoryService {
         sourceCwd = await validateWorkspaceCwd(location.canonical_path);
       } else source.projectId = ctx.projectId;
       switch (source.kind) {
-        case "message": {
-          // Message locators are sessionId@messageId. Tools receive the current trusted session automatically.
-          const split = source.locator.lastIndexOf("@");
-          const sid = split >= 0 ? source.locator.slice(0, split) : ctx.sessionId;
-          const id = split >= 0 ? source.locator.slice(split + 1) : source.locator;
-          if (
-            !sid ||
-            !(await this.sessions.findPath(sourceCwd, sid)) ||
-            (["agent", "science_review"].includes(ctx.actor) && sid !== ctx.sessionId)
-          )
-            throw new MemoryError("invalid_input", "Message session outside authorized range");
-          const message = (await this.sessions.messages(sourceCwd, sid)).find((m) => m.id === id);
-          if (!message) throw new MemoryError("invalid_input", "Message source not found");
-          if (c.evidenceLevel === "user_stated" && message.role !== "user")
-            throw new StaleMemoryEvidenceError(
-              "invalid_input",
-              "user_stated evidence must refer to a user message",
-            );
-          source.locator = `${sid}@${id}`;
-          break;
-        }
+        case "message":
         case "session":
-          if (!(await this.sessions.findPath(sourceCwd, source.locator)))
-            throw new MemoryError("invalid_input", "Session source not found");
-          break;
         case "run":
-          if (!(await this.executions.get(sourceCwd, source.locator)))
-            throw new MemoryError("invalid_input", "Execution source not found");
-          break;
-        case "artifact": {
-          const artifacts = await readArtifactCatalog(sourceCwd, requirePinned);
-          const a = artifacts.find(
-            (a) => a.artifact_id === source.locator && String(a.version) === source.version,
-          );
-          if (!a)
-            throw new StaleMemoryEvidenceError(
-              "invalid_input",
-              "Artifact source requires an existing version",
-            );
-          if (requirePinned && !source.digest)
-            throw new StaleMemoryEvidenceError(
-              "conflict",
-              "Artifact source requires a recorded digest",
-            );
-          if (requirePinned && !a.sha256)
-            throw new MemoryError("unavailable", "Artifact source digest could not be verified");
-          if (source.digest && source.digest !== a.sha256)
-            throw new StaleMemoryEvidenceError("conflict", "Artifact source digest changed");
-          source.digest = a.sha256;
-          break;
-        }
+        case "artifact":
+        case "citation":
         case "file": {
-          const path = await resolveWorkspaceFile(sourceCwd, source.locator);
-          if (
-            !isArtifactSurfaceablePath(source.locator) ||
-            !isArtifactSurfaceablePath(relative(sourceCwd, path))
-          )
-            throw new MemoryError("forbidden", "Private file cannot be a memory source");
-          const info = await stat(path).catch((error: unknown) => {
-            const code = (error as NodeJS.ErrnoException).code;
-            if (code === "ENOENT" || code === "ENOTDIR")
-              throw new StaleMemoryEvidenceError("invalid_input", "Source file not found", {
-                cause: error,
-              });
+          try {
+            const resolved = await resolveWorkspaceEvidence(
+              sourceCwd,
+              { ...source, kind: source.kind },
+              { sessions: this.sessions, executions: this.executions },
+              {
+                sessionId: ctx.sessionId,
+                restrictMessageSession: ctx.actor === "agent" || ctx.actor === "science_review",
+                requireUserMessage: c.evidenceLevel === "user_stated",
+                requirePinned,
+              },
+            );
+            Object.assign(source, resolved);
+          } catch (error) {
+            if (error instanceof StaleEvidenceError)
+              throw new StaleMemoryEvidenceError(error.kind, error.message, { cause: error.cause });
+            if (error instanceof EvidenceResolutionError)
+              throw new MemoryError(error.kind, error.message, { cause: error.cause });
             throw error;
-          });
-          if (!info.isFile() || info.size > 8 * 1024 * 1024)
-            throw new StaleMemoryEvidenceError(
-              "invalid_input",
-              "Source file too large or no longer a regular file",
-            );
-          const digest = createHash("sha256")
-            .update(await readFile(path))
-            .digest("hex");
-          if (source.digest && source.digest !== digest)
-            throw new StaleMemoryEvidenceError(
-              "conflict",
-              "File evidence changed; create a new revision",
-            );
-          source.digest = digest;
+          }
           break;
         }
         case "memory": {
@@ -352,11 +281,6 @@ export class MemoryService {
           source.digest = record.contentHash;
           break;
         }
-        case "citation":
-          throw new MemoryError(
-            "invalid_input",
-            "Use a local literature file or Artifact as a verifiable citation source",
-          );
       }
     }
     return c;

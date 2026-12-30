@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FileListEntry } from "../../components/sidebar/FileContextMenu";
+import type { FileListEntry } from "./workspace-files";
 import { sortFileEntries, workspaceFiles } from "./workspace-files";
 
 const entry = (name: string, isDir: boolean): FileListEntry => ({

@@ -61,6 +61,13 @@ export class JobRepository {
     return rows.map((row) => toRecord(row, location.path));
   }
 
+  async activeWorkspacePaths(): Promise<string[]> {
+    const rows = await this.store.all<{ workspace_path: string }>(
+      "SELECT DISTINCT workspace_path FROM jobs WHERE status IN ('pending', 'running')",
+    );
+    return rows.map((row) => row.workspace_path);
+  }
+
   async hasActive(cwd: string): Promise<boolean> {
     const location = await this.workspaces.getByPath(cwd);
     if (!location) return false;
@@ -77,7 +84,7 @@ export class JobRepository {
 
   async transitionToRunning(record: JobRecord, startedAt: number): Promise<JobRecord | null> {
     const ownership = record.ownership;
-    const result = await this.store.run(
+    await this.store.run(
       `UPDATE jobs SET status = 'running', started_at = ?, updated_at = ?
         WHERE job_id = ? AND status = 'pending' AND owner_token IS ? AND owner_generation IS ?`,
       [
@@ -88,7 +95,6 @@ export class JobRepository {
         ownership?.generation ?? null,
       ],
     );
-    if (Number(result.changes) === 0) return this.getById(record.job_id);
     return this.getById(record.job_id);
   }
 
@@ -105,7 +111,7 @@ export class JobRepository {
       heartbeat_at: new Date(now).toISOString(),
       lease_expires_at: new Date(now + leaseDuration).toISOString(),
     };
-    const result = await this.store.run(
+    await this.store.run(
       `UPDATE jobs SET ownership_json = ?, lease_expires_at = ?, updated_at = ?
         WHERE job_id = ? AND status IN ('pending', 'running') AND owner_token = ? AND owner_generation = ?`,
       [
@@ -117,7 +123,6 @@ export class JobRepository {
         ownership.generation,
       ],
     );
-    if (Number(result.changes) === 0) return this.getById(record.job_id);
     return this.getById(record.job_id);
   }
 
@@ -126,7 +131,7 @@ export class JobRepository {
     ownership: JobOwnership,
     now: number,
   ): Promise<JobRecord | null> {
-    const result = await this.store.run(
+    await this.store.run(
       `UPDATE jobs SET ownership_json = ?, owner_token = ?, owner_generation = ?, lease_expires_at = ?, updated_at = ?
         WHERE job_id = ? AND status IN ('pending', 'running') AND owner_token = ? AND owner_generation = ?`,
       [
@@ -140,7 +145,7 @@ export class JobRepository {
         ownership.generation,
       ],
     );
-    return Number(result.changes) === 0 ? this.getById(record.job_id) : this.getById(record.job_id);
+    return this.getById(record.job_id);
   }
 
   async cancel(
@@ -151,7 +156,7 @@ export class JobRepository {
   ): Promise<JobRecord | null> {
     const location = await this.workspaces.getByPath(cwd);
     if (!location) return null;
-    const result = await this.store.run(
+    await this.store.run(
       `UPDATE jobs SET status = 'cancelled', ended_at = ?, stderr = CASE WHEN ? IS NULL THEN stderr ELSE ? END, updated_at = ?
         WHERE job_id = ? AND project_id = ? AND workspace_path = ? AND status IN ('pending', 'running')`,
       [
@@ -164,14 +169,13 @@ export class JobRepository {
         location.path,
       ],
     );
-    if (Number(result.changes) === 0) return this.get(cwd, jobId);
     return this.get(cwd, jobId);
   }
 
   async heal(record: JobRecord, endedAt: number, diagnostic: string): Promise<JobRecord | null> {
     const ownerToken = record.ownership?.token ?? null;
     const ownerGeneration = record.ownership?.generation ?? null;
-    const result = await this.store.run(
+    await this.store.run(
       `UPDATE jobs SET status = 'failed', return_code = NULL, ended_at = ?, stderr = ?, updated_at = ?
         WHERE job_id = ? AND status IN ('pending', 'running') AND owner_token IS ? AND owner_generation IS ?`,
       [
@@ -183,12 +187,12 @@ export class JobRepository {
         ownerGeneration,
       ],
     );
-    return Number(result.changes) === 0 ? this.getById(record.job_id) : this.getById(record.job_id);
+    return this.getById(record.job_id);
   }
 
   async saveTerminal(record: JobRecord, now: number): Promise<JobRecord | null> {
     const ownership = record.ownership;
-    const result = await this.store.run(
+    await this.store.run(
       `UPDATE jobs SET status = ?, return_code = ?, stdout = ?, stderr = ?, stdout_truncated = ?, stderr_truncated = ?, artifact_ids_json = ?, ended_at = ?, updated_at = ?
         WHERE job_id = ? AND status IN ('pending', 'running') AND owner_token = ? AND owner_generation = ?`,
       [
@@ -206,7 +210,7 @@ export class JobRepository {
         ownership?.generation ?? null,
       ],
     );
-    return Number(result.changes) === 0 ? this.getById(record.job_id) : this.getById(record.job_id);
+    return this.getById(record.job_id);
   }
 
   async updateCancelledDiagnostic(record: JobRecord, now: number): Promise<JobRecord | null> {
@@ -214,8 +218,21 @@ export class JobRepository {
     if (!current || current.status !== "cancelled") return current;
     const stderr = mergeDiagnosticText(record.stderr, current.stderr);
     await this.store.run(
-      "UPDATE jobs SET stderr = ?, ended_at = COALESCE(ended_at, ?), updated_at = ? WHERE job_id = ? AND status = 'cancelled'",
-      [stderr, timestamp(record.ended_at) ?? now, now, record.job_id],
+      `UPDATE jobs SET stderr = ?, stdout = ?, return_code = COALESCE(?, return_code),
+        stdout_truncated = ?, stderr_truncated = ?, ended_at = COALESCE(ended_at, ?),
+        updated_at = ? WHERE job_id = ? AND status = 'cancelled' AND owner_token IS ? AND owner_generation IS ?`,
+      [
+        stderr,
+        record.stdout,
+        record.return_code ?? null,
+        record.stdout_truncated ? 1 : 0,
+        record.stderr_truncated ? 1 : 0,
+        timestamp(record.ended_at) ?? now,
+        now,
+        record.job_id,
+        record.ownership?.token ?? null,
+        record.ownership?.generation ?? null,
+      ],
     );
     return this.getById(record.job_id);
   }

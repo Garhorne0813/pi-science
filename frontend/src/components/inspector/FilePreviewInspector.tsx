@@ -6,11 +6,8 @@ import type { FilePreviewInspector as FilePreviewInspectorT, FileRoot } from "..
 import { previewKindForName, type PreviewKind } from "@/lib/artifacts";
 import { codeViewLanguage } from "@/lib/artifacts/highlight-policy";
 import {
-  base64ToBytes,
   openArtifactExternally,
-  previewUrl,
   probeLargeFile,
-  readArtifact,
   writeArtifact,
   type LargeFilePointer,
 } from "@/lib/files";
@@ -23,8 +20,7 @@ import { numberCitations } from "@/lib/citations/numbering";
 import { Icon, IconButton } from "@/components/ui/Icon";
 import { WorkspaceImagePreview } from "./WorkspaceImagePreview";
 import { PreviewZoomControls, PreviewZoomItems, clampPreviewScale } from "./PreviewZoomControls";
-import { ProvenancePanel } from "./ProvenancePanel";
-import { ArtifactDiffPanel } from "./ArtifactDiffPanel";
+import { FilePreviewVersionPanel, filePreviewVersion } from "./FilePreviewVersionPanel";
 import { preloadTablePreview } from "./table-preview-loader";
 import { randomUUID } from "@/lib/client/random-id";
 const DocxView = lazy(() => import("./OfficePreview").then((module) => ({ default: module.DocxView })));
@@ -33,7 +29,6 @@ const XlsxView = lazy(() => import("./OfficePreview").then((module) => ({ defaul
 import { cn, useScrollMemory } from "@/lib/ui";
 import {ToggleBtn} from "./ToggleBtn";
 import {ViewerHost} from "./science/ViewerHost";
-import {readBytes} from "./science/data";
 import {useUiStore} from "@/lib/ui/store";
 import {isScienceKind, scienceKind} from "@pi-science/contracts/viewers";
 import {PanelsTopLeft} from "lucide-react";
@@ -44,9 +39,8 @@ import { revealWorkspaceFile } from "@/lib/files";
 import { useInspectorEdit } from "@/lib/ui/use-inspector-edit";
 import { FileToolbar, PreviewDownloadItem, PreviewMoreMenu } from "./PreviewFrame";
 import { useLightweightPreview } from "./use-lightweight-preview";
+import { useFilePreviewContent } from "./use-file-preview-content";
 
-/** Keep the Markdown DOM bounded. Full text is fetched only when requested. */
-const MARKDOWN_PREVIEW_BYTES = 2 * 1024 * 1024;
 const MARKDOWN_PREVIEW_SIZE_LABEL = "2 MB";
 
 /**
@@ -108,31 +102,21 @@ export function FilePreviewInspector({
   const kind = lightweight && fileKind === "table" ? "text" : fileKind;
   const mobileFallback = lightweight && (/\.(ipynb|h5|h5ad|he5|hdf5?|nc|nc4|netcdf|parquet)$/i.test(data.filename) || !["text", "markdown", "image", "pdf"].includes(kind));
   const policy = previewPolicy(kind);
-  const needsUrl = !mobileFallback && policy.load.includes("url");
-  const needsText = !mobileFallback && policy.load.includes("text");
-  const needsBytes = !mobileFallback && policy.load.includes("bytes");
-
-  const [binaryText, setBinaryText] = useState(false);
-  const [url, setUrl] = useState<string | null>(null);
-  const [text, setText] = useState<string | null>(data.content ?? null);
-  const [textTruncated, setTextTruncated] = useState(false);
-  const [bytes, setBytes] = useState<ArrayBuffer | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const {
+    binaryText, url, text, textTruncated, bytes, loading, loadError,
+    fullTextLoading, fullTextError, loadFullText, commitText,
+  } = useFilePreviewContent(data, cwd, fileKind, mobileFallback ? [] : policy.load, t);
   const [tab, setTab] = useState<"preview" | "code">(policy.defaultTab);
   const [textScale, setTextScale] = useState(1);
   const supportsTextScale = kind === "text" || kind === "markdown" || (policy.supportsCode && tab === "code");
-  const [showHistory, setShowHistory] = useState(false);
-  const [showDiff, setShowDiff] = useState(false);
+  const [versionPanel, setVersionPanel] = useState<"history" | "diff" | null>(null);
+  const showHistory = versionPanel === "history";
+  const showDiff = versionPanel === "diff";
   const [editing, setEditing] = useState(false);
   const editRef = useRef<{ path: string; original: string } | null>(null);
-  const textWriteRevision = useRef(0);
   const [draft, setDraft] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
-  const [fullTextLoading, setFullTextLoading] = useState(false);
-  const [fullTextError, setFullTextError] = useState<string | null>(null);
-  const fullTextLoadPathRef = useRef<string | null>(null);
 
   // A preview capability change can swap renderers without changing the file.
   useLayoutEffect(() => {
@@ -143,9 +127,6 @@ export function FilePreviewInspector({
     setDraft(null);
     setSaveError(null);
     setSaveNotice(null);
-    setFullTextLoading(false);
-    setFullTextError(null);
-    fullTextLoadPathRef.current = null;
   }, [cwd, data.path, data.root, data.sha256]);
 
   useEffect(() => {
@@ -153,102 +134,6 @@ export function FilePreviewInspector({
       void preloadTablePreview().catch(() => null);
     }
   }, [kind, data.content]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    let cancelled = false;
-    const readRevision = textWriteRevision.current;
-    setLoadError(null);
-    setBinaryText(false);
-    setLoading(true);
-    setText(data.content ?? null);
-    setTextTruncated(false);
-    setUrl(null);
-    setBytes(null);
-    (async () => {
-      try {
-        if (needsUrl) {
-          const u = previewUrl(data.path, data.root, cwd, data.sha256);
-          if (cancelled) return;
-          setUrl(u);
-          // Browser dev has no local server; html can still preview inline content.
-          if (!u && fileKind !== "html") {
-            setLoadError(t("filePreview.fileUnavailable"));
-          }
-        }
-        if (needsText && data.content === undefined) {
-          const f = await readArtifact(
-            data.path,
-            data.root,
-            cwd,
-            fileKind === "markdown" ? MARKDOWN_PREVIEW_BYTES : undefined,
-            data.sha256,
-          );
-          if (cancelled || readRevision !== textWriteRevision.current) return;
-          if (f && f.encoding === "utf8") {
-            setText(f.data);
-            setTextTruncated(Boolean(f.truncated));
-          } else if (f) {
-            setBinaryText(true);
-          } else {
-            setLoadError(t("filePreview.fileUnavailable"));
-          }
-        }
-        if(needsBytes&&scienceKind(data.filename)){
-          const buffer=await readBytes(previewUrl(data.path,data.root,cwd,data.sha256),controller.signal);
-          if(!cancelled)setBytes(buffer);
-        }else if (needsBytes) {
-          const f = await readArtifact(data.path, data.root, cwd, undefined, data.sha256);
-          if (cancelled) return;
-          if (f && f.encoding === "base64") setBytes(base64ToBytes(f.data));
-          else setLoadError(t("filePreview.fileUnavailable"));
-        }
-      } catch (e) {
-        if (!cancelled && readRevision === textWriteRevision.current) {
-          setLoadError(e instanceof Error ? e.message : String(e));
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      controller.abort();
-      cancelled = true;
-    };
-    // `t` intentionally excluded: this effect loads a file, not a UI label; a
-    // locale switch mid-load shouldn't re-trigger a network/disk read to refresh
-    // an error string.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cwd, data.path, data.content, data.root, data.sha256, fileKind, needsUrl, needsText, needsBytes]);
-
-  const loadFullText = async () => {
-    if (!textTruncated || fullTextLoading) return;
-    const targetPath = data.path;
-    fullTextLoadPathRef.current = targetPath;
-    setFullTextLoading(true);
-    setFullTextError(null);
-    try {
-      const f = await readArtifact(targetPath, data.root, cwd, undefined, data.sha256);
-      if (fullTextLoadPathRef.current !== targetPath) return;
-      if (f && f.encoding === "utf8") {
-        setText(f.data);
-        setTextTruncated(false);
-      } else if (f) {
-        setFullTextError(t("filePreview.binaryTextUnsupported"));
-      } else {
-        setFullTextError(t("filePreview.fileUnavailable"));
-      }
-    } catch (cause) {
-      if (fullTextLoadPathRef.current === targetPath) {
-        setFullTextError(cause instanceof Error ? cause.message : String(cause));
-      }
-    } finally {
-      if (fullTextLoadPathRef.current === targetPath) {
-        fullTextLoadPathRef.current = null;
-        setFullTextLoading(false);
-      }
-    }
-  };
 
   const binaryFallback = lightweight && binaryText;
   const error = loadError ?? (binaryText && !lightweight ? t("filePreview.binaryTextUnsupported") : null);
@@ -293,8 +178,7 @@ export function FilePreviewInspector({
       // the same inspector instance — only apply the result when the path is
       // still being edited in the same edit session.
       if (editRef.current !== edit) return false;
-      textWriteRevision.current += 1;
-      setText(draft);
+      commitText(draft);
       setEditing(false);
       editRef.current = null;
       setDraft(null);
@@ -335,11 +219,10 @@ export function FilePreviewInspector({
   const readingDocument = browsing && (
     (kind === "markdown" && tab === "preview") || (kind === "text" && !data.language)
   );
-  const canCompare = Boolean(data.artifactId && (data.version ?? 0) > 1);
+  const { canCompare, version } = filePreviewVersion(data);
   const canOpen = showOpenExternally && kind !== "html" && !data.sha256;
   const canReveal = data.root === "workspace";
   const canDownload = canReveal && !data.sha256;
-  const version = data.sha256 ? (data.version ? `v${data.version}` : data.sha256.slice(0, 8)) : undefined;
   const versionLabel = version ? t(data.versionSource === "latest" ? "filePreview.latestPublishedVersion" : "filePreview.publishedVersion", { version }) : undefined;
   const viewLabel = (view: "preview" | "code") => t(view === "preview" ? "filePreview.tabs.preview" : "filePreview.tabs.code");
 
@@ -369,7 +252,7 @@ export function FilePreviewInspector({
         ))}
         {(showHistory || showDiff) && (
           <button type="button" className="preview-action min-w-0 px-2"
-            onClick={() => { setShowHistory(false); setShowDiff(false); }}>
+            onClick={() => setVersionPanel(null)}>
             <Icon icon={showHistory ? History : GitCompare} className="shrink-0" />
             <span className="truncate">{t(showHistory ? "filePreview.versionHistory" : "diff.comparePrevious")}</span>
             <span className="shrink-0 text-accent">{t("inspector.backToPreview")}</span>
@@ -409,9 +292,9 @@ export function FilePreviewInspector({
               )}
               <DropdownMenuGroup title={compactHeader && versionLabel ? versionLabel : t("inspector.versionActions")}>
                 <DropdownMenuItem icon={<Icon icon={History} />} label={t("filePreview.versionHistory")} aria-current={showHistory || undefined}
-                  onClick={() => { setShowDiff(false); setShowHistory(true); }} />
+                  onClick={() => setVersionPanel("history")} />
                 {canCompare && <DropdownMenuItem icon={<Icon icon={GitCompare} />} label={t("diff.comparePrevious")} aria-current={showDiff || undefined}
-                  onClick={() => { setShowHistory(false); setShowDiff(true); }} />}
+                  onClick={() => setVersionPanel("diff")} />}
               </DropdownMenuGroup>
               {browsing && narrow && supportsTextScale && (
                 <DropdownMenuGroup title={t("inspector.zoomLevel", { percent: `${Math.round(textScale * 100)}%` })}>
@@ -428,10 +311,7 @@ export function FilePreviewInspector({
 
       <div data-preview-viewport ref={scrollRef} onScroll={onScroll} className={cn("min-h-0 flex-1 overflow-auto", readingDocument ? "bg-bg" : "bg-surface")}>
         <div className="h-full min-h-full">
-        {showHistory && <ProvenancePanel path={data.path} language={data.language} cwd={cwd} />}
-        {showDiff && data.artifactId && (
-          <ArtifactDiffPanel cwd={cwd} artifactId={data.artifactId} toVersion={data.version ?? 0} root={data.root} path={data.path} />
-        )}
+        {versionPanel && <FilePreviewVersionPanel mode={versionPanel} data={data} cwd={cwd} />}
         {!showHistory && !showDiff && editing && draft !== null && (
           <div className="flex h-full flex-col">
             <textarea

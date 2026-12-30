@@ -69,12 +69,9 @@ it
       (cwd, owner) => kernels.shutdownOwner(cwd, owner),
       () => workerPresent,
     );
-    const jobs = new JobCoordinator(
-      { environment: async () => ({ PATH: "/usr/bin:/bin" }) },
-      {},
-      executions,
-      new JobRepository(store),
-    );
+    const jobs = new JobCoordinator(new JobRepository(store), {
+      resolveExecutionEnvironment: async () => ({ variables: { PATH: "/usr/bin:/bin" } }),
+    });
     try {
       const [python, prefix] = execFileSync(
         process.env.PI_SCIENCE_SANDBOX_PYTHON ?? "python3",
@@ -96,7 +93,10 @@ it
         revision_id: "test-revision",
         environment_id: "test-environment",
       };
-      const binding = { ensure: async () => environment, binding: async () => environment };
+      const binding = {
+        resolveExecutionEnvironment: async () => ({ status: environment }),
+        binding: async () => environment,
+      };
       registerNotebookRoutes(app, notebookService, token);
       registerKernelExecutionRoutes(
         app,
@@ -404,7 +404,7 @@ it
         const manifest = manifests.find(
           ({ artifact_id }) => artifact_id === record.artifacts[0]!.artifact_id,
         )!;
-        const frozen = await resolveArtifactContent(cwd, manifest.path, manifest.sha256);
+        const frozen = await resolveArtifactContent(cwd, manifest);
         try {
           expect(await frozen.handle.readFile("utf8")).toBe(expected);
         } finally {

@@ -1,3 +1,4 @@
+import type { EnvironmentRevision } from "../workspace/environment-registry.js";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -65,48 +66,20 @@ describe("NotebookService", () => {
     await mkdir(bin, { recursive: true });
     await writeFile(python, "#!/bin/sh\nexit 0\n", "utf8");
     await chmod(python, 0o755);
-    const registryPath = join(cwd, ".pi-science", "environments", "registry.json");
-    await mkdir(join(cwd, ".pi-science", "environments"), { recursive: true });
-    await writeFile(
-      registryPath,
-      JSON.stringify({
-        schema_version: 1,
-        revisions: [
-          {
-            environment_id: "env_python",
-            revision_id: "rev_python",
-            name: "python",
-            display_name: "Python",
-            language: "python",
-            status: "ready",
-            prefix,
-            packages: ["python=3.12", "pip"],
-            platform: `${process.platform}-${process.arch}`,
-            created_at: new Date().toISOString(),
-          },
-        ],
-      }),
-      "utf8",
-    );
-    await writeFile(
-      join(cwd, ".pi-science", "environment.json"),
-      JSON.stringify({
-        schema_version: 1,
-        environment_id: "env_python",
-        revision_id: "rev_python",
-        bound_at: new Date().toISOString(),
-      }),
-      "utf8",
-    );
-
+    const revision: EnvironmentRevision = {
+      environment_id: "env_python",
+      revision_id: "rev_python",
+      name: "python",
+      display_name: "Python",
+      language: "python",
+      status: "ready",
+      prefix,
+      packages: ["python=3.12", "pip"],
+      platform: `${process.platform}-${process.arch}`,
+      created_at: new Date().toISOString(),
+    };
     const installPackages = vi.fn(async () => {
-      const registry = JSON.parse(await readFile(registryPath, "utf8")) as {
-        revisions: Array<{ packages: string[] }>;
-      };
-      const revision = registry.revisions[0];
-      if (!revision) throw new Error("test registry is empty");
       revision.packages.push("ipykernel");
-      await writeFile(registryPath, JSON.stringify(registry), "utf8");
       return {
         ready: true,
         workspace: cwd,
@@ -125,7 +98,16 @@ describe("NotebookService", () => {
     });
     const service = new NotebookService({
       configPath: (name) => join(cwd, ".pi-science", name),
-      environments: { installPackages },
+      environments: {
+        installPackages,
+        list: async () => [revision],
+        binding: async () => ({
+          schema_version: 1,
+          environment_id: revision.environment_id,
+          revision_id: revision.revision_id,
+          bound_at: revision.created_at,
+        }),
+      },
     });
 
     const installKernelspec = (
@@ -162,41 +144,31 @@ describe("NotebookService", () => {
     await mkdir(join(cwd, ".pi-science", "environments"), { recursive: true });
     await mkdir(prefix, { recursive: true });
     await writeFile(python, "", "utf8");
-    await writeFile(
-      join(cwd, ".pi-science", "environments", "registry.json"),
-      JSON.stringify({
-        schema_version: 1,
-        revisions: [
-          {
-            environment_id: "env_python",
-            revision_id: "rev_windows_root",
-            name: "python",
-            display_name: "Python",
-            language: "python",
-            status: "ready",
-            prefix,
-            packages: ["python=3.12", "pip", "ipykernel"],
-            platform: "win32-x64",
-            created_at: new Date().toISOString(),
-          },
-        ],
-      }),
-      "utf8",
-    );
-    await writeFile(
-      join(cwd, ".pi-science", "environment.json"),
-      JSON.stringify({
-        schema_version: 1,
-        environment_id: "env_python",
-        revision_id: "rev_windows_root",
-        bound_at: new Date().toISOString(),
-      }),
-      "utf8",
-    );
-
+    const revision: EnvironmentRevision = {
+      environment_id: "env_python",
+      revision_id: "rev_windows_root",
+      name: "python",
+      display_name: "Python",
+      language: "python",
+      status: "ready",
+      prefix,
+      packages: ["python=3.12", "pip", "ipykernel"],
+      platform: "win32-x64",
+      created_at: new Date().toISOString(),
+    };
     const service = new NotebookService({
       configPath: (name) => join(cwd, ".pi-science", name),
       platform: "win32",
+      environments: {
+        installPackages: vi.fn(),
+        list: async () => [revision],
+        binding: async () => ({
+          schema_version: 1,
+          environment_id: revision.environment_id,
+          revision_id: revision.revision_id,
+          bound_at: revision.created_at,
+        }),
+      },
     });
     const installKernelspec = (
       service as unknown as { installProjectKernelspec: (workspace: string) => Promise<void> }

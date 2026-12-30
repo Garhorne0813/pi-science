@@ -1,55 +1,19 @@
-import type { NetworkTransport } from "./network-grant-state.js";
 import { sessionPolicy } from "./session-approval.js";
-import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
-import { canonicalDirectory } from "./path-policy.js";
+import { canonicalDirectory, identifyPolicy, type SandboxPolicy } from "./policy-primitives.js";
 import { scanSandboxPaths } from "./filesystem-scan.js";
 import { runtimeReadPolicy, runtimeReadPolicyId } from "./read-grants.js";
 
-export { canonicalDirectory, isSensitiveWorkspaceName, isWithin } from "./path-policy.js";
+export {
+  canonicalDirectory,
+  identifyPolicy,
+  isSensitiveWorkspaceName,
+  isWithin,
+  type SandboxPolicy,
+} from "./policy-primitives.js";
 import { applySandboxProfile, type SandboxProfile } from "./profiles.js";
 
-/** Internal server policy. Never deserialize this type from tool/HTTP parameters. */
-export interface SandboxPolicy {
-  id: string;
-  mode: "required" | "trusted-host";
-  scope: "workspace" | "confined" | "candidate";
-  cwd: string;
-  readPaths: string[];
-  writePaths: string[];
-  denyPaths: string[];
-  writeDenyPaths?: string[];
-  network:
-    | { mode: "none" }
-    | {
-        mode: "allowlist";
-        allowedDomains: string[];
-        httpsOnlyDomains?: string[];
-        httpOnlyDomains?: string[];
-        preset?: "shared-analysis";
-        deniedDomains: string[];
-        urlRules?: Array<{
-          host: string;
-          port: number;
-          transport: NetworkTransport;
-          decision: "allow" | "deny";
-        }>;
-      };
-  profile?: SandboxProfile;
-  profilePolicyId?: string;
-  hostGrantRevision?: { file: string; revision: number };
-  environmentRevision?: string;
-  operatorReadPolicyId?: string;
-  owner?: string;
-  approval?: { sessionId: string; revision: number };
-  executionGrant?: {
-    id: string;
-    sources: Array<{ path: string; sha256: string }>;
-    deadline: number;
-    budget: { path: string; nodeId: string; ownerHash: string };
-  };
-}
 export async function workspacePolicy(
   cwd: string,
   environmentRevision?: string,
@@ -77,13 +41,6 @@ export async function workspacePolicy(
       sessionId,
     ),
   );
-}
-export function identifyPolicy(policy: Omit<SandboxPolicy, "id">): SandboxPolicy {
-  const { id: _oldId, ...content } = policy as SandboxPolicy;
-  return Object.freeze({
-    ...content,
-    id: createHash("sha256").update(JSON.stringify(content)).digest("hex"),
-  });
 }
 /** Only the service operator's environment selects host execution. Absence means fail closed. */
 export function operatorExecutionMode(): SandboxPolicy["mode"] {

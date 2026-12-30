@@ -1,5 +1,7 @@
+import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
+import { JobRepository } from "../../storage/sqlite/repositories/job-repository.js";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
@@ -15,17 +17,23 @@ import {
 } from "./job-coordinator.js";
 
 const cleanup: string[] = [];
+let store: InMemorySqliteStateStore;
+let repository: JobRepository;
 const jobs: JobCoordinator[] = [];
 const TERMINAL: JobStatus[] = ["succeeded", "failed", "cancelled", "timed_out"];
 // Lifecycle fixtures exercise the host backend. Required-mode jobs have real
 // isolation acceptance in platform-acceptance.test.ts.
 beforeEach(async () => {
+  store = new InMemorySqliteStateStore();
+  repository = new JobRepository(store);
+  await store.start();
   vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "trusted-host");
   vi.stubEnv("PI_SCIENCE_HOME", await workspace());
 });
 
 afterEach(async () => {
   await Promise.allSettled(jobs.splice(0).map((coordinator) => coordinator.shutdown()));
+  await store.close();
   await Promise.all(
     cleanup
       .splice(0)
@@ -42,9 +50,13 @@ async function workspace(): Promise<string> {
 
 function jobCoordinator(
   environment: NodeJS.ProcessEnv = { ...process.env },
-  hooks: ConstructorParameters<typeof JobCoordinator>[1] = {},
+  hooks: ConstructorParameters<typeof JobCoordinator>[2] = {},
 ): JobCoordinator {
-  const coordinator = new JobCoordinator({ environment: async () => ({ ...environment }) }, hooks);
+  const coordinator = new JobCoordinator(
+    repository,
+    { resolveExecutionEnvironment: async () => ({ variables: { ...environment } }) },
+    hooks,
+  );
   jobs.push(coordinator);
   return coordinator;
 }
@@ -71,12 +83,7 @@ async function writeStoredJob(
     requirement: {},
     ...(ownership ? { ownership } : {}),
   };
-  await mkdir(join(cwd, ".pi-science", "jobs"), { recursive: true });
-  await writeFile(
-    join(cwd, ".pi-science", "jobs", `${jobId}.json`),
-    `${JSON.stringify(record, null, 2)}\n`,
-    "utf8",
-  );
+  await repository.save(record);
 }
 
 const terminal = (record: JobRecord | null) => Boolean(record && TERMINAL.includes(record.status));
@@ -254,8 +261,8 @@ describe("job coordinator", () => {
   });
 
   it("uses the workspace-bound environment revision and package set for capabilities", async () => {
-    const coordinator = new JobCoordinator({
-      environment: async () => ({ PATH: "" }),
+    const coordinator = new JobCoordinator(repository, {
+      resolveExecutionEnvironment: async () => ({ variables: { PATH: "" } }),
       status: async () => ({
         ready: true,
         workspace: "/tmp/pi-science-capabilities",
@@ -301,9 +308,7 @@ describe("job coordinator", () => {
     expect(healed?.ended_at).toBeTruthy();
     expect(healed?.stderr).toContain("earlier stderr");
     expect(healed?.stderr).toContain("orphaned by a server restart");
-    const persisted = JSON.parse(
-      await readFile(join(cwd, ".pi-science", "jobs", "job_orphan0000000000.json"), "utf8"),
-    ) as JobRecord;
+    const persisted = (await repository.get(cwd, "job_orphan0000000000"))!;
     expect(persisted.status).toBe("failed");
     expect(await coordinator.hasActive(cwd)).toBe(false);
   });
@@ -589,10 +594,9 @@ describe("job coordinator", () => {
     // The in-process ownership token still proves the owner is live, so simulate
     // a replacement process by expiring the durable owner directly.
     if (ownership) ownership.token = "lost-owner-token";
-    const path = join(cwd, ".pi-science", "jobs", `${submitted.job_id}.json`);
-    const stored = JSON.parse(await readFile(path, "utf8")) as JobRecord;
+    const stored = (await repository.get(cwd, submitted.job_id))!;
     if (stored.ownership) stored.ownership.token = "lost-owner-token";
-    await writeFile(path, `${JSON.stringify(stored, null, 2)}\n`, "utf8");
+    await repository.save(stored);
     try {
       expect((await observer.get(cwd, submitted.job_id))?.status).toBe("failed");
     } finally {
@@ -617,9 +621,7 @@ describe("job coordinator", () => {
     });
     const initialLease = Date.parse(submitted.ownership!.lease_expires_at);
     await waitFor(async () => {
-      const stored = JSON.parse(
-        await readFile(join(cwd, ".pi-science", "jobs", `${submitted.job_id}.json`), "utf8"),
-      ) as JobRecord;
+      const stored = (await repository.get(cwd, submitted.job_id))!;
       return Date.parse(stored.ownership?.lease_expires_at ?? "") > initialLease;
     }, Boolean);
     expect((await waitFor(() => coordinator.get(cwd, submitted.job_id), terminal))?.status).toBe(
@@ -1519,44 +1521,6 @@ describe("job coordinator", () => {
 });
 
 describe("job projection recovery and admission", () => {
-  it("repairs a durable terminal job after projection failure and coordinator restart", async () => {
-    vi.stubEnv("PI_SCIENCE_HOME", await workspace());
-    vi.stubEnv("PI_SCIENCE_SQLITE_STATE", "0");
-    const cwd = await workspace();
-    const { ExecutionRepository } = await import("../executions/execution-repository.js");
-    const executions = new ExecutionRepository();
-    const failure = vi
-      .spyOn(executions, "finish")
-      .mockRejectedValue(new Error("injected storage failure"));
-    const owner = new JobCoordinator(
-      { environment: async () => ({ ...process.env }) },
-      {},
-      executions,
-    );
-    jobs.push(owner);
-    const log = vi.fn();
-    owner.configureLogging(log);
-    const submitted = await owner.submit(cwd, {
-      command: [process.execPath, "-e", "process.stdout.write('done')"],
-    });
-    await owner.shutdown();
-    const stored = JSON.parse(
-      await readFile(join(cwd, ".pi-science", "jobs", `${submitted.job_id}.json`), "utf8"),
-    ) as JobRecord;
-    expect(terminal(stored)).toBe(true);
-    expect(log).toHaveBeenCalled();
-    expect((await executions.get(cwd, submitted.execution_id!))?.status).toBe("running");
-    failure.mockRestore();
-    const reopened = new JobCoordinator(
-      { environment: async () => ({ ...process.env }) },
-      {},
-      new ExecutionRepository(),
-    );
-    jobs.push(reopened);
-    await reopened.startReconciliation(async () => []);
-    expect((await executions.get(cwd, submitted.execution_id!))?.status).toBe(stored.status);
-  });
-
   it("deduplicates concurrent submissions durably and rejects changed content", async () => {
     const cwd = await workspace();
     const first = jobCoordinator();

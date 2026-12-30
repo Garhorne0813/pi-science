@@ -9,11 +9,11 @@ import {
   fullTextSnapshot,
   fullTextSnapshotPath,
   fetchFullTextSnapshot,
-  snapshotIdOf,
+  readRecordedCitationSnapshot,
   type FullTextDeps,
-  type FullTextRef,
   type FullTextSnapshot,
 } from "./citation-fulltext.js";
+import { snapshotIdOf, type FullTextRef } from "./citation-source.js";
 
 const workspaces: string[] = [];
 /** Every fixture request is local, so no domain needs a real throttle wait. */
@@ -730,4 +730,43 @@ describe("citation full text outbound policy", () => {
     expect(snapshot.state).toBe("download_failed");
     expect(snapshot.note).toContain("size limit");
   });
+});
+
+it("resolves stored citation evidence only for the cited version and bytes", async () => {
+  const cwd = await makeWorkspace();
+  const ref = arxivRef("2");
+  const snapshot: FullTextSnapshot = {
+    ...ref,
+    state: "available",
+    note: null,
+    provider: "arxiv_html",
+    url: "https://arxiv.org/html/2401.12345v2",
+    retrieved_at: null,
+    content_sha256: "a".repeat(64),
+    license: null,
+    sections: [],
+    passages: [],
+  };
+  const snapshotId = snapshotIdOf(snapshot)!;
+  const { fullTextVersionPath } = await import("./citation-fulltext.js");
+  await writeJsonAtomic(fullTextVersionPath(cwd, ref.kind, ref.id, snapshotId), snapshot);
+  expect(await readRecordedCitationSnapshot(cwd, ref, snapshotId)).toMatchObject({
+    requested_version: "2",
+    content_sha256: snapshot.content_sha256,
+  });
+  expect(await readRecordedCitationSnapshot(cwd, arxivRef("1"), snapshotId)).toBeNull();
+  const { resolveWorkspaceEvidence } = await import("../../research-evidence/resolver.js");
+  const dependencies = {
+    sessions: { findPath: vi.fn(), messages: vi.fn() },
+    executions: { get: vi.fn() },
+  };
+  const source = { kind: "citation" as const, locator: "arxiv:2401.12345v2", version: snapshotId };
+  await expect(
+    resolveWorkspaceEvidence(cwd, source, dependencies, { requirePinned: false }),
+  ).resolves.toMatchObject({ version: snapshotId, digest: snapshot.content_sha256 });
+  await expect(
+    resolveWorkspaceEvidence(cwd, { ...source, digest: "b".repeat(64) }, dependencies, {
+      requirePinned: true,
+    }),
+  ).rejects.toThrow("Citation source digest changed");
 });

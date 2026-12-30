@@ -9,84 +9,27 @@ import { pinnedFileInspector, previewKindForName } from "../../lib/artifacts";
 import { preloadTablePreview } from "../inspector/table-preview-loader";
 import { useLightweightPreview } from "../inspector/use-lightweight-preview";
 import { absoluteWorkspacePath } from "../../lib/files/workspace-path";
-import { SIDEBAR_FILE_LIMIT, downloadWorkspaceFile, sortFileEntries, subscribeWorkspaceFileEvents, workspaceFiles, type WorkspaceGitLineStats } from "../../lib/workspace";
-import { baseName, createDraft, editErrorFor, parentDir, planCommit, projectEditRows, renameDraft, type EditRow, type FileKind, type InlineEditDraft } from "../../lib/workspace/inline-file-edit";
+import { SIDEBAR_FILE_LIMIT, subscribeWorkspaceFileEvents, workspaceFiles } from "../../lib/workspace";
+import { createDraft, parentDir, projectEditRows, renameDraft, type EditRow, type FileKind, type InlineEditDraft } from "../../lib/workspace/inline-file-edit";
 import { useFeedback } from "../feedback/feedback-context";
 import { ErrorState } from "../ui/controls";
 import { iconForFile } from "../files/file-icon";
 import { InlineNameInput } from "../files/InlineNameInput";
-import { refreshInspectorAfterRename } from "../files/refresh-inspector-after-rename";
-import { FileContextMenu, type ContextPoint, type FileListEntry } from "./FileContextMenu";
+import { FileContextMenu, type ContextPoint } from "./FileContextMenu";
+import type { FileListEntry } from "../../lib/workspace/workspace-files";
+import { useWorkspaceGitStatus, gitStatusMarker, gitStatusLabelKey } from "./use-workspace-git-status";
+import { useWorkspaceFileSearch } from "./use-workspace-file-search";
 import { useRuntimeStore } from "../../lib/agent-runtime";
 import { Icon } from "../ui/Icon";
-import { ApiError, apiRequest } from "../../lib/client/api";
 import { writeWorkspaceReferenceDrag } from "../../lib/files";
 import { FileTreeSticky } from "./FileTreeSticky";
 import { activeFileTreeGroup, indexFileTree, isTreeDescendant, projectStickyRows, treeRowKey } from "./file-tree-layout";
 import { MAX_ANIMATED_TREE_ROWS, projectFileTreeMotion, useFileTreeMotion, type FileTreeRenderRow } from "./use-file-tree-motion";
 
-interface DirState { entries: FileListEntry[]; loading: boolean; error: string | null }
-interface TreeEntry extends FileListEntry { depth: number; displayName?: string; compactRootPath?: string }
+import { useFileTreeUpload } from "./use-file-tree-upload";
+import { useFileTreeOperations } from "./use-file-tree-operations";
+import { projectFileTree, type DirState, type TreeEntry } from "./file-tree-projection";
 
-function gitStatusPriority(status: string): number {
-  if (status.includes("U")) return 5;
-  if (status.includes("D")) return 4;
-  if (status.includes("M") || status.includes("R")) return 3;
-  if (status.includes("A") || status === "??") return 2;
-  return 1;
-}
-
-function buildGitStatusIndex(statuses: Record<string, string>): Map<string, string> {
-  const index = new Map<string, string>();
-  const add = (path: string, status: string) => {
-    const current = index.get(path);
-    if (!current || gitStatusPriority(status) > gitStatusPriority(current)) index.set(path, status);
-  };
-  for (const [path, status] of Object.entries(statuses)) {
-    add(path, status);
-    let directory = parentDir(path);
-    while (directory) {
-      add(directory, status);
-      directory = parentDir(directory);
-    }
-  }
-  return index;
-}
-
-function buildGitStatsIndex(stats: Record<string, WorkspaceGitLineStats>): Map<string, WorkspaceGitLineStats> {
-  const index = new Map<string, WorkspaceGitLineStats>();
-  const add = (path: string, value: WorkspaceGitLineStats) => {
-    const current = index.get(path) ?? { additions: 0, deletions: 0 };
-    index.set(path, {
-      additions: current.additions + value.additions,
-      deletions: current.deletions + value.deletions,
-    });
-  };
-  for (const [path, value] of Object.entries(stats)) {
-    add(path, value);
-    let directory = parentDir(path);
-    while (directory) {
-      add(directory, value);
-      directory = parentDir(directory);
-    }
-  }
-  return index;
-}
-
-function gitStatusMarker(status: string): string {
-  if (status === "??") return "?";
-  return status.split("").find((character) => character !== " ") ?? "M";
-}
-
-function gitStatusLabelKey(status: string): string {
-  if (status === "??") return "files.gitUntracked";
-  if (status.includes("U")) return "files.gitConflicted";
-  if (status.includes("D")) return "files.gitDeleted";
-  if (status.includes("R")) return "files.gitRenamed";
-  if (status.includes("M")) return "files.gitModified";
-  if (status.includes("A")) return "files.gitAdded";
-  return "files.gitChanged";
-}
 const FILE_BROWSER_MIN_HEIGHT = 112;
 const FILE_BROWSER_MAX_HEIGHT = 560;
 const SIDEBAR_FIXED_CONTENT_HEIGHT = 240;
@@ -114,7 +57,7 @@ export function FileBrowser({
   conversationKey?: string | null;
 }) {
   const { t } = useTranslation();
-  const { confirm, toast } = useFeedback();
+  const { toast } = useFeedback();
   const coarsePointer = useMediaQuery("(pointer: coarse)", false);
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)", false);
   const lightweight = useLightweightPreview();
@@ -128,10 +71,7 @@ export function FileBrowser({
   const updateDraft = (next: InlineEditDraft | null) => { draftRef.current = next; setDraft(next); };
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [searchError, setSearchError] = useState<string | null>(null);
-  const [searchAttempt, setSearchAttempt] = useState(0);
   const [readyCwd, setReadyCwd] = useState<string | null>(null);
-  const [gitRefresh, setGitRefresh] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const visible = embedded || expanded;
   const shouldPoll = active && visible;
@@ -183,17 +123,8 @@ export function FileBrowser({
 
   const [dropTarget, setDropTarget] = useState<{ path: string; valid: boolean } | null>(null);
   const [hoveredPath, setHoveredPath] = useState<string | null>(null);
-  const [uploadStatus, setUploadStatus] = useState("");
-  const [uploading, setUploading] = useState(false);
-  const uploadRef = useRef<AbortController | null>(null);
   const recentRootPathsRef = useRef<string[]>([]);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchResults, setSearchResults] = useState<FileListEntry[]>([]);
-  const [searchLoading, setSearchLoading] = useState(false);
   const [watchConnected, setWatchConnected] = useState(false);
-  const [gitStatuses, setGitStatuses] = useState<Record<string, string>>({});
-  const [gitStats, setGitStats] = useState<Record<string, WorkspaceGitLineStats>>({});
-  const [gitRepository, setGitRepository] = useState(false);
   const [changedOnly, setChangedOnly] = useState(false);
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
   // A row can be outside the Virtuoso window when Home/End or reveal asks for
@@ -239,9 +170,10 @@ export function FileBrowser({
   }, [cwd]);
 
   const [locatedPath, setLocatedPath] = useState<string | null>(null);
-  const gitStatusIndex = useMemo(() => buildGitStatusIndex(gitStatuses), [gitStatuses]);
-  const gitStatsIndex = useMemo(() => buildGitStatsIndex(gitStats), [gitStats]);
-  const normalizedSearch = searchQuery.trim();
+  const { gitRepository, gitStatusIndex, gitStatsIndex, refreshGitStatus } =
+    useWorkspaceGitStatus(cwd, fullTreeMode && shouldPoll && readyCwd === cwd);
+  const { searchQuery, setSearchQuery, normalizedSearch, searchResults, searchLoading, searchError, retrySearch } =
+    useWorkspaceFileSearch(cwd, fullTreeMode, t, toast);
   const motionEnabled = visible && active && !reducedMotion && !normalizedSearch;
   const motionIdentity = useMemo(
     () => ({ cwd, mode, changedOnly, fileType, normalizedSearch, motionEnabled }),
@@ -254,23 +186,12 @@ export function FileBrowser({
 
   useEffect(() => {
     setDropTarget(null);
-    setUploadStatus("");
-    setUploading(false);
-    setSearchQuery("");
-    setSearchResults([]);
-    setGitStatuses({});
-    setGitStats({});
-    setGitRepository(false);
     setChangedOnly(false);
     setFocusedPath(null);
     setLocatedPath(null);
     setRevealPath(null);
     pendingRowFocusRef.current = null;
     recentRootPathsRef.current = [];
-    return () => {
-      uploadRef.current?.abort();
-      uploadRef.current = null;
-    };
   }, [cwd]);
 
   useEffect(() => {
@@ -406,14 +327,14 @@ export function FileBrowser({
     } finally {
       if (token === requestTokenRef.current && !signal?.aborted) {
         setReadyCwd(cwd);
-        if (refreshGit) setGitRefresh((revision) => revision + 1);
+        if (refreshGit) refreshGitStatus();
       }
       if (!quiet && token === visibleLoadTokenRef.current) {
         visibleLoadTokenRef.current = null;
         setLoading(false);
       }
     }
-  }, [cwd, fullTreeMode, t, toast]);
+  }, [cwd, fullTreeMode, refreshGitStatus, t, toast]);
 
   useLayoutEffect(() => () => {
     requestTokenRef.current += 1;
@@ -427,7 +348,6 @@ export function FileBrowser({
     requestTokenRef.current += 1;
     setReadyCwd(null);
     setLoadError(null);
-    setSearchError(null);
     openFoldersRef.current = new Set();
     setOpenFolders(new Set());
     setFolderStates(new Map());
@@ -440,27 +360,6 @@ export function FileBrowser({
     void loadFiles(controller.signal, false, true);
     return () => controller.abort();
   }, [shouldPoll, fileRevision, loadFiles]);
-
-  const loadGitStatus = useCallback(async (signal?: AbortSignal) => {
-    if (!fullTreeMode) return;
-    try {
-      const status = await workspaceFiles.gitStatus(cwd, signal);
-      if (!signal?.aborted) {
-        setGitRepository(status.repository);
-        setGitStatuses(status.repository ? status.entries : {});
-        setGitStats(status.repository ? status.stats : {});
-      }
-    } catch {
-      // Keep the previous badges until a fresh response is available.
-    }
-  }, [cwd, fullTreeMode]);
-
-  useEffect(() => {
-    if (!shouldPoll || readyCwd !== cwd) return;
-    const controller = new AbortController();
-    void loadGitStatus(controller.signal);
-    return () => controller.abort();
-  }, [cwd, gitRefresh, loadGitStatus, readyCwd, shouldPoll]);
 
   useEffect(() => {
     if (!shouldPoll || readyCwd !== cwd) return;
@@ -503,40 +402,6 @@ export function FileBrowser({
     }, watchConnected ? 30_000 : 2_000);
     return () => window.clearInterval(id);
   }, [shouldPoll, loadFiles, watchConnected]);
-
-  useEffect(() => {
-    if (!fullTreeMode || !normalizedSearch) {
-      setSearchResults([]);
-      setSearchLoading(false);
-      setSearchError(null);
-      return;
-    }
-    const controller = new AbortController();
-    // Treat the debounce window as loading; otherwise an empty result flashes
-    // before the search has actually run.
-    setSearchLoading(true);
-    setSearchError(null);
-    const timer = window.setTimeout(() => {
-      void workspaceFiles.search(cwd, normalizedSearch, controller.signal)
-        .then((results) => {
-          if (controller.signal.aborted) return;
-          setSearchResults(results);
-          setSearchError(null);
-        })
-        .catch((error) => {
-          if (controller.signal.aborted) return;
-          const message = error instanceof Error ? error.message : t("files.searchError");
-          // The previous query's rows no longer describe this search.
-          setSearchResults([]);
-          setSearchError(message);
-          toast(message, "error");
-        })
-        .finally(() => { if (!controller.signal.aborted) setSearchLoading(false); });
-    }, 200);
-    return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [cwd, normalizedSearch, fullTreeMode, searchAttempt, t, toast]);
-
-  const retrySearch = () => setSearchAttempt((attempt) => attempt + 1);
 
   const handleClick = (entry: TreeEntry) => {
     if (entry.isDir) {
@@ -589,7 +454,7 @@ export function FileBrowser({
       return next;
     });
     if (folderSequence.current === version) setRevealPath(targetPath);
-  }, [cwd, resetMotion, t]);
+  }, [cwd, resetMotion, setSearchQuery, t]);
 
   const revealFolder = (dirPath: string) => revealTreePath(dirPath, true);
 
@@ -690,47 +555,10 @@ export function FileBrowser({
     }
   };
 
-  const folderEntries = useMemo(() => {
-    const seen = new Set<string>();
-    const visibleItems = (items: FileListEntry[]) => items.filter((entry) =>
-      (fileType === "all" || entry.isDir || entry.name.toLowerCase().endsWith(".ipynb"))
-      && (!changedOnly || gitStatusIndex.has(entry.path)));
-    const build = (items: FileListEntry[], depth: number): TreeEntry[] => {
-      const row: TreeEntry[] = [];
-      // Directories first in each level; sorting the flattened result would break nesting.
-      for (const entry of sortFileEntries(visibleItems(items))) {
-        if (seen.has(entry.path)) continue;
-        seen.add(entry.path);
-        let displayed = entry;
-        let displayName = entry.name;
-        if (fullTreeMode && entry.isDir && openFolders.has(entry.path)) {
-          for (let compactDepth = 0; compactDepth < 12; compactDepth += 1) {
-            const state = folderStates.get(displayed.path);
-            const children = state && !state.loading && !state.error ? visibleItems(state.entries) : [];
-            const child = children.length === 1 && children[0]?.isDir && openFolders.has(children[0].path) ? children[0] : null;
-            if (!child) break;
-            seen.add(child.path);
-            displayed = child;
-            displayName += `/${child.name}`;
-          }
-        }
-        row.push({ ...displayed, depth, displayName, compactRootPath: displayed.path === entry.path ? undefined : entry.path });
-        if (displayed.isDir && openFolders.has(displayed.path)) {
-          const state = folderStates.get(displayed.path);
-          if (state && !state.loading && !state.error) row.push(...build(state.entries, depth + 1));
-        }
-      }
-      return row;
-    };
-    return build(entries, 0);
-  }, [changedOnly, entries, fileType, folderStates, gitStatusIndex, openFolders, fullTreeMode]);
-
-  const displayedEntries = useMemo(() => normalizedSearch
-    ? searchResults
-      .filter((entry) => (fileType === "all" || entry.isDir || entry.name.toLowerCase().endsWith(".ipynb"))
-        && (!changedOnly || gitStatusIndex.has(entry.path)))
-      .map((entry): TreeEntry => ({ ...entry, depth: 0 }))
-    : folderEntries, [changedOnly, fileType, folderEntries, gitStatusIndex, normalizedSearch, searchResults]);
+  const displayedEntries = useMemo(() => projectFileTree({
+    entries, fileType, folderStates, changedPaths: changedOnly ? gitStatusIndex : undefined,
+    openFolders, fullTreeMode, searchResults: normalizedSearch ? searchResults : undefined,
+  }), [changedOnly, entries, fileType, folderStates, fullTreeMode, gitStatusIndex, normalizedSearch, openFolders, searchResults]);
   displayedEntriesRef.current = displayedEntries;
   const logicalRows = useMemo(() => projectEditRows(displayedEntries, draft), [displayedEntries, draft]);
   const layout = useMemo(() => indexFileTree(displayedEntries), [displayedEntries]);
@@ -885,65 +713,22 @@ export function FileBrowser({
     void loadFiles(undefined, false, true);
   };
 
-  const uploadToDirectory = async (files: File[], directory: string, rejected: string[]) => {
-    const controller = new AbortController();
-    uploadRef.current = controller;
-    setUploading(true);
-    const failures = [...rejected];
-    const succeeded: string[] = [];
-    try {
-      for (const [index, file] of files.entries()) {
-        if (controller.signal.aborted) break;
-        setUploadStatus(t("files.uploadProgress", { current: index + 1, total: files.length, name: file.name }));
-        try {
-          // File.name should be a basename; never let a synthetic drop supply a path.
-          if (!file.name || /[/\\]/.test(file.name) || file.name === "." || file.name === "..") {
-            throw new Error(t("files.uploadInvalidName"));
-          }
-          const form = new FormData();
-          form.append("file", file);
-          await apiRequest(`/api/files/upload?${new URLSearchParams({ cwd, path: directory ? `${directory}/${file.name}` : file.name })}`, {
-            method: "POST", body: form, signal: controller.signal,
-            errorFallback: t("files.uploadError"),
-          });
-          succeeded.push(file.name);
-        } catch (error) {
-          if (controller.signal.aborted) break;
-          const reason = error instanceof ApiError && error.status === 409 ? t("files.uploadConflict")
-            : error instanceof ApiError && error.status === 413 ? t("files.uploadTooLarge")
-            : error instanceof Error ? error.message : t("files.uploadError");
-          failures.push(`${file.name}: ${reason}`);
-        }
+  const { uploadStatus, uploading, uploadToDirectory } = useFileTreeUpload(
+    cwd,
+    async (directory, names, signal) => {
+      if (directory) {
+        openFoldersRef.current = new Set([...openFoldersRef.current, directory]);
+        setOpenFolders(new Set(openFoldersRef.current));
+      } else {
+        const uploaded = new Set(names);
+        recentRootPathsRef.current = [
+          ...recentRootPathsRef.current.filter((path) => !uploaded.has(path)), ...uploaded,
+        ].slice(-SIDEBAR_FILE_LIMIT);
       }
-      // A batch refresh must not hold up the next upload or multiply queries by
-      // the number of files. Invalidate even if the workspace changed mid-batch.
-      if (succeeded.length) workspaceFiles.invalidate();
-      if (controller.signal.aborted) return;
-      if (succeeded.length) {
-        if (directory) {
-          openFoldersRef.current = new Set([...openFoldersRef.current, directory]);
-          setOpenFolders(new Set(openFoldersRef.current));
-        } else {
-          const uploaded = new Set(succeeded);
-          recentRootPathsRef.current = [
-            ...recentRootPathsRef.current.filter((path) => !uploaded.has(path)), ...uploaded,
-          ].slice(-SIDEBAR_FILE_LIMIT);
-        }
-        await loadFiles(controller.signal, true);
-      }
-      if (controller.signal.aborted) return;
-      const summary = t("files.uploadResult", { succeeded: succeeded.length, failed: failures.length });
-      const message = failures.length ? `${summary} ${failures.join("; ")}` : summary;
-      setUploadStatus(message);
-      toast(message, failures.length ? "error" : "success");
-    } finally {
-      if (uploadRef.current === controller) {
-        uploadRef.current = null;
-        setUploading(false);
-        setDropTarget(null);
-      }
-    }
-  };
+      await loadFiles(signal, true);
+    },
+    () => setDropTarget(null),
+  );
 
   // Delegate to rows so nested icons/text never change the target or flicker.
   // Only OS file drags are intercepted; text/links and internal drags pass through.
@@ -959,7 +744,7 @@ export function FileBrowser({
       return;
     }
     setDropTarget(null);
-    if (directory === null || uploadRef.current || !active) return;
+    if (directory === null || uploading || !active) return;
     const rejected: string[] = [];
     const files: File[] = [];
     const items = Array.from(event.dataTransfer.items ?? []).filter((item) => item.kind === "file");
@@ -1042,67 +827,13 @@ export function FileBrowser({
     setFolderStates((prev) => new Map([...prev].filter(([path]) => !within(path))));
   };
 
-  const commitDraft = async () => {
-    const current = draftRef.current;
-    if (!current || current.saving) return;
-    const plan = planCommit(current);
-    if (plan.kind === "cancel" || plan.kind === "unchanged") { updateDraft(null); return; }
-    if (plan.kind === "invalid") { updateDraft({ ...current, error: "invalid" }); return; }
-    const { mutation } = plan;
-    updateDraft({ ...current, saving: true, error: null });
-    try {
-      if (mutation.kind === "create-file") await workspaceFiles.createFile(cwd, mutation.target);
-      else if (mutation.kind === "create-folder") await workspaceFiles.mkdir(cwd, mutation.target, { exclusive: true });
-      else await workspaceFiles.rename(cwd, mutation.source, mutation.target);
-      updateDraft(null);
-      if (mutation.kind === "rename") { forgetSubtree(mutation.source); refreshInspectorAfterRename(mutation.source, mutation.target, cwd); }
-      // The root listing is capped, so pin the new path to keep it on screen.
-      if (parentDir(mutation.target) === "") recentRootPathsRef.current = [...recentRootPathsRef.current.filter((path) => path !== mutation.target), mutation.target].slice(-SIDEBAR_FILE_LIMIT);
-      await loadFiles();
-      if (mutation.kind === "create-file") {
-        toast(t("files.fileCreated", { name: baseName(mutation.target) }), "success");
-        void pinnedFileInspector(mutation.target, baseName(mutation.target), undefined, cwd).then((inspector) => openInspector(inspector));
-      } else if (mutation.kind === "create-folder") toast(t("files.folderCreated", { name: mutation.target }), "success");
-      else toast(t("files.renamed", { name: baseName(mutation.target) }), "success");
-    } catch (error) {
-      const errorKind = editErrorFor(error);
-      // A cancel during the request already cleared the draft; do not resurrect it.
-      if (draftRef.current) updateDraft({ ...current, saving: false, error: errorKind });
-      if (errorKind === "request") toast(error instanceof Error ? error.message : String(error), "error");
-    }
-  };
-
-  const revealEntry = async (entry: FileListEntry) => {
-    setContextMenu(null);
-    try {
-      await workspaceFiles.reveal(cwd, entry.path);
-    } catch (error) {
-      toast(error instanceof Error ? error.message : t("files.revealError"), "error");
-    }
-  };
-
-  const downloadEntry = async (entry: FileListEntry) => {
-    setContextMenu(null);
-    try {
-      await downloadWorkspaceFile(cwd, entry.path, entry.name);
-    } catch (error) {
-      toast(error instanceof Error ? error.message : t("files.downloadError"), "error");
-    }
-  };
-
-  const deleteEntry = async (entry: FileListEntry) => {
-    setContextMenu(null);
-    // Folder deletion removes the whole subtree; the confirmation names that.
-    const approved = await confirm({ title: entry.isDir ? t("files.deleteFolderTitle") : t("files.deleteFileTitle"), message: entry.isDir ? t("files.deleteFolderConfirm", { name: entry.name }) : t("files.deleteConfirm", { name: entry.name }), confirmLabel: t("common.delete"), destructive: true });
-    if (!approved) return;
-    try {
-      await workspaceFiles.remove(cwd, entry.path, { recursive: entry.isDir });
-      await loadFiles();
-      toast(t("files.deleted", { name: entry.name }), "success");
-    } catch (error) {
-      toast(error instanceof Error ? error.message : t("files.deleteError"), "error");
-    }
-  };
+  const { commitDraft, deleteEntry, downloadEntry, revealEntry } = useFileTreeOperations({
+    cwd, draftRef, updateDraft, forgetSubtree, refresh: loadFiles,
+    closeMenu: () => setContextMenu(null),
+    rememberRootPath: (path) => {
+      recentRootPathsRef.current = [...recentRootPathsRef.current.filter((recent) => recent !== path), path].slice(-SIDEBAR_FILE_LIMIT);
+    },
+  });
 
   const renderTreeRow = (item: EditRow<TreeEntry>, exiting: boolean) => {
     if (item.kind === "editor") return draft ? (

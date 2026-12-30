@@ -1,7 +1,9 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { InMemorySqliteStateStore } from "../../storage/sqlite/state-store.js";
+import { EnvironmentRepository } from "../../storage/sqlite/repositories/environment-repository.js";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { metadataRoot } from "../../storage/persistence.js";
 import {
   DEFAULT_PACKAGES,
@@ -13,6 +15,20 @@ import {
   workspaceEnvironmentVariables,
   type EnvironmentRevision,
 } from "./workspace-environment.js";
+
+let fixtureStore: InMemorySqliteStateStore;
+let repository: EnvironmentRepository;
+
+beforeEach(async () => {
+  fixtureStore = new InMemorySqliteStateStore();
+  await fixtureStore.start();
+  repository = new EnvironmentRepository(fixtureStore);
+});
+afterEach(() => fixtureStore.close());
+
+async function seedRevisions(revisions: EnvironmentRevision[]) {
+  for (const revision of revisions) await repository.upsert(revision);
+}
 
 describe("workspace environment platform defaults", () => {
   it("uses the Windows Python launcher name when no override is configured", () => {
@@ -134,7 +150,7 @@ describe("workspace environment package mutation", () => {
     const previous = process.env.PI_SCIENCE_ENVIRONMENT_PROVISION_TIMEOUT_MS;
     process.env.PI_SCIENCE_ENVIRONMENT_PROVISION_TIMEOUT_MS = "20";
     try {
-      const service = new WorkspaceEnvironmentService();
+      const service = new WorkspaceEnvironmentService(undefined, repository);
       const provision = vi.fn(() => new Promise<never>(() => undefined));
       (service as unknown as { provision: typeof provision }).provision = provision;
 
@@ -161,41 +177,34 @@ describe("workspace environment package mutation", () => {
     await mkdir(readyPrefix, { recursive: true });
     await writeFile(join(failedPrefix, "partial.txt"), "partial", "utf8");
     await mkdir(join(root, "environments"), { recursive: true });
-    await writeFile(
-      join(root, "environments", "registry.json"),
-      JSON.stringify({
-        schema_version: 1,
-        revisions: [
-          {
-            environment_id: "env_test",
-            revision_id: "rev_failed",
-            name: "failed",
-            display_name: "Failed",
-            language: "python",
-            status: "failed",
-            prefix: failedPrefix,
-            packages: [],
-            platform: "test",
-            created_at: new Date().toISOString(),
-            failure: { stage: "create", message: "failed" },
-          },
-          {
-            environment_id: "env_test",
-            revision_id: "rev_ready",
-            name: "ready",
-            display_name: "Ready",
-            language: "python",
-            status: "ready",
-            prefix: readyPrefix,
-            packages: [],
-            platform: "test",
-            created_at: new Date().toISOString(),
-          },
-        ],
-      }),
-      "utf8",
-    );
-    const service = new WorkspaceEnvironmentService();
+    await seedRevisions([
+      {
+        environment_id: "env_test",
+        revision_id: "rev_failed",
+        name: "failed",
+        display_name: "Failed",
+        language: "python",
+        status: "failed",
+        prefix: failedPrefix,
+        packages: [],
+        platform: "test",
+        created_at: new Date().toISOString(),
+        failure: { stage: "create", message: "failed" },
+      },
+      {
+        environment_id: "env_test",
+        revision_id: "rev_ready",
+        name: "ready",
+        display_name: "Ready",
+        language: "python",
+        status: "ready",
+        prefix: readyPrefix,
+        packages: [],
+        platform: "test",
+        created_at: new Date().toISOString(),
+      },
+    ]);
+    const service = new WorkspaceEnvironmentService(undefined, repository);
 
     await expect(service.deleteRevision("missing")).resolves.toBeNull();
     await expect(service.deleteRevision("rev_ready")).rejects.toThrow("Only failed or archived");
@@ -209,7 +218,7 @@ describe("workspace environment package mutation", () => {
   });
 
   it("rejects option-like package specs after trimming during create", async () => {
-    const service = new WorkspaceEnvironmentService();
+    const service = new WorkspaceEnvironmentService(undefined, repository);
     await expect(
       service.create({ name: "unsafe", packages: [" --file=/host/packages.txt"] }),
     ).rejects.toThrow("Package specs must not start with '-'");
@@ -218,7 +227,7 @@ describe("workspace environment package mutation", () => {
   it("rejects option-like package specs after trimming during install", async () => {
     const root = await mkdtemp(join(tmpdir(), "pi-science-env-package-validation-"));
     tempDirs.push(root);
-    const service = new WorkspaceEnvironmentService();
+    const service = new WorkspaceEnvironmentService(undefined, repository);
     await expect(
       service.installPackages(root, {
         manager: "conda",
@@ -247,28 +256,20 @@ describe("workspace environment package mutation", () => {
     await writeFile(newPython, "#!/bin/sh\nexit 0\n", "utf8");
     await chmod(newPython, 0o755);
     await mkdir(join(root, "environments"), { recursive: true });
-    const registryPath = join(root, "environments", "registry.json");
-    await writeFile(
-      registryPath,
-      JSON.stringify({
-        schema_version: 1,
-        revisions: [
-          {
-            environment_id: "env_test",
-            revision_id: "rev_old",
-            name: "test-env",
-            display_name: "Test Env",
-            language: "python",
-            status: "ready",
-            prefix,
-            packages: ["python=3.12", "pip"],
-            platform: `${process.platform}-${process.arch}`,
-            created_at: new Date().toISOString(),
-          },
-        ],
-      }),
-      "utf8",
-    );
+    await seedRevisions([
+      {
+        environment_id: "env_test",
+        revision_id: "rev_old",
+        name: "test-env",
+        display_name: "Test Env",
+        language: "python",
+        status: "ready",
+        prefix,
+        packages: ["python=3.12", "pip"],
+        platform: `${process.platform}-${process.arch}`,
+        created_at: new Date().toISOString(),
+      },
+    ]);
     await writeFile(
       join(workspace, ".pi-science", "environment.json"),
       JSON.stringify({
@@ -280,7 +281,7 @@ describe("workspace environment package mutation", () => {
       "utf8",
     );
 
-    const service = new WorkspaceEnvironmentService();
+    const service = new WorkspaceEnvironmentService(undefined, repository);
     const create = vi.spyOn(service, "create").mockImplementation(async () => {
       const revision = {
         environment_id: "env_test",
@@ -295,11 +296,7 @@ describe("workspace environment package mutation", () => {
         created_at: new Date().toISOString(),
         supersedes_revision_id: "rev_old",
       };
-      await writeFile(
-        registryPath,
-        JSON.stringify({ schema_version: 1, revisions: [revision] }),
-        "utf8",
-      );
+      await seedRevisions([revision]);
       return revision;
     });
 
@@ -357,12 +354,7 @@ describe("workspace environment package mutation", () => {
       supersedes_revision_id: "rev_old",
       created_at: new Date().toISOString(),
     };
-    const registryPath = join(root, "environments", "registry.json");
-    await writeFile(
-      registryPath,
-      JSON.stringify({ schema_version: 1, revisions: [oldRevision] }),
-      "utf8",
-    );
+    await seedRevisions([oldRevision]);
     await writeFile(
       join(workspace, ".pi-science", "environment.json"),
       JSON.stringify({
@@ -374,13 +366,9 @@ describe("workspace environment package mutation", () => {
       "utf8",
     );
 
-    const service = new WorkspaceEnvironmentService();
+    const service = new WorkspaceEnvironmentService(undefined, repository);
     const create = vi.spyOn(service, "create").mockImplementation(async () => {
-      await writeFile(
-        registryPath,
-        JSON.stringify({ schema_version: 1, revisions: [oldRevision, newRevision] }),
-        "utf8",
-      );
+      await seedRevisions([oldRevision, newRevision]);
       return newRevision;
     });
 
@@ -417,27 +405,20 @@ describe("workspace environment package mutation", () => {
     await writeFile(rscript, "#!/bin/sh\nexit 0\n", "utf8");
     await chmod(rscript, 0o755);
     await mkdir(join(root, "environments"), { recursive: true });
-    await writeFile(
-      join(root, "environments", "registry.json"),
-      JSON.stringify({
-        schema_version: 1,
-        revisions: [
-          {
-            environment_id: "env_r",
-            revision_id: "rev_r",
-            name: "r-env",
-            display_name: "R Env",
-            language: "r",
-            status: "ready",
-            prefix,
-            packages: ["r-base=4.4"],
-            platform: `${process.platform}-${process.arch}`,
-            created_at: new Date().toISOString(),
-          },
-        ],
-      }),
-      "utf8",
-    );
+    await seedRevisions([
+      {
+        environment_id: "env_r",
+        revision_id: "rev_r",
+        name: "r-env",
+        display_name: "R Env",
+        language: "r",
+        status: "ready",
+        prefix,
+        packages: ["r-base=4.4"],
+        platform: `${process.platform}-${process.arch}`,
+        created_at: new Date().toISOString(),
+      },
+    ]);
     await writeFile(
       join(workspace, ".pi-science", "environment.json"),
       JSON.stringify({
@@ -449,7 +430,7 @@ describe("workspace environment package mutation", () => {
       "utf8",
     );
 
-    const status = await new WorkspaceEnvironmentService().status(workspace);
+    const status = await new WorkspaceEnvironmentService(undefined, repository).status(workspace);
     expect(status.ready).toBe(true);
     expect(status.r).toBe(rscript);
     expect(status.error).toBeUndefined();
@@ -462,7 +443,7 @@ describe("workspace environment package mutation", () => {
     await writeFile(join(root, ".venv", "pyvenv.cfg"), "home = /opt/python\n", "utf8");
     await writeFile(join(root, ".venv", "bin", "python"), "", { mode: 0o755 });
 
-    const status = await new WorkspaceEnvironmentService().status(root);
+    const status = await new WorkspaceEnvironmentService(undefined, repository).status(root);
     expect(status.ready).toBe(false);
     expect(status.manager).toBe("micromamba");
     expect(status.prefix).not.toBe(join(root, ".venv"));
@@ -473,7 +454,7 @@ describe("workspace environment package mutation", () => {
     tempDirs.push(root);
     await writeFile(join(root, "package.json"), JSON.stringify({ name: "temp-project" }), "utf8");
 
-    const service = new WorkspaceEnvironmentService();
+    const service = new WorkspaceEnvironmentService(undefined, repository);
     const status = await service.nodeStatus(root);
     expect(status.lockfile.exists).toBe(false);
     expect(status.node_modules_exists).toBe(false);
@@ -483,7 +464,7 @@ describe("workspace environment package mutation", () => {
   });
 
   it("exposes compute environment presets", () => {
-    const service = new WorkspaceEnvironmentService();
+    const service = new WorkspaceEnvironmentService(undefined, repository);
     const presets = service.listPresets();
     expect(presets.map((preset) => preset.id)).toEqual([
       "python-minimal",
@@ -496,7 +477,7 @@ describe("workspace environment package mutation", () => {
   });
 
   it("restores scientific defaults: python provisioning equals the science preset and includes numpy", () => {
-    const presets = new WorkspaceEnvironmentService().listPresets();
+    const presets = new WorkspaceEnvironmentService(undefined, repository).listPresets();
     const science = presets.find((preset) => preset.id === "python-science");
     expect(DEFAULT_PACKAGES).toEqual(science?.packages);
     expect(DEFAULT_PACKAGES).toEqual(
@@ -517,40 +498,33 @@ describe("workspace environment package mutation", () => {
     await mkdir(join(root, "environments"), { recursive: true });
     const revOldPrefix = join(root, "micromamba", "envs", "rev_old");
     const revNewPrefix = join(root, "micromamba", "envs", "rev_new");
-    await writeFile(
-      join(root, "environments", "registry.json"),
-      JSON.stringify({
-        schema_version: 1,
-        revisions: [
-          {
-            environment_id: "env_test",
-            revision_id: "rev_old",
-            name: "test-env",
-            display_name: "Test Env",
-            language: "python",
-            status: "ready",
-            prefix: revOldPrefix,
-            packages: ["python=3.12", "pip"],
-            platform: `${process.platform}-${process.arch}`,
-            created_at: "2026-01-01T00:00:00.000Z",
-          },
-          {
-            environment_id: "env_test",
-            revision_id: "rev_new",
-            name: "test-env",
-            display_name: "Test Env",
-            language: "python",
-            status: "ready",
-            prefix: revNewPrefix,
-            packages: ["python=3.12", "pip", "numpy"],
-            platform: `${process.platform}-${process.arch}`,
-            created_at: "2026-01-02T00:00:00.000Z",
-            supersedes_revision_id: "rev_old",
-          },
-        ],
-      }),
-      "utf8",
-    );
+    await seedRevisions([
+      {
+        environment_id: "env_test",
+        revision_id: "rev_old",
+        name: "test-env",
+        display_name: "Test Env",
+        language: "python",
+        status: "ready",
+        prefix: revOldPrefix,
+        packages: ["python=3.12", "pip"],
+        platform: `${process.platform}-${process.arch}`,
+        created_at: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        environment_id: "env_test",
+        revision_id: "rev_new",
+        name: "test-env",
+        display_name: "Test Env",
+        language: "python",
+        status: "ready",
+        prefix: revNewPrefix,
+        packages: ["python=3.12", "pip", "numpy"],
+        platform: `${process.platform}-${process.arch}`,
+        created_at: "2026-01-02T00:00:00.000Z",
+        supersedes_revision_id: "rev_old",
+      },
+    ]);
     await writeFile(
       join(workspace, ".pi-science", "environment.json"),
       JSON.stringify({
@@ -562,7 +536,7 @@ describe("workspace environment package mutation", () => {
       "utf8",
     );
 
-    const service = new WorkspaceEnvironmentService();
+    const service = new WorkspaceEnvironmentService(undefined, repository);
     await expect(service.rollback(workspace)).resolves.toMatchObject({ revision_id: "rev_old" });
     await expect(service.binding(workspace)).resolves.toMatchObject({ revision_id: "rev_old" });
   });
@@ -590,27 +564,20 @@ describe("environment revision integrity", () => {
     await mkdir(join(prefix, "conda-meta"), { recursive: true });
     await writeFile(join(prefix, "conda-meta", "python-3.12.8-h000.json"), "{}", "utf8");
     await mkdir(join(root, "environments"), { recursive: true });
-    await writeFile(
-      join(root, "environments", "registry.json"),
-      JSON.stringify({
-        schema_version: 1,
-        revisions: [
-          {
-            environment_id: "env_test",
-            revision_id: "rev_old",
-            name: "test-env",
-            display_name: "Test Env",
-            language: "python",
-            status: "ready",
-            prefix,
-            packages: ["python=3.12", "pip"],
-            platform: `${process.platform}-${process.arch}`,
-            created_at: new Date().toISOString(),
-          },
-        ],
-      }),
-      "utf8",
-    );
+    await seedRevisions([
+      {
+        environment_id: "env_test",
+        revision_id: "rev_old",
+        name: "test-env",
+        display_name: "Test Env",
+        language: "python",
+        status: "ready",
+        prefix,
+        packages: ["python=3.12", "pip"],
+        platform: `${process.platform}-${process.arch}`,
+        created_at: new Date().toISOString(),
+      },
+    ]);
     await writeFile(
       join(workspace, ".pi-science", "environment.json"),
       JSON.stringify({
@@ -626,24 +593,20 @@ describe("environment revision integrity", () => {
 
   it("backfills a snapshot for legacy records and passes", async () => {
     const { workspace } = await seedWorkspace();
-    const service = new WorkspaceEnvironmentService();
+    const service = new WorkspaceEnvironmentService(undefined, repository);
 
     await expect(service.bind(workspace, "rev_old")).resolves.toMatchObject({
       ready: true,
       revision_id: "rev_old",
     });
-    const registryPath = join(process.env.PI_SCIENCE_HOME!, "environments", "registry.json");
-    const registry = JSON.parse(await readFile(registryPath, "utf8")) as {
-      revisions: Array<{ integrity_snapshot?: string[] }>;
-    };
-    expect(registry.revisions[0]?.integrity_snapshot).toEqual([
+    expect((await repository.get("rev_old"))?.integrity_snapshot).toEqual([
       expect.stringMatching(/^v2:conda-meta\/python-3\.12\.8-h000\.json:[0-9a-f]{64}$/),
     ]);
   });
 
   it("rejects content changes even when the package manifest filename is unchanged", async () => {
     const { workspace, prefix } = await seedWorkspace();
-    const service = new WorkspaceEnvironmentService();
+    const service = new WorkspaceEnvironmentService(undefined, repository);
     await service.bind(workspace, "rev_old");
 
     await writeFile(
@@ -657,7 +620,7 @@ describe("environment revision integrity", () => {
 
   it("rejects binding and reports drift when the bound prefix changes out of band", async () => {
     const { workspace, prefix } = await seedWorkspace();
-    const service = new WorkspaceEnvironmentService();
+    const service = new WorkspaceEnvironmentService(undefined, repository);
     await service.bind(workspace, "rev_old");
 
     await writeFile(join(prefix, "conda-meta", "sneaky-package-1.0-h000.json"), "{}", "utf8");

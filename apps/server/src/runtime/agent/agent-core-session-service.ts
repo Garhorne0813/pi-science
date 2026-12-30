@@ -259,8 +259,8 @@ export class AgentCoreSessionService {
   ): Promise<RuntimeResult> {
     return setApprovalMode(this.context, cwd, sessionId, mode, revision);
   }
-  reloadConfiguration(): Promise<void> {
-    return reloadConfiguration(this.context);
+  reloadConfiguration(cwd?: string): Promise<void> {
+    return reloadConfiguration(this.context, cwd);
   }
   private stopForReload(item: Live, handoffNotifications?: boolean): Promise<void> {
     return stopForReload(this.context, item, handoffNotifications);

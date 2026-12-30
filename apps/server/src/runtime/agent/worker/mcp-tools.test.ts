@@ -45,6 +45,70 @@ beforeEach(() => vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "trusted-host"));
 afterEach(() => vi.unstubAllEnvs());
 
 describe("agent-core managed MCP tools", () => {
+  it("refreshes only changed connectors and retires a running call independently", async () => {
+    const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-science-mcp-refresh-")));
+    let catalog: AgentMcpTools | undefined;
+    try {
+      await mkdir(join(cwd, ".pi-science"));
+      const snapshot = join(cwd, ".pi-science", "mcp-runtime.json");
+      const server = join(cwd, "tools.mjs");
+      await writeFile(
+        server,
+        [
+          `import { McpServer } from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/sdk/server/mcp.js"))};`,
+          `import { StdioServerTransport } from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/sdk/server/stdio.js"))};`,
+          'import { writeFile } from "node:fs/promises";',
+          'const server = new McpServer({ name: "fixture", version: "1" });',
+          'server.registerTool("pid", { description: "PID" }, async () => ({ content: [{ type: "text", text: String(process.pid) }] }));',
+          'server.registerTool("hold", { description: "Wait" }, async () => { await writeFile(process.argv[2], "running"); await new Promise(() => {}); });',
+          "await server.connect(new StdioServerTransport());",
+        ].join("\n"),
+      );
+      const project = (name: string) => ({
+        command: process.execPath,
+        args: [server, join(cwd, name)],
+        approveTools: false,
+        __piScienceConnectorId: name,
+        __piScienceConnectorRevision: 1,
+        __piScienceSettingsRevision: 1,
+      });
+      const publish = (mcpServers: Record<string, ReturnType<typeof project>>) =>
+        writeJsonAtomic(snapshot, { version: 1, project_id: "project_test", mcpServers });
+      const alpha = project("alpha");
+      const beta = project("beta");
+      await publish({ alpha });
+      catalog = await AgentMcpTools.open(cwd, new InteractionBridge(() => undefined), {
+        PATH: process.env.PATH ?? "",
+      });
+      const tool = (name: string) => catalog!.tools.find((item) => item.name === name)!;
+      const invoke = (item: ReturnType<typeof tool>) =>
+        item.execute("call", {}, () => {}, {} as never, {} as never, {} as never);
+      const alphaPid = await invoke(tool("mcp__alpha__pid"));
+      await publish({ alpha, beta });
+      expect(catalog.tools.map(({ name }) => name)).not.toContain("mcp__beta__pid");
+      expect(await catalog.refresh()).toBe(true);
+      expect(await invoke(tool("mcp__alpha__pid"))).toMatchObject({ content: alphaPid.content });
+      expect(await catalog.refresh()).toBe(false);
+
+      const oldTool = tool("mcp__beta__hold");
+      const settled = invoke(oldTool).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await vi.waitFor(async () =>
+        expect(await readFile(join(cwd, "beta"), "utf8")).toBe("running"),
+      );
+      await publish({ alpha });
+      await catalog.retire("beta");
+      expect(await settled).toBeInstanceOf(Error);
+      await expect(invoke(oldTool)).rejects.toThrow("MCP connector retired");
+      expect(await invoke(tool("mcp__alpha__pid"))).toMatchObject({ content: alphaPid.content });
+    } finally {
+      await catalog?.close();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }, 20_000);
+
   it("scopes discovery and credential materialization to permitted connectors and exposes only permitted tools", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "pi-science-core-mcp-scope-"));
     let mcp: AgentMcpTools | undefined;
@@ -581,10 +645,15 @@ describe("agent-core managed MCP tools", () => {
     20_000,
   );
 
-  it("uses the checked HTTP transport for a managed local endpoint", async () => {
+  it("retries failed discovery on the same revision using the checked HTTP transport", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "pi-science-core-mcp-http-"));
     const serverErrors: string[] = [];
+    let available = false;
     const http = createServer((request, response) => {
+      if (!available) {
+        response.writeHead(503).end();
+        return;
+      }
       void (async () => {
         const server = new McpServer({ name: "http-test", version: "1" });
         server.registerTool(
@@ -630,11 +699,16 @@ describe("agent-core managed MCP tools", () => {
       mcp = await AgentMcpTools.open(cwd, new InteractionBridge(() => undefined), {
         PATH: process.env.PATH ?? "",
       });
+      expect(mcp.diagnostics).toHaveLength(1);
+      expect(mcp.tools).toEqual([]);
+      available = true;
+      expect(await mcp.refresh()).toBe(true);
       expect({ diagnostics: mcp.diagnostics, serverErrors }).toEqual({
         diagnostics: [],
         serverErrors: [],
       });
       expect(mcp.tools.map((tool) => tool.name)).toEqual(["mcp__remote__echo"]);
+      expect(await mcp.refresh()).toBe(false);
       const result = await mcp.tools[0]!.execute(
         "call-1",
         { value: "over HTTP" },

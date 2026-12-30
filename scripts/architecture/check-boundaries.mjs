@@ -5,11 +5,16 @@ import { sourceFiles } from "./source-files.mjs";
 const rootOption = process.argv.indexOf("--root");
 if (rootOption >= 0) process.chdir(process.argv[rootOption + 1]);
 const baselinePath = "scripts/architecture/boundary-baseline.json";
-const files = [
+const serverFiles = [
   ...(await sourceFiles("apps/server/src")),
   ...(await sourceFiles("packages/contracts/src")),
 ].filter((file) => !/\.(?:test|type-test)\.tsx?$/.test(file));
-const known = new Set(files);
+const frontendRoot = "frontend/src/";
+const files = [
+  ...serverFiles,
+  ...(await sourceFiles(frontendRoot)).filter((file) => !/\.(?:test|type-test)\.tsx?$/.test(file)),
+];
+const backend = new Set(serverFiles);
 const graph = new Map();
 const violations = new Set();
 function walk(node, visit) {
@@ -53,12 +58,16 @@ for (const file of files) {
     } else if (node.type === "CallExpression" && node.callee?.name === "require")
       source = node.arguments[0]?.value;
     if (typeof source !== "string") return;
-    const target = source.startsWith(".")
-      ? posix.normalize(posix.join(posix.dirname(file), source)).replace(/\.js$/, ".ts")
-      : source;
+    const local = source.startsWith(".")
+      ? posix.normalize(posix.join(posix.dirname(file), source))
+      : file.startsWith(frontendRoot) && source.startsWith("@/")
+        ? posix.normalize(frontendRoot + source.slice(2))
+        : source;
+    const target = local.replace(/\.js$/, ".ts");
     const edge = `${file} -> ${target}`;
-    const domain =
-      file.startsWith("apps/server/src/modules/") || file.startsWith("apps/server/src/memory/");
+    const domain = /^apps\/server\/src\/(?:modules|memory|project-review|research-evidence)\//.test(
+      file,
+    );
     const mechanism =
       file.startsWith("apps/server/src/runtime/") || file.startsWith("apps/server/src/storage/");
     if ((domain || mechanism) && /apps\/server\/src\/(?:http|app)\//.test(target))
@@ -66,25 +75,52 @@ for (const file of files) {
     if (file.startsWith("apps/server/src/modules/") && target.includes("/runtime/"))
       violations.add("domain-runtime: " + edge);
     if (
+      file.startsWith("apps/server/src/project-review/") &&
+      /^apps\/server\/src\/(?:runtime\/agent\/worker|memory)\//.test(target)
+    )
+      violations.add("review-dependency: " + edge);
+    if (
+      file.startsWith("apps/server/src/research-evidence/") &&
+      /^apps\/server\/src\/(?:memory|project-review)\//.test(target)
+    )
+      violations.add("evidence-dependency: " + edge);
+    if (
+      file === "apps/server/src/runtime/agent/subagent-dispatch.ts" &&
+      target.startsWith("apps/server/src/skill-adapters/")
+    )
+      violations.add("subagent-dispatch-dependency: " + edge);
+    if (
+      file === "apps/server/src/runtime/agent/worker/session-runtime.ts" &&
+      (/^apps\/server\/src\/(?:memory|mcp|web|project-review)\//.test(target) ||
+        /\/worker\/(?:.*-tools?|mcp-capability|network-approval)\.ts$/.test(target))
+    )
+      violations.add("worker-capability: " + edge);
+    if (
+      file.startsWith(frontendRoot) &&
+      (/^apps\/server\//.test(target) ||
+        (file.startsWith(frontendRoot + "lib/") &&
+          /^frontend\/src\/(?:app|components|hooks)(?:\/|$)/.test(target)))
+    )
+      violations.add("frontend-layer: " + edge);
+    if (
       node.type === "ImportDeclaration" &&
       node.specifiers.some((item) => {
         const name = item.imported?.name;
         return (
-          (domain &&
-            [
-              "sessionRepository",
-              "executionRepository",
-              "conversationEventHub",
-              "durableEventStore",
-            ].includes(name)) ||
-          (file.startsWith("apps/server/src/project-review/") && name === "executionRepository")
+          domain &&
+          [
+            "sessionRepository",
+            "executionRepository",
+            "conversationEventHub",
+            "durableEventStore",
+          ].includes(name)
         );
       })
     )
       violations.add("singleton: " + edge);
     if (file.startsWith("packages/contracts/src/") && target === "packages/contracts/src/index.ts")
       violations.add("contracts-barrel: " + edge);
-    if (!typeOnly && known.has(target)) edges.add(target);
+    if (!typeOnly && backend.has(target)) edges.add(target);
   });
 }
 // Tarjan SCC detects runtime dependency cycles. Type-only ports do not create runtime edges.
@@ -118,7 +154,7 @@ function connect(file) {
     for (const target of graph.get(source) ?? [])
       if (members.has(target)) violations.add(`cycle: ${source} -> ${target}`);
 }
-for (const file of files) if (!indexes.has(file)) connect(file);
+for (const file of backend) if (!indexes.has(file)) connect(file);
 const actual = [...violations].sort();
 if (process.argv.includes("--baseline"))
   await writeFile(baselinePath, JSON.stringify(actual, null, 2) + "\n");

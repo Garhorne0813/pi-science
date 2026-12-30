@@ -266,6 +266,38 @@ describe("FilePreviewInspector edit capability", () => {
     expect(screen.getByLabelText("Edit file")).toBeInTheDocument();
   });
 
+  it("keeps a full Markdown read scoped to its workspace when both files share a path", async () => {
+    const path = "same-path.md";
+    const pending = new Map<string, (response: Response) => void>();
+    const response = (title: string, truncated = false) =>
+      jsonResponse({ path, encoding: "utf8", data: `# ${title}`, size: 32, truncated });
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://localhost");
+      if (!url.pathname.endsWith(`/files/${path}`)) return fetchMock(input, init);
+      const workspace = url.searchParams.get("cwd")!;
+      if (url.searchParams.has("maxBytes")) return Promise.resolve(response(`Partial ${workspace}`, true));
+      return new Promise<Response>((resolve) => pending.set(workspace, resolve));
+    }));
+    const view = (cwd: string) => (
+      <FeedbackContext.Provider value={{ toast: vi.fn(), confirm: async () => true }}>
+        <FilePreviewInspector data={{ variant: "file", path, filename: path, root: "workspace" }} onClose={() => {}} cwd={cwd} />
+      </FeedbackContext.Provider>
+    );
+    const { rerender } = render(view("workspace-a"));
+    fireEvent.click(await screen.findByRole("button", { name: "Load full file" }));
+    await waitFor(() => expect(pending.has("workspace-a")).toBe(true));
+    rerender(view("workspace-b"));
+    await screen.findByRole("heading", { name: "Partial workspace-b" });
+    fireEvent.click(screen.getByRole("button", { name: "Load full file" }));
+    await waitFor(() => expect(pending.has("workspace-b")).toBe(true));
+
+    await act(async () => pending.get("workspace-a")!(response("Stale full text")));
+    expect(screen.getByRole("heading", { name: "Partial workspace-b" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Stale full text" })).toBeNull();
+    await act(async () => pending.get("workspace-b")!(response("Current full text")));
+    expect(await screen.findByRole("heading", { name: "Current full text" })).toBeInTheDocument();
+  });
+
   it("cancel discards the draft", async () => {
     renderInspector("x.txt", "x.txt", "text");
     fireEvent.click(await screen.findByLabelText("Edit file"));

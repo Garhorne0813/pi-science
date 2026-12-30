@@ -1,5 +1,5 @@
-import { kernelShutdownUrl } from "../../components/notebook/notebook-model";
-import type { NotebookOutput } from "../../components/notebook/notebook-model";
+import { kernelShutdownUrl } from "./notebook-model";
+import type { NotebookOutput } from "./notebook-model";
 import { apiRequest } from "../client/api";
 import { queryClient } from "../client/query-client";
 

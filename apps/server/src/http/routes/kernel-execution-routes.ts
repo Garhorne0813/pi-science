@@ -118,7 +118,7 @@ export function registerKernelExecutionRoutes(
       const cwd = await validateWorkspaceCwd(
         String((request.query as { cwd?: unknown }).cwd ?? "."),
       );
-      const environment = await environments.ensure(cwd);
+      const { status: environment } = await environments.resolveExecutionEnvironment(cwd);
       const { policy, operationId } = await authorizeKernelExecution(
         cwd,
         environment.revision_id,
@@ -171,7 +171,7 @@ export function registerKernelExecutionRoutes(
     }
 
     const body = parsed.data;
-    const environment = await environments.ensure(cwd);
+    const { status: environment } = await environments.resolveExecutionEnvironment(cwd);
     if (body.environment_revision_id && environment.revision_id !== body.environment_revision_id) {
       return reply.code(409).send({
         error: body.batch_id
@@ -316,7 +316,13 @@ export function registerKernelExecutionRoutes(
       ))) ?? {};
       const error = result.error;
       await executions.finish(cwd, execution.execution_id, {
-        status: result.interrupted ? "interrupted" : result.ok ? "succeeded" : "failed",
+        status: controller.signal.aborted
+          ? "cancelled"
+          : result.interrupted
+            ? "interrupted"
+            : result.ok
+              ? "succeeded"
+              : "failed",
         producer: "node-kernel-gateway",
         result: {
           ok: result.ok,
@@ -372,7 +378,7 @@ export function registerKernelExecutionRoutes(
           attributionSkipped,
         } = (batchConflict ? undefined : await (outputEvidence ??= captureOutputs())) ?? {};
         await executions.finish(cwd, execution.execution_id, {
-          status: timedOut ? "timed_out" : "failed",
+          status: timedOut ? "timed_out" : controller.signal.aborted ? "cancelled" : "failed",
           producer: "node-kernel-gateway",
           result: {
             ok: false,

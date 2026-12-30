@@ -14,7 +14,7 @@ import {
   type NotebookCell,
   type NotebookDocument,
   type NotebookOutput,
-} from "./notebook-model";
+} from "../../lib/notebook/notebook-model";
 import { notebookRuntime, type CellResult } from "../../lib/notebook";
 import { useTranslation } from "react-i18next";
 import { apiRequest } from "../../lib/client/api";

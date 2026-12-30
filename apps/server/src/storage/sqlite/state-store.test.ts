@@ -74,7 +74,7 @@ function runningJob(cwd: string): JobRecord {
 describe("SQLite state store", () => {
   it("starts the worker, applies migrations, and rolls back a failed batch", async () => {
     const state = await store();
-    expect(state.diagnostics()).toMatchObject({ status: "ready", schema_version: 13 });
+    expect(state.diagnostics()).toMatchObject({ status: "ready", schema_version: 14 });
     expect(
       await state.get("SELECT name FROM sqlite_master WHERE name = 'legacy_imports'"),
     ).toBeNull();
@@ -141,7 +141,7 @@ describe("SQLite state store", () => {
       correlation: execution.correlation,
       artifacts: execution.artifacts,
     });
-    const artifact = await resolveArtifactContent(job.cwd, "current-table.csv", sha256);
+    const artifact = await resolveArtifactContent(job.cwd, { path: "current-table.csv", sha256 });
     try {
       expect(await artifact.handle.readFile()).toEqual(contents);
     } finally {

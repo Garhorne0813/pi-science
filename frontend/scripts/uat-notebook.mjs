@@ -27,7 +27,7 @@ async function api(endpoint, init) {
 
 
 async function seedWorkspace() {
-  await mkdir(workspace, { recursive: true });
+  await mkdir(path.join(workspace, ".pi-science"), { recursive: true });
   await writeFile(path.join(workspace, "analysis.ipynb"), JSON.stringify({
     cells: [
       { cell_type: "markdown", metadata: {}, source: ["# Notebook UI UAT"] },
@@ -59,7 +59,7 @@ async function seedWorkspace() {
 async function waitForNotebookKernel(cwd) {
   for (let attempt = 0; attempt < 40; attempt += 1) {
     const status = await api("/api/kernels/status");
-    const kernel = status.sessions.find((item) => item.cwd === cwd && item.notebook_id.startsWith("file-"));
+    const kernel = status.sessions.find((item) => item.cwd === cwd && item.notebookId?.startsWith("file-"));
     if (kernel) return kernel;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
@@ -78,9 +78,9 @@ async function run() {
     if (message.type() === "error") runtimeErrors.push(message.text());
   });
   try {
-    const route = `/workspace/${encodeURIComponent(workspace)}/notebooks`;
+    const route = `/workspace/${encodeURIComponent(cwd)}/files?type=notebook`;
     await page.goto(`${frontend}${route}`, { waitUntil: "networkidle" });
-    await page.getByRole("heading", { name: "Notebooks", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "Files", exact: true }).waitFor();
     await page.getByRole("button", { name: /analysis\.ipynb/ }).click();
     await page.getByText("Notebook UI UAT").waitFor();
     await page.getByText("stored output").waitFor();
@@ -97,7 +97,7 @@ async function run() {
     await confirmation.getByRole("button", { name: "Discard changes" }).click();
     await page.getByRole("tab", { name: "analysis.ipynb" }).waitFor({ state: "detached" });
     const status = await api("/api/kernels/status");
-    if (!status.sessions.some((item) => item.cwd === cwd && item.notebook_id === session.notebook_id)) {
+    if (!status.sessions.some((item) => item.cwd === cwd && item.notebookId === session.notebookId && item.alive)) {
       throw new Error("Closing the preview tab stopped its notebook kernel");
     }
     if (runtimeErrors.length) throw new Error(`Browser runtime errors:\n${runtimeErrors.join("\n")}`);
@@ -109,9 +109,9 @@ async function run() {
   } finally {
     await browser.close();
     const status = await api("/api/kernels/status").catch(() => null);
-    const kernels = status?.sessions.filter((item) => item.cwd === cwd && item.notebook_id.startsWith("file-")) ?? [];
+    const kernels = status?.sessions.filter((item) => item.cwd === cwd && item.notebookId?.startsWith("file-")) ?? [];
     for (const kernel of kernels) {
-      await api(`/api/kernels/${encodeURIComponent(kernel.notebook_id)}/shutdown?cwd=${encodeURIComponent(cwd)}`, { method: "POST" }).catch(() => undefined);
+      await api(`/api/kernels/${encodeURIComponent(kernel.notebookId)}/shutdown?cwd=${encodeURIComponent(cwd)}`, { method: "POST" }).catch(() => undefined);
     }
     await rm(workspace, { recursive: true, force: true });
   }

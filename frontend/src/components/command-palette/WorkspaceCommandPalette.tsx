@@ -13,7 +13,7 @@ import { useUiStore } from "../../lib/ui";
 import { workspaceFiles, workspaceFilesQuery } from "../../lib/workspace";
 import { useFeedback } from "../feedback/feedback-context";
 import { preloadSettingsContent } from "../settings/settings-loading";
-import type { FileListEntry } from "../sidebar/FileContextMenu";
+import type { FileListEntry } from "../../lib/workspace/workspace-files";
 import { closeSidebarOnNarrow, useNewWorkspaceConversation } from "../sidebar/workspace-navigation";
 
 type CommandIconKind = "new" | "session" | "file" | "folder" | "settings" | "nav" | "tools" | "sun" | "moon" | "locale";

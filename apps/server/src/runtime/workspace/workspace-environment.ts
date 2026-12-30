@@ -1,13 +1,10 @@
 import { spawn, spawnSync } from "node:child_process";
-import { constants, existsSync } from "node:fs";
 import {
   access,
   chmod,
   mkdir,
   mkdtemp,
   readdir,
-  readFile,
-  realpath,
   rename,
   rm,
   stat,
@@ -24,45 +21,32 @@ import {
   withWorkspaceWriteLock,
   writeJsonAtomic,
 } from "../../storage/persistence.js";
-import type { EnvironmentRepository } from "../../storage/sqlite/repositories/environment-repository.js";
+import { EnvironmentRepository } from "../../storage/sqlite/repositories/environment-repository.js";
 import { operatorFetch } from "../../network/operator-fetch.js";
-import { runEnvironmentProcess } from "../sandbox/environment-process.js";
-import {
-  installPythonWheels,
-  resolvedPythonPackages,
-  type PythonWheelArtifact,
-} from "../sandbox/python-wheel-install.js";
+import { resolvedPythonPackages } from "../sandbox/python-wheel-install.js";
 import { readCondaExplicit } from "./conda-explicit.js";
 import { normalizePythonPackageSpecs } from "./python-package-spec.js";
+import { type EnvironmentLanguage, type EnvironmentRevision } from "./environment-registry.js";
+import {
+  captureEnvironmentIntegrity,
+  inspectEnvironmentIntegrity,
+  snapshotDriftError,
+} from "./environment-integrity.js";
 
-export type EnvironmentLanguage = "python" | "r";
-export type EnvironmentStatus = "creating" | "ready" | "failed" | "archived";
+import { environmentExecutable, environmentPaths, executable } from "./environment-paths.js";
+import {
+  installEnvironmentRevision,
+  verifyEnvironmentExecutable,
+  type EnvironmentInstallOptions,
+} from "./environment-provisioner.js";
+export { environmentPythonExecutable } from "./environment-paths.js";
 
-export interface EnvironmentRevision {
-  environment_id: string;
-  revision_id: string;
-  name: string;
-  display_name: string;
-  language: EnvironmentLanguage;
-  status: EnvironmentStatus;
-  prefix: string;
-  packages: string[];
-  platform: string;
-  created_at: string;
-  supersedes_revision_id?: string;
-  /** Versioned content fingerprints of package metadata; detects out-of-band prefix mutation (e.g. direct pip install). */
-  integrity_snapshot?: string[];
-  pip_packages?: string[];
-  resolved_python_packages?: string[];
-  pip_wheels?: PythonWheelArtifact[];
-  build_owner_pid?: number;
-  failure?: { stage: string; message: string };
-}
+export type {
+  EnvironmentLanguage,
+  EnvironmentRevision,
+  EnvironmentStatus,
+} from "./environment-registry.js";
 
-interface EnvironmentRegistry {
-  schema_version: 1;
-  revisions: EnvironmentRevision[];
-}
 interface ProjectEnvironmentBinding {
   schema_version: 1;
   environment_id: string;
@@ -183,22 +167,6 @@ export function micromambaDownloadUrl(platform: string): string {
   return `https://github.com/mamba-org/micromamba-releases/releases/download/${MICROMAMBA_VERSION}/micromamba-${platform}`;
 }
 
-/**
- * Micromamba layouts on Windows are not uniform: some builds place Python in
- * Scripts, while others put python.exe directly under the environment prefix.
- * Prefer the conventional Scripts location, but keep the prefix-root layout
- * usable for health checks, kernels, jobs, and child-process PATH setup.
- */
-export function environmentPythonExecutable(
-  prefix: string,
-  platform = process.platform,
-  exists: (path: string) => boolean = existsSync,
-): string {
-  if (platform !== "win32") return join(prefix, "bin", "python");
-  const scriptsPython = join(prefix, "Scripts", "python.exe");
-  return exists(scriptsPython) ? scriptsPython : join(prefix, "python.exe");
-}
-
 function environmentProvisionTimeoutMs(): number {
   const configured = Number(process.env.PI_SCIENCE_ENVIRONMENT_PROVISION_TIMEOUT_MS ?? 0);
   return configured > 0 ? configured : DEFAULT_ENVIRONMENT_PROVISION_TIMEOUT_MS;
@@ -221,27 +189,6 @@ function withOperationTimeout<T>(
     );
     operation.then(resolveOperation, rejectOperation).finally(() => clearTimeout(timer));
   });
-}
-
-function environmentPaths(prefix: string, platform = process.platform) {
-  const bin = platform === "win32" ? join(prefix, "Scripts") : join(prefix, "bin");
-  return {
-    virtualEnv: prefix,
-    bin,
-    python: environmentPythonExecutable(prefix, platform),
-    pip: join(bin, platform === "win32" ? "pip.exe" : "pip"),
-  };
-}
-
-function environmentExecutable(
-  prefix: string,
-  language: EnvironmentLanguage,
-  platform = process.platform,
-): string {
-  const paths = environmentPaths(prefix, platform);
-  return language === "r"
-    ? join(paths.bin, platform === "win32" ? "Rscript.exe" : "Rscript")
-    : paths.python;
 }
 
 function nodeToolsRoot(workspace: string): string {
@@ -308,165 +255,12 @@ async function exists(path: string): Promise<boolean> {
     return false;
   }
 }
-async function executable(path: string): Promise<boolean> {
-  try {
-    await access(path, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
 function delay(ms: number): Promise<void> {
   return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
 }
 
-const INTEGRITY_SNAPSHOT_VERSION = "v2";
-
-async function fileDigest(path: string): Promise<string> {
-  return createHash("sha256")
-    .update(await readFile(path))
-    .digest("hex");
-}
-
-async function directoryDigest(root: string): Promise<string> {
-  const digest = createHash("sha256");
-  const walk = async (directory: string, relativeRoot = ""): Promise<void> => {
-    let entries;
-    try {
-      entries = await readdir(directory, { withFileTypes: true });
-    } catch {
-      digest.update(`unreadable:${relativeRoot}\n`);
-      return;
-    }
-    for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
-      const relativePath = relativeRoot ? `${relativeRoot}/${entry.name}` : entry.name;
-      const fullPath = join(directory, entry.name);
-      if (entry.isDirectory()) {
-        digest.update(`directory:${relativePath}\n`);
-        await walk(fullPath, relativePath);
-      } else if (entry.isFile()) {
-        digest.update(`file:${relativePath}\n`);
-        try {
-          digest.update(await readFile(fullPath));
-        } catch {
-          digest.update("unreadable");
-        }
-        digest.update("\n");
-      }
-    }
-  };
-  await walk(root);
-  return digest.digest("hex");
-}
-
-/** Legacy name-only snapshot used by revisions written before v2 content fingerprints. */
-async function legacyIntegritySnapshot(prefix: string): Promise<string[]> {
-  const parts: string[] = [];
-  try {
-    parts.push(
-      ...(await readdir(join(prefix, "conda-meta")))
-        .filter((name) => name.endsWith(".json"))
-        .sort(),
-    );
-  } catch {
-    /* not a conda prefix */
-  }
-  try {
-    const libDir = process.platform === "win32" ? join(prefix, "Lib") : join(prefix, "lib");
-    const pythonLib = (await readdir(libDir)).find((name) => /^python3\.\d+$/.test(name));
-    if (pythonLib)
-      parts.push(
-        ...(await readdir(join(libDir, pythonLib, "site-packages")))
-          .filter((name) => name.endsWith(".dist-info"))
-          .sort(),
-      );
-  } catch {
-    /* no Python site-packages */
-  }
-  try {
-    parts.push(...(await readdir(join(prefix, "library"))).sort());
-  } catch {
-    /* no R library */
-  }
-  return parts;
-}
-
-/** Content fingerprint of package manifests without invoking a package manager.
- * Conda metadata and Python dist-info are small and are hashed in full. R
- * package names plus DESCRIPTION files cover the package inventory and its
- * declared metadata without hashing an entire R library on every status call. */
-async function integritySnapshot(prefix: string): Promise<string[]> {
-  const parts: string[] = [];
-  try {
-    const root = join(prefix, "conda-meta");
-    for (const name of (await readdir(root)).filter((item) => item.endsWith(".json")).sort()) {
-      parts.push(
-        `${INTEGRITY_SNAPSHOT_VERSION}:conda-meta/${name}:${await fileDigest(join(root, name))}`,
-      );
-    }
-  } catch {
-    /* not a conda prefix */
-  }
-
-  try {
-    const libDir = process.platform === "win32" ? join(prefix, "Lib") : join(prefix, "lib");
-    const pythonLib = (await readdir(libDir)).find((name) => /^python3\.\d+$/.test(name));
-    if (pythonLib) {
-      const root = join(libDir, pythonLib, "site-packages");
-      for (const name of (await readdir(root))
-        .filter((item) => item.endsWith(".dist-info"))
-        .sort()) {
-        parts.push(
-          `${INTEGRITY_SNAPSHOT_VERSION}:python-dist-info/${name}:${await directoryDigest(join(root, name))}`,
-        );
-      }
-    }
-  } catch {
-    /* no Python site-packages */
-  }
-
-  const rLibraryRoots = [
-    ["library", join(prefix, "library")],
-    ["lib-R-library", join(prefix, "lib", "R", "library")],
-  ] as const;
-  for (const [label, root] of rLibraryRoots) {
-    try {
-      for (const name of (await readdir(root)).sort()) {
-        const packagePath = join(root, name);
-        const packageInfo = await stat(packagePath).catch(() => null);
-        if (!packageInfo) continue;
-        if (!packageInfo.isDirectory()) {
-          parts.push(
-            `${INTEGRITY_SNAPSHOT_VERSION}:r-library/${label}/${name}:${await fileDigest(packagePath)}`,
-          );
-          continue;
-        }
-        const description = join(packagePath, "DESCRIPTION");
-        const descriptionDigest = await fileDigest(description).catch(() => "missing");
-        parts.push(`${INTEGRITY_SNAPSHOT_VERSION}:r-library/${label}/${name}:${descriptionDigest}`);
-      }
-    } catch {
-      /* no R library */
-    }
-  }
-  return parts.sort();
-}
-
-function isVersionedIntegritySnapshot(snapshot: readonly string[]): boolean {
-  return (
-    snapshot.length > 0 &&
-    snapshot.every((item) => item.startsWith(`${INTEGRITY_SNAPSHOT_VERSION}:`))
-  );
-}
-
-function snapshotDriftError(revisionId: string): string {
-  return `Environment revision ${revisionId} was modified outside Pi-Science (for example by a direct pip install into the shared prefix). Roll back or create a new revision via the packages API instead of mutating the prefix.`;
-}
 function bindingPath(cwd: string): string {
   return join(metadataRoot(cwd), "environment.json");
-}
-function registryPath(): string {
-  return configPath(join("environments", "registry.json"));
 }
 function environmentRoot(): string {
   return configPath(join("micromamba", "envs"));
@@ -584,11 +378,11 @@ export class WorkspaceEnvironmentService {
   constructor(
     private readonly micromambaExecutable = process.env.PI_SCIENCE_MICROMAMBA_EXECUTABLE ||
       "micromamba",
-    private readonly environmentRepository?: EnvironmentRepository,
+    private readonly revisions = new EnvironmentRepository(),
   ) {}
 
   async list(): Promise<EnvironmentRevision[]> {
-    return (await this.registry()).revisions
+    return (await this.revisions.list())
       .slice()
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
   }
@@ -607,17 +401,7 @@ export class WorkspaceEnvironmentService {
     if (!prefix.startsWith(`${root}${sep}`))
       throw new Error(`Environment prefix is outside the managed root: ${revision.prefix}`);
     await rm(prefix, { recursive: true, force: true });
-    if (this.environmentRepository) await this.environmentRepository.remove(revisionId);
-    else {
-      const path = registryPath();
-      await withFileWriteLock(path, async () => {
-        const registry = await this.registry();
-        await writeJsonAtomic(path, {
-          schema_version: 1,
-          revisions: registry.revisions.filter((item) => item.revision_id !== revisionId),
-        } satisfies EnvironmentRegistry);
-      });
-    }
+    await this.revisions.remove(revisionId);
     return revision;
   }
 
@@ -668,11 +452,11 @@ export class WorkspaceEnvironmentService {
         revision.integrity_snapshot &&
         (await executable(runtimeExecutable))
       ) {
-        const current = isVersionedIntegritySnapshot(revision.integrity_snapshot)
-          ? await integritySnapshot(revision.prefix)
-          : await legacyIntegritySnapshot(revision.prefix);
-        if (current.join("\n") !== revision.integrity_snapshot.join("\n"))
-          driftError = snapshotDriftError(revision.revision_id);
+        const { matches } = await inspectEnvironmentIntegrity(
+          revision.prefix,
+          revision.integrity_snapshot,
+        );
+        if (!matches) driftError = snapshotDriftError(revision.revision_id);
       }
       const ready =
         revision.status === "ready" && !driftError && (await executable(runtimeExecutable));
@@ -769,6 +553,11 @@ export class WorkspaceEnvironmentService {
         corepack_home_size: corepackHomeSize,
       },
     };
+  }
+
+  async resolveExecutionEnvironment(cwd: string) {
+    const status = await this.ensure(cwd);
+    return { status, variables: workspaceEnvironmentVariables(status) };
   }
 
   async environment(
@@ -913,7 +702,7 @@ export class WorkspaceEnvironmentService {
         )
           continue;
         await rm(prefix, { recursive: true, force: true });
-        await this.upsert({
+        await this.revisions.upsert({
           ...revision,
           status: "failed",
           build_owner_pid: undefined,
@@ -936,9 +725,9 @@ export class WorkspaceEnvironmentService {
       throw new Error("An active or interrupted package install cannot be promoted");
     if (revision.status !== "creating")
       throw new Error(`Only creating revisions can be promoted: ${revision.status}`);
-    await this.runHealthCheck(revision.prefix, revision.language);
+    await verifyEnvironmentExecutable(revision.prefix, revision.language);
     const promoted: EnvironmentRevision = { ...revision, status: "ready" };
-    await this.upsert(promoted);
+    await this.revisions.upsert(promoted);
     return promoted;
   }
 
@@ -1012,7 +801,7 @@ export class WorkspaceEnvironmentService {
       EnvironmentRevision,
       "revision_id" | "status" | "prefix" | "platform" | "created_at"
     >,
-    options: { condaExplicit?: string; constraints?: string[]; signal?: AbortSignal } = {},
+    options: EnvironmentInstallOptions = {},
   ): Promise<EnvironmentRevision> {
     const revisionId = `rev_${randomUUID().replaceAll("-", "")}`;
     const finalPrefix = join(environmentRoot(), revisionId);
@@ -1025,83 +814,20 @@ export class WorkspaceEnvironmentService {
       created_at: new Date().toISOString(),
       ...(input.pip_packages?.length ? { build_owner_pid: process.pid } : {}),
     };
-    await this.upsert(revision);
+    await this.revisions.upsert(revision);
     try {
       await mkdir(environmentRoot(), { recursive: true });
       const micromamba = await this.ensureMicromamba();
-      // Conda prefixes are not safely relocatable: create at the final path and
-      // use registry status as the publication boundary. Failed prefixes are
-      // removed before the revision is marked failed.
-      // Pass the same canonical paths to the package manager and its sandbox.
-      // Pre-create the root so weakly_canonical never probes hidden ancestors.
-      const cachePath = configPath(join("micromamba", "pkgs"));
-      await mkdir(join(cachePath, "root"), { recursive: true });
-      await mkdir(finalPrefix, { recursive: true });
-      const cache = await realpath(cachePath);
-      const installPrefix = await realpath(finalPrefix);
-      const explicitDir = options.condaExplicit
-        ? await mkdtemp(join(cache, ".explicit-"))
-        : undefined;
-      try {
-        const args = ["create", "--yes", "--prefix", installPrefix];
-        if (explicitDir) {
-          const manifest = join(explicitDir, "packages.txt");
-          await writeFile(manifest, options.condaExplicit!, { flag: "wx" });
-          args.push("--file", manifest);
-        } else {
-          args.push("--channel", "conda-forge", "--strict-channel-priority", ...input.packages);
-        }
-        if (input.pip_packages?.length) args.push("--always-copy");
-        await runEnvironmentProcess(
-          micromamba,
-          args,
-          installPrefix,
-          cache,
-          20 * 60_000,
-          { MAMBA_ROOT_PREFIX: join(cache, "root"), CONDA_PKGS_DIRS: cache, MAMBA_NO_RC: "true" },
-          { requireSandbox: !!input.pip_packages?.length, signal: options.signal },
-        );
-      } finally {
-        if (explicitDir) await rm(explicitDir, { recursive: true, force: true });
-      }
-      if (
-        options.condaExplicit &&
-        (await readCondaExplicit(finalPrefix)) !== options.condaExplicit
-      ) {
-        throw new Error("Rebuilt Conda packages differ from the bound revision");
-      }
-      if (input.pip_packages?.length) {
-        const constraints = options.constraints ?? [];
-        const wheels = await installPythonWheels(
-          micromamba,
-          installPrefix,
-          input.pip_packages,
-          constraints,
-          options.signal,
-        );
-        const resolved = await resolvedPythonPackages(
-          environmentPaths(finalPrefix).python,
-          finalPrefix,
-          options.signal,
-        );
-        const installed = new Set(resolved);
-        const changed = constraints.filter((pin) => !installed.has(pin));
-        if (changed.length)
-          throw new Error(
-            `Installation would change existing Python dependencies: ${changed.join(", ")}`,
-          );
-        revision = { ...revision, resolved_python_packages: resolved, pip_wheels: wheels };
-      } else {
-        await this.runHealthCheck(finalPrefix, input.language);
-      }
+      const installed = await installEnvironmentRevision(micromamba, revision, options);
+      revision = { ...revision, ...installed };
       options.signal?.throwIfAborted();
       revision = {
         ...revision,
         status: "ready",
         build_owner_pid: undefined,
-        integrity_snapshot: await integritySnapshot(finalPrefix),
+        integrity_snapshot: await captureEnvironmentIntegrity(finalPrefix),
       };
-      await this.upsert(revision);
+      await this.revisions.upsert(revision);
       return revision;
     } catch (error) {
       await rm(finalPrefix, { recursive: true, force: true });
@@ -1114,37 +840,8 @@ export class WorkspaceEnvironmentService {
           message: error instanceof Error ? error.message : String(error),
         },
       };
-      await this.upsert(revision);
+      await this.revisions.upsert(revision);
       throw error;
-    }
-  }
-
-  private async runHealthCheck(prefix: string, language: EnvironmentLanguage): Promise<void> {
-    if (language === "r") {
-      const rscript = join(
-        environmentPaths(prefix).bin,
-        process.platform === "win32" ? "Rscript.exe" : "Rscript",
-      );
-      if (!(await executable(rscript)))
-        throw new Error("Environment health check failed: Rscript is missing");
-      await runEnvironmentProcess(
-        rscript,
-        ["-e", "cat(R.version.string)"],
-        prefix,
-        undefined,
-        30_000,
-      );
-    } else {
-      const python = environmentPaths(prefix).python;
-      if (!(await executable(python)))
-        throw new Error("Environment health check failed: Python executable is missing");
-      await runEnvironmentProcess(
-        python,
-        ["-I", "-B", "-c", "import sys; print(sys.version_info[:2])"],
-        prefix,
-        undefined,
-        30_000,
-      );
     }
   }
 
@@ -1152,53 +849,14 @@ export class WorkspaceEnvironmentService {
    * backfilled instead of failing so existing installations migrate lazily. */
   private async verifyRevisionIntegrity(revision: EnvironmentRevision): Promise<void> {
     if (revision.status !== "ready") return;
-    const current = await integritySnapshot(revision.prefix);
-    if (!revision.integrity_snapshot) {
-      await this.upsert({ ...revision, integrity_snapshot: current });
-      return;
-    }
-    if (isVersionedIntegritySnapshot(revision.integrity_snapshot)) {
-      if (current.join("\n") !== revision.integrity_snapshot.join("\n"))
-        throw new Error(snapshotDriftError(revision.revision_id));
-      return;
-    }
-
-    // Validate the old name-only snapshot once before upgrading it, so a
-    // pre-v2 revision is not silently trusted during migration.
-    const legacyCurrent = await legacyIntegritySnapshot(revision.prefix);
-    if (legacyCurrent.join("\n") !== revision.integrity_snapshot.join("\n"))
-      throw new Error(snapshotDriftError(revision.revision_id));
-    await this.upsert({ ...revision, integrity_snapshot: current });
-  }
-
-  private async registry(): Promise<EnvironmentRegistry> {
-    if (this.environmentRepository)
-      return { schema_version: 1, revisions: await this.environmentRepository.list() };
-    const value = await readJson<EnvironmentRegistry>(registryPath(), {
-      schema_version: 1,
-      revisions: [],
-    });
-    return value.schema_version === 1 && Array.isArray(value.revisions)
-      ? value
-      : { schema_version: 1, revisions: [] };
-  }
-
-  private async upsert(revision: EnvironmentRevision): Promise<void> {
-    if (this.environmentRepository) {
-      await this.environmentRepository.upsert(revision);
-      return;
-    }
-    const path = registryPath();
-    await withFileWriteLock(path, async () => {
-      const registry = await this.registry();
-      await writeJsonAtomic(path, {
-        schema_version: 1,
-        revisions: [
-          ...registry.revisions.filter((item) => item.revision_id !== revision.revision_id),
-          revision,
-        ],
-      } satisfies EnvironmentRegistry);
-    });
+    const { matches, updatedSnapshot } = await inspectEnvironmentIntegrity(
+      revision.prefix,
+      revision.integrity_snapshot,
+      true,
+    );
+    if (!matches) throw new Error(snapshotDriftError(revision.revision_id));
+    if (updatedSnapshot)
+      await this.revisions.upsert({ ...revision, integrity_snapshot: updatedSnapshot });
   }
 
   private statusFor(

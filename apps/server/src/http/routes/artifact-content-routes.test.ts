@@ -1,6 +1,5 @@
 import Fastify from "fastify";
-import { mkdir, rm, writeFile } from "node:fs/promises";
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -18,6 +17,28 @@ afterEach(async () => {
 });
 
 describe("immutable artifact content", () => {
+  it("materializes a historical manifest once and serves the same bytes after the source changes", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "pi-science-artifact-content-"));
+    workspaces.push(cwd);
+    const root = join(cwd, ".pi-science");
+    await mkdir(root);
+    const path = "historical.txt";
+    const digest = createHash("sha256").update("original").digest("hex");
+    await writeFile(join(cwd, path), "original");
+    await writeFile(join(root, "artifacts.jsonl"), JSON.stringify({ path, sha256: digest }) + "\n");
+    const app = Fastify({ logger: false });
+    registerArtifactRoutes(app);
+    apps.push(app);
+
+    const url = `/api/artifacts/content/${digest}?cwd=${encodeURIComponent(cwd)}&path=${path}`;
+    const initial = await app.inject(url);
+    expect(initial.statusCode).toBe(200);
+    expect(initial.json().data).toBe("original");
+    expect(await readFile(join(root, "artifact-content", digest), "utf8")).toBe("original");
+    await writeFile(join(cwd, path), "changed");
+    expect((await app.inject(url)).json().data).toBe("original");
+  });
+
   it("serves the published bytes for an older SHA after the workspace path advances", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "pi-science-artifact-content-"));
     workspaces.push(cwd);
@@ -145,6 +166,14 @@ describe("immutable artifact content", () => {
     });
     expect(invalidHash.statusCode).toBe(404);
     expect(invalidHash.json()).toMatchObject({ error: "Invalid artifact SHA-256" });
+
+    await rm(join(cwd, ".pi-science", "artifact-content", sha256));
+    await writeFile(join(cwd, "result.txt"), "changed");
+    const missingSnapshot = await app.inject({
+      method: "GET",
+      url: `/api/artifacts/content/${sha256}?cwd=${encodeURIComponent(cwd)}&path=result.txt`,
+    });
+    expect(missingSnapshot.statusCode).toBe(404);
 
     const traversal = await app.inject({
       method: "GET",

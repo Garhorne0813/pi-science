@@ -296,42 +296,50 @@ describe("execution history and previews", () => {
   });
 });
 
-it.each(["search=stale-job&limit=1", "limit=1&offset=1", "search=stale-job&prior=failed"])(
-  "lists reconciled projections after background recovery: %s",
+it.each(["search=job-result&limit=1", "limit=1&offset=1"])(
+  "lists the Job's terminal projection immediately after the transaction: %s",
   async (query) => {
     const cwd = await workspace();
-    const { JobCoordinator } = await import("../../runtime/jobs/job-coordinator.js");
-    const { writeJsonAtomic } = await import("../../storage/persistence.js");
+    const { JobRepository } = await import("../../storage/sqlite/repositories/job-repository.js");
+    const repository = new JobRepository(store);
     const id = "job_1234567890abcdef";
-    await executionRepository.start(cwd, {
-      execution_id: "stale-job",
-      kind: "job",
-      surface: "local",
-      producer: "test",
-      created_at: "2026-01-01T00:00:00Z",
-      correlation: { job_id: id, session_id: "A" },
-    });
-    if (query.includes("prior=failed"))
-      await executionRepository.finish(cwd, "stale-job", {
-        status: "failed",
+    const { JobLeaseManager } = await import("../../runtime/jobs/job-lease-manager.js");
+    const leases = new JobLeaseManager();
+    const ownership = leases.createOwnership(Date.parse("2026-01-01T00:00:00Z"));
+    leases.release(ownership);
+    const record = await repository.save(
+      {
+        job_id: id,
+        execution_id: "job-result",
+        cwd,
+        command: ["node"],
+        surface: "local",
+        status: "running",
+        created_at: "2026-01-01T00:00:00Z",
+        stdout: "",
+        stderr: "",
+        artifact_ids: [],
+        environment: {},
+        requirement: {},
+        ownership,
+      },
+      {
+        kind: "job",
+        surface: "local",
         producer: "test",
-        result: { error: "admission failed" },
-      });
-    await writeJsonAtomic(join(cwd, ".pi-science", "jobs", `${id}.json`), {
-      job_id: id,
-      execution_id: "stale-job",
-      cwd,
-      command: ["node"],
-      surface: "local",
-      status: "succeeded",
-      created_at: "2026-01-01T00:00:00Z",
-      ended_at: "2026-01-01T00:00:01Z",
-      stdout: "done",
-      stderr: "",
-      artifact_ids: [],
-      environment: {},
-      requirement: {},
-    });
+        created_at: "2026-01-01T00:00:00Z",
+        correlation: { job_id: id, session_id: "A" },
+      },
+    );
+    await repository.saveTerminal(
+      {
+        ...record,
+        status: "succeeded",
+        stdout: "done",
+        ended_at: "2026-01-01T00:00:01Z",
+      },
+      Date.parse("2026-01-01T00:00:01Z"),
+    );
     await executionRepository.start(cwd, {
       execution_id: "newer",
       kind: "tool",
@@ -340,29 +348,18 @@ it.each(["search=stale-job&limit=1", "limit=1&offset=1", "search=stale-job&prior
       created_at: "2026-02-01T00:00:00Z",
       correlation: { session_id: "A" },
     });
-    const jobs = new JobCoordinator(undefined, {}, executionRepository);
     const app = Fastify();
-    registerExecutionRoutes(app, jobs, executionRepository);
+    registerExecutionRoutes(app, undefined, executionRepository);
     try {
-      // A plain list must not scan Jobs to repair this stale projection.
-      const stale = await app.inject(
-        `/api/executions?cwd=${encodeURIComponent(cwd)}&session_id=A&search=stale-job`,
-      );
-      expect(stale.json().executions[0].status).toBe(
-        query.includes("prior=failed") ? "failed" : "running",
-      );
-      await jobs.startReconciliation(async () => [cwd]);
       const response = await app.inject(
         `/api/executions?cwd=${encodeURIComponent(cwd)}&session_id=A&${query}`,
       );
       expect(response.statusCode).toBe(200);
       expect(response.json()).toMatchObject({
-        executions: [{ execution_id: "stale-job", status: "succeeded" }],
+        executions: [{ execution_id: "job-result", status: "succeeded" }],
       });
-      expect(response.json().executions[0].result.error).toBeUndefined();
     } finally {
       await app.close();
-      await jobs.shutdown();
     }
   },
 );
@@ -378,7 +375,6 @@ it.each(["search=tool&limit=20", "only_errors=true&limit=20", "limit=20&offset=1
       producer: "test",
       created_at: new Date(0).toISOString(),
     });
-    // Seed the query fixture in SQLite. Legacy replay has its own coverage above.
     await store.run(
       `WITH RECURSIVE ids(n) AS (VALUES (0) UNION ALL SELECT n + 1 FROM ids WHERE n < 21999)
        INSERT INTO execution_records (execution_id, workspace_path, record_json, created_at, updated_at)

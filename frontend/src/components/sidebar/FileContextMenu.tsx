@@ -5,13 +5,7 @@ import { PanelsTopLeft, Copy, Download, ExternalLink, FilePlus, FolderPlus, Link
 import { useTranslation } from "react-i18next";
 import { AnchoredDropdownMenu } from "../ui/overlays/AnchoredDropdownMenu";
 
-export interface FileListEntry {
-  path: string;
-  name: string;
-  isDir: boolean;
-  size?: number;
-  modified?: number;
-}
+import type { FileListEntry } from "../../lib/workspace/workspace-files";
 
 export interface ContextPoint { x: number; y: number }
 

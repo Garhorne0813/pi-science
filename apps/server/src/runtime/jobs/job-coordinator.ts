@@ -3,23 +3,12 @@ import { workspaceIdentity } from "../agent/workspace-session-identity.js";
 import { ExecutionBudgetLedger, watchExecutionDeadline } from "../executions/execution-budget.js";
 import type { ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { readdir, realpath } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import {
-  configPath,
-  metadataRoot,
-  readJson,
-  withFileWriteLock,
-  writeJsonAtomic,
-} from "../../storage/persistence.js";
+import { metadataRoot, withFileWriteLock } from "../../storage/persistence.js";
 import type { JobRepository } from "../../storage/sqlite/repositories/job-repository.js";
 import { WorkspaceEnvironmentService } from "../workspace/workspace-environment.js";
-import {
-  executionIdFor,
-  executionRepository,
-  type ExecutionRepository,
-  type StartExecutionInput,
-} from "../executions/execution-repository.js";
+import { executionIdFor, type StartExecutionInput } from "../executions/execution-repository.js";
 import {
   detectJobCapabilities,
   type JobCapabilityOptions,
@@ -29,7 +18,6 @@ import { restrictLocalJobEnvironment, restrictResearchEnvironment } from "./job-
 import { JobLeaseManager } from "./job-lease-manager.js";
 import { ProcessSupervisor, type SpawnedJobProcess } from "./job-process-supervisor.js";
 import {
-  isNonterminal,
   isTerminal,
   transitionJobStatus,
   type JobChildIdentity,
@@ -121,11 +109,10 @@ export class JobCoordinator {
         for (const cwd of new Set([
           ...this.knownWorkspaces,
           ...(await workspaces()),
-          ...(await this.persistedWorkspaces()),
+          ...(await this.repository.activeWorkspacePaths()),
         ])) {
           try {
-            const records = await this.list(cwd, Number.MAX_SAFE_INTEGER);
-            if (!this.repository && records.length) await this.rememberWorkspace(cwd);
+            await this.list(cwd, Number.MAX_SAFE_INTEGER);
           } catch (error) {
             this.log("Job reconciliation failed", { cwd, error: String(error) });
           }
@@ -156,14 +143,11 @@ export class JobCoordinator {
   private readonly now: () => number;
 
   constructor(
-    private readonly environments: Pick<WorkspaceEnvironmentService, "environment"> &
-      Partial<Pick<WorkspaceEnvironmentService, "status">> = new WorkspaceEnvironmentService(),
+    private readonly repository: JobRepository,
+    private readonly environments: {
+      resolveExecutionEnvironment(cwd: string): Promise<{ variables: NodeJS.ProcessEnv }>;
+    } & Partial<Pick<WorkspaceEnvironmentService, "status">> = new WorkspaceEnvironmentService(),
     private readonly hooks: JobCoordinatorHooks = {},
-    private readonly executions: Pick<
-      ExecutionRepository,
-      "start" | "finish"
-    > = executionRepository,
-    private readonly repository?: JobRepository,
   ) {
     this.now = hooks.now ?? Date.now;
     this.processes = new ProcessSupervisor({
@@ -251,7 +235,7 @@ export class JobCoordinator {
     const requirement = (
       body.requirement && typeof body.requirement === "object" ? body.requirement : {}
     ) as JobRequirement;
-    const baseEnvironment = await this.environments.environment(cwd);
+    const { variables: baseEnvironment } = await this.environments.resolveExecutionEnvironment(cwd);
     const check = this.capabilities(requirement, {
       cwd,
       environment: baseEnvironment,
@@ -395,21 +379,9 @@ export class JobCoordinator {
       runtime: record.environment,
     };
     try {
-      if (this.repository) await this.save(record, executionInput);
-      else {
-        await this.executions.start(cwd, executionInput);
-        await this.save(record);
-      }
+      await this.repository.save(record, executionInput);
     } catch (error) {
       this.leases.release(ownership);
-      if (!this.repository)
-        await this.executions
-          .finish(cwd, executionId, {
-            status: "failed",
-            producer: "node-job-coordinator",
-            result: { error: String(error) },
-          })
-          .catch(() => undefined);
       throw error;
     }
     const task = this.run(record, environment, conversation, admission);
@@ -431,22 +403,8 @@ export class JobCoordinator {
   }
 
   async list(cwd: string, limit: number): Promise<JobRecord[]> {
-    if (this.repository) {
-      const records = await this.repository.list(cwd, limit);
-      return Promise.all(records.map((record) => this.healOrphan(record)));
-    }
-    let names: string[];
-    try {
-      names = await readdir(this.jobsDir(cwd));
-    } catch {
-      return [];
-    }
-    const records: JobRecord[] = [];
-    for (const name of names.filter((item) => item.endsWith(".json"))) {
-      const record = await readJson<JobRecord | null>(join(this.jobsDir(cwd), name), null);
-      if (record) records.push(await this.healOrphan(record));
-    }
-    return records.sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, limit);
+    const records = await this.repository.list(cwd, limit);
+    return Promise.all(records.map((record) => this.healOrphan(record)));
   }
 
   async hasActive(cwd: string): Promise<boolean> {
@@ -456,11 +414,7 @@ export class JobCoordinator {
   }
 
   async get(cwd: string, id: string): Promise<JobRecord | null> {
-    if (this.repository) {
-      const record = await this.repository.get(cwd, id);
-      return record ? this.healOrphan(record) : null;
-    }
-    const record = await readJson<JobRecord | null>(this.jobPath(cwd, id), null);
+    const record = await this.repository.get(cwd, id);
     return record ? this.healOrphan(record) : null;
   }
   private conversationJobIds(cwd: string, sessionId: string) {
@@ -505,55 +459,24 @@ export class JobCoordinator {
       : null;
   }
   async cancel(cwd: string, id: string): Promise<JobRecord | null> {
-    this.cancelled.add(id);
-    const child = this.processes.get(id);
-    if (child) this.processes.terminate(child);
-    if (this.repository) {
-      const cancelled = await this.repository.locked(id, async () => {
-        const current = await this.repository!.get(cwd, id);
-        if (!current) {
-          this.cancelled.delete(id);
-          return null;
-        }
-        if (isTerminal(current.status)) {
-          if (current.status !== "cancelled") this.cancelled.delete(id);
-          return current;
-        }
-        const diagnostic =
-          !child && current.status === "running"
-            ? `cancellation cleanup: ${current.ownership?.child ? this.reapOrphanChild(current.ownership) : "no persisted child identity was available; no process was signalled"}`
-            : undefined;
-        return this.repository!.cancel(cwd, id, this.now(), diagnostic);
-      });
-      if (cancelled) await this.finishExecution(cancelled);
-      return cancelled;
-    }
-    const path = this.jobPath(cwd, id);
-    const cancelled = await withFileWriteLock(path, async () => {
-      const record = await readJson<JobRecord | null>(path, null);
-      if (!record) {
-        this.cancelled.delete(id);
-        return null;
+    return this.repository.locked(id, async () => {
+      const current = await this.repository.get(cwd, id);
+      if (!current) return null;
+      const child = this.processes.get(id);
+      if (isTerminal(current.status)) {
+        if (current.status === "cancelled" && child) this.processes.terminate(child);
+        return current;
       }
-      if (isTerminal(record.status)) {
-        if (record.status !== "cancelled") this.cancelled.delete(id);
-        return record;
-      }
-      if (!child && record.status === "running") {
-        const cleanup = record.ownership?.child
-          ? this.reapOrphanChild(record.ownership)
-          : "no persisted child identity was available; no process was signalled";
-        const note = `cancellation cleanup: ${cleanup}`;
-        record.stderr = record.stderr ? `${record.stderr}\n${note}` : note;
-      }
-      Object.assign(record, transitionJobStatus(record, "cancelled"));
-      record.ended_at = new Date(this.now()).toISOString();
-      await writeJsonAtomic(path, record);
-      return record;
+      if (this.jobs.has(id)) this.cancelled.add(id);
+      if (child) this.processes.terminate(child);
+      const diagnostic =
+        !child && current.status === "running"
+          ? `cancellation cleanup: ${current.ownership?.child ? this.reapOrphanChild(current.ownership) : "no persisted child identity was available; no process was signalled"}`
+          : undefined;
+      return this.repository.cancel(cwd, id, this.now(), diagnostic);
     });
-    if (cancelled) await this.finishExecution(cancelled);
-    return cancelled;
   }
+
   async shutdown(): Promise<void> {
     this.closing = true;
     if (this.reconciliationTimer) clearInterval(this.reconciliationTimer);
@@ -564,83 +487,8 @@ export class JobCoordinator {
     this.leases.stopAllHeartbeats();
   }
 
-  private async rememberWorkspace(workspace: string): Promise<void> {
-    const cwd = resolve(workspace);
-    const key = createHash("sha256").update(cwd).digest("hex");
-    await writeJsonAtomic(configPath(join("job-workspaces", `${key}.json`)), cwd);
-  }
-
-  private async persistedWorkspaces(): Promise<string[]> {
-    if (this.repository) return [];
-    const root = configPath("job-workspaces");
-    let names: string[];
-    try {
-      names = await readdir(root);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw error;
-    }
-    const paths: string[] = [];
-    for (const name of names.filter((name) => name.endsWith(".json"))) {
-      const cwd = await readJson<unknown>(join(root, name), null);
-      if (typeof cwd === "string" && isAbsolute(cwd)) paths.push(cwd);
-    }
-    return paths;
-  }
-
   private jobsDir(cwd: string) {
     return join(metadataRoot(cwd), "jobs");
-  }
-  private jobPath(cwd: string, id: string) {
-    if (!/^job_[A-Za-z0-9]{16}$/.test(id)) throw new Error("Invalid job id");
-    const root = resolve(this.jobsDir(cwd));
-    const target = resolve(root, `${id}.json`);
-    const rel = relative(root, target);
-    if (isAbsolute(rel) || rel.startsWith("..")) throw new Error("Job path escapes the workspace");
-    return target;
-  }
-  private async save(record: JobRecord, executionInput?: StartExecutionInput) {
-    if (this.repository) {
-      await this.repository.save(record, executionInput);
-      return;
-    }
-    // Register before persisting the first job so a crash cannot hide durable work.
-    await this.rememberWorkspace(record.cwd);
-    await writeJsonAtomic(this.jobPath(record.cwd, record.job_id), record);
-  }
-  private async readCurrent(record: JobRecord): Promise<JobRecord | null> {
-    if (this.repository) return this.repository.get(record.cwd, record.job_id);
-    return readJson<JobRecord | null>(this.jobPath(record.cwd, record.job_id), null);
-  }
-  private async persistHeartbeat(
-    record: JobRecord,
-    ownership: JobOwnership,
-    now: number,
-  ): Promise<JobRecord | null> {
-    if (this.repository) return this.repository.heartbeat(record, ownership, now);
-    const path = this.jobPath(record.cwd, record.job_id);
-    return withFileWriteLock(path, async () => {
-      const current = await readJson<JobRecord | null>(path, null);
-      if (
-        !current ||
-        !isNonterminal(current.status) ||
-        !this.ownershipMatches(current.ownership, ownership)
-      )
-        return current;
-      current.ownership = {
-        ...ownership,
-        heartbeat_at: new Date(now).toISOString(),
-        lease_expires_at: new Date(
-          now +
-            Math.max(
-              100,
-              Date.parse(ownership.lease_expires_at) - Date.parse(ownership.heartbeat_at),
-            ),
-        ).toISOString(),
-      };
-      await writeJsonAtomic(path, current);
-      return current;
-    });
   }
   private ownershipMatches(
     left: JobOwnership | undefined,
@@ -666,42 +514,13 @@ export class JobCoordinator {
     return `child identity for PID ${ownership.child.pid} could not be verified on ${ownership.child.platform}; no process was signalled and manual cleanup may be required`;
   }
   private async healOrphan(record: JobRecord): Promise<JobRecord> {
-    // Jobs are authoritative; Execution is an idempotent query projection.
-    // Retrying on terminal reads also repairs crashes between the two writes.
-    if (isTerminal(record.status)) {
-      await this.finishExecution(record);
-      return record;
-    }
-    if (this.jobs.has(record.job_id)) return record;
-    if (this.repository) {
-      const now = this.now();
-      if (!this.leases.shouldHeal(record, now)) return record;
-      const note = this.leases.orphanDiagnostic(record, (ownership) =>
-        this.reapOrphanChild(ownership),
-      );
-      const healed = await this.repository.heal(record, now, note);
-      if (healed && isTerminal(healed.status)) await this.finishExecution(healed);
-      return healed ?? record;
-    }
-    const path = this.jobPath(record.cwd, record.job_id);
-    const healed = await withFileWriteLock(path, async () => {
-      const current = await readJson<JobRecord | null>(path, null);
-      if (!current || !isNonterminal(current.status) || this.jobs.has(current.job_id))
-        return current ?? record;
-      const now = this.now();
-      if (!this.leases.shouldHeal(current, now)) return current;
-      const note = this.leases.orphanDiagnostic(current, (ownership) =>
-        this.reapOrphanChild(ownership),
-      );
-      Object.assign(current, transitionJobStatus(current, "failed"));
-      current.return_code = null;
-      current.ended_at = new Date(now).toISOString();
-      current.stderr = current.stderr ? `${current.stderr}\n${note}` : note;
-      await writeJsonAtomic(path, current);
-      return current;
-    });
-    if (isTerminal(healed.status)) await this.finishExecution(healed);
-    return healed;
+    if (isTerminal(record.status) || this.jobs.has(record.job_id)) return record;
+    const now = this.now();
+    if (!this.leases.shouldHeal(record, now)) return record;
+    const note = this.leases.orphanDiagnostic(record, (ownership) =>
+      this.reapOrphanChild(ownership),
+    );
+    return (await this.repository.heal(record, now, note)) ?? record;
   }
   private async run(
     record: JobRecord,
@@ -709,52 +528,27 @@ export class JobCoordinator {
     conversation?: ConversationBashJob,
     admittedPolicy?: Awaited<ReturnType<typeof workspacePolicy>>,
   ): Promise<void> {
-    const path = this.jobPath(record.cwd, record.job_id);
     if (this.cancelled.has(record.job_id)) {
-      const cancelled = this.repository
-        ? await this.repository.cancel(record.cwd, record.job_id, this.now())
-        : (Object.assign(record, transitionJobStatus(record, "cancelled")),
-          (record.ended_at = new Date(this.now()).toISOString()),
-          await this.save(record),
-          record);
+      const cancelled = await this.repository.cancel(record.cwd, record.job_id, this.now());
       if (cancelled) Object.assign(record, cancelled);
-      await this.finishExecution(record);
       this.cancelled.delete(record.job_id);
       this.leases.release(record.ownership);
       return;
     }
     let enteredRunning = false;
     try {
-      if (this.repository) {
-        const current = await this.repository.transitionToRunning(record, this.now());
-        if (
-          !current ||
-          isTerminal(current.status) ||
-          !this.ownershipMatches(current.ownership, record.ownership)
-        ) {
-          if (current) Object.assign(record, current);
-          enteredRunning = false;
-        } else {
-          Object.assign(record, current);
-          enteredRunning = true;
-        }
-      } else
-        enteredRunning = await withFileWriteLock(path, async () => {
-          const current = await readJson<JobRecord | null>(path, null);
-          if (
-            !current ||
-            isTerminal(current.status) ||
-            !this.ownershipMatches(current.ownership, record.ownership)
-          ) {
-            if (current) Object.assign(record, current);
-            return false;
-          }
-          Object.assign(current, transitionJobStatus(current, "running"));
-          current.started_at = new Date(this.now()).toISOString();
-          Object.assign(record, current);
-          await writeJsonAtomic(path, current);
-          return true;
-        });
+      const current = await this.repository.transitionToRunning(record, this.now());
+      if (
+        !current ||
+        isTerminal(current.status) ||
+        !this.ownershipMatches(current.ownership, record.ownership)
+      ) {
+        if (current) Object.assign(record, current);
+        enteredRunning = false;
+      } else {
+        Object.assign(record, current);
+        enteredRunning = true;
+      }
     } catch (error) {
       this.leases.release(record.ownership);
       throw error;
@@ -765,8 +559,8 @@ export class JobCoordinator {
     }
     this.leases.startHeartbeat(
       record,
-      (current) => this.readCurrent(current),
-      (current, ownership, now) => this.persistHeartbeat(current, ownership, now),
+      (current) => this.repository.get(current.cwd, current.job_id),
+      (current, ownership, now) => this.repository.heartbeat(current, ownership, now),
     );
     let child: ChildProcess | undefined;
     let spawnedProcess: SpawnedJobProcess | undefined;
@@ -897,108 +691,61 @@ export class JobCoordinator {
       }
       const command = sandbox ? [process.execPath, launcherPath, sandbox.manifest] : record.command;
       const launchEnvironment = sandbox?.env ?? environment;
-      const spawned = this.repository
-        ? await this.repository.locked(record.job_id, async () => {
-            const current = await this.repository!.get(record.cwd, record.job_id);
-            if (
-              !current ||
-              isTerminal(current.status) ||
-              !this.ownershipMatches(current.ownership, record.ownership)
-            ) {
-              if (current) Object.assign(record, current);
-              return false;
-            }
-            await this.hooks.testBeforeAuthorizedSpawn?.(record);
-            if (this.cancelled.has(record.job_id)) {
-              Object.assign(record, transitionJobStatus(record, "cancelled"));
-              return false;
-            }
-            validateExecutionMode();
-            spawnedProcess = this.processes.spawn(
-              record.job_id,
-              command,
-              workspaceActivity.handle,
-              record.execution_cwd ?? record.cwd,
-              launchEnvironment,
-              Math.max(
-                1,
-                Math.floor(
-                  Math.min(
-                    Number(record.requirement.timeout_seconds ?? 3600),
-                    (budgetDeadline - Date.now()) / 1000,
-                  ),
-                ),
-              ) * 1000,
-            );
-            child = spawnedProcess.child;
-            const updatedOwnership = {
-              ...current.ownership!,
-              child: {
-                ...spawnedProcess.identity,
-                ownership_generation: current.ownership!.generation,
-                ownership_token: current.ownership!.token,
-              },
-            };
-            record.ownership = updatedOwnership;
-            const durable = await this.repository!.setChild(record, updatedOwnership, this.now());
-            if (
-              !durable ||
-              durable.status === "cancelled" ||
-              !this.ownershipMatches(durable.ownership, updatedOwnership)
-            ) {
-              this.processes.terminate(child);
-              if (durable) Object.assign(record, durable);
-              return false;
-            }
-            Object.assign(record, durable);
-            return true;
-          })
-        : await withFileWriteLock(path, async () => {
-            const current = await readJson<JobRecord | null>(path, null);
-            if (
-              !current ||
-              isTerminal(current.status) ||
-              !this.ownershipMatches(current.ownership, record.ownership)
-            ) {
-              if (current) Object.assign(record, current);
-              return false;
-            }
-            // Test-only deterministic barrier. Production callers cannot inject work
-            // into this spawn-authorization critical section.
-            await this.hooks.testBeforeAuthorizedSpawn?.(record);
-            // spawn() returns synchronously. Authorization, process creation, durable
-            // child identity and local registration therefore share one per-job
-            // critical section; another coordinator cannot cancel between them.
-            validateExecutionMode();
-            spawnedProcess = this.processes.spawn(
-              record.job_id,
-              command,
-              workspaceActivity.handle,
-              record.execution_cwd ?? record.cwd,
-              launchEnvironment,
-              Math.max(
-                1,
-                Math.floor(
-                  Math.min(
-                    Number(record.requirement.timeout_seconds ?? 3600),
-                    (budgetDeadline - Date.now()) / 1000,
-                  ),
-                ),
-              ) * 1000,
-            );
-            child = spawnedProcess.child;
-            current.ownership = {
-              ...current.ownership!,
-              child: {
-                ...spawnedProcess.identity,
-                ownership_generation: current.ownership!.generation,
-                ownership_token: current.ownership!.token,
-              },
-            };
-            record.ownership = current.ownership;
-            await writeJsonAtomic(path, current);
-            return true;
-          });
+      const spawned = await this.repository.locked(record.job_id, async () => {
+        const current = await this.repository.get(record.cwd, record.job_id);
+        if (
+          !current ||
+          isTerminal(current.status) ||
+          !this.ownershipMatches(current.ownership, record.ownership)
+        ) {
+          if (current) Object.assign(record, current);
+          return false;
+        }
+        await this.hooks.testBeforeAuthorizedSpawn?.(record);
+        if (this.cancelled.has(record.job_id)) {
+          Object.assign(record, transitionJobStatus(record, "cancelled"));
+          return false;
+        }
+        validateExecutionMode();
+        spawnedProcess = this.processes.spawn(
+          record.job_id,
+          command,
+          workspaceActivity.handle,
+          record.execution_cwd ?? record.cwd,
+          launchEnvironment,
+          Math.max(
+            1,
+            Math.floor(
+              Math.min(
+                Number(record.requirement.timeout_seconds ?? 3600),
+                (budgetDeadline - Date.now()) / 1000,
+              ),
+            ),
+          ) * 1000,
+        );
+        child = spawnedProcess.child;
+        const updatedOwnership = {
+          ...current.ownership!,
+          child: {
+            ...spawnedProcess.identity,
+            ownership_generation: current.ownership!.generation,
+            ownership_token: current.ownership!.token,
+          },
+        };
+        record.ownership = updatedOwnership;
+        const durable = await this.repository.setChild(record, updatedOwnership, this.now());
+        if (
+          !durable ||
+          durable.status === "cancelled" ||
+          !this.ownershipMatches(durable.ownership, updatedOwnership)
+        ) {
+          this.processes.terminate(child);
+          if (durable) Object.assign(record, durable);
+          return false;
+        }
+        Object.assign(record, durable);
+        return true;
+      });
       if (!spawned || !child || !spawnedProcess) return;
       if (this.cancelled.has(record.job_id) || budgetFailure) this.processes.terminate(child);
       const result = await spawnedProcess.result;
@@ -1069,48 +816,26 @@ export class JobCoordinator {
           }
         }
         await this.hooks.beforeTerminalSave?.(record);
-        if (this.repository) {
-          await this.repository.locked(record.job_id, async () => {
-            const current = await this.repository!.getById(record.job_id);
-            const terminal = current && isTerminal(current.status);
-            const ownsCurrent = this.ownershipMatches(current?.ownership, record.ownership);
-            const durable =
-              current?.status === "cancelled"
-                ? await this.repository!.updateCancelledDiagnostic(
-                    {
-                      ...record,
-                      status: "cancelled",
-                      ended_at: current.ended_at ?? record.ended_at,
-                      ownership: current.ownership,
-                      stderr: mergeDiagnosticText(record.stderr, current.stderr),
-                    },
-                    this.now(),
-                  )
-                : terminal || !ownsCurrent
-                  ? (current ?? record)
-                  : await this.repository!.saveTerminal(record, this.now());
-            Object.assign(record, durable ?? current ?? record);
-          });
-        } else
-          await withFileWriteLock(path, async () => {
-            const current = await readJson<JobRecord | null>(path, null);
-            const terminal = current && isTerminal(current.status);
-            const ownsCurrent = this.ownershipMatches(current?.ownership, record.ownership);
-            const durable =
-              current?.status === "cancelled"
-                ? {
+        await this.repository.locked(record.job_id, async () => {
+          const current = await this.repository.getById(record.job_id);
+          const terminal = current && isTerminal(current.status);
+          const ownsCurrent = this.ownershipMatches(current?.ownership, record.ownership);
+          const durable =
+            current?.status === "cancelled" && ownsCurrent
+              ? await this.repository.updateCancelledDiagnostic(
+                  {
                     ...record,
-                    status: "cancelled" as const,
+                    status: "cancelled",
                     ended_at: current.ended_at ?? record.ended_at,
                     ownership: current.ownership,
-                    stderr: mergeDiagnosticText(record.stderr, current.stderr),
-                  }
-                : terminal || !ownsCurrent
-                  ? (current ?? record)
-                  : record;
-            await writeJsonAtomic(path, durable);
-            Object.assign(record, durable);
-          });
+                  },
+                  this.now(),
+                )
+              : terminal || !ownsCurrent
+                ? (current ?? record)
+                : await this.repository.saveTerminal(record, this.now());
+          Object.assign(record, durable ?? current ?? record);
+        });
       } finally {
         this.leases.release(record.ownership);
         this.cancelled.delete(record.job_id);
@@ -1120,59 +845,7 @@ export class JobCoordinator {
           await activity?.close();
         }
       }
-      await this.finishExecution(record);
       if (conversation) await conversation.onComplete(record, observedPaths);
-    }
-  }
-
-  private async finishExecution(record: JobRecord): Promise<void> {
-    if (this.repository) return;
-    if (!isTerminal(record.status)) return;
-    const executionId =
-      record.execution_id ?? executionIdFor("job", resolve(record.cwd), record.job_id);
-    const status =
-      record.status === "succeeded"
-        ? "succeeded"
-        : record.status === "cancelled"
-          ? "cancelled"
-          : record.status === "timed_out"
-            ? "timed_out"
-            : "failed";
-    const input = {
-      authoritative_job_id: record.job_id,
-      status,
-      producer: "node-job-coordinator",
-      ended_at: record.ended_at,
-      result: {
-        exit_code: record.return_code ?? null,
-        stdout_preview: record.stdout.slice(-64_000),
-        stderr_preview: record.stderr.slice(-64_000),
-      },
-    } as const;
-    try {
-      if ((await this.executions.finish(record.cwd, executionId, input)) === null) {
-        await this.executions.start(record.cwd, {
-          execution_id: executionId,
-          kind: "job",
-          surface: executionSurface(record.surface),
-          producer: "node-job-coordinator",
-          created_at: record.created_at,
-          correlation: { job_id: record.job_id },
-          request: {
-            command: redactCommand(record.command),
-            cwd: record.execution_cwd ?? record.cwd,
-            requirement: record.requirement,
-          },
-          runtime: record.environment,
-        });
-        await this.executions.finish(record.cwd, executionId, input);
-      }
-    } catch (error) {
-      this.log("File-backed Job execution projection failed; recovery will retry", {
-        job_id: record.job_id,
-        execution_id: executionId,
-        error: String(error),
-      });
     }
   }
 }
@@ -1217,13 +890,6 @@ function redactCommand(command: string[]): string[] {
     }
   }
   return result;
-}
-
-function mergeDiagnosticText(runner: string, durable: string): string {
-  if (!runner) return durable;
-  if (!durable || runner === durable || runner.includes(durable)) return runner;
-  if (durable.includes(runner)) return durable;
-  return `${runner}\n${durable}`;
 }
 
 export function parseCommand(value: unknown): string[] {

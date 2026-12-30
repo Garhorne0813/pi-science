@@ -15,8 +15,9 @@
  * are never collapsed into "this paper does not exist".
  */
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { constants as zlibConstants, inflateRawSync, inflateSync } from "node:zlib";
-import { arxivIdOf, arxivVersionOf } from "@pi-science/contracts";
+import { snapshotIdOf, type FullTextRef } from "./citation-source.js";
 import {
   readJson,
   readJsonLines,
@@ -61,13 +62,6 @@ export interface FullTextSnapshot {
   license: string | null;
   sections: Array<{ id: string | null; title: string | null }>;
   passages: FullTextPassage[];
-}
-
-export interface FullTextRef {
-  kind: "doi" | "arxiv";
-  id: string;
-  requested_id: string;
-  requested_version: string | null;
 }
 
 export interface FullTextDeps {
@@ -136,27 +130,6 @@ export function fullTextSnapshotPath(
   );
 }
 
-/** Identity of one stored read of a source: the source, the version asked for
- *  and the bytes that came back. Re-reading the same bytes answers the same id,
- *  so a citation recorded against it still resolves; a paper that changed
- *  answers a new one, and an old record is then reported as stale instead of
- *  being pointed at text it never saw. */
-export function snapshotIdOf(
-  snapshot: Pick<FullTextSnapshot, "kind" | "id" | "requested_version" | "content_sha256">,
-): string | null {
-  if (!snapshot.content_sha256) return null;
-  return sha256(
-    `${snapshot.kind}\u0000${snapshot.id}\u0000${snapshot.requested_version ?? ""}\u0000${snapshot.content_sha256}`,
-  ).slice(0, 24);
-}
-
-/** A passage's identity inside one snapshot. `index` is the position the
- *  snapshot stored it at, so the pair names one verbatim paragraph and a
- *  re-fetched paper cannot inherit it. */
-export function passageIdOf(index: number): string {
-  return `p${index}`;
-}
-
 /** Where one observed read of a source is kept, so evidence recorded against it
  *  still resolves after the source is fetched again. */
 export function fullTextVersionPath(
@@ -171,25 +144,6 @@ export function fullTextVersionPath(
   );
 }
 
-/** The source key a citation carries, resolved to the reference a snapshot is
- *  filed under. A DOI is stored in its canonical lowercase form, and an arXiv id
- *  keeps the version the answer cited, so v1 and v2 never share a snapshot. */
-export function refFromKey(key: string): FullTextRef | null {
-  const at = key.indexOf(":");
-  if (at < 0) return null;
-  const kind = key.slice(0, at);
-  const requestedId = key.slice(at + 1);
-  if ((kind !== "doi" && kind !== "arxiv") || !requestedId) return null;
-  return kind === "doi"
-    ? { kind, id: requestedId.toLowerCase(), requested_id: requestedId, requested_version: null }
-    : {
-        kind,
-        id: arxivIdOf(requestedId),
-        requested_id: requestedId,
-        requested_version: arxivVersionOf(requestedId),
-      };
-}
-
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -200,8 +154,28 @@ async function readSnapshotFile(
   path: string,
   kind: FullTextRef["kind"],
   id: string,
+  strict = false,
 ): Promise<FullTextSnapshot | null> {
-  const raw = await readJson<Record<string, unknown> | null>(path, null);
+  let raw: Record<string, unknown> | null;
+  if (strict) {
+    try {
+      raw = JSON.parse(await readFile(path, "utf8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+    if (
+      !raw ||
+      typeof raw.kind !== "string" ||
+      typeof raw.id !== "string" ||
+      !STATES.includes(raw.state as FullTextState) ||
+      (raw.state === "available" && typeof raw.content_sha256 !== "string")
+    ) {
+      throw new Error("Invalid citation snapshot");
+    }
+  } else {
+    raw = await readJson<Record<string, unknown> | null>(path, null);
+  }
   if (!raw || raw.kind !== kind || raw.id !== id || !STATES.includes(raw.state as FullTextState))
     return null;
   const sections = Array.isArray(raw.sections)
@@ -255,11 +229,13 @@ export async function readFullTextSnapshot(
   kind: FullTextRef["kind"],
   id: string,
   requestedVersion: string | null = null,
+  strict = false,
 ): Promise<FullTextSnapshot | null> {
   const snapshot = await readSnapshotFile(
     fullTextSnapshotPath(cwd, kind, id, requestedVersion),
     kind,
     id,
+    strict,
   );
   return snapshot && (snapshot.requested_version ?? null) === requestedVersion ? snapshot : null;
 }
@@ -845,15 +821,13 @@ export async function fetchFullTextSnapshot(
   const now = deps.now ?? Date.now;
   const attempts: Attempt[] = [];
   let answer: ProviderAnswer | null = null;
-  const providers: Array<ProviderAnswer["provider"]> =
-    ref.kind === "arxiv" ? ["europepmc", "arxiv_html", "open_pdf"] : ["europepmc", "open_pdf"];
-  for (const provider of providers) {
-    const attempt =
-      provider === "europepmc"
-        ? await europepmcAttempt(ref, deps)
-        : provider === "arxiv_html"
-          ? await arxivHtmlAttempt(ref, deps)
-          : await openPdfAttempt(cwd, ref, deps);
+  const providers = [
+    () => europepmcAttempt(ref, deps),
+    ...(ref.kind === "arxiv" ? [() => arxivHtmlAttempt(ref, deps)] : []),
+    () => openPdfAttempt(cwd, ref, deps),
+  ];
+  for (const fetchProvider of providers) {
+    const attempt = await fetchProvider();
     if (attempt.ok) {
       answer = attempt.answer;
       break;
@@ -924,8 +898,15 @@ export async function readFullTextVersion(
   kind: FullTextRef["kind"],
   id: string,
   snapshotId: string,
+  strict = false,
 ): Promise<FullTextSnapshot | null> {
-  const snapshot = await readSnapshotFile(fullTextVersionPath(cwd, kind, id, snapshotId), kind, id);
+  if (!/^[a-f0-9]{24}$/.test(snapshotId)) return null;
+  const snapshot = await readSnapshotFile(
+    fullTextVersionPath(cwd, kind, id, snapshotId),
+    kind,
+    id,
+    strict,
+  );
   return snapshot && snapshotIdOf(snapshot) === snapshotId ? snapshot : null;
 }
 
@@ -947,4 +928,28 @@ export async function fullTextSnapshot(
     return cached;
   if (options.fetch === false) return cached;
   return await fetchFullTextSnapshot(cwd, ref, deps);
+}
+
+export async function readRecordedCitationSnapshot(
+  cwd: string,
+  ref: FullTextRef,
+  snapshotId: string,
+  strict = false,
+): Promise<FullTextSnapshot | null> {
+  let currentReadError: unknown;
+  const current = await readFullTextSnapshot(
+    cwd,
+    ref.kind,
+    ref.id,
+    ref.requested_version,
+    strict,
+  ).catch((error: unknown) => {
+    currentReadError = error;
+    return null;
+  });
+  if (current && snapshotIdOf(current) === snapshotId) return current;
+  const snapshot = await readFullTextVersion(cwd, ref.kind, ref.id, snapshotId, strict);
+  if (snapshot?.requested_version === ref.requested_version) return snapshot;
+  if (currentReadError) throw currentReadError;
+  return null;
 }

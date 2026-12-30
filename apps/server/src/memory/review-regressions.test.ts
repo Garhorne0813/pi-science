@@ -1,5 +1,11 @@
 import { AgentSessionRepository } from "../runtime/agent/agent-session-repository.js";
 import { ExecutionRepository } from "../runtime/executions/execution-repository.js";
+import {
+  fullTextSnapshotPath,
+  fullTextVersionPath,
+} from "../runtime/citations/citation-fulltext.js";
+import { snapshotIdOf } from "../runtime/citations/citation-source.js";
+import { writeJsonAtomic } from "../storage/persistence.js";
 import { afterEach, beforeEach, it, expect, vi } from "vitest";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -156,6 +162,41 @@ it("distinguishes a partially written Artifact catalog from a confirmed evidence
     status: "needs_review",
     reviewStatus: "stale",
   });
+});
+
+it("skips an unreadable citation snapshot for this recall and recovers on the next", async () => {
+  const snapshot = {
+    kind: "doi" as const,
+    id: "10.1234/concise",
+    requested_version: null,
+    state: "available",
+    content_sha256: "a".repeat(64),
+    passages: [{ text: "Use concise replies." }],
+  };
+  const version = snapshotIdOf(snapshot)!;
+  const path = fullTextVersionPath(root, snapshot.kind, snapshot.id, version);
+  await writeJsonAtomic(fullTextSnapshotPath(root, snapshot.kind, snapshot.id), snapshot);
+  await writeJsonAtomic(path, snapshot);
+  const validated = await memory.validateContent(root, ctx, {
+    ...content(),
+    sources: [{ kind: "citation", locator: `doi:${snapshot.id}` }],
+  });
+  const record = (await call("write", { content: validated })).record;
+  expect(record.status).toBe("active");
+  expect(validated.sources[0]).toMatchObject({ version, digest: snapshot.content_sha256 });
+
+  await writeFile(path, "{");
+  await writeFile(fullTextSnapshotPath(root, snapshot.kind, snapshot.id), "{");
+  expect((await memory.recall(root, ctx, { q: "concise" })).records).toEqual([]);
+  expect((await call("read", { id: record.id })).record).toMatchObject({
+    status: "active",
+    revision: record.revision,
+  });
+
+  await writeJsonAtomic(path, snapshot);
+  expect((await memory.recall(root, ctx, { q: "concise" })).records.map((row) => row.id)).toEqual([
+    record.id,
+  ]);
 });
 
 it("pins accepted memory sources and invalidates transitive dependents on change", async () => {

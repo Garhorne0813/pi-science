@@ -1,9 +1,38 @@
-import { executionArtifactNamePattern } from "../../artifacts/workspace-artifact-publisher.js";
+import type { TSchema } from "typebox";
+
+/** Translate notebook operations into requests to the Node-owned document, kernel,
+ * and execution APIs. The caller supplies the authorized workspace and session. */
+interface NotebookOperationContext {
+  cwd?: string;
+  sessionId?: string;
+  sandboxGrant?: string;
+  signal?: AbortSignal;
+  onUpdate?: (update: { content: []; details: { progress: Record<string, unknown> } }) => void;
+}
+
+interface NotebookOperation {
+  name: string;
+  label: string;
+  description: string;
+  promptSnippet: string;
+  promptGuidelines: string[];
+  parameters: TSchema;
+  execute(
+    params: unknown,
+    context: NotebookOperationContext,
+  ): Promise<{
+    content: [{ type: "text"; text: string }];
+    details: Record<string, unknown>;
+    isError?: boolean;
+  }>;
+}
+
+import { executionArtifactNamePattern } from "../artifacts/workspace-artifact-publisher.js";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { acquireFileLock, workspaceFile } from "../../../storage/persistence.js";
+import { acquireFileLock, workspaceFile } from "../../storage/persistence.js";
 
 /**
  * Pi tools for file-backed Jupyter notebooks.
@@ -155,8 +184,11 @@ function truncate(value: string, limit: number): string {
   return value.length <= limit ? value : `${value.slice(0, limit)}\n… [truncated]`;
 }
 
-function buildToolResult(message: string, details: Record<string, unknown>) {
-  return { content: [{ type: "text" as const, text: message }], details };
+function buildToolResult(
+  message: string,
+  details: Record<string, unknown>,
+): { content: [{ type: "text"; text: string }]; details: Record<string, unknown> } {
+  return { content: [{ type: "text", text: message }], details };
 }
 
 function errorToolResult(error: unknown) {
@@ -479,8 +511,8 @@ function notebookExecutionOutputs(
   return outputs.slice(0, 20);
 }
 
-export default function registerPiScienceNotebook(pi: any) {
-  pi.registerTool({
+export const notebookOperations: readonly NotebookOperation[] = [
+  {
     name: "notebook_read",
     label: "Read Notebook",
     description:
@@ -491,13 +523,8 @@ export default function registerPiScienceNotebook(pi: any) {
       "Set include_outputs: false when source and cell identity are enough; this tool reads file-backed notebooks, not the transient session notebook.",
     ],
     parameters: NOTEBOOK_READ_SCHEMA,
-    async execute(
-      _toolCallId: string,
-      params: unknown,
-      signal: AbortSignal | undefined,
-      _onUpdate: unknown,
-      ctx: any,
-    ) {
+    async execute(params, ctx) {
+      const { signal } = ctx;
       try {
         if (!isRecord(params) || typeof params.path !== "string")
           throw new Error("path is required");
@@ -530,9 +557,8 @@ export default function registerPiScienceNotebook(pi: any) {
         return errorToolResult(error);
       }
     },
-  });
-
-  pi.registerTool({
+  },
+  {
     name: "notebook_edit",
     label: "Edit Notebook",
     description:
@@ -543,13 +569,8 @@ export default function registerPiScienceNotebook(pi: any) {
       "Use insert_cell with an optional before_cell_id or delete_cell for structural edits; use stable ids returned by notebook_read.",
     ],
     parameters: NOTEBOOK_EDIT_SCHEMA,
-    async execute(
-      _toolCallId: string,
-      params: unknown,
-      signal: AbortSignal | undefined,
-      _onUpdate: unknown,
-      ctx: any,
-    ) {
+    async execute(params, ctx) {
+      const { signal } = ctx;
       try {
         if (
           !isRecord(params) ||
@@ -617,9 +638,8 @@ export default function registerPiScienceNotebook(pi: any) {
         return errorToolResult(error);
       }
     },
-  });
-
-  pi.registerTool({
+  },
+  {
     name: "notebook_run",
     label: "Run Notebook Cells",
     description:
@@ -631,9 +651,11 @@ export default function registerPiScienceNotebook(pi: any) {
       "Execution count, stdout/stderr, result MIME data, and errors are written back after each cell; reread the notebook if output persistence reports a revision conflict.",
     ],
     parameters: NOTEBOOK_RUN_SCHEMA,
-    execute: runNotebookCells,
-  });
-}
+    execute(params, ctx) {
+      return runNotebookCells("notebook_run", params, ctx.signal, ctx.onUpdate, ctx);
+    },
+  },
+];
 
 /** Share the kernel and the whole notebook transaction across worker and server runs. */
 export async function runWorkspaceNotebookCells(...args: Parameters<typeof runNotebookCells>) {

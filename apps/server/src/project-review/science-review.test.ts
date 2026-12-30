@@ -7,9 +7,8 @@ import {
   isReportTurn,
   scienceReviewPrompt,
   queueScienceReview,
+  type ScienceReviewDependencies,
 } from "./science-review.js";
-import type { MemoryService } from "../memory/service.js";
-import type { MemoryBackground } from "../memory/background.js";
 import { vi } from "vitest";
 import {
   ExecutionRepository,
@@ -150,7 +149,6 @@ describe("buildScienceEvidence", () => {
         });
       }
       const memory = {
-        context: async () => ({ cwd, context: {} }),
         sessions: {
           messages: async () => [
             {
@@ -175,17 +173,19 @@ describe("buildScienceEvidence", () => {
       };
       const enqueueScienceReview = vi.fn(async () => ({ id: "review", status: "queued" }));
       await queueScienceReview(
-        memory as unknown as MemoryService,
-        { enqueueScienceReview } as unknown as MemoryBackground,
+        {
+          ...memory,
+          prepareSubmission: async () => ({ cwd, enqueue: enqueueScienceReview }),
+        } as unknown as ScienceReviewDependencies,
         cwd,
         "s1",
         { turnId: "shared", messageId: "first", manual: true },
       );
       const args = enqueueScienceReview.mock.calls[0] as unknown as unknown[];
-      expect(args[2]).toMatchObject({ id: "first" });
-      expect(args[3]).toEqual(expect.stringContaining("value=10"));
-      expect(args[3]).not.toEqual(expect.stringContaining("value=99"));
-      expect(args[4]).toEqual([before.execution_id]);
+      expect(args[0]).toMatchObject({ id: "first" });
+      expect(args[1]).toEqual(expect.stringContaining("value=10"));
+      expect(args[1]).not.toEqual(expect.stringContaining("value=99"));
+      expect(args[2]).toEqual([before.execution_id]);
       const missing = await buildScienceEvidence(cwd, "report", "s1", executions, "shared", null);
       expect(missing.executionIds).toEqual([]);
       expect(missing.text).toContain("no reliable timestamp");

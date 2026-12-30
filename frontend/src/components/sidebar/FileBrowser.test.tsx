@@ -5,7 +5,7 @@ import { useUiStore } from "@/lib/ui";
 import i18n from "@/i18n";
 import { ApiError, apiRequest } from "../../lib/client/api";
 import { useFeedback } from "../feedback/feedback-context";
-import type { FileListEntry } from "./FileContextMenu";
+import type { FileListEntry } from "../../lib/workspace/workspace-files";
 import { FileBrowser } from "./FileBrowser";
 
 const virtualTree = vi.hoisted(() => ({
@@ -932,15 +932,16 @@ describe("FileBrowser external file uploads", () => {
       expect(screen.queryByRole("button", { name: names[0] })).not.toBeInTheDocument();
     };
     assertRoot();
-    expect(files.sidebar).toHaveBeenLastCalledWith("proj", expect.anything(), names.slice(-30));
+    expect(files.sidebar).toHaveBeenCalledWith("proj", expect.any(AbortSignal), names.slice(-30));
     expect(files.invalidate).toHaveBeenCalledTimes(1);
     vi.useFakeTimers();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     assertRoot();
+    files.directory.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "reports" }));
     await act(async () => {});
     expect(screen.getByRole("button", { name: "reports" })).toHaveAttribute("aria-expanded", "true");
-    expect(files.directory).toHaveBeenLastCalledWith("proj", "reports");
+    expect(files.directory).toHaveBeenCalledWith("proj", "reports");
   });
 
   it.each([false, true])("prevents file navigation on the header when embedded=%s", async (embedded) => {

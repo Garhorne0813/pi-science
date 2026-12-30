@@ -1,22 +1,35 @@
 import Fastify from "fastify";
 import { afterEach, expect, it, vi } from "vitest";
 import { registerProjectRoutes } from "./project-routes.js";
-import type { MemoryService } from "../../memory/service.js";
-import type { MemoryBackground } from "../../memory/background.js";
+import type { ScienceReviewDependencies } from "../../project-review/science-review.js";
 
 afterEach(() => vi.unstubAllEnvs());
 
 it("validates a completed report and queues independent Science Review", async () => {
   const app = Fastify();
-  const context = {
-    ownerId: "owner",
-    projectId: "project",
-    actor: "user" as const,
-    sessionId: "session",
-  };
   const report = "Report and results. ".repeat(75);
-  const memory = {
-    context: vi.fn(async () => ({ cwd: "/workspace", context })),
+  const enqueue = vi.fn(async () => ({ id: "run", status: "queued" }));
+  const read = vi.fn(async () => ({
+    id: "run",
+    status: "completed",
+    executionIds: ["execution"],
+    results: [
+      {
+        record: {
+          id: "finding",
+          title: "Check the comparison",
+          body: "The reported value differs.",
+        },
+      },
+    ],
+  }));
+  const scienceReview = {
+    prepareSubmission: vi.fn(async () => ({
+      cwd: "/workspace",
+      skip: vi.fn(async () => ({ status: "skipped", reason: "no_report" })),
+      enqueue,
+      read,
+    })),
     sessions: {
       messages: vi.fn(async () => [
         {
@@ -37,27 +50,8 @@ it("validates a completed report and queues independent Science Review", async (
       ]),
     },
     executions: { list: vi.fn(async () => []) },
-    command: vi.fn(async () => ({
-      id: "run",
-      status: "completed",
-      executionIds: ["execution"],
-      results: [
-        {
-          record: {
-            id: "finding",
-            title: "Check the comparison",
-            body: "The reported value differs.",
-          },
-        },
-      ],
-    })),
   };
-  const background = { enqueueScienceReview: vi.fn(async () => ({ id: "run", status: "queued" })) };
-  registerProjectRoutes(
-    app,
-    memory as unknown as MemoryService,
-    background as unknown as MemoryBackground,
-  );
+  registerProjectRoutes(app, scienceReview as unknown as ScienceReviewDependencies);
   const request = (payload: Record<string, unknown>) =>
     app.inject({
       method: "POST",
@@ -76,9 +70,8 @@ it("validates a completed report and queues independent Science Review", async (
     expect(
       (await request({ session_id: "session", trigger: "auto", turn_id: "turn" })).json().status,
     ).toBe("queued");
-    expect(background.enqueueScienceReview).toHaveBeenLastCalledWith(
-      context,
-      "/workspace",
+    expect(scienceReview.prepareSubmission).toHaveBeenLastCalledWith("/workspace", "session");
+    expect(enqueue).toHaveBeenLastCalledWith(
       { id: "report", role: "assistant", text: report.trim() },
       expect.stringContaining("no executions"),
       [],
@@ -86,14 +79,12 @@ it("validates a completed report and queues independent Science Review", async (
     expect((await request({ session_id: "session", turn_id: "turn" })).json().status).toBe(
       "queued",
     );
-    expect(background.enqueueScienceReview).toHaveBeenLastCalledWith(
-      context,
-      "/workspace",
+    expect(enqueue).toHaveBeenLastCalledWith(
       { id: "report", role: "assistant", text: report.trim() },
       expect.any(String),
       [],
     );
-    expect(memory.executions.list).toHaveBeenLastCalledWith("/workspace", {
+    expect(scienceReview.executions.list).toHaveBeenLastCalledWith("/workspace", {
       session_id: "session",
       operation_id: "turn",
       ended_before: "2026-01-01T00:00:00.000Z",
@@ -114,9 +105,7 @@ it("validates a completed report and queues independent Science Review", async (
         ],
       },
     });
-    expect(memory.command).toHaveBeenLastCalledWith(context, "run.scienceReview", {
-      messageId: "report",
-    });
+    expect(read).toHaveBeenLastCalledWith("report");
     const missing = await app.inject({
       method: "GET",
       url: "/api/project-knowledge/science-review",
@@ -130,15 +119,8 @@ it("validates a completed report and queues independent Science Review", async (
 
 it("selects the exact message in a shared run and extracts citations beyond the excerpt", async () => {
   const app = Fastify();
-  const context = {
-    ownerId: "owner",
-    projectId: "project",
-    actor: "user" as const,
-    sessionId: "session",
-  };
   const report = `${"Analysis ".repeat(600)} 10.9999/late-reference`;
   const memory = {
-    context: vi.fn(async () => ({ cwd: "/workspace", context })),
     sessions: {
       messages: vi.fn(async () => [
         {
@@ -159,14 +141,11 @@ it("selects the exact message in a shared run and extracts citations beyond the 
     },
     executions: { list: vi.fn(async () => []) },
   };
-  const background = {
-    enqueueScienceReview: vi.fn(async () => ({ id: "review", status: "queued" })),
-  };
-  registerProjectRoutes(
-    app,
-    memory as unknown as MemoryService,
-    background as unknown as MemoryBackground,
-  );
+  const enqueue = vi.fn(async () => ({ id: "review", status: "queued" }));
+  registerProjectRoutes(app, {
+    ...memory,
+    prepareSubmission: async () => ({ cwd: "/workspace", enqueue }),
+  } as unknown as ScienceReviewDependencies);
   try {
     const response = await app.inject({
       method: "POST",
@@ -180,10 +159,10 @@ it("selects the exact message in a shared run and extracts citations beyond the 
       },
     });
     expect(response.statusCode).toBe(200);
-    const args = background.enqueueScienceReview.mock.calls[0] as unknown as unknown[];
-    expect(args[2]).toMatchObject({ id: "first" });
-    expect((args[2] as { text: string }).text).not.toContain("late-reference");
-    expect(args[3]).toEqual(expect.stringContaining("10.9999/late-reference"));
+    const args = enqueue.mock.calls[0] as unknown as unknown[];
+    expect(args[0]).toMatchObject({ id: "first" });
+    expect((args[0] as { text: string }).text).not.toContain("late-reference");
+    expect(args[1]).toEqual(expect.stringContaining("10.9999/late-reference"));
   } finally {
     await app.close();
   }

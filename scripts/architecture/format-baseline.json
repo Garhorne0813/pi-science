@@ -362,7 +362,6 @@
   "apps/server/src/security/outbound-security.ts": "edbc6ccef271594ba3709d0c6b293c1f4e70449ad7fdabee65c17efe6eb22cd4",
   "apps/server/src/security/workspace-security.test.ts": "870bf552460ad3bd8869a7e835edf0b65425eaebdccedba8cd9b9d4ffe4a6c54",
   "apps/server/src/security/workspace-security.ts": "130e48e3e34407b393c93fb35bd9c3562f41296d09232fe1834b92bfdcaf8056",
-  "apps/server/src/skill-adapters/legacy-auto-research.ts": "f4d9bdc337a3ddc022b884d29874b6a36fad16b84f3923390e003a069826d3ee",
   "apps/server/src/storage/persistence.test.ts": "f9ef4f40f660ab4632ed5e9aeb09c7d8eeecc29b2551120755c15872003026e7",
   "apps/server/src/storage/persistence.ts": "29295f6e45a7a6443dfaee5a144ffee774694d0d8252ddcf82954b82ba251047",
   "apps/server/src/storage/settings-store-progress-recovery.test.ts": "9edef956df18515a73e4bd73a6c108466871ea6c27d803fe2ca292d4c628d7b5",

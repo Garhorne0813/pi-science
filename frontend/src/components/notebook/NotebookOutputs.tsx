@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { cn } from "../../lib/ui";
-import { outputText, type NotebookOutput } from "./notebook-model";
+import { outputText, type NotebookOutput } from "../../lib/notebook/notebook-model";
 import { NotebookMimeOutput } from "./NotebookMimeOutput";
 
 export function StoredOutputs({ outputs }: { outputs: NotebookOutput[] }) {

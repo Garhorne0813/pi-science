@@ -204,14 +204,13 @@ export class ScopeMigrationRequiredError extends Error {
 export function childExecutionScope(
   definition: AgentDefinition,
   inherited?: ExecutionScope,
-  candidateId?: string,
 ): ExecutionScope {
   if (definition.scopeMigrationRequired)
     throw new ScopeMigrationRequiredError(
       `Skill-local agent ${definition.name} is missing execution_scope in ${definition.path ?? "its role file"}. Review its access and explicitly declare execution_scope: workspace or execution_scope: confined (legacy candidate is also supported); confined execution requires a server-bound grant. Then dispatch a new task. No workspace access was inferred.`,
     );
   if (inherited === "confined" || definition.executionScope === "confined") return "confined";
-  return candidateId || inherited === "candidate" || definition.executionScope === "candidate"
+  return inherited === "candidate" || definition.executionScope === "candidate"
     ? "candidate"
     : "workspace";
 }

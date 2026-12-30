@@ -1,3 +1,4 @@
+import { snapshotIdOf } from "./citation-source.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeJsonAtomic } from "../../storage/persistence.js";
 import {
   fullTextSnapshotPath,
-  snapshotIdOf,
   type FullTextDeps,
   type FullTextPassage,
   type FullTextSnapshot,
