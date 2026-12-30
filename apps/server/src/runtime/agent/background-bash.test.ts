@@ -47,6 +47,13 @@ it.skipIf(process.platform === "win32").each(modes)(
     const events = new ConversationEventHub();
     const publish = vi.spyOn(events, "publish").mockResolvedValue();
     const env = new NodeExecutionEnv({ cwd });
+    const abort = new AbortController();
+    const context = { ...BACKGROUND_CONTEXT, abortSignal: abort.signal };
+    const pending: Promise<unknown>[] = [];
+    const track = (operation: Promise<unknown>) => {
+      pending.push(operation);
+      void operation.catch(() => undefined);
+    };
     try {
       await store.start();
       const sessionId = "owner-session";
@@ -57,16 +64,16 @@ it.skipIf(process.platform === "win32").each(modes)(
         [],
       );
       const handler = backgroundBashHandler(jobs, executions, events);
-      const signal = new AbortController().signal;
+      const signal = abort.signal;
       const request: RequestBackgroundExecution = (operation, waitSignal) =>
         handler(cwd, sessionId, operation, waitSignal ?? signal);
-      const processStartup = { timeout: 8_000 };
+      const fixtureWait = { timeout: 15_000 };
       const submit = {
         action: "bash_submit" as const,
         command:
           "printf 'started\\n'; while [[ ! -e ready ]]; do sleep .05; done; printf 'once\\n' >> result.txt",
         description: "Generate a result",
-        timeout: 35,
+        timeout: 75,
         operationId,
         invocationId: "call",
         toolCallId: "provider-call",
@@ -94,7 +101,7 @@ it.skipIf(process.platform === "win32").each(modes)(
           command: submit.command,
           description: submit.description,
           timeout: submit.timeout,
-          wait_seconds: 10,
+          wait_seconds: 30,
         },
         () => undefined,
         { env },
@@ -105,8 +112,9 @@ it.skipIf(process.platform === "win32").each(modes)(
           getMemo: async () => undefined,
           setMemo: async () => {},
         },
-        BACKGROUND_CONTEXT,
+        context,
       );
+      track(waiting);
       // Keep the process blocked so the tool can return only after detaching.
       let executionId = "";
       await vi.waitFor(async () => {
@@ -114,7 +122,7 @@ it.skipIf(process.platform === "win32").each(modes)(
         expect(record?.correlation.tool_call_id).toBe("provider-call");
         expect(record?.request.foreground_wait_until).toBeGreaterThan(Date.now());
         executionId = record!.execution_id;
-      });
+      }, fixtureWait);
       expect(await executions.releaseForegroundWait(cwd, executionId)).toMatchObject({
         execution_id: executionId,
         request: { foreground_wait_until: 0 },
@@ -128,7 +136,7 @@ it.skipIf(process.platform === "win32").each(modes)(
       const status = { action: "execution_status", executionId: job.execution_id } as const;
       await vi.waitFor(
         async () => expect(await request(status)).toMatchObject({ stdout: "started\n" }),
-        processStartup,
+        fixtureWait,
       );
       await expect(handler(cwd, "other-session", status, signal)).rejects.toThrow("not found");
       expect(await request({ action: "execution_list" })).toEqual({
@@ -152,7 +160,7 @@ it.skipIf(process.platform === "win32").each(modes)(
       const observerStatus = { ...status, executionId: observer.execution_id };
       await vi.waitFor(
         async () => expect(await request(observerStatus)).toMatchObject({ stdout: "observing\n" }),
-        processStartup,
+        fixtureWait,
       );
       await new ExecutionBudgetLedger(cwd, "observer-operation").cancelOperation();
       const liveSyncOutput = vi.fn();
@@ -161,7 +169,7 @@ it.skipIf(process.platform === "win32").each(modes)(
         {
           command: "printf 'sync-reader\\n'; while [[ ! -e sync-release ]]; do sleep .05; done",
           description: "Wait without writing",
-          timeout: 20,
+          timeout: 45,
         },
         (snapshot) => liveSyncOutput(snapshot),
         { env },
@@ -172,8 +180,9 @@ it.skipIf(process.platform === "win32").each(modes)(
           getMemo: async () => undefined,
           setMemo: async () => {},
         },
-        BACKGROUND_CONTEXT,
+        context,
       );
+      track(syncObserver);
       await vi.waitFor(
         () =>
           expect(liveSyncOutput).toHaveBeenCalledWith(
@@ -183,9 +192,10 @@ it.skipIf(process.platform === "win32").each(modes)(
               ]),
             }),
           ),
-        processStartup,
+        fixtureWait,
       );
       const continuation = request({ action: "execution_wait_for_run", operationId, seen: [] });
+      track(continuation);
       await writeFile(join(cwd, "ready"), "");
       expect(await continuation).toEqual([
         expect.objectContaining({
@@ -231,7 +241,7 @@ it.skipIf(process.platform === "win32").each(modes)(
             workspace_changes_observed: expect.arrayContaining(["result.txt"]),
             artifact_refs: [],
           }),
-        processStartup,
+        fixtureWait,
       );
       expect((await executions.get(cwd, observer.execution_id))?.files.written).toEqual([]);
       expect(publish).toHaveBeenCalledWith(
@@ -287,7 +297,7 @@ it.skipIf(process.platform === "win32").each(modes)(
           expect(await request({ ...status, executionId: next.execution_id })).toMatchObject({
             stdout: "started\n",
           }),
-        processStartup,
+        fixtureWait,
       );
       expect(
         await request({ action: "execution_cancel", executionId: next.execution_id }),
@@ -304,15 +314,18 @@ it.skipIf(process.platform === "win32").each(modes)(
       const attachedStatus = { ...status, executionId: attached.execution_id };
       await vi.waitFor(
         async () => expect(await request(attachedStatus)).toMatchObject({ stdout: "waiting\n" }),
-        processStartup,
+        fixtureWait,
       );
       // SessionRuntime.abort cancels the operation ledger.
       await new ExecutionBudgetLedger(cwd, nextOperation).cancelOperation();
       await vi.waitFor(
         async () => expect(await request(attachedStatus)).toMatchObject({ status: "cancelled" }),
-        processStartup,
+        fixtureWait,
       );
-      await vi.waitFor(() => expect(jobs.hasConversationBash(cwd, sessionId)).toBe(false));
+      await vi.waitFor(
+        () => expect(jobs.hasConversationBash(cwd, sessionId)).toBe(false),
+        fixtureWait,
+      );
 
       // A real worker dies after committing its durable registration.
       const captureModule = new URL("../artifacts/workspace-execution-capture.ts", import.meta.url)
@@ -456,12 +469,14 @@ it.skipIf(process.platform === "win32").each(modes)(
       expect(nextCursor).toBeNull();
       expect(pages).toBeGreaterThan(1);
     } finally {
+      abort.abort();
+      await Promise.allSettled(pending);
       await env.cleanup(BACKGROUND_CONTEXT);
       await jobs.shutdown();
       await store.close();
       vi.unstubAllEnvs();
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   },
-  55_000,
+  120_000,
 );

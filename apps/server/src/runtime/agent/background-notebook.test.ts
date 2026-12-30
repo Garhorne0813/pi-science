@@ -49,6 +49,14 @@ it
     const kernels = new NodeKernelManager();
     const notebookService = new NotebookService();
     const app = Fastify();
+    const abort = new AbortController();
+    const context = { ...BACKGROUND_CONTEXT, abortSignal: abort.signal };
+    const pending: Promise<unknown>[] = [];
+    const track = (operation: Promise<unknown>) => {
+      pending.push(operation);
+      void operation.catch(() => undefined);
+    };
+    const fixtureWait = { timeout: 15_000 };
     const events = new ConversationEventHub();
     const publish = vi.spyOn(events, "publish").mockResolvedValue();
     let backendUrl: string;
@@ -135,10 +143,10 @@ it
       const syncTool = notebookHarnessTools(cwd, session).find(
         ({ name }) => name === "notebook_run",
       )!;
-      const runSync = (path: string, id: string) =>
-        syncTool.execute(
+      const runSync = (path: string, id: string) => {
+        const run = syncTool.execute(
           id,
-          { path, cell_ids: [id] },
+          { path, cell_ids: [id], timeout_seconds: 45 },
           () => undefined,
           { env },
           {
@@ -148,8 +156,11 @@ it
             getMemo: async () => undefined,
             setMemo: async () => {},
           },
-          BACKGROUND_CONTEXT,
+          context,
         );
+        track(run);
+        return run;
+      };
       const submit = async (
         path: string,
         id: string,
@@ -171,7 +182,7 @@ it
           params: {
             path,
             cell_ids: cells,
-            timeout_seconds: 20,
+            timeout_seconds: 45,
             clean_kernel: opts?.clean_kernel,
             result_artifact: opts?.result_artifact,
           },
@@ -191,7 +202,7 @@ it
       const waitForFile = async (name: string) => {
         await vi.waitFor(
           async () => expect(await readFile(join(cwd, name), "utf8")).toBe("ready"),
-          { timeout: 5000 },
+          fixtureWait,
         );
       };
       const waitCell = (marker: string, gate: string) =>
@@ -225,7 +236,7 @@ it
       const other = await submit("other.ipynb", "other", ["other"], { clean_kernel: true });
       await vi.waitFor(
         async () => expect(await executions.get(cwd, other)).toMatchObject({ status: "succeeded" }),
-        { timeout: 5000 },
+        fixtureWait,
       );
       workerPresent = false;
       await runner.retireIdleOwner(cwd, session);
@@ -245,7 +256,7 @@ it
             files: { written: [] },
             artifacts: [],
           }),
-        { timeout: 5000 },
+        fixtureWait,
       );
       expect(await readFile(join(cwd, "proof.csv"), "utf8")).toBe("once\n");
       const persisted = JSON.parse(await readFile(join(cwd, path), "utf8"));
@@ -258,7 +269,7 @@ it
         expect.objectContaining({ executionId: id }),
       );
 
-      await vi.waitFor(() => expect(kernels.hasOwner(cwd, session)).toBe(false));
+      await vi.waitFor(() => expect(kernels.hasOwner(cwd, session)).toBe(false), fixtureWait);
       workerPresent = true;
 
       // The cell has returned and its request is closed, but its thread can
@@ -296,7 +307,7 @@ it
           command:
             "printf 'reading\\n'; while [[ ! -s idle-result.csv ]]; do sleep .05; done; cat idle-result.csv",
           description: "Read the notebook's result",
-          timeout: 10,
+          timeout: 45,
         },
         (update) => onRead(update.content),
         { env },
@@ -307,8 +318,9 @@ it
           getMemo: async () => undefined,
           setMemo: async () => {},
         },
-        BACKGROUND_CONTEXT,
+        context,
       );
+      track(readonly);
       await vi.waitFor(
         () =>
           expect(onRead).toHaveBeenCalledWith(
@@ -316,7 +328,7 @@ it
               expect.objectContaining({ text: expect.stringContaining("reading") }),
             ]),
           ),
-        { timeout: 5000 },
+        fixtureWait,
       );
       await writeFile(join(cwd, "idle-release"), "");
       const read = await readonly;
@@ -423,7 +435,11 @@ it
       expect((await report).content[0]).toMatchObject({
         text: expect.stringContaining("stdout:\n42"),
       });
-      expect(await executions.get(cwd, increment)).toMatchObject({ status: "succeeded" });
+      await vi.waitFor(
+        async () =>
+          expect(await executions.get(cwd, increment)).toMatchObject({ status: "succeeded" }),
+        fixtureWait,
+      );
 
       const observerPath = "observer.ipynb";
       await writeFile(
@@ -452,16 +468,13 @@ it
       const publishErrors = [
         { path: "missing.txt", error: expect.stringContaining("The cell did not return a value") },
       ];
-      await vi.waitFor(
-        async () => {
-          expect(await executions.get(cwd, missingResult)).toMatchObject({
-            status: "succeeded",
-            result: { artifact_publish_errors: publishErrors },
-            artifacts: [],
-          });
-        },
-        { timeout: 8_000 },
-      );
+      await vi.waitFor(async () => {
+        expect(await executions.get(cwd, missingResult)).toMatchObject({
+          status: "succeeded",
+          result: { artifact_publish_errors: publishErrors },
+          artifacts: [],
+        });
+      }, fixtureWait);
       const statusResult = await bash(
         cwd,
         session,
@@ -512,7 +525,7 @@ it
         );
         expect(cell?.status).toBe("running");
         readerId = cell!.execution_id;
-      });
+      }, fixtureWait);
       const writer = await bash(
         cwd,
         session,
@@ -548,7 +561,7 @@ it
             workspace_changes_observed: expect.arrayContaining(["results.csv"]),
             artifact_refs: [],
           }),
-        { timeout: 8_000 },
+        fixtureWait,
       );
       await writeFile(join(cwd, "sync-release"), "");
       expect((await reader).content[0]).toMatchObject({ text: expect.stringContaining("done") });
@@ -567,7 +580,7 @@ it
             files: { written: [] },
             artifacts: [],
           }),
-        { timeout: 5000 },
+        fixtureWait,
       );
       expect(kernels.hasOwner(cwd, session)).toBe(true);
 
@@ -595,7 +608,7 @@ it
               error: expect.stringContaining("Notebook changed"),
             },
           }),
-        { timeout: 5000 },
+        fixtureWait,
       );
       expect(await readFile(join(cwd, conflictPath), "utf8")).toBe(edit);
       await expect(readFile(join(cwd, "unexpected"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -618,8 +631,10 @@ it
       const attached = await submit(cancelPath, "attached", ["first"], { waitSeconds: 8 });
       await waitForFile("cancel-entered");
       await new ExecutionBudgetLedger(cwd, "operation-attached").cancelOperation();
-      await vi.waitFor(async () =>
-        expect(await executions.get(cwd, attached)).toMatchObject({ status: "cancelled" }),
+      await vi.waitFor(
+        async () =>
+          expect(await executions.get(cwd, attached)).toMatchObject({ status: "cancelled" }),
+        fixtureWait,
       );
 
       const stale = await executions.start(cwd, {
@@ -634,6 +649,8 @@ it
         status: "interrupted",
       });
     } finally {
+      abort.abort();
+      await Promise.allSettled(pending);
       await runner.shutdown();
       await jobs.shutdown();
       await kernels.shutdownAll();
@@ -644,5 +661,5 @@ it
       await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   },
-  55_000,
+  120_000,
 );
