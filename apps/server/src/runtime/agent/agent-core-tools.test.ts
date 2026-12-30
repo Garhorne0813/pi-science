@@ -2175,7 +2175,8 @@ describe("background execution tools", () => {
         if (event.type === "operation.settled") settled.push(String(event.runId));
         if (
           typeof event.runId === "string" &&
-          event.runId.startsWith("background-execution-") &&
+          (event.runId.startsWith("background-execution-") ||
+            event.runId === promptOperationId(runtime.sessionId, "hold-bash")) &&
           event.type === "message.completed"
         )
           rendered.push(event.message);
@@ -2222,11 +2223,21 @@ describe("background execution tools", () => {
           },
           { timeout: 5000 },
         );
+        await vi.waitFor(
+          async () => {
+            expect(await runtime.sendCommand("get_state")).toMatchObject({
+              data: { queues: [expect.objectContaining({ kind: "followUp" })] },
+            });
+          },
+          { timeout: 5000 },
+        );
         expect(wakeRequests).toBe(0);
         releaseUserTurn();
-        expect(await userTurn).toBe("User turn finished.");
+        expect(await userTurn).toBe("Bash finished automatically.");
       }
-      const operationId = `background-execution-${taskId}`;
+      const operationId = busy
+        ? promptOperationId(runtime.sessionId, "hold-bash")
+        : `background-execution-${taskId}`;
       await vi.waitFor(() => expect(settled).toContain(operationId), { timeout: 10000 });
       expect(wakeRequests).toBe(1);
       expect(JSON.stringify(rendered)).toContain("Bash finished automatically.");
@@ -2237,10 +2248,7 @@ describe("background execution tools", () => {
       expect(JSON.stringify(history.filter((message) => message.role === "assistant"))).toContain(
         "Bash finished automatically.",
       );
-      if (busy)
-        expect(settled.indexOf(promptOperationId(runtime.sessionId, "hold-bash"))).toBeLessThan(
-          settled.indexOf(operationId),
-        );
+      if (busy) expect(settled).not.toContain(`background-execution-${taskId}`);
 
       const sessionId = runtime.sessionId;
       await manager.stop("background-bash");
@@ -2554,8 +2562,16 @@ describe("background execution tools", () => {
       },
       { timeout: 5000 },
     );
+    await vi.waitFor(
+      async () => {
+        expect(await runtime.sendCommand("get_state")).toMatchObject({
+          data: { queues: [expect.objectContaining({ kind: "followUp" })] },
+        });
+      },
+      { timeout: 5000 },
+    );
     await writeFile(join(cwd, "release-b"), "");
-    expect(await writer).toBe("Writer finished.");
+    expect(await writer).toBe("Background reported.");
     for (const execution of await records()) {
       expect(execution).toMatchObject({
         status: "succeeded",

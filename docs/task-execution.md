@@ -126,12 +126,13 @@ file edits, notebook edits, and notebook output saves. Conversation turns also s
 artifact cards when another operation may have written the files. The files
 remain in the workspace.
 
-Worker tasks can outlive a conversation turn. When a detached worker task
-completes, fails, or hits its execution limit, it queues a new Agent reply in the owning
-conversation. The reply starts once the current turn finishes. The model
-collects the task result, and its reply appears as a separate assistant turn. If
-the active turn already collects the result, the separate reply is skipped.
-Explicitly cancelled tasks do not queue replies.
+A detached Bash or Notebook execution can keep running after the current
+conversation turn finishes. The user can continue sending messages while it runs.
+When the execution finishes, the Agent receives a completion message in the owning
+conversation. An active run picks up the message at its next follow-up boundary.
+An idle conversation starts a new assistant turn. The Agent can collect the result
+using the corresponding execution tool. Collecting the result directly clears a
+completion message that is still queued. Explicitly cancelled tasks do not queue replies.
 
 A session abort cancels its active tasks. While an execution or its completion
 notification is pending, idle retirement and workspace lifecycle changes are

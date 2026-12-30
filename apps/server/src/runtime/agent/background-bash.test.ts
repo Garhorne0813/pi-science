@@ -142,9 +142,9 @@ it.skipIf(process.platform === "win32").each(modes)(
         next_cursor: null,
       });
 
-      expect(
-        await request({ action: "execution_wait_for_run", operationId: "other-run", seen: [] }),
-      ).toEqual([]);
+      await expect(
+        handler(cwd, "other-session", { action: "execution_wait", executionId }, signal),
+      ).rejects.toThrow("not found");
       await new ExecutionBudgetLedger(cwd, "observer-operation").configure({});
       const observer = await request({
         ...submit,
@@ -191,29 +191,15 @@ it.skipIf(process.platform === "win32").each(modes)(
           ),
         fixtureWait,
       );
-      const continuation = request({ action: "execution_wait_for_run", operationId, seen: [] });
-      track(continuation);
+      const completion = request({ action: "execution_wait", executionId });
+      track(completion);
       await writeFile(join(cwd, "ready"), "");
-      expect(await continuation).toEqual([
-        expect.objectContaining({
-          execution_id: job.execution_id,
-          status: "succeeded",
-          stdout: "started\n",
-          workspace_changes_observed: expect.arrayContaining(["result.txt"]),
-          artifact_refs: [],
-        }),
-      ]);
-      expect(
-        await request({
-          action: "execution_wait_for_run",
-          operationId,
-          seen: [job.execution_id],
-        }),
-      ).toEqual([]);
+      expect(await completion).toEqual({ execution_id: executionId, status: "succeeded" });
       const completed = await awaitBackgroundExecution(request, job, 5, signal);
       expect(completed).toMatchObject({
         status: "succeeded",
         exit_code: 0,
+        stdout: "started\n",
         workspace_changes_observed: expect.arrayContaining(["result.txt"]),
         artifact_refs: [],
       });

@@ -11,7 +11,7 @@ import { ExecutionBudgetLedger } from "../executions/execution-budget.js";
 import type { ExecutionRepository } from "../executions/execution-repository.js";
 import { withWorkspaceAdmission } from "../workspace/workspace-lifecycle.js";
 import { isBackgroundNotebook, type BackgroundNotebookRuns } from "./background-notebook.js";
-import { waitForRunExecutions } from "./background-execution-wait.js";
+import { waitForExecution } from "./background-execution-wait.js";
 import type { JobCoordinator } from "../jobs/job-coordinator.js";
 
 export function backgroundBashHandler(
@@ -203,39 +203,17 @@ export function backgroundBashHandler(
       return page;
     }
 
-    if (operation.action === "execution_wait_for_run") {
-      const records = await waitForRunExecutions(
-        executions,
+    if (operation.action === "execution_wait") {
+      return waitForExecution(
         cwd,
-        sessionId,
-        operation.operationId,
-        operation.seen,
+        operation.executionId,
+        async () => {
+          const result = view(await executions.get(cwd, operation.executionId));
+          if (!result) throw new Error("Background execution not found in this session");
+          return { execution_id: result.execution_id, status: result.status };
+        },
         signal,
       );
-      return (
-        await Promise.all(
-          records.map(async (record) => {
-            const result = view(record);
-            if (!result) return null;
-            if (record.status === "pending" || record.status === "running") {
-              const { execution_id, status, description, progress } = result;
-              return { execution_id, status, description, progress };
-            }
-            const jobId = record.correlation.job_id;
-            if (jobId) {
-              await jobs.waitForCompletion(jobId);
-              const refreshed = view(await executions.get(cwd, record.execution_id)) ?? result;
-              const logs = await jobs.logs(cwd, jobId);
-              return {
-                ...refreshed,
-                stdout: logs?.stdout.slice(-4000),
-                stderr: logs?.stderr.slice(-4000),
-              };
-            }
-            return result;
-          }),
-        )
-      ).filter((result) => result !== null);
     }
 
     const execution = await executions.get(cwd, operation.executionId);

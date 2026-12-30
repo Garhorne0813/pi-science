@@ -50,13 +50,7 @@ export const backgroundExecutionOperationSchema = z.discriminatedUnion("action",
         .optional(),
     })
     .strict(),
-  z
-    .object({
-      action: z.literal("execution_wait_for_run"),
-      operationId: z.string().min(1).max(256),
-      seen: z.array(executionId).max(100),
-    })
-    .strict(),
+  z.object({ action: z.literal("execution_wait"), executionId }).strict(),
   z.object({ action: z.literal("execution_status"), executionId }).strict(),
   z
     .object({

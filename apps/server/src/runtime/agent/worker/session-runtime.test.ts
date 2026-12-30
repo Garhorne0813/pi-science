@@ -33,6 +33,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { AgentRuntimeStartOptions } from "./protocol.js";
 import type { RequestBackgroundExecution } from "./background-bash-contract.js";
+import type { BackgroundExecutions } from "./background-executions.js";
 import type { agentModels } from "./agent-models.js";
 import * as discoveryBackend from "./workspace-discovery-contract.js";
 import * as discoveryRunner from "./workspace-discovery-runner.js";
@@ -91,6 +92,7 @@ async function runtime(
       harness: AgentHarness;
       executionEnv: NodeExecutionEnv;
       models: ReturnType<typeof agentModels>;
+      backgroundExecutions?: BackgroundExecutions;
     },
   };
 }
@@ -99,14 +101,18 @@ async function approveBashOnce(
   instance: SessionRuntime,
   events: Array<Record<string, unknown>>,
   toolCallId: string,
+  timeout?: number,
 ) {
-  const event = await vi.waitFor(() => {
-    const request = events.find(
-      (event) => event.type === "interaction.requested" && event.toolCallId === toolCallId,
-    );
-    expect(request).toMatchObject({ kind: "permission", method: "select", title: "Run bash?" });
-    return request!;
-  });
+  const event = await vi.waitFor(
+    () => {
+      const request = events.find(
+        (event) => event.type === "interaction.requested" && event.toolCallId === toolCallId,
+      );
+      expect(request).toMatchObject({ kind: "permission", method: "select", title: "Run bash?" });
+      return request!;
+    },
+    { timeout },
+  );
   expect(instance.notify("extension_ui_response", { id: event.id, value: "once" })).toMatchObject({
     success: true,
   });
@@ -3003,100 +3009,103 @@ it("queries from durable prompt, steer and follow-up messages in delivery order"
   );
 }, 15000);
 
-it.each(["succeeded", "running"] as const)(
-  "continues the same run and reports a %s background execution only once",
-  async (status) => {
+it.each(["idle", "active"] as const)(
+  "notifies an %s conversation after a detached execution finishes",
+  async (state) => {
     const executionId = "exec_0123456789abcdef01234567";
-    let publishResult!: () => void;
-    const available = new Promise<void>((resolve) => {
-      publishResult = resolve;
+    let complete!: () => void;
+    const completed = new Promise<void>((resolve) => {
+      complete = resolve;
     });
     const request = vi.fn<RequestBackgroundExecution>(async (operation) => {
-      if (operation.action !== "execution_wait_for_run" || operation.seen.includes(executionId))
-        return [];
-      await available;
-      return [
-        {
-          execution_id: executionId,
-          status,
-          ...(status === "succeeded" ? { stdout: "finished-analysis" } : {}),
-        },
-      ];
+      if (operation.action === "bash_submit")
+        return { execution_id: executionId, status: "running" };
+      expect(operation).toEqual({ action: "execution_wait", executionId });
+      await completed;
+      return { execution_id: executionId, status: "succeeded" };
     });
     const { instance, parts, events } = await runtime(
       undefined,
-      { allowedTools: ["read"] },
+      { allowedTools: ["bash"] },
       request,
     );
-    const requests = captureRequests(parts);
-    const admitted = await instance.command("prompt", { message: "Analyze the data." });
-    expect(admitted.success).toBe(true);
-    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
-    expect(request.mock.calls[0]?.[0]).toMatchObject({
-      operationId: admitted.operationId,
-      seen: [],
-    });
-    expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: true } });
-    await vi.waitFor(() =>
-      expect(events).toContainEqual(
-        expect.objectContaining({
-          type: "background.wait",
-          runId: admitted.operationId,
-          waiting: true,
-        }),
-      ),
-    );
-    publishResult();
-    await vi.waitFor(async () => {
-      expect(requests).toHaveLength(2);
-      expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
-    });
-    expect(JSON.stringify(requests[1]?.messages)).toContain(
-      status === "succeeded" ? "finished-analysis" : executionId,
-    );
-    expect(request.mock.calls[1]?.[0]).toMatchObject({
-      operationId: admitted.operationId,
-      seen: [executionId],
-    });
-    const entries = await parts.lane.findEntries(undefined, context);
-    const notices = entries.filter(
-      (entry) =>
-        entry.type === "message" &&
-        entry.message.role === "custom" &&
-        entry.message.customType === "background_execution_results",
-    );
-    expect(notices).toHaveLength(1);
-    expect(events.filter((event) => event.type === "background.wait")).toEqual([
-      expect.objectContaining({ waiting: true }),
-      expect.objectContaining({ waiting: false }),
+    const requests = captureRequests(parts, [
+      [
+        {
+          type: "toolCall",
+          id: "background-bash",
+          name: "bash",
+          arguments: { command: "echo analysis", description: "Run analysis", wait_seconds: 0 },
+        },
+      ],
+      [{ type: "text", text: "Analysis is running." }],
     ]);
-    expect(events.filter((event) => event.type === "operation.settled")).toHaveLength(1);
-  },
-);
+    const admitted = await instance.command("prompt", { message: "Analyze the data." });
+    try {
+      await approveBashOnce(instance, events, "background-bash", 8_000);
+      await vi.waitFor(
+        async () => {
+          expect(
+            request.mock.calls.map(([operation]) => operation.action),
+            JSON.stringify(requests),
+          ).toEqual(["bash_submit", "execution_wait"]);
+          expect(events).toContainEqual(
+            expect.objectContaining({
+              type: "operation.settled",
+              runId: admitted.operationId,
+            }),
+          );
+          expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
+        },
+        { timeout: 8_000 },
+      );
 
-it("lets the user steer while a run is waiting on background work", async () => {
-  const request = vi
-    .fn<RequestBackgroundExecution>()
-    .mockImplementationOnce(
-      (_operation, signal) =>
-        new Promise((_, reject) => {
-          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-        }),
-    )
-    .mockResolvedValue([]);
-  const { instance, parts } = await runtime(undefined, { allowedTools: ["read"] }, request);
-  const requests = captureRequests(parts);
-  const admitted = await instance.command("prompt", { message: "Start analysis." });
-  expect(admitted.success).toBe(true);
-  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
-  const waitSignal = request.mock.calls[0]?.[1];
-  expect(
-    await instance.command("steer", { message: "Change the requested output." }),
-  ).toMatchObject({ success: true });
-  await vi.waitFor(async () => {
-    expect(waitSignal?.aborted).toBe(true);
-    expect(requests).toHaveLength(2);
-    expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
-  });
-  expect(JSON.stringify(requests[1]?.messages)).toContain("Change the requested output.");
-});
+      if (state === "active") {
+        let release!: () => void;
+        const resume = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let signalEntered!: () => void;
+        const entered = new Promise<void>((resolve) => {
+          signalEntered = resolve;
+        });
+        const remove = parts.harness.hooks.on("before_request", async () => {
+          signalEntered();
+          await resume;
+          return undefined;
+        });
+        try {
+          const next = await instance.command("prompt", { message: "Check the report format." });
+          expect(next.success).toBe(true);
+          await entered;
+          complete();
+          await vi.waitFor(
+            async () => {
+              expect((await instance.command("get_state", {})).data).toMatchObject({
+                queues: [expect.objectContaining({ kind: "followUp" })],
+              });
+            },
+            { timeout: 8_000 },
+          );
+        } finally {
+          remove();
+          release();
+        }
+      }
+    } finally {
+      complete();
+    }
+
+    await vi.waitFor(
+      async () => {
+        expect(requests).toHaveLength(state === "active" ? 4 : 3);
+        expect(JSON.stringify(requests.at(-1)?.messages)).toContain(executionId);
+        expect(events.filter((event) => event.type === "operation.settled")).toHaveLength(2);
+        expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
+        expect(parts.backgroundExecutions?.pendingNotifications()).toEqual([]);
+      },
+      { timeout: 8_000 },
+    );
+  },
+  30_000,
+);

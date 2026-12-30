@@ -4,6 +4,10 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AgentHarnessTool, NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
 import { Type, type TSchema } from "typebox";
+import type {
+  BackgroundExecutionResult,
+  RequestBackgroundExecution,
+} from "./background-bash-contract.js";
 import { workspaceFile, writeJsonAtomic } from "../../../storage/persistence.js";
 
 type Tool = AgentHarnessTool<{ env: NodeExecutionEnv }>;
@@ -12,6 +16,7 @@ type Task = {
   task_id: string;
   tool: string;
   description?: string;
+  execution_id?: string;
   status: "running" | "completed" | "failed" | "cancelled" | "interrupted" | "timed_out";
   result?: Result;
   error?: string;
@@ -51,6 +56,13 @@ function taskResult(task: Task, includeResult = false, progress?: unknown): Resu
   };
 }
 
+function managedStatus(status: BackgroundExecutionResult["status"]): Task["status"] {
+  if (status === "pending") return "running";
+  if (status === "succeeded") return "completed";
+  if (status === "lost") return "interrupted";
+  return status;
+}
+
 async function waitFor<T>(work: Promise<T>, seconds: number, signal?: AbortSignal) {
   signal?.throwIfAborted();
   if (seconds === 0) return undefined;
@@ -67,6 +79,10 @@ async function waitFor<T>(work: Promise<T>, seconds: number, signal?: AbortSigna
 export class BackgroundExecutions {
   private readonly directory: string;
   private readonly active = new Map<string, ActiveTask>();
+  private readonly managed = new Map<
+    string,
+    { controller: AbortController; finished: Promise<void> }
+  >();
   private readonly notifications = new Map<string, Task>();
   private readonly deferred = new Set<string>();
   private closed = false;
@@ -76,17 +92,19 @@ export class BackgroundExecutions {
     sessionId: string,
     private readonly activity: (running: boolean, notifications: boolean, ready: boolean) => void,
     private readonly wake: () => void,
+    private readonly requestManaged?: RequestBackgroundExecution,
+    private readonly discardQueuedNotice?: (taskId: string) => Promise<void>,
   ) {
     this.directory = workspaceFile(cwd, `agent-executions/${digest(sessionId)}`);
   }
 
   get busy(): boolean {
-    return this.active.size > 0 || this.notifications.size > this.deferred.size;
+    return this.active.size + this.managed.size > 0 || this.notifications.size > this.deferred.size;
   }
 
   private publishActivity(): void {
     this.activity(
-      this.active.size > 0,
+      this.active.size + this.managed.size > 0,
       this.notifications.size > 0,
       this.notifications.size > this.deferred.size,
     );
@@ -104,7 +122,7 @@ export class BackgroundExecutions {
         return undefined;
       },
     );
-    if (task?.status === "running" && !this.active.has(id)) {
+    if (task?.status === "running" && !task.execution_id && !this.active.has(id)) {
       // A different worker can observe a crashed execution but must not replay side effects.
       return {
         ...task,
@@ -134,14 +152,82 @@ export class BackgroundExecutions {
     for (const id of await this.taskIds()) {
       const task = await this.load(id);
       if (task?.notification_pending) this.notifications.set(id, task);
+      if (task?.status === "running" && task.execution_id)
+        this.watchManaged(task, task.execution_id);
     }
     this.publishActivity();
   }
 
-  nextNotification():
-    | Pick<Task, "task_id" | "tool" | "status" | "notification_attempt">
-    | undefined {
-    return [...this.notifications.values()].find((task) => !this.deferred.has(task.task_id));
+  async trackManaged(tool: string, result: BackgroundExecutionResult): Promise<void> {
+    if (result.status !== "pending" && result.status !== "running") return;
+    const id = digest(result.execution_id);
+    if (await this.load(id)) return;
+    const task: Task = {
+      task_id: id,
+      tool,
+      execution_id: result.execution_id,
+      status: "running",
+    };
+    await this.save(task);
+    this.watchManaged(task, result.execution_id);
+  }
+
+  private watchManaged(task: Task, executionId: string): void {
+    const request = this.requestManaged;
+    if (!request || this.closed || this.managed.has(task.task_id)) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const finished = (async () => {
+      while (!signal.aborted) {
+        try {
+          const result = await request({ action: "execution_wait", executionId }, signal);
+          signal.throwIfAborted();
+          if (
+            !("execution_id" in result) ||
+            result.status === "pending" ||
+            result.status === "running"
+          )
+            throw new Error("Invalid background execution completion");
+          const settled = { ...task, status: managedStatus(result.status) };
+          if (settled.status !== "cancelled") settled.notification_pending = true;
+          await this.save(settled);
+          if (settled.notification_pending) {
+            this.notifications.set(task.task_id, settled);
+            this.wake();
+          }
+          return;
+        } catch (error) {
+          if (signal.aborted) return;
+          console.warn("Could not observe background execution", executionId, error);
+          await delay(2_000, undefined, { signal }).catch(() => undefined);
+        }
+      }
+    })().finally(() => {
+      this.managed.delete(task.task_id);
+      this.publishActivity();
+    });
+    this.managed.set(task.task_id, { controller, finished });
+    this.publishActivity();
+  }
+
+  async managedResultCollected(
+    result: BackgroundExecutionResult,
+    operationId: string,
+  ): Promise<void> {
+    const id = digest(result.execution_id);
+    const observer = this.managed.get(id);
+    if (observer) {
+      observer.controller.abort();
+      await observer.finished;
+    }
+    const task = await this.load(id);
+    if (task?.status === "running")
+      await this.save({ ...task, status: managedStatus(result.status) });
+    await this.acknowledgeNotification(id, operationId);
+  }
+
+  pendingNotifications(): Task[] {
+    return [...this.notifications.values()].filter((task) => !this.deferred.has(task.task_id));
   }
 
   async recordNotificationAttempt(id: string, attempt: NonNullable<Task["notification_attempt"]>) {
@@ -174,6 +260,7 @@ export class BackgroundExecutions {
     this.notifications.delete(id);
     this.deferred.delete(id);
     this.publishActivity();
+    if (collectingOperation) await this.discardQueuedNotice?.(id);
   }
 
   wrap(tool: Tool): Tool {
@@ -184,7 +271,7 @@ export class BackgroundExecutions {
         ...parameters,
         properties: { ...parameters.properties, wait_seconds: waitParameter() },
       },
-      description: `${tool.description}\nOmit wait_seconds to wait for completion. Set it to 0 to return a task ID after admission, or set a positive foreground wait limit before the same execution continues in the background. The execution timeout still applies. Use execution_task to check, collect, or cancel the task.`,
+      description: `${tool.description}\nOmit wait_seconds to wait for completion. Set it to 0 to return a task ID after admission, or set a positive foreground wait limit before the same execution continues in the background. A detached task sends a completion notice to this conversation. The execution timeout still applies. Use execution_task to check, collect, or cancel the task.`,
       execute: async (callId, params, update, toolContext, invocation, context) => {
         const { wait_seconds: seconds, ...values } = params as {
           wait_seconds?: number;
@@ -343,7 +430,7 @@ export class BackgroundExecutions {
           const tasks = [];
           for (const taskId of await this.taskIds()) {
             const task = this.active.get(taskId)?.task ?? (await this.load(taskId));
-            if (task) tasks.push(taskResult(task).details);
+            if (task && !task.execution_id) tasks.push(taskResult(task).details);
           }
           const details = { tasks };
           return { content: [{ type: "text", text: JSON.stringify(details) }], details };
@@ -366,7 +453,7 @@ export class BackgroundExecutions {
           return taskResult(active.task, false, active.progress);
         }
         const task = await this.load(id);
-        if (!task)
+        if (!task || task.execution_id)
           throw new Error("Execution task does not belong to this session or does not exist");
         if (action === "collect") await this.acknowledgeNotification(id, invocation.operationId);
         return taskResult(task, action === "collect");
@@ -382,6 +469,8 @@ export class BackgroundExecutions {
   async close(): Promise<void> {
     this.closed = true;
     this.cancelAll();
-    await Promise.all([...this.active.values()].map(({ finished }) => finished));
+    const pending = [...this.managed.values()];
+    for (const { controller } of pending) controller.abort();
+    await Promise.all([...this.active.values(), ...pending].map(({ finished }) => finished));
   }
 }

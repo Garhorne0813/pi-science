@@ -11,7 +11,7 @@ export const waitSecondsParameter = Type.Number({
   minimum: 0,
   maximum: 600,
   description:
-    "Omit to run synchronously. Set 0 to start in the background or a positive number to wait that long before returning an execution ID.",
+    "Omit to run synchronously. Set 0 to start in the background or a positive number to wait that long before returning an execution ID. A detached execution sends a completion notice to this conversation.",
 });
 
 export async function awaitBackgroundExecution(
@@ -59,6 +59,7 @@ export function backgroundExecutionResult(result: BackgroundExecutionResponse, b
 
 export function executionControlTool(
   request: RequestBackgroundExecution,
+  onCollected?: (result: BackgroundExecutionResult, operationId: string) => Promise<void>,
 ): AgentHarnessTool<{ env: NodeExecutionEnv }> {
   return {
     name: "execution_control",
@@ -81,7 +82,7 @@ export function executionControlTool(
       },
       { additionalProperties: false },
     ),
-    async execute(_id, params, _update, _ctx, _invocation, context) {
+    async execute(_id, params, _update, _ctx, invocation, context) {
       const { action, execution_id, wait_seconds, offset, cursor } = params as {
         action: "list" | "status" | "collect" | "cancel" | "observations";
         offset?: number;
@@ -110,9 +111,15 @@ export function executionControlTool(
       );
       if (action !== "collect" || Array.isArray(result) || !("execution_id" in result))
         return backgroundExecutionResult(result);
-      return backgroundExecutionResult(
-        await awaitBackgroundExecution(request, result, wait_seconds ?? 30, context.abortSignal),
+      const collected = await awaitBackgroundExecution(
+        request,
+        result,
+        wait_seconds ?? 30,
+        context.abortSignal,
       );
+      if (collected.status !== "pending" && collected.status !== "running")
+        await onCollected?.(collected, invocation.operationId);
+      return backgroundExecutionResult(collected);
     },
   };
 }

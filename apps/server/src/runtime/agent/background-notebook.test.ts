@@ -489,23 +489,16 @@ it
         artifact_refs: [],
         artifact_publish_errors: publishErrors,
       });
-      const continuation = await bash(
+      const completion = await bash(
         cwd,
         session,
-        {
-          action: "execution_wait_for_run",
-          operationId: "operation-missing-result",
-          seen: [],
-        },
+        { action: "execution_wait", executionId: missingResult },
         signal,
       );
-      expect(backgroundExecutionResponseSchema.parse(continuation)).toMatchObject([
-        {
-          execution_id: missingResult,
-          status: "succeeded",
-          artifact_publish_errors: publishErrors,
-        },
-      ]);
+      expect(backgroundExecutionResponseSchema.parse(completion)).toEqual({
+        execution_id: missingResult,
+        status: "succeeded",
+      });
 
       // Use a different notebook so both readers span the managed Bash write.
       await writeFile(
