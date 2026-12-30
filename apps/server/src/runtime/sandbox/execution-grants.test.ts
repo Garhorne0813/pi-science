@@ -341,5 +341,5 @@ it("rejects persisted grants with an unsupported version", async () => {
   saved.version = 1;
   delete saved.approval;
   await writeFile(path, JSON.stringify(saved), { mode: 0o600 });
-  await expect(executionGrantPolicy(identity)).rejects.toThrow(/version/);
+  await expect(executionGrantPolicy(identity)).rejects.toThrow("requires renewed approval binding");
 });
