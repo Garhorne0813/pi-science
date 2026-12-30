@@ -81,8 +81,13 @@ test("approval load errors remain readable @accessibility", async ({ page }) => 
   const failure = page.getByRole("alert").filter({ hasText: "Could not load approval mode" });
   await expect(failure).toBeVisible();
   await expect(failure).toHaveCSS("font-size", "13px");
-  const box = (await failure.boundingBox())!;
-  expect(box.y + box.height).toBeLessThan((await page.locator(".composer-container").boundingBox())!.y);
+  // Measure both elements in the same layout frame: loading the rest of the
+  // composer can move them between separate boundingBox() calls.
+  await expect.poll(() => failure.evaluate((element) => {
+    const composer = document.querySelector(".composer-container");
+    if (!composer) return false;
+    return element.getBoundingClientRect().bottom < composer.getBoundingClientRect().top;
+  })).toBe(true);
   await expectNoSeriousViolations(page, "approval mode load failure");
 });
 

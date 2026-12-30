@@ -93,6 +93,58 @@ workspace remains busy until that work settles. A daemon crash leaves resumable
 records; recovery does not silently
 allocate a fresh budget.
 
+## Background Bash and Notebook execution
+
+In a top-level conversation, `bash` and `notebook_run` accept an optional
+`wait_seconds`. Omit it to wait for the normal tool result. Use `0` to get an
+ID after admission, or use a positive value to wait that many seconds before
+the same execution continues in the background. Local approval still
+happens before the wait starts. Bash `timeout`, Notebook `timeout_seconds`, and
+the host execution budget retain their execution limits.
+
+When the server provides its background task bridge, use `execution_control`
+with the returned `execution_id`. The tool can list, inspect, collect, and cancel
+tasks, and page through workspace change observations. Managed Notebook runs
+use a kernel scoped to the session and notebook path.
+
+When the bridge is unavailable, use `execution_task` in the owning session with
+`action: "list"`, `"status"`, `"collect"`, or `"cancel"`. The last three take a
+`task_id`. Collection waits up to 30 seconds by default and may return a running
+task. These actions consume no execution admissions. Each session can have up to
+four active worker tasks created with `wait_seconds`. Worker Notebook runs use
+the session kernel, so a competing run can be rejected even if it targets
+another notebook or requests a clean kernel.
+
+Notebook execution keeps the same kernel generation and environment revision
+across the batch, and saves outputs with notebook revision checks after each
+cell. A competing execution using the same kernel is rejected until the batch
+finishes. If the environment changes
+or the kernel stops, restart the batch before running the remaining cells. Bash
+and Notebook cells can overlap. Both skip automatic artifact attribution when a
+shared workspace snapshot cannot identify the writer, including overlap with
+file edits, notebook edits, and notebook output saves. Conversation turns also skip snapshot-based
+artifact cards when another operation may have written the files. The files
+remain in the workspace.
+
+Worker tasks can outlive a conversation turn. When a detached worker task
+completes, fails, or hits its execution limit, it queues a new Agent reply in the owning
+conversation. The reply starts once the current turn finishes. The model
+collects the task result, and its reply appears as a separate assistant turn. If
+the active turn already collects the result, the separate reply is skipped.
+Explicitly cancelled tasks do not queue replies.
+
+A session abort cancels its active tasks. While an execution or its completion
+notification is pending, idle retirement and workspace lifecycle changes are
+blocked. Results and queued notifications survive reopening a session. A task
+whose worker exited before recording its result is reported as interrupted and
+is never automatically rerun. Model selection can change between conversation
+turns while a task is running. A model configuration change waits for producers
+and the current turn to finish. If the worker has an older model snapshot,
+pending replies are handed to its replacement. A failed reply remains available
+for a different session model, a newer model configuration, or manual
+collection, while the worker can retire and the session can be deleted. If a replacement cannot start, the
+server retries the handoff on a later configuration publication.
+
 ## MCP scheduling
 
 Each workspace/project/connector identity shares a FIFO admission queue across

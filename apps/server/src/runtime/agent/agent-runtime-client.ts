@@ -1,3 +1,7 @@
+import type {
+  BackgroundExecutionOperation,
+  BackgroundExecutionResponse,
+} from "./worker/background-bash-contract.js";
 import { modelConfigSnapshotSchema } from "@pi-science/contracts";
 import {
   ModelConfigService,
@@ -32,6 +36,13 @@ import {
   type CommandParams,
   type CommandResult,
 } from "./worker/command-contract.js";
+
+export type HandleBackgroundExecution = (
+  cwd: string,
+  sessionId: string,
+  operation: BackgroundExecutionOperation,
+  signal: AbortSignal,
+) => Promise<BackgroundExecutionResponse>;
 
 export type HandleEnvironmentOperation = (
   cwd: string,
@@ -183,6 +194,10 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   private commandSequence = 0;
   private readonly timeoutMs: number;
   private closed = false;
+  private executionActivity = false;
+  private notificationsPending = false;
+  private notificationsReady = false;
+  private modelRevision = 0;
   private currentSessionId = "";
   private stderrTail = "";
   private readonly environmentRequests = new Map<string, AbortController>();
@@ -197,6 +212,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     readonly cwd: string,
     timeoutMs: number,
     private readonly handleEnvironment?: HandleEnvironmentOperation,
+    private readonly handleBackgroundBash?: HandleBackgroundExecution,
   ) {
     super();
     this.timeoutMs = timeoutMs;
@@ -214,6 +230,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     options: AgentRuntimeStartOptions,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     handleEnvironment?: HandleEnvironmentOperation,
+    handleBackgroundBash?: HandleBackgroundExecution,
   ): Promise<AgentCoreRuntimeClient> {
     // Bind all Worker callers (sessions, titles, research and subagents) at one
     // trusted boundary. Parent tasks may retain their already validated revision.
@@ -237,9 +254,14 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       !options.parentSessionId &&
       !options.budgetNodeId;
     const environmentOperations = workspaceOwner ? handleEnvironment : undefined;
+    const backgroundBash =
+      workspaceOwner && (process.platform === "darwin" || process.platform === "linux")
+        ? handleBackgroundBash
+        : undefined;
     const launch = {
       ...options,
       environmentOperations: !!environmentOperations,
+      backgroundBash: !!backgroundBash,
       executionDatabasePath: options.executionDatabasePath ?? configPath("state.sqlite"),
       settings: {
         ...options.settings,
@@ -262,7 +284,13 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       execArgv: entry.execArgv,
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
-    const client = new AgentCoreRuntimeClient(child, options.cwd, timeoutMs, environmentOperations);
+    const client = new AgentCoreRuntimeClient(
+      child,
+      options.cwd,
+      timeoutMs,
+      environmentOperations,
+      backgroundBash,
+    );
     try {
       const result = await client.request(
         { type: "initialize", options: { ...launch, env: env as Record<string, string> } },
@@ -276,6 +304,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       if (typeof sessionId !== "string" || !sessionId)
         throw new Error("agent runtime returned no session ID");
       client.currentSessionId = sessionId;
+      client.modelRevision = snapshot.revision;
       client.startupMsValue = Date.now() - forkedAt;
       if (!options.deferActivation) {
         const activated = await client.sendCommand("activate");
@@ -298,6 +327,22 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   }
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  get hasActiveExecutions(): boolean {
+    return this.executionActivity;
+  }
+
+  get hasPendingExecutionNotifications(): boolean {
+    return this.notificationsPending;
+  }
+
+  get hasReadyExecutionNotifications(): boolean {
+    return this.notificationsReady;
+  }
+
+  get modelConfigRevision(): number {
+    return this.modelRevision;
   }
 
   /** An idle probe needs an empty IPC queue and no intervening command. */
@@ -423,6 +468,13 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       return;
     }
     const value = decoded.data;
+    if (value.type === "execution_activity") {
+      this.executionActivity = value.running;
+      this.notificationsPending = value.notifications;
+      this.notificationsReady = value.ready;
+      if (!value.running) this.emit("tasksIdle");
+      return;
+    }
     if (value.type === "environment_cancel") {
       this.environmentRequests.get(value.id)?.abort();
       return;
@@ -433,14 +485,23 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       this.environmentRequests.set(value.id, controller);
       void (async () => {
         try {
-          if (!this.handleEnvironment || !this.currentSessionId)
-            throw new Error("Workspace environment operations are unavailable for this session");
-          const binding = await this.handleEnvironment(
-            this.cwd,
-            value.operation,
-            controller.signal,
-          );
-          await this.send({ type: "environment_result", id: value.id, result: { binding } });
+          const operation = value.operation;
+          if (!this.currentSessionId) throw new Error("Session is unavailable");
+          if (operation.action === "binding" || operation.action === "install") {
+            if (!this.handleEnvironment)
+              throw new Error("Workspace environment operations are unavailable");
+            const binding = await this.handleEnvironment(this.cwd, operation, controller.signal);
+            await this.send({ type: "environment_result", id: value.id, result: { binding } });
+          } else {
+            if (!this.handleBackgroundBash) throw new Error("Background Bash is unavailable");
+            const job = await this.handleBackgroundBash(
+              this.cwd,
+              this.currentSessionId,
+              operation,
+              controller.signal,
+            );
+            await this.send({ type: "environment_result", id: value.id, result: { job } });
+          }
         } catch (error) {
           if (!this.closed && !controller.signal.aborted) {
             await this.send({

@@ -14,6 +14,7 @@ import {
   publicWebSettings,
   webSettingsFromConfig,
 } from "../../web/settings.js";
+import { registerHostGrantRoutes } from "./host-grant-routes.js";
 import { registerNetworkGrantRoutes } from "./network-grant-routes.js";
 import {
   executionGrantSettings,
@@ -59,6 +60,7 @@ export function registerSettingsRoutes(
   listWorkspaces?: () => Promise<string[]>,
 ): void {
   registerNetworkGrantRoutes(app);
+  registerHostGrantRoutes(app);
   app.get<{ Querystring: { cwd?: string } }>(
     "/api/settings/execution-permissions",
     async (request) =>

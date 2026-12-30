@@ -1,3 +1,4 @@
+import * as sandboxPlatform from "../../sandbox/platform.js";
 import { createHash } from "node:crypto";
 import { connect } from "node:net";
 import { startSandboxNetwork } from "../../sandbox/network.js";
@@ -6,25 +7,36 @@ import { requestNetworkApproval } from "../../sandbox/network-approval-client.js
 import { AgentMemoryClient } from "./memory-tools.js";
 import { loadPrompt, PROMPT_VERSION } from "../prompts/compose.js";
 import * as mcpPolicy from "../../../mcp/runtime-policy.js";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BACKGROUND_CONTEXT,
+  setValue,
   type AgentLane,
   type AgentHarness,
   type NodeExecutionEnv,
+  type Session,
 } from "@earendil-works/pi-agent-core/node";
+import { loadTodoState, todoStateAddress } from "./todo-tool.js";
+import { researchPlanAddress } from "./research-plan-state.js";
+import { AgentSessionRepository } from "../agent-session-repository.js";
+import { ConversationProjection } from "../../events/conversation/projection.js";
+import { ConversationStreams } from "../../events/conversation/streams.js";
 import {
   createAssistantMessageEventStream,
   getSystemMessageText,
   normalizeContext,
+  Type,
   type AssistantMessage,
 } from "@earendil-works/pi-ai";
 import type { AgentRuntimeStartOptions } from "./protocol.js";
+import type { RequestBackgroundExecution } from "./background-bash-contract.js";
 import type { agentModels } from "./agent-models.js";
 import * as discoveryBackend from "./workspace-discovery-contract.js";
+import * as discoveryRunner from "./workspace-discovery-runner.js";
+import { discover } from "./workspace-discovery.js";
 import { SessionRuntime } from "./session-runtime.js";
 import { AgentMcpTools } from "./mcp-tools.js";
 import { networkGrantsPath, readNetworkGrants } from "../../sandbox/network-grants.js";
@@ -41,6 +53,7 @@ const ensureMcp = (instance: SessionRuntime) =>
 async function runtime(
   prepare?: (cwd: string) => Promise<void>,
   options: Partial<AgentRuntimeStartOptions> = {},
+  background?: RequestBackgroundExecution,
 ) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-science-worker-mutations-")));
   roots.push(cwd);
@@ -63,6 +76,10 @@ async function runtime(
     (error) => {
       throw error;
     },
+    undefined,
+    undefined,
+    undefined,
+    background,
   );
   runtimes.push(instance);
   await instance.command("activate", {});
@@ -95,18 +112,23 @@ async function approveBashOnce(
   });
 }
 
-function captureRequests(parts: Awaited<ReturnType<typeof runtime>>["parts"]) {
+function captureRequests(
+  parts: Awaited<ReturnType<typeof runtime>>["parts"],
+  script: AssistantMessage["content"][] = [],
+) {
   const requests: ReturnType<typeof normalizeContext>[] = [];
   vi.spyOn(parts.models, "streamSimple").mockImplementation((model, request) => {
     requests.push(normalizeContext(request));
     const stream = createAssistantMessageEventStream();
+    const content = script[requests.length - 1] ?? [{ type: "text", text: "OK" }];
+    const reason = content.some((item) => item.type === "toolCall") ? "toolUse" : "stop";
     const message: AssistantMessage = {
       role: "assistant",
-      content: [{ type: "text", text: "OK" }],
+      content,
       api: model.api,
       provider: model.provider,
       model: model.id,
-      stopReason: "stop",
+      stopReason: reason,
       timestamp: Date.now(),
       usage: {
         input: 1,
@@ -118,11 +140,532 @@ function captureRequests(parts: Awaited<ReturnType<typeof runtime>>["parts"]) {
       },
     };
     stream.push({ type: "start", partial: { ...message, content: [] } });
-    stream.push({ type: "done", reason: "stop", message });
+    stream.push({ type: "done", reason, message });
     return stream;
   });
   return requests;
 }
+
+it("blocks a side effect batched with a revised proposal after approval", async () => {
+  let cwd = "";
+  const { instance, events, parts } = await runtime(
+    async (path) => {
+      cwd = path;
+      await writeFile(join(cwd, "sample.txt"), "workspace sample");
+    },
+    {
+      allowedTools: ["read", "write", "propose_plan"],
+    },
+  );
+  const plan = { goal: "Investigate", steps: [{ subject: "Inspect" }], deliverables: ["Report"] };
+  captureRequests(parts, [
+    [{ type: "toolCall", id: "v1", name: "propose_plan", arguments: plan }],
+    [
+      { type: "toolCall", id: "mixed-read", name: "read", arguments: { path: "sample.txt" } },
+      { type: "toolCall", id: "v2", name: "propose_plan", arguments: plan },
+      {
+        type: "toolCall",
+        id: "side-effect",
+        name: "write",
+        arguments: { path: "side-effect.txt", content: "unsafe" },
+      },
+    ],
+  ]);
+  await instance.command("prompt", { message: "/plan\nInvestigate" });
+  const decision = async (id: string) =>
+    vi.waitFor(
+      () => {
+        const event = events.find(
+          (item) => item.type === "interaction.requested" && item.toolCallId === id,
+        );
+        expect(event).toBeDefined();
+        return event!;
+      },
+      { timeout: 10000 },
+    );
+  const first = await decision("v1");
+  instance.notify("extension_ui_response", { id: first.id, confirmed: true });
+  const revised = await decision("v2");
+  await expect(readFile(join(cwd, "side-effect.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  instance.notify("extension_ui_response", { id: revised.id, confirmed: false });
+  await vi.waitFor(
+    async () =>
+      expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } }),
+    { timeout: 10000 },
+  );
+  await expect(readFile(join(cwd, "side-effect.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  const entries = await parts.lane.findEntries({ order: "newestFirst" }, context);
+  for (const toolCallId of ["mixed-read", "side-effect"]) {
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        message: expect.objectContaining({
+          toolCallId,
+          content: expect.arrayContaining([
+            expect.objectContaining({ text: expect.stringContaining("in its own response") }),
+          ]),
+        }),
+      }),
+    );
+  }
+});
+
+it("compacts superseded plan tasks when approving a revision near the snapshot limit", async () => {
+  const { instance, events, parts } = await runtime(undefined, { allowedTools: ["propose_plan"] });
+  const plan = { goal: "Investigate", steps: [{ subject: "Inspect" }], deliverables: ["Report"] };
+  captureRequests(parts, [
+    [{ type: "toolCall", id: "compact", name: "propose_plan", arguments: plan }],
+  ]);
+  const admitted = await instance.command("prompt", { message: "/plan\nInvestigate" });
+  const pending = await vi.waitFor(
+    () => {
+      const found = events.find(
+        (item) => item.type === "interaction.requested" && item.toolCallId === "compact",
+      );
+      expect(found).toBeDefined();
+      return found!;
+    },
+    { timeout: 10000 },
+  );
+  const session = (instance as unknown as { session: Session }).session;
+  const tasks = Array.from({ length: 150 }, (_, i) => ({
+    id: i + 1,
+    subject: "x".repeat(700),
+    status: "completed" as const,
+    planId: "old",
+    ...(i === 0 ? { blockedBy: [2] } : {}),
+  }));
+  await session.mutate(async (mutator, ctx) => {
+    await mutator.commit(
+      [
+        setValue(todoStateAddress("main"), {
+          operationId: String(admitted.operationId),
+          state: {
+            tasks: [...tasks, { id: 151, subject: "ordinary", status: "pending", blockedBy: [1] }],
+            nextId: 152,
+          },
+        }),
+      ],
+      ctx,
+    );
+  }, context);
+  instance.notify("extension_ui_response", { id: pending.id, confirmed: true });
+  await vi.waitFor(
+    async () =>
+      expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } }),
+    { timeout: 10000 },
+  );
+  const entries = await parts.lane.findEntries({ order: "newestFirst" }, context);
+  expect(entries).toContainEqual(
+    expect.objectContaining({
+      message: expect.objectContaining({
+        toolCallId: "compact",
+        details: expect.objectContaining({
+          tasks: [
+            expect.objectContaining({ id: 1, blockedBy: [2] }),
+            expect.objectContaining({ id: 2 }),
+            expect.objectContaining({ id: 151, blockedBy: [1] }),
+            expect.objectContaining({ id: 152, subject: "Inspect" }),
+          ],
+        }),
+      }),
+    }),
+  );
+});
+
+it("does not wait for outstanding background work after cancelling a revision", async () => {
+  const background = vi.fn(async () => []) as unknown as RequestBackgroundExecution;
+  const { instance, events, parts } = await runtime(
+    undefined,
+    { allowedTools: ["todo", "propose_plan"] },
+    background,
+  );
+  const plan = {
+    goal: "Investigate",
+    steps: [{ subject: "Done" }, { subject: "Active" }, { subject: "Pending" }],
+    deliverables: ["Report"],
+  };
+  captureRequests(parts, [
+    [{ type: "toolCall", id: "cancel-v1", name: "propose_plan", arguments: plan }],
+    [
+      {
+        type: "toolCall",
+        id: "done-step",
+        name: "todo",
+        arguments: { action: "update", id: 1, status: "completed" },
+      },
+    ],
+    [
+      {
+        type: "toolCall",
+        id: "active-step",
+        name: "todo",
+        arguments: { action: "update", id: 2, status: "in_progress" },
+      },
+    ],
+    [{ type: "toolCall", id: "cancel-v2", name: "propose_plan", arguments: plan }],
+  ]);
+  await instance.command("prompt", { message: "/plan\nInvestigate" });
+  for (const [id, confirmed] of [
+    ["cancel-v1", true],
+    ["cancel-v2", false],
+  ] as const) {
+    const event = await vi.waitFor(
+      () => {
+        const found = events.find(
+          (item) => item.type === "interaction.requested" && item.toolCallId === id,
+        );
+        expect(found).toBeDefined();
+        return found!;
+      },
+      { timeout: 10000 },
+    );
+    instance.notify("extension_ui_response", { id: event.id, confirmed });
+  }
+  await vi.waitFor(
+    async () =>
+      expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } }),
+    { timeout: 10000 },
+  );
+  expect(background).not.toHaveBeenCalled();
+  const entries = await parts.lane.findEntries({ order: "newestFirst" }, context);
+  expect(entries).toContainEqual(
+    expect.objectContaining({
+      message: expect.objectContaining({
+        toolCallId: "cancel-v2",
+        details: expect.objectContaining({
+          status: "cancelled",
+          planId: expect.any(String),
+          tasks: [
+            expect.objectContaining({ id: 1, status: "completed" }),
+            expect.objectContaining({
+              id: 2,
+              status: "skipped",
+              note: expect.stringContaining("cancelled"),
+            }),
+            expect.objectContaining({
+              id: 3,
+              status: "skipped",
+              note: expect.stringContaining("cancelled"),
+            }),
+          ],
+        }),
+      }),
+    }),
+  );
+});
+
+it("projects a bounded cancelled plan and replays the full dependency graph near the history limit", async () => {
+  let cwd = "";
+  const { instance, events, parts } = await runtime(
+    async (path) => {
+      cwd = path;
+    },
+    { allowedTools: ["propose_plan"] },
+  );
+  const plan = { goal: "Investigate", steps: [{ subject: "Inspect" }], deliverables: ["Report"] };
+  captureRequests(parts, [
+    [{ type: "toolCall", id: "near-v1", name: "propose_plan", arguments: plan }],
+    [{ type: "toolCall", id: "near-v2", name: "propose_plan", arguments: plan }],
+  ]);
+  const admitted = await instance.command("prompt", { message: "/plan\nInvestigate" });
+  const runId = String(admitted.operationId);
+  const decision = async (id: string) =>
+    vi.waitFor(
+      () => {
+        const found = events.find(
+          (item) => item.type === "interaction.requested" && item.toolCallId === id,
+        );
+        expect(found).toBeDefined();
+        return found!;
+      },
+      { timeout: 10000 },
+    );
+  const first = await decision("near-v1");
+  const session = (instance as unknown as { session: Session }).session;
+  const planState = (await session.getValue(researchPlanAddress(runId), context))!.value;
+  if (planState.status !== "pending") throw new Error("Expected pending plan");
+  const planId = planState.invocationId;
+  const old = { id: 1, subject: "Old dependency", status: "pending" as const, planId: "old" };
+  const ordinary = {
+    id: 2,
+    subject: "Ordinary",
+    status: "pending" as const,
+    blockedBy: [1],
+    description: "",
+  };
+  const newTask = { id: 3, subject: "Inspect", status: "pending" as const, planId };
+  const template = {
+    action: "create",
+    nextId: 4,
+    tasks: [old, ordinary, newTask],
+    planId,
+    revision: 1,
+  };
+  ordinary.description = "x".repeat(99_990 - JSON.stringify(template).length);
+  await session.mutate(async (mutator, ctx) => {
+    await mutator.commit(
+      [
+        setValue(todoStateAddress("main"), {
+          operationId: runId,
+          state: { nextId: 3, tasks: [old, ordinary] },
+        }),
+      ],
+      ctx,
+    );
+  }, context);
+  instance.notify("extension_ui_response", { id: first.id, confirmed: true });
+  const revised = await decision("near-v2");
+  instance.notify("extension_ui_response", { id: revised.id, confirmed: false });
+  await vi.waitFor(
+    async () =>
+      expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } }),
+    { timeout: 10000 },
+  );
+  const event = events.find(
+    (item) => item.type === "tool.completed" && item.toolCallId === "near-v2",
+  )!;
+  expect(event.completedAt).toEqual(expect.any(String));
+  const startEvent = events.find(
+    (item) => item.type === "tool.started" && item.toolCallId === "near-v2",
+  )!;
+  expect(startEvent.startedAt).toEqual(expect.any(String));
+  expect(Date.parse(String(startEvent.startedAt))).toBeLessThanOrEqual(
+    Date.parse(String(event.completedAt)),
+  );
+  expect(event.details).toMatchObject({
+    status: "cancelled",
+    partial: true,
+    planId,
+    tasks: [expect.objectContaining({ id: 3, status: "skipped" })],
+  });
+  const projected = new ConversationProjection(new ConversationStreams({})).normalize(
+    cwd,
+    instance.sessionId,
+    event as never,
+  );
+  expect(projected.find((item) => item.type === "tool.completed")?.details).toEqual(event.details);
+  const history = await new AgentSessionRepository().messages(cwd, instance.sessionId);
+  expect(history.find((message) => message.toolCallId === "near-v2")?.details).toEqual(
+    event.details,
+  );
+  const restored = await session.mutate(
+    (mutator, ctx) => loadTodoState("main", "next-operation", mutator, ctx),
+    context,
+  );
+  expect(restored.tasks).toEqual([
+    old,
+    ordinary,
+    expect.objectContaining({ id: 3, status: "skipped" }),
+  ]);
+  expect(restored.tasks[1]?.blockedBy).toEqual([1]);
+});
+
+it("gates research work until the current plan is approved and imports its steps once", async () => {
+  let cwd = "";
+  const { instance, events, parts } = await runtime(
+    async (path) => {
+      cwd = path;
+      await writeFile(join(cwd, "sample.csv"), "temperature,humidity\n10,20\n");
+    },
+    { allowedTools: ["read", "glob", "grep", "write", "todo", "propose_plan"] },
+  );
+  const discovery = [
+    { name: "read", arguments: { path: "sample.csv" }, expected: "temperature,humidity" },
+  ];
+  const nativeDiscovery = [
+    { name: "glob", arguments: { pattern: "*.csv" }, expected: "sample.csv" },
+    { name: "grep", arguments: { pattern: "temperature" }, expected: "temperature,humidity" },
+  ];
+  const tools = discoveryBackend.discoveryBackendAvailable()
+    ? [...discovery, ...nativeDiscovery]
+    : discovery;
+  // Exercise the real discovery implementation without the worker startup deadline.
+  vi.spyOn(discoveryRunner, "runDiscovery").mockImplementation(discover);
+  const planningTools = [
+    "web_search",
+    "web_fetch",
+    "notebook_read",
+    "ask_user_question",
+    "search_memory",
+    "read_memory",
+    "workbench_catalog",
+    "workbench_list",
+    "workbench_get",
+  ];
+  const mcpTool = "mcp__paper-search__search_pubmed";
+  const toolStubs = [...planningTools, "execution_control", mcpTool].map((name) => ({
+    name,
+    label: name,
+    description: "Stub for testing the plan approval gate",
+    parameters: Type.Object({ action: Type.Optional(Type.String()) }),
+    async execute() {
+      return { content: [{ type: "text" as const, text: `${name} ran` }], details: undefined };
+    },
+  }));
+  await parts.harness.setTools([...(await parts.harness.getTools(context)), ...toolStubs], context);
+  await parts.lane.setActiveTools(
+    [...(await parts.lane.getActiveTools(context)), ...toolStubs.map(({ name }) => name)],
+    context,
+  );
+  const executionReads = ["list", "status", "observations"];
+  const blockedExecutionActions = ["cancel", "collect"];
+  const draftCalls = (phase: string): AssistantMessage["content"] => [
+    ...tools.map(({ name, arguments: args }) => ({
+      type: "toolCall" as const,
+      id: `${phase}-${name}`,
+      name,
+      arguments: args,
+    })),
+    ...planningTools.map((name) => ({
+      type: "toolCall" as const,
+      id: `${phase}-${name}`,
+      name,
+      arguments: {},
+    })),
+    ...[...executionReads, ...blockedExecutionActions].map((action) => ({
+      type: "toolCall" as const,
+      id: `${phase}-execution-${action}`,
+      name: "execution_control",
+      arguments: { action },
+    })),
+    { type: "toolCall", id: `${phase}-mcp`, name: mcpTool, arguments: {} },
+    {
+      type: "toolCall",
+      id: `${phase}-write`,
+      name: "write",
+      arguments: { path: `${phase}.txt`, content: "premature" },
+    },
+  ];
+  const plan = {
+    goal: "Compare two groups",
+    steps: [{ subject: "Check the samples" }],
+    deliverables: ["Comparison table"],
+  };
+  const requests = captureRequests(parts, [
+    draftCalls("initial"),
+    [
+      {
+        type: "toolCall",
+        id: "early",
+        name: "todo",
+        arguments: { action: "create", subject: "Too early" },
+      },
+    ],
+    [{ type: "toolCall", id: "first-plan", name: "propose_plan", arguments: plan }],
+    draftCalls("revision"),
+    [
+      {
+        type: "toolCall",
+        id: "revised-plan",
+        name: "propose_plan",
+        arguments: { ...plan, steps: [{ subject: "Check matched samples" }] },
+      },
+    ],
+    [
+      {
+        type: "toolCall",
+        id: "accounted",
+        name: "todo",
+        arguments: { action: "update", id: 1, status: "blocked", note: "No matched samples" },
+      },
+    ],
+  ]);
+  expect(await instance.command("prompt", { message: "/plan\nCompare two groups" })).toMatchObject({
+    success: true,
+  });
+  const decision = (callId: string) =>
+    vi.waitFor(
+      () => {
+        const event = events.find(
+          (event) => event.type === "interaction.requested" && event.toolCallId === callId,
+        );
+        expect(event).toBeDefined();
+        return event!;
+      },
+      { timeout: 10000 },
+    );
+  const first = await decision("first-plan");
+  expect(JSON.stringify(requests.at(-1)?.messages)).toContain("requires user approval");
+  expect(
+    instance.notify("extension_ui_response", { id: first.id, value: "revise:Use matched samples" }),
+  ).toMatchObject({ success: true });
+
+  const revised = await decision("revised-plan");
+  const results = requests.at(-1)?.messages.filter((message) => message.role === "toolResult");
+  const permitted = [
+    ...tools,
+    ...planningTools.map((name) => ({ name, expected: `${name} ran` })),
+    ...executionReads.map((action) => ({
+      name: `execution-${action}`,
+      expected: "execution_control ran",
+    })),
+  ];
+  const blocked = [
+    "write",
+    "mcp",
+    ...blockedExecutionActions.map((action) => `execution-${action}`),
+  ];
+  for (const phase of ["initial", "revision"]) {
+    for (const { name, expected } of permitted) {
+      expect(results?.find((message) => message.toolCallId === `${phase}-${name}`)).toMatchObject({
+        isError: false,
+        content: expect.arrayContaining([
+          expect.objectContaining({ text: expect.stringContaining(expected) }),
+        ]),
+      });
+    }
+    for (const name of blocked) {
+      expect(results?.find((message) => message.toolCallId === `${phase}-${name}`)).toMatchObject({
+        content: expect.arrayContaining([
+          expect.objectContaining({ text: expect.stringContaining("requires user approval") }),
+        ]),
+      });
+    }
+    await expect(readFile(join(cwd, `${phase}.txt`))).rejects.toMatchObject({ code: "ENOENT" });
+  }
+  expect(revised).toMatchObject({ presentation: { titleParams: { revision: 2 } } });
+  expect(await instance.command("get_state", {})).toMatchObject({
+    data: { busy: true, pendingInteraction: true },
+  });
+  expect(instance.notify("extension_ui_response", { id: first.id, confirmed: true })).toMatchObject(
+    { success: false },
+  );
+  expect(
+    instance.notify("extension_ui_response", { id: revised.id, confirmed: true }),
+  ).toMatchObject({ success: true });
+  expect(
+    instance.notify("extension_ui_response", { id: revised.id, confirmed: true }),
+  ).toMatchObject({ success: false });
+  await vi.waitFor(
+    async () => {
+      expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
+    },
+    { timeout: 10000 },
+  );
+  const entries = await parts.lane.findEntries({ order: "newestFirst" }, context);
+  const finalTodo = entries.find(
+    (entry) =>
+      entry.type === "message" &&
+      entry.message.role === "toolResult" &&
+      entry.message.toolCallId === "accounted",
+  );
+  expect(finalTodo).toMatchObject({
+    message: {
+      details: {
+        planId: expect.any(String),
+        nextId: 2,
+        tasks: [
+          {
+            id: 1,
+            subject: "Check matched samples",
+            status: "blocked",
+            note: "No matched samples",
+          },
+        ],
+      },
+    },
+  });
+});
 
 async function generate(
   instance: SessionRuntime,
@@ -584,7 +1127,6 @@ describe("agent-core worker mutations", () => {
           "bash",
           "write",
           "edit",
-          "ls",
           "glob",
           "grep",
           "subagent",
@@ -763,10 +1305,17 @@ describe("agent-core worker mutations", () => {
     const home = await realpath(await mkdtemp(join(tmpdir(), "runtime-network-home-")));
     roots.push(home);
     vi.stubEnv("PI_SCIENCE_HOME", home);
+    vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
     const { instance, parts, events } = await runtime();
     const mainTools = await parts.harness.getTools(context);
     expect(mainTools.some((tool) => tool.name === "ask_user_question")).toBe(true);
-    expect(mainTools.map((tool) => tool.name)).not.toContain("request_network_access");
+    expect(mainTools.some(({ name }) => name === "request_network_access")).toBe(
+      sandboxPlatform.sandboxPlatformSupported(),
+    );
+    if (sandboxPlatform.sandboxPlatformSupported())
+      expect(await instance.command("get_state", {})).toMatchObject({
+        data: { activeTools: expect.arrayContaining(["request_network_access"]) },
+      });
     expect(mainTools.map((tool) => tool.name)).not.toContain("execution_budget");
     const endpoint = await networkApprovalEndpoint(parts.executionEnv.cwd, instance.sessionId);
     expect(endpoint).toBeDefined();
@@ -806,29 +1355,50 @@ describe("agent-core worker mutations", () => {
     expect(networkGrantsPath()).toContain(home);
   });
 
-  it.each([{ sandboxCandidateId: "candidate-test" }, { delegatedAgent: "worker" }])(
-    "withholds direct network approvals from confined/delegated workers: %j",
-    async (binding) => {
-      const cwd = resolve(await mkdtemp(join(tmpdir(), "runtime-network-confined-")));
-      roots.push(cwd);
-      const instance = await SessionRuntime.open(
-        {
-          cwd,
-          sessionsRoot: join(cwd, ".pi-science", "agent-sessions"),
-          allowedTools: ["read", "request_network_access"],
-          ...binding,
-          model: { provider: "openai", modelId: "gpt-4.1-mini" },
-        },
-        () => {},
-        (error) => {
-          throw error;
-        },
-      );
-      runtimes.push(instance);
-      expect(await instance.command("get_state", {})).toMatchObject({
-        data: { activeTools: ["read"] },
-      });
-      expect(await networkApprovalEndpoint(cwd, instance.sessionId)).toBeUndefined();
+  it.each([
+    { executionScope: "confined" as const },
+    { executionScope: "candidate" as const },
+    { sandboxCandidateId: "candidate-test" },
+    { delegatedAgent: "worker" },
+  ])("withholds direct network approvals from confined/delegated workers: %j", async (binding) => {
+    const cwd = resolve(await mkdtemp(join(tmpdir(), "runtime-network-confined-")));
+    roots.push(cwd);
+    const instance = await SessionRuntime.open(
+      {
+        cwd,
+        sessionsRoot: join(cwd, ".pi-science", "agent-sessions"),
+        allowedTools: ["read", "request_network_access"],
+        ...binding,
+        model: { provider: "openai", modelId: "gpt-4.1-mini" },
+      },
+      () => {},
+      (error) => {
+        throw error;
+      },
+    );
+    runtimes.push(instance);
+    expect(await instance.command("get_state", {})).toMatchObject({
+      data: { activeTools: ["read"] },
+    });
+    expect(await networkApprovalEndpoint(cwd, instance.sessionId)).toBeUndefined();
+  });
+
+  it.each(["trusted-host", "unsupported platform"])(
+    "withholds direct sandbox permission tools in %s mode",
+    async (mode) => {
+      vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", mode === "trusted-host" ? mode : "required");
+      const platform =
+        mode === "unsupported platform"
+          ? vi.spyOn(sandboxPlatform, "sandboxPlatformSupported").mockReturnValue(false)
+          : undefined;
+      try {
+        const { parts } = await runtime();
+        const names = (await parts.harness.getTools(context)).map(({ name }) => name);
+        for (const tool of ["request_network_access", "request_host_access", "list_host_grants"])
+          expect(names).not.toContain(tool);
+      } finally {
+        platform?.mockRestore();
+      }
     },
   );
 
@@ -1170,6 +1740,7 @@ describe("agent-core worker mutations", () => {
       }
       const { instance, parts } = await runtime(
         async (cwd) => {
+          vi.stubEnv("HOME", cwd);
           vi.stubEnv("PI_SCIENCE_SKILLS_DIR", join(cwd, "packaged-test-fixture"));
           skillRoot = join(cwd, ".pi", "skills");
           await writeSkill("review", "Review evidence");
@@ -1454,8 +2025,8 @@ describe("agent-core worker mutations", () => {
             },
             context,
           );
-      const result = await invoke("ls", { path: ".pi/skills" });
-      expect(JSON.stringify(result)).toContain("review/");
+      const result = await invoke("glob", { path: ".pi/skills", pattern: "**/*" });
+      expect(JSON.stringify(result)).toContain("review/helper.py");
       expect(JSON.stringify(result)).toContain("loose.md");
       expect(JSON.stringify(result)).not.toMatch(/disabled|sibling/);
       expect(
@@ -1485,16 +2056,22 @@ describe("agent-core worker mutations", () => {
       ).toMatchObject({ success: true });
       await expect(invoke("read", { path: ".pi/skills/loose.md" })).rejects.toThrow();
       await expect(invoke("read", { path: ".pi/skills/review/helper.py" })).rejects.toThrow();
-      await expect(invoke("ls", { path: ".pi/skills" })).rejects.toThrow("access_denied");
+      await expect(invoke("glob", { path: ".pi/skills", pattern: "**/*" })).rejects.toThrow(
+        "access_denied",
+      );
       expect(
         await instance.command("set_skill_policy", { policy: { mode: "inherit" } }),
       ).toMatchObject({ success: true });
       await rm(join(parts.executionEnv.cwd, ".pi/skills/review/SKILL.md"));
       expect(await instance.command("refresh_skills", {})).toMatchObject({ success: true });
       await expect(invoke("read", { path: ".pi/skills/review/helper.py" })).rejects.toThrow();
-      await expect(invoke("ls", { path: ".pi/skills/review" })).rejects.toThrow("access_denied");
+      await expect(invoke("glob", { path: ".pi/skills/review", pattern: "**/*" })).rejects.toThrow(
+        "access_denied",
+      );
       await expect(invoke("read", { path: ".pi/skills/secrets/SKILL.md" })).rejects.toThrow();
-      await expect(invoke("ls", { path: ".pi/skills/secrets" })).rejects.toThrow("access_denied");
+      await expect(invoke("glob", { path: ".pi/skills/secrets", pattern: "**/*" })).rejects.toThrow(
+        "access_denied",
+      );
       expect(JSON.stringify(await invoke("read", { path: ".pi/skills/loose.md" }))).toContain(
         "Standalone instructions",
       );
@@ -1671,7 +2248,7 @@ it("keeps recalled instruction attacks out of system instructions and the durabl
 }, 15000);
 
 it.skipIf(!discoveryBackend.discoveryBackendAvailable())(
-  "migrates an old read-enabled session once and preserves manually disabled discovery tools",
+  "migrates discovery once, drops saved ls and preserves manually disabled tools",
   async () => {
     const cwd = resolve(await mkdtemp(join(tmpdir(), "runtime-discovery-migration-")));
     roots.push(cwd);
@@ -1690,18 +2267,21 @@ it.skipIf(!discoveryBackend.discoveryBackendAvailable())(
     const upgraded = await SessionRuntime.open({ ...options, sessionId: id }, () => {}, fatal);
     runtimes.push(upgraded);
     expect(await upgraded.command("get_state", {})).toMatchObject({
-      data: { activeTools: expect.arrayContaining(["read", "ls", "glob", "grep"]) },
+      data: { activeTools: expect.arrayContaining(["read", "glob", "grep"]) },
     });
     const lane = (upgraded as unknown as { lane: AgentLane }).lane;
+    // Simulate a saved selection from a release that still registered ls.
     await lane.setActiveTools(["read", "ls", "glob"], context);
     await upgraded.close();
     const reopened = await SessionRuntime.open({ ...options, sessionId: id }, () => {}, fatal);
     runtimes.push(reopened);
     const state = await reopened.command("get_state", {});
     expect(state).toMatchObject({
-      data: { activeTools: expect.arrayContaining(["read", "ls", "glob"]) },
+      data: { activeTools: expect.arrayContaining(["read", "glob"]) },
     });
-    expect((state as { data: { activeTools: string[] } }).data.activeTools).not.toContain("grep");
+    const active = (state as { data: { activeTools: string[] } }).data.activeTools;
+    expect(active).not.toContain("grep");
+    expect(active).not.toContain("ls");
   },
 );
 
@@ -1740,7 +2320,7 @@ it("defers discovery migration while the durable lane has a recovering operation
   const state = (await session.getValue(address, context))!.value;
   await session.setValue(address, { ...state, currentOperationId: "recovering" }, context);
   try {
-    await migrateDiscoveryTools(session, new Set(["ls", "glob", "grep"]), true);
+    await migrateDiscoveryTools(session, true);
     expect(await session.getValue(discoveryToolsVersion, context)).toBeUndefined();
   } finally {
     await session.setValue(address, state, context);
@@ -1797,20 +2377,21 @@ it("removes saved discovery selections on an unsupported backend without marking
 });
 
 it.skipIf(!discoveryBackend.discoveryBackendAvailable())(
-  "registers and activates all three discovery tools on the native supported platform",
+  "registers and activates glob and grep on the native supported platform",
   async () => {
     const { instance, parts } = await runtime();
-    expect((await parts.harness.getTools(context)).map((tool) => tool.name)).toEqual(
-      expect.arrayContaining(["ls", "glob", "grep"]),
-    );
-    expect(await instance.command("get_state", {})).toMatchObject({
-      data: { activeTools: expect.arrayContaining(["ls", "glob", "grep"]) },
-    });
+    const registered = (await parts.harness.getTools(context)).map((tool) => tool.name);
+    expect(registered).toEqual(expect.arrayContaining(["glob", "grep"]));
+    expect(registered).not.toContain("ls");
+    const state = await instance.command("get_state", {});
+    const active = (state as { data: { activeTools: string[] } }).data.activeTools;
+    expect(active).toEqual(expect.arrayContaining(["glob", "grep"]));
+    expect(active).not.toContain("ls");
   },
 );
 
 it.skipIf(!discoveryBackend.discoveryBackendAvailable())(
-  "executes model-requested ls, glob and grep through the native session harness",
+  "executes model-requested glob and grep through the native session harness",
   async () => {
     const { instance, parts } = await runtime(
       async (cwd) => {
@@ -1822,7 +2403,6 @@ it.skipIf(!discoveryBackend.discoveryBackendAvailable())(
       { skillPolicy: { mode: "none" } },
     );
     const plan: Array<{ name: string; arguments: Record<string, string> }> = [
-      { name: "ls", arguments: { path: "." } },
       { name: "glob", arguments: { pattern: "**/*.csv" } },
       { name: "grep", arguments: { pattern: "temperature" } },
     ];
@@ -1860,13 +2440,13 @@ it.skipIf(!discoveryBackend.discoveryBackendAvailable())(
     ).toMatchObject({ success: true });
     await vi.waitFor(
       async () => {
-        expect(turns).toBe(4);
+        expect(turns).toBe(3);
         expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
       },
       { timeout: 15000 },
     );
     const results = latest!.messages.filter((message) => message.role === "toolResult");
-    expect(results.map((result) => result.toolName)).toEqual(["ls", "glob", "grep"]);
+    expect(results.map((result) => result.toolName)).toEqual(["glob", "grep"]);
     expect(results.every((result) => !result.isError)).toBe(true);
     const data = results.map((result) =>
       JSON.parse(
@@ -1876,9 +2456,8 @@ it.skipIf(!discoveryBackend.discoveryBackendAvailable())(
           .join(""),
       ),
     );
-    expect(data[0].entries).toEqual([{ path: "data/", type: "directory" }]);
-    expect(data[1].files).toEqual(["data/sample.csv"]);
-    expect(data[2].matches).toEqual([
+    expect(data[0].files).toEqual(["data/sample.csv"]);
+    expect(data[1].matches).toEqual([
       { path: "data/sample.csv", line: 1, column: 1, text: "temperature,humidity" },
     ]);
   },
@@ -1970,6 +2549,56 @@ it.each(["allow", "deny_once"])(
         AbortSignal.timeout(1000),
       ),
     ).toBe(false);
+  },
+);
+
+it.skipIf(!sandboxPlatform.sandboxPlatformSupported())(
+  "reconnects MCP when a replacement workspace has the same grant revision",
+  async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "mcp-grant-version-")));
+    roots.push(root);
+    const cwd = join(root, "workspace");
+    const original = join(root, "original-data");
+    const replacement = join(root, "replacement-data");
+    await Promise.all([mkdir(cwd), mkdir(original), mkdir(replacement)]);
+    vi.stubEnv("PI_SCIENCE_HOME", join(root, "service"));
+    vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", "required");
+    vi.stubEnv("PI_SCIENCE_SANDBOX_PROFILES", "");
+    const { readHostGrants, changeHostGrant } = await import("../../sandbox/host-grants.js");
+    const { workspacePolicy } = await import("../../sandbox/policy.js");
+    await changeHostGrant(cwd, original, "ro", await readHostGrants(cwd));
+    const before = await readHostGrants(cwd);
+    const first = new AgentMcpTools();
+    const close = vi.spyOn(first, "close");
+    const reads: string[][] = [];
+    const discover = vi.spyOn(AgentMcpTools, "open").mockImplementation(async () => {
+      reads.push((await workspacePolicy(cwd, undefined, "mcp")).readPaths);
+      return reads.length === 1 ? first : new AgentMcpTools();
+    });
+    const { workspaceStateRoot } = await import("../../../storage/persistence.js");
+    const stateRoot = workspaceStateRoot(cwd);
+    await mkdir(stateRoot, { recursive: true });
+    const { instance } = await runtime(undefined, {
+      cwd,
+      sessionsRoot: join(stateRoot, "agent-sessions"),
+    });
+    await ensureMcp(instance);
+    await ensureMcp(instance);
+    expect(discover).toHaveBeenCalledTimes(1);
+
+    await rename(cwd, join(root, "original-workspace"));
+    await mkdir(cwd);
+    await changeHostGrant(cwd, replacement, "ro", await readHostGrants(cwd));
+    const after = await readHostGrants(cwd);
+    expect(after.revision).toBe(before.revision);
+    expect(after.workspaceKey).not.toBe(before.workspaceKey);
+    await ensureMcp(instance);
+    expect(close).toHaveBeenCalledOnce();
+    expect(discover).toHaveBeenCalledTimes(2);
+    expect(reads).toEqual([
+      [cwd, original],
+      [cwd, replacement],
+    ]);
   },
 );
 
@@ -2268,3 +2897,101 @@ it("queries from durable prompt, steer and follow-up messages in delivery order"
     { timeout: 10000 },
   );
 }, 15000);
+
+it.each(["succeeded", "running"] as const)(
+  "continues the same run and reports a %s background execution only once",
+  async (status) => {
+    const executionId = "exec_0123456789abcdef01234567";
+    let publishResult!: () => void;
+    const available = new Promise<void>((resolve) => {
+      publishResult = resolve;
+    });
+    const request = vi.fn<RequestBackgroundExecution>(async (operation) => {
+      if (operation.action !== "execution_wait_for_run" || operation.seen.includes(executionId))
+        return [];
+      await available;
+      return [
+        {
+          execution_id: executionId,
+          status,
+          ...(status === "succeeded" ? { stdout: "finished-analysis" } : {}),
+        },
+      ];
+    });
+    const { instance, parts, events } = await runtime(
+      undefined,
+      { allowedTools: ["read"] },
+      request,
+    );
+    const requests = captureRequests(parts);
+    const admitted = await instance.command("prompt", { message: "Analyze the data." });
+    expect(admitted.success).toBe(true);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(request.mock.calls[0]?.[0]).toMatchObject({
+      operationId: admitted.operationId,
+      seen: [],
+    });
+    expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: true } });
+    await vi.waitFor(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "background.wait",
+          runId: admitted.operationId,
+          waiting: true,
+        }),
+      ),
+    );
+    publishResult();
+    await vi.waitFor(async () => {
+      expect(requests).toHaveLength(2);
+      expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
+    });
+    expect(JSON.stringify(requests[1]?.messages)).toContain(
+      status === "succeeded" ? "finished-analysis" : executionId,
+    );
+    expect(request.mock.calls[1]?.[0]).toMatchObject({
+      operationId: admitted.operationId,
+      seen: [executionId],
+    });
+    const entries = await parts.lane.findEntries(undefined, context);
+    const notices = entries.filter(
+      (entry) =>
+        entry.type === "message" &&
+        entry.message.role === "custom" &&
+        entry.message.customType === "background_execution_results",
+    );
+    expect(notices).toHaveLength(1);
+    expect(events.filter((event) => event.type === "background.wait")).toEqual([
+      expect.objectContaining({ waiting: true }),
+      expect.objectContaining({ waiting: false }),
+    ]);
+    expect(events.filter((event) => event.type === "operation.settled")).toHaveLength(1);
+  },
+);
+
+it("lets the user steer while a run is waiting on background work", async () => {
+  const request = vi
+    .fn<RequestBackgroundExecution>()
+    .mockImplementationOnce(
+      (_operation, signal) =>
+        new Promise((_, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    )
+    .mockResolvedValue([]);
+  const { instance, parts } = await runtime(undefined, { allowedTools: ["read"] }, request);
+  const requests = captureRequests(parts);
+  const admitted = await instance.command("prompt", { message: "Start analysis." });
+  expect(admitted.success).toBe(true);
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+  const waitSignal = request.mock.calls[0]?.[1];
+  expect(
+    await instance.command("steer", { message: "Change the requested output." }),
+  ).toMatchObject({ success: true });
+  await vi.waitFor(async () => {
+    expect(waitSignal?.aborted).toBe(true);
+    expect(requests).toHaveLength(2);
+    expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
+  });
+  expect(JSON.stringify(requests[1]?.messages)).toContain("Change the requested output.");
+});

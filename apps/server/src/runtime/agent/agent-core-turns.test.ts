@@ -53,7 +53,13 @@ function response(stream: ServerResponse, tools = false): void {
 }
 
 async function fixture(
-  mode: "reply" | "write" | "hold-first" | "stall-stream" | "stall-until-released" = "write",
+  mode:
+    | "reply"
+    | "write"
+    | "hold-first"
+    | "hold-first-frame"
+    | "stall-stream"
+    | "stall-until-released" = "write",
   files: { skills?: Record<string, string>; prompts?: Record<string, string> } = {},
   sessionServer?: SessionServerOptions,
 ) {
@@ -79,6 +85,13 @@ async function fixture(
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString()) as (typeof requests)[number];
     requests.push(body);
+    if (mode === "hold-first-frame" && requests.length === 1) {
+      // Start the HTTP stream and hold every model frame. This tests aborting
+      // a silent provider without leaving response setup pending in the fixture.
+      stream.writeHead(200, { "content-type": "text/event-stream" });
+      stream.flushHeaders();
+      return;
+    }
     if (mode === "hold-first" && requests.length === 1) {
       releaseFirstResponse = () => response(stream);
       return;
@@ -689,7 +702,7 @@ describe("agent-core product turns", () => {
     ).toHaveLength(1);
   }, 45000);
   it("keeps cancellation and timing in cold history when stopping before the model replies", async () => {
-    const { cwd, id, service, core, requests } = await fixture("hold-first");
+    const { cwd, id, service, core, requests } = await fixture("hold-first-frame");
     // Keep the fixture's 100ms recovery probe from racing the explicit abort.
     // The held provider response lets this test exercise normal cancellation.
     vi.stubEnv("PI_SCIENCE_EVENT_WATCHDOG_MS", "0");
@@ -700,7 +713,8 @@ describe("agent-core product turns", () => {
       }),
     ).toMatchObject({ success: true });
     await vi.waitFor(() => expect(requests).toHaveLength(1), { timeout: 15000 });
-    expect(await service.command(id, cwd, "abort", {})).toMatchObject({ success: true });
+    const aborted = await service.command(id, cwd, "abort", {});
+    expect(aborted, JSON.stringify(aborted)).toMatchObject({ success: true });
     const repository = new AgentSessionRepository();
     await vi.waitFor(
       async () =>

@@ -1,3 +1,4 @@
+import type { HandleBackgroundExecution } from "./agent-runtime-client.js";
 import { workspaceIdentity } from "./workspace-session-identity.js";
 import { pathIsInside } from "../../support/platform-utils.js";
 import {
@@ -17,7 +18,11 @@ const capacity = new Set<symbol>();
 const processOwners = new Map<string, symbol>();
 const workspaceRuntimes = new Map<
   AgentCoreRuntimeClient,
-  { manager: AgentRuntimeManager; key: string; hasActiveTasks: () => boolean }
+  {
+    manager: AgentRuntimeManager;
+    key: string;
+    hasActiveTasks: (includeNotifications?: boolean) => boolean;
+  }
 >();
 function workerLimit(): number {
   const value = Number(process.env.PI_SCIENCE_AGENT_MAX_WORKERS ?? 16);
@@ -26,6 +31,10 @@ function workerLimit(): number {
 
 function sessionKey(cwd: string, sessionId: string): string {
   return `${resolve(cwd)}\0${sessionId}`;
+}
+
+export function hasAgentWorkerOwner(cwd: string, sessionId: string): boolean {
+  return processOwners.has(sessionKey(workspaceIdentity(cwd), sessionId));
 }
 
 function idleTimeoutMs(): number {
@@ -75,6 +84,7 @@ export class AgentRuntimeManager {
     private readonly onWorkerExit?: (cwd: string, sessionId: string) => Promise<void>,
     private readonly executionDatabasePath?: string,
     private readonly handleEnvironment?: HandleEnvironmentOperation,
+    private readonly handleBackgroundBash?: HandleBackgroundExecution,
   ) {}
   private readonly retirements = new Map<
     string,
@@ -199,8 +209,8 @@ export class AgentRuntimeManager {
     return this.runtimes.size;
   }
 
-  hasActiveTasks(runtime: AgentCoreRuntimeClient): boolean {
-    return workspaceRuntimes.get(runtime)?.hasActiveTasks() ?? false;
+  hasActiveTasks(runtime: AgentCoreRuntimeClient, includeNotifications = true): boolean {
+    return workspaceRuntimes.get(runtime)?.hasActiveTasks(includeNotifications) ?? false;
   }
 
   private async startOnce(
@@ -234,6 +244,7 @@ export class AgentRuntimeManager {
         },
         undefined,
         this.handleEnvironment,
+        this.handleBackgroundBash,
       );
     } catch (error) {
       capacity.delete(slot);
@@ -246,7 +257,9 @@ export class AgentRuntimeManager {
         if (owner === slot) processOwners.delete(identity);
     };
     runtime.once("exit", release);
-    const dispatchDrain = bindSubagentDispatch(this, runtime, options);
+    const dispatchDrain = bindSubagentDispatch(this, runtime, options, () => {
+      runtime.emit("tasksIdle");
+    });
     let drained: Promise<void> | undefined;
     const drain = () =>
       (drained ??= (async () => {
@@ -279,8 +292,12 @@ export class AgentRuntimeManager {
     workspaceRuntimes.set(runtime, {
       manager: this,
       key,
-      hasActiveTasks: () =>
-        dispatchDrain.isBusy() || (runtime.isClosed && this.dispatchDrains.has(runtime)),
+      hasActiveTasks: (includeNotifications = true) =>
+        dispatchDrain.isBusy() ||
+        (!runtime.isClosed &&
+          (runtime.hasActiveExecutions ||
+            (includeNotifications && runtime.hasReadyExecutionNotifications))) ||
+        (runtime.isClosed && this.dispatchDrains.has(runtime)),
     });
     this.owners.set(ownerKey, key);
     this.owners.set(canonical, key);

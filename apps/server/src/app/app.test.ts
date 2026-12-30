@@ -451,6 +451,58 @@ describe("Node control plane", () => {
     await rm(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }, 30_000);
 
+  it.each(["baseline", "capture", "failed cell capture"] as const)(
+    "settles kernel execution records when %s evidence fails",
+    async (phase) => {
+      const cwd = await mkdtemp(join(tmpdir(), "pi-science-kernel-evidence-failure-"));
+      await mkdir(join(cwd, ".pi-science"), { recursive: true });
+      const modules = kernelModules();
+      const app = buildApp(config("http://127.0.0.1:1"), modules);
+      const evidence = vi.spyOn(modules.executions, "hasOverlappingFileExecution");
+      if (phase !== "baseline") evidence.mockResolvedValueOnce(false);
+      const kernel = vi.spyOn(modules.kernels, "execute");
+      if (phase === "failed cell capture")
+        kernel.mockRejectedValueOnce(new Error("Injected kernel failure"));
+      evidence.mockRejectedValueOnce(new Error("Injected workspace evidence failure"));
+      const execute = () =>
+        app.inject({
+          method: "POST",
+          url: `/api/kernels/execute?cwd=${encodeURIComponent(cwd)}`,
+          payload: { language: "python", code: "write-output" },
+        });
+      try {
+        const failed = await execute();
+        expect(failed.statusCode).toBe(phase === "capture" ? 200 : 500);
+        expect(await modules.executions.get(cwd, failed.json().execution_id)).toMatchObject({
+          kind: "kernel_cell",
+          status: phase === "capture" ? "succeeded" : "failed",
+          ended_at: expect.any(String),
+        });
+        if (phase !== "capture") {
+          await expect(readFile(join(cwd, "cell-output.csv"))).rejects.toMatchObject({
+            code: "ENOENT",
+          });
+        } else {
+          // The next cell needs a fresh file change for artifact discovery.
+          await rm(join(cwd, "cell-output.csv"));
+        }
+        const next = await execute();
+        expect(next.statusCode).toBe(200);
+        expect(await modules.executions.get(cwd, next.json().execution_id)).toMatchObject({
+          status: "succeeded",
+          files: { written: [expect.objectContaining({ path: "cell-output.csv" })] },
+          artifacts: [expect.objectContaining({ relation: "output" })],
+        });
+      } finally {
+        evidence.mockRestore();
+        kernel.mockRestore();
+        await app.close();
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
   it("detects files written by a kernel cell as execution evidence", async () => {
     const workspace = join(
       tmpdir(),
@@ -483,7 +535,11 @@ describe("Node control plane", () => {
       status: "succeeded",
       request: { notebook_id: "analysis", code: "write-output" },
       correlation: { session_id: "session-notebook" },
-      files: { written: [{ path: "cell-output.csv", detection: "snapshot" }] },
+      result: { workspace_changes_observed: [] },
+      files: {
+        written: [expect.objectContaining({ path: "cell-output.csv", detection: "snapshot" })],
+      },
+      artifacts: [expect.objectContaining({ relation: "output" })],
     });
     await rm(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }, 30_000);

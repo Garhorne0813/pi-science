@@ -106,7 +106,7 @@ export function InspectorTabs({
       // Escape from within the panel is handled during capture so a menu
       // can close without also dismissing focus mode during the same event.
       if (event.target instanceof Node && panel?.contains(event.target)) return;
-      if (event.target instanceof Element && event.target.closest('[role="dialog"], [popover], [role="menu"]')) return;
+      if (event.target instanceof Element && event.target.closest('dialog[open], [role="dialog"], [popover], [role="menu"]')) return;
       if (event.key === "Escape" && !event.defaultPrevented && !panel?.querySelector(openFileMenu)) {
         event.preventDefault();
         event.stopPropagation();
@@ -168,7 +168,7 @@ export function InspectorTabs({
   const handleExpandedPanelEscape = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Escape" || event.defaultPrevented) return;
     const target = event.target as HTMLElement;
-    const layer = target.closest?.('[role="dialog"], [popover], [role="menu"]');
+    const layer = target.closest?.('dialog[open], [role="dialog"], [popover], [role="menu"]');
     if (layer !== event.currentTarget) return;
     const openTrigger = event.currentTarget.querySelector<HTMLButtonElement>(openFileMenu);
     if (openTrigger && openTrigger !== target) return;
@@ -182,7 +182,7 @@ export function InspectorTabs({
   // background while it is open.
   const handleExpandedPanelKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || !expandedPanelRef.current) return;
-    const nestedLayer = (event.target as HTMLElement).closest?.('[role="dialog"], [popover], [role="menu"]');
+    const nestedLayer = (event.target as HTMLElement).closest?.('dialog[open], [role="dialog"], [popover], [role="menu"]');
     if (nestedLayer && nestedLayer !== expandedPanelRef.current) return;
     if (event.key !== "Tab") return;
     const available = previewFocusables(expandedPanelRef.current);

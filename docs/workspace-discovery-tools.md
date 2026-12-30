@@ -1,14 +1,13 @@
 # Workspace discovery tools
 
-The native Harness tools `ls`, `glob`, and `grep` operate inside the current workspace, including in full sessions. Explicit paths under `.pi/skills` additionally permit read-only exploration of the current Harness's enabled local skill resources. They do not search home directories or external Skill roots. Candidate/confined agents do not receive them. Workspace delegates remain subject to parent active tools, role declarations and the existing per-call capability approval.
+The native Harness tools `glob` and `grep` operate inside the current workspace, including in full sessions. Explicit paths under `.pi/skills` additionally permit read-only exploration of the current Harness's enabled local skill resources. They do not search home directories or external Skill roots. Candidate/confined agents do not receive them. Workspace delegates remain subject to parent active tools, role declarations and the existing per-call capability approval.
 
 ```text
-ls({path: "data"})
 glob({pattern: "**/*.{csv,tsv}", path: "data"})
 grep({pattern: "read_csv|csv.reader", path: "analysis", glob: "**/*.py"})
 ```
 
-Paths are relative to the workspace and use `/`. Absolute, Windows drive/UNC, parent traversal and NUL paths are rejected. Returned paths can be passed to `read`. `ls` returns one level of `entries`; `glob` returns regular `files`; `grep` returns `matches` with path, 1-based line/column and text. Every successful response includes `limit`, `truncated` and, when incomplete, `truncationReason`.
+Paths are relative to the workspace and use `/`. Absolute, Windows drive/UNC, parent traversal and NUL paths are rejected. Returned paths can be passed to `read`. `glob` returns regular `files`. `grep` returns `matches` with path, 1-based line/column and text. Every successful response includes `limit`, `truncated` and, when incomplete, `truncationReason`. Sessions with Bash access can use the shell command `ls` for a one-level directory listing.
 
 ## Implementation and boundaries
 
@@ -26,7 +25,6 @@ Matching and ignore parsing run in a disposable worker thread. The parent enforc
 
 | Budget | Default / hard maximum |
 | --- | --- |
-| ls entries | 200 / 500 |
 | glob files | 500 / 1000 |
 | grep matching lines | 100 / 200 |
 | Pattern length | 256 characters |
@@ -44,7 +42,7 @@ Output and quantity limits return explicitly truncated results. Exhausted traver
 
 ## Sessions and platform status
 
-New ordinary sessions activate the tools by default only when the discovery backend is available. Unsupported platforms do not register or activate discovery tools and do not persist a migration-complete marker; saved discovery selections are removed by the existing available-tool filter. Old idle ordinary sessions with active `read` migrate once before Harness opens its lane. Selection and `discovery-tools-version=1` commit in one SDK transaction. Later manual disabling is retained. Explicit `allowedTools`, delegated/candidate/confined sessions, and active recovery operations do not gain tools through migration. Busy old sessions defer migration until a later idle reopen. No JSONL editing is used.
+New ordinary sessions activate the tools by default only when the discovery backend is available. Unsupported platforms do not register or activate discovery tools and do not persist a migration-complete marker; saved discovery selections are removed by the existing available-tool filter. Old idle ordinary sessions with active `read` migrate once before Harness opens its lane. Selection and `discovery-tools-version=1` commit in one SDK transaction. Later manual disabling is retained. Reopening a session removes saved selections for the retired `ls` tool. Explicit `allowedTools`, delegated/candidate/confined sessions, and active recovery operations do not gain tools through migration. Busy old sessions defer migration until a later idle reopen. No JSONL editing is used.
 
 Linux and macOS are enabled. macOS requires the locally built native directory module; a missing or unloadable module excludes the tools from registration and migration, and direct calls fail closed with `tool_unavailable`. Windows remains unavailable pending a verified junction-safe backend. `pi-science doctor` reports descriptor and RE2 backend availability and probes both outer Bubblewrap namespaces and the real nested seccomp helper. Discovery itself needs no ripgrep installation; existing Bash sandbox prerequisites still apply.
 
@@ -54,7 +52,7 @@ For rollback, remove the independent tool registration, migration hook and disco
 
 ## Boundaries inside `.pi`
 
-Ordinary workspace listing/searching omits `.pi`. An explicit `ls({path: ".pi"})` exposes only navigation toward enabled local skills; it does not list prompts, agents, settings, or other configuration. Explicit `ls`/`glob`/`grep` under `.pi/skills` expose only resources supplied by the current Harness, not every directory on disk. `glob` and `grep` reject `.pi` itself as a recursive search root. External skill roots remain outside discovery's workspace boundary.
+Ordinary workspace searches omit `.pi`. Explicit `glob` and `grep` calls under `.pi/skills` expose only resources supplied by the current Harness, not every directory on disk. `glob` and `grep` reject `.pi` itself as a recursive search root. External skill roots remain outside discovery's workspace boundary.
 
 An enabled directory skill's `SKILL.md` grants read-only access to that directory's ordinary resource files. An enabled standalone Markdown skill grants only its exact file, with minimal parent navigation. It never grants its sibling files or shared container. Credential-like names, other hidden descendants, protected service data, symlinks and hardlinks remain excluded. Explicit skill searches start their ignore scope at the skill resource boundary, so a workspace `.gitignore` entry for `.pi/` does not disable authorized resource inspection; ignore rules inside the selected scope still apply.
 
@@ -70,7 +68,7 @@ The server build compiles `native/workspace-discovery-darwin.c` to `dist/native/
 
 The native `names(fd, maximum)` API is single-pass: its duplicate shares the original directory offset, and a bounded call may discard buffered entries. Repeated calls are not pagination; open a fresh directory descriptor for another scan. The discovery walker calls it once per opened directory.
 
-Native tests exercise repeated enumeration and fresh-open behavior, directory and ancestor symlink rejection, descriptor-bound enumeration after a directory is renamed and replaced by an outside symlink, bounded native inputs, and the existing adversarial swapping process. The compiled acceptance script runs actual `ls`, `glob`, and `grep`, including ignores, protected entries, hardlinks, Unicode matches and cancellation. CI runs it on macOS under Seatbelt with network denied and writes limited to a disposable temporary directory, as well as in the existing Linux Bubblewrap sandbox. Native macOS evidence does not establish Windows support.
+Native tests exercise repeated enumeration and fresh-open behavior, directory and ancestor symlink rejection, descriptor-bound enumeration after a directory is renamed and replaced by an outside symlink, bounded native inputs, and the existing adversarial swapping process. The compiled acceptance script runs `glob` and `grep`, including ignores, protected entries, hardlinks, Unicode matches and cancellation. CI runs it on macOS under Seatbelt with network denied and writes limited to a disposable temporary directory, as well as in the existing Linux Bubblewrap sandbox. Native macOS evidence does not establish Windows support.
 
 ## Implementation verification — 2026-10-28
 
@@ -95,7 +93,7 @@ PI_SCIENCE_DISCOVERY_LIVE_TEST=1 pnpm --filter @pi-science/server exec vitest ru
 
 The test uses independent production Agent Workers and the canonical `models.json` configuration with an environment-backed credential reference. A local audit gateway forwards unchanged requests/responses only to `https://api.deepseek.com/v1/chat/completions`, through the configured environment proxy with normal TLS verification. Before forwarding, it rejects requests unless the model is `deepseek-flash`, thinking is enabled and `reasoning_effort` is `high`. Each test run permits at most 12 upstream requests and sends only synthetic fixtures.
 
-The successful 2026-10-28 acceptance run completed in 21.8 seconds with 9 upstream requests, all HTTP 200 and all returning model `deepseek-flash`. These three scenarios passed:
+The 2026-10-28 acceptance run, recorded before the standalone `ls` tool was removed, completed in 21.8 seconds with 9 upstream requests, all HTTP 200 and all returning model `deepseek-flash`. These three scenarios passed:
 
 1. Actual ordered `ls → glob → grep → read` calls found the expected CSV, identified both Python/R loader lines, and produced the expected analysis entry point. Ignore rules, protected-name/link filtering and unchanged public-file hashes were checked.
 2. Three simultaneous invalid search calls produced one `resource_limit` and the corresponding controlled permission/input errors for the two admitted calls.

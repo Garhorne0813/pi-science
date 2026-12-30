@@ -1,3 +1,4 @@
+import { isBackgroundNotificationOperation } from "@pi-science/contracts";
 import type { AgentMessageBlock, ThreadBlock } from "../../../types/thread";
 
 export function updatedAgentParts(block: ThreadBlock, partId: string, text: string): AgentMessageBlock["parts"] {
@@ -8,6 +9,7 @@ export function updatedAgentParts(block: ThreadBlock, partId: string, text: stri
 }
 
 export function stampCurrentUser(blocks: ThreadBlock[], turnId: string, runId?: string): void {
+  if (isBackgroundNotificationOperation(runId ?? turnId)) return;
   for (let i = blocks.length - 1; i >= 0; i -= 1) {
     const block = blocks[i];
     if (block.kind !== "user") continue;

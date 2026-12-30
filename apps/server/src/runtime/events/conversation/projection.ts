@@ -301,7 +301,9 @@ export class ConversationProjection {
             ? {}
             : {
                 details:
-                  tool === "todo" ? boundedToolDetails(event.details) : safeValue(event.details),
+                  tool === "todo" || tool === "propose_plan"
+                    ? boundedToolDetails(event.details)
+                    : safeValue(event.details),
               }),
           endedAt: new Date().toISOString(),
         });
@@ -421,6 +423,16 @@ export class ConversationProjection {
         turn.lastRuntimeError = message;
         return [{ type: "error", sessionId, ...turnFields(turn), message: cap(message) }];
       }
+      case "background.wait":
+        return [
+          {
+            type: "status.updated",
+            status: "background-wait",
+            waiting: event.waiting,
+            sessionId,
+            ...turnFields(turn),
+          },
+        ];
       case "retry.start":
       case "retry.update":
       case "retry.end":

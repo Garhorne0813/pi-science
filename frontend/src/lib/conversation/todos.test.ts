@@ -27,6 +27,16 @@ const tasksV2 = [
 ];
 
 describe("extractTodoSnapshot", () => {
+  it("merges a compact cancellation into an earlier complete dependency graph", () => {
+    const old = { id: 1, subject: "Old", status: "pending", planId: "old" };
+    const ordinary = { id: 2, subject: "Ordinary", status: "pending", blockedBy: [1] };
+    const active = { id: 3, subject: "Plan", status: "in_progress", planId: "new", description: "Keep details" };
+    const blocks = [
+      todoBlock({ tasks: [old, ordinary, active], nextId: 4 }),
+      todoBlock({ partial: true, planId: "new", nextId: 4, tasks: [{ id: 3, subject: "Plan", status: "skipped", planId: "new", note: "Plan cancelled" }] }, { tool: "propose_plan", callId: "cancel" }),
+    ];
+    expect(extractTodoSnapshot(blocks)?.tasks).toEqual([old, ordinary, { ...active, status: "skipped", note: "Plan cancelled" }]);
+  });
   it("returns null when no todo tool result exists", () => {
     const blocks: ThreadBlock[] = [
       { kind: "user", id: "u1", text: "hello" },
@@ -90,6 +100,37 @@ describe("visibleTasks", () => {
 });
 
 describe("extractLatestTodoBatchSnapshot", () => {
+  it("shows a cancelled revision as terminal while preserving completed outcomes", () => {
+    const original = [
+      { id: 1, subject: "Done", status: "completed", planId: "v1" },
+      { id: 2, subject: "Active", status: "in_progress", planId: "v1" },
+    ];
+    const cancelled = [original[0], { ...original[1], status: "skipped", note: "Plan cancelled by user." }];
+    const blocks = [
+      todoBlock({ action: "create", tasks: original, nextId: 3, planId: "v1" }, { tool: "propose_plan" }),
+      todoBlock({ status: "cancelled", action: "update", tasks: cancelled, nextId: 3, planId: "v1" }, { tool: "propose_plan", callId: "v2" }),
+    ];
+    expect(todoViewModel(blocks)).toMatchObject({ allCompleted: true, activeTask: null, completed: 1, tasks: cancelled });
+  });
+  it("restores the active plan from a later update alone", () => {
+    const older = { id: 1, subject: "Old", status: "pending", planId: "first" };
+    const current = { id: 2, subject: "Current", status: "blocked", planId: "second" };
+    expect(extractLatestTodoBatchSnapshot([todoBlock({ action: "update", tasks: [older, current], nextId: 3, planId: "second" })])?.tasks).toEqual([current]);
+  });
+  it("shows the latest approved plan rather than the older imported steps", () => {
+    const older = { id: 1, subject: "Original step", status: "pending", planId: "first" };
+    const revised = { id: 2, subject: "Revised step", status: "pending", planId: "second" };
+    const blocks = [
+      todoBlock({ action: "create", tasks: [older], nextId: 2, planId: "first" }, { tool: "propose_plan", callId: "first" }),
+      todoBlock({ action: "create", tasks: [older, revised], nextId: 3, planId: "second" }, { tool: "propose_plan", callId: "second" }),
+      todoBlock({ action: "update", tasks: [older, { ...revised, status: "blocked", note: "No matched samples" }], nextId: 3 }, { callId: "update" }),
+    ];
+    expect(todoViewModel(blocks)).toMatchObject({
+      researchPlan: true,
+      allCompleted: true,
+      tasks: [{ id: 2, status: "blocked", note: "No matched samples" }],
+    });
+  });
   it("keeps consecutive creates in one plan but starts a new batch after the next user turn", () => {
     const firstTask = { id: 1, subject: "Old A", status: "completed" };
     const secondTask = { id: 2, subject: "Old B", status: "completed" };

@@ -36,6 +36,14 @@ afterEach(() => {
 });
 
 describe("ComposerTodo", () => {
+  it.each(["blocked", "skipped"])("keeps the terminal %s plan and its note inspectable", (status) => {
+    setTasks([{ id: 1, subject: "Check data", status, note: "No data", planId: "plan" }]);
+    render(<ComposerTodo />);
+    const trigger = screen.getByRole("button");
+    fireEvent.focus(trigger);
+    expect(screen.getByText("No data")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "0");
+  });
   it("renders only for an unfinished task list", () => {
     const { container, rerender } = render(<ComposerTodo />);
     expect(container).toBeEmptyDOMElement();

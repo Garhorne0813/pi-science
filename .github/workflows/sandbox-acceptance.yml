@@ -30,19 +30,20 @@ concurrency:
 permissions:
   contents: read
 # sandbox-runtime 0.0.79's nested user namespace helper fails on Ubuntu 26.04
-# (/proc/self/setgroups). Pin the validated runner; retain matrix labels so
-# required check names and artifact names stay stable.
+# (/proc/self/setgroups). Pin the validated runner and retain required check names.
 jobs:
   sandbox:
-    name: ${{ matrix.os == 'macos-latest' && 'macOS Seatbelt acceptance' || 'Linux Bubblewrap acceptance' }}
+    name: ${{ matrix.os == 'macos-15-intel' && 'macOS Seatbelt acceptance' || 'Linux Bubblewrap acceptance' }}
     runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
-    timeout-minutes: 15
+    # Allow the Intel job to finish its benchmarks and cache upload.
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 25 || 15 }}
     strategy:
       fail-fast: false
       matrix:
         # Same platform reason as quality.yml: Ubuntu 26.04 refuses the nested
         # user namespace apply-seccomp creates for its PID and mount unshare.
-        os: [ubuntu-24.04, macos-latest]
+        # Use the hosted Intel pool while macOS ARM64 jobs repeatedly miss runner assignment.
+        os: [ubuntu-24.04, macos-15-intel]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -53,14 +54,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Install Linux sandbox helpers
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/prepare-linux-sandbox.sh
       - name: Install trusted test dependencies
         shell: bash
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            bash .github/scripts/prepare-linux-sandbox.sh
-          else
-            brew install socat ripgrep
-          fi
           python -m pip install numpy==2.3.5
           pnpm install --frozen-lockfile
       - name: Test optional native build fallback
@@ -95,13 +94,15 @@ jobs:
             # Probe the actual helper, not merely an outer bwrap /bin/true.
             helper="$(cd apps/server && node -p 'require("node:path").join(require("node:path").dirname(require.resolve("@anthropic-ai/sandbox-runtime/package.json")), "vendor/seccomp", process.arch, "apply-seccomp")')"
             bwrap --unshare-user --unshare-pid --unshare-net --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- "$helper" /bin/true
+            PI_SCIENCE_SANDBOX_SOCAT="$(command -v socat)"
+            PI_SCIENCE_SANDBOX_RIPGREP="$(command -v rg)"
+            export PI_SCIENCE_SANDBOX_SOCAT PI_SCIENCE_SANDBOX_RIPGREP
           fi
           PI_SCIENCE_SANDBOX_PYTHON="$(python -c 'import os,sys; print(os.path.realpath(sys.executable))')"
           PI_SCIENCE_SANDBOX_PYTHON_ROOT="$(python -c 'import os,sys; print(os.path.realpath(sys.base_prefix))')"
-          PI_SCIENCE_SANDBOX_SOCAT="$(command -v socat)"
-          PI_SCIENCE_SANDBOX_RIPGREP="$(command -v rg)"
-          export PI_SCIENCE_SANDBOX_PYTHON PI_SCIENCE_SANDBOX_PYTHON_ROOT PI_SCIENCE_SANDBOX_SOCAT PI_SCIENCE_SANDBOX_RIPGREP
-          pnpm --filter @pi-science/server exec vitest run src/runtime/agent/worker/workspace-discovery-unavailable.test.ts src/runtime/agent/worker/workspace-discovery-directory.test.ts src/runtime/agent/worker/workspace-discovery.test.ts src/runtime/sandbox/workspace-read-authorization.test.ts src/runtime/agent/worker/session-runtime.test.ts src/runtime/agent/agent-definitions.test.ts src/runtime/agent/worker/confined-read-tool.test.ts src/runtime/agent/agent-core-tools.test.ts src/runtime/sandbox/universal-sandbox.test.ts src/runtime/sandbox/execution-scope.test.ts src/runtime/sandbox/execution-grants.test.ts src/runtime/agent/subagent-dispatch.test.ts src/runtime/sandbox/platform-acceptance.test.ts src/runtime/sandbox/skill-resources.test.ts src/runtime/sandbox/session-approval.test.ts src/runtime/sandbox/profiles.test.ts src/runtime/sandbox/network.test.ts src/runtime/sandbox/network-grants.test.ts src/runtime/agent/worker/network-approval.test.ts src/runtime/agent/worker/mcp-tools.test.ts src/runtime/agent/worker/mcp-execution-clock.test.ts src/runtime/sandbox/network-approval-channel.test.ts src/runtime/sandbox/certificates.test.ts src/runtime/executions/execution-budget.test.ts src/runtime/agent/worker/execution-budget.test.ts src/mcp/call-scheduler.test.ts --reporter=default --reporter=junit --outputFile.junit=sandbox-acceptance.xml
+          export PI_SCIENCE_SANDBOX_PYTHON PI_SCIENCE_SANDBOX_PYTHON_ROOT
+          # Give fixture discovery time on slower hosted runners, as in quality.yml.
+          pnpm --filter @pi-science/server exec vitest run --testTimeout=15000 src/runtime/agent/background-bash.test.ts src/runtime/agent/background-notebook.test.ts src/runtime/agent/worker/workspace-discovery-unavailable.test.ts src/runtime/agent/worker/workspace-discovery-directory.test.ts src/runtime/agent/worker/workspace-discovery.test.ts src/runtime/sandbox/workspace-read-authorization.test.ts src/runtime/agent/worker/session-runtime.test.ts src/runtime/agent/agent-definitions.test.ts src/runtime/agent/worker/confined-read-tool.test.ts src/runtime/agent/agent-core-tools.test.ts src/runtime/sandbox/universal-sandbox.test.ts src/runtime/sandbox/execution-scope.test.ts src/runtime/sandbox/execution-grants.test.ts src/runtime/agent/subagent-dispatch.test.ts src/runtime/sandbox/platform-acceptance.test.ts src/runtime/sandbox/skill-resources.test.ts src/runtime/sandbox/session-approval.test.ts src/runtime/sandbox/profiles.test.ts src/runtime/sandbox/network.test.ts src/runtime/sandbox/network-grants.test.ts src/runtime/agent/worker/network-approval.test.ts src/runtime/agent/worker/mcp-tools.test.ts src/runtime/agent/worker/mcp-execution-clock.test.ts src/runtime/sandbox/network-approval-channel.test.ts src/runtime/sandbox/certificates.test.ts src/runtime/executions/execution-budget.test.ts src/runtime/agent/worker/execution-budget.test.ts src/mcp/call-scheduler.test.ts --reporter=default --reporter=junit --outputFile.junit=sandbox-acceptance.xml
       - name: Measure per-Bash Skill policy scans
         shell: bash
         run: pnpm --filter @pi-science/server exec tsx scripts/benchmark-skill-resources.ts > skill-resource-performance.json

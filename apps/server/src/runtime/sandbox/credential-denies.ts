@@ -26,10 +26,8 @@ export async function expandCredentialDenies(
   roots: string[],
   names: readonly string[],
   alreadyDenied: readonly string[],
-  options: { signal?: AbortSignal; maxEntries?: number } = {},
+  signal?: AbortSignal,
 ): Promise<CredentialDenies> {
-  const signal = options.signal ?? AbortSignal.timeout(30_000);
-  const maxEntries = options.maxEntries ?? 500_000;
   const exact = new Set(names);
   const envPrefix = exact.delete(".env.*");
   const visited = new Set<string>();
@@ -48,7 +46,7 @@ export async function expandCredentialDenies(
     };
     let pending = [await realpath(root).catch(() => root)];
     const visit = async (directory: string) => {
-      signal.throwIfAborted();
+      signal?.throwIfAborted();
       if (visited.has(directory) || covered(directory)) return;
       visited.add(directory);
       let listing;
@@ -60,9 +58,8 @@ export async function expandCredentialDenies(
       }
       directories++;
       for await (const entry of listing) {
-        signal.throwIfAborted();
-        if (++entries > maxEntries)
-          throw new Error("Sandbox credential scan exceeded its entry limit");
+        signal?.throwIfAborted();
+        entries++;
         const matched = exact.has(entry.name) || (envPrefix && entry.name.startsWith(".env."));
         if (!matched && !entry.isDirectory() && !entry.isSymbolicLink()) continue;
         const path = join(directory, entry.name);
@@ -91,7 +88,7 @@ export async function expandCredentialDenies(
         await Promise.all(level.slice(offset, offset + 16).map(visit));
     }
   }
-  signal.throwIfAborted();
+  signal?.throwIfAborted();
   const kept = new Set<string>();
   for (const path of [...found].sort()) {
     let covered = false;

@@ -1,3 +1,5 @@
+import { recordWorkspaceMutation } from "../../artifacts/execution-output-evidence.js";
+import type { ExecutionRepository } from "../../executions/execution-repository.js";
 import { homedir } from "node:os";
 import { isUtf8 } from "node:buffer";
 import { realpath } from "node:fs/promises";
@@ -44,6 +46,7 @@ export function workspaceFileTool(
   skillRoots: string[],
   sessionId?: string,
   currentSkillFiles?: () => Promise<string[]>,
+  evidence?: { sessionId: string; getExecutions: () => Promise<ExecutionRepository> },
 ): Tool {
   return {
     ...original,
@@ -202,14 +205,21 @@ export function workspaceFileTool(
           return typeof value === "function" ? value.bind(target) : value;
         },
       });
-      const result = await original.execute(
-        id,
-        params,
-        update,
-        { ...ctx, env },
-        invocation,
-        context,
-      );
+      const execute = () =>
+        original.execute(id, params, update, { ...ctx, env }, invocation, context);
+      const result = await (mutation && evidence && isWithin(cwd, checkedPath)
+        ? recordWorkspaceMutation(
+            await evidence.getExecutions(),
+            cwd,
+            original.name,
+            {
+              session_id: evidence.sessionId,
+              operation_id: invocation.operationId,
+              tool_call_id: id,
+            },
+            execute,
+          )
+        : execute());
       if (!mutation || before === undefined) return result;
       const after = await mutationSnapshot(checkedPath);
       if (after === undefined || after === null) return result;

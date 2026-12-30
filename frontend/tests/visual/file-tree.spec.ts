@@ -543,9 +543,21 @@ test.describe("touch file tree", () => {
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await page.getByRole("button", { name: "Show file tree", exact: true }).tap();
       const tree = page.getByRole("tree", { name: "Drop files here to upload to the workspace root" });
-      for (const path of ["p", "p/q", "p/q/r"]) await row(tree, path).tap();
+      for (const path of ["p", "p/q", "p/q/r"]) {
+        await row(tree, path).tap();
+        await expect(row(tree, path)).toHaveAttribute("aria-expanded", "true");
+      }
       const scroller = tree.locator('[data-virtuoso-scroller="true"]');
-      await scrollTree(scroller, 44 * 30);
+      // The last tap starts an asynchronous directory fetch and projection.
+      // Scrolling before the virtual list has enough rows silently clamps to 0.
+      await expect(row(tree, "p/q/r/sample-0000.txt")).toBeVisible();
+      await expect(tree.locator(".file-tree-motion-row")).toHaveCount(0);
+      const top = 44 * 30;
+      await expect.poll(() => scroller.evaluate((element) =>
+        element.scrollHeight - element.clientHeight,
+      )).toBeGreaterThanOrEqual(top);
+      await scrollTree(scroller, top);
+      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(top);
       await expect(sticky(tree)).toHaveCount(2);
       await expect(sticky(tree).last()).toHaveAttribute("data-file-tree-sticky", "p/q");
       await expect(tree.locator(".file-tree-scroll")).not.toHaveAttribute("data-mouse-hover");

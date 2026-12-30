@@ -35,6 +35,16 @@ export const command = z.discriminatedUnion("name", [
     input: z.strictObject({ workbench_id: z.uuid() }),
   }),
   z.strictObject({
+    name: z.literal("workbench_read_snapshot"),
+    input: z.strictObject({
+      workbench_id: z.uuid(),
+      revision: z.int().positive(),
+      path: z.string().min(1).max(2048),
+      sha256: z.string().regex(/^[a-f0-9]{64}$/),
+      offset: z.int().min(0).default(0),
+    }),
+  }),
+  z.strictObject({
     name: z.literal("workbench_create"),
     input: z.strictObject({
       request_id: z.uuid(),

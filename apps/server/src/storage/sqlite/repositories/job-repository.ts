@@ -189,7 +189,7 @@ export class JobRepository {
   async saveTerminal(record: JobRecord, now: number): Promise<JobRecord | null> {
     const ownership = record.ownership;
     const result = await this.store.run(
-      `UPDATE jobs SET status = ?, return_code = ?, stdout = ?, stderr = ?, stdout_truncated = ?, stderr_truncated = ?, ended_at = ?, updated_at = ?
+      `UPDATE jobs SET status = ?, return_code = ?, stdout = ?, stderr = ?, stdout_truncated = ?, stderr_truncated = ?, artifact_ids_json = ?, ended_at = ?, updated_at = ?
         WHERE job_id = ? AND status IN ('pending', 'running') AND owner_token = ? AND owner_generation = ?`,
       [
         record.status,
@@ -198,6 +198,7 @@ export class JobRepository {
         record.stderr,
         record.stdout_truncated ? 1 : 0,
         record.stderr_truncated ? 1 : 0,
+        JSON.stringify(record.artifact_ids),
         timestamp(record.ended_at) ?? now,
         now,
         record.job_id,

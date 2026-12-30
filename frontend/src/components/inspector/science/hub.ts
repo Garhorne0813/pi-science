@@ -25,7 +25,8 @@ export type ResidueCopy = {
   residueName?: string;
 };
 export type NeighborResidue = ResidueCopy & { distance: number };
-export type SiteCopy = ResidueCopy & { neighbors: NeighborResidue[] };
+export type SiteCopy = ResidueCopy & { neighbors: NeighborResidue[]; panelId?: string; sourceLabel?: string };
+export type PickedResidue = { id: string; residue: ResidueCopy; referencePosition?: number; anchorSha256?: string };
 type SiteProvider = (ref: number) => SiteCopy[];
 type Subscriber = {
   receive: (e: ReferenceEvent) => void;
@@ -41,6 +42,73 @@ export class CoordinateHub {
   private providers = new Map<string, SiteProvider>();
   private structures = new Map<string, StructureInfo>();
   private siteListeners = new Set<() => void>();
+  private selectionListeners = new Set<() => void>();
+  subscribeSelection(listener: () => void) {
+    this.selectionListeners.add(listener);
+    return () => { this.selectionListeners.delete(listener); };
+  }
+  private selectionChanged() { for (const listener of this.selectionListeners) listener(); }
+  private metadataListeners = new Set<() => void>();
+  private panelLabels: Record<string, string> = {};
+  describePanelLabels(labels: Record<string, string>) { this.panelLabels = labels; }
+  private columns = new Map<string, string[]>();
+  private anchorSources = new Map<string, string>();
+  private pick?: PickedResidue;
+  private restore?: { hash: string; pos: number };
+  describeTable(id: string, columns?: string[]) {
+    if (columns) this.columns.set(id, columns);
+    else this.columns.delete(id);
+    for (const cb of this.metadataListeners) cb();
+  }
+  describeAnchor(id: string, hash?: string) {
+    if (hash) this.anchorSources.set(id, hash);
+    else this.anchorSources.delete(id);
+    for (const cb of this.metadataListeners) cb();
+  }
+  tableColumns() { return Object.fromEntries(this.columns); }
+  anchors() { return [...this.anchorSources].map(([id, hash]) => ({ id, hash })); }
+  subscribeMetadata(cb: () => void) {
+    this.metadataListeners.add(cb);
+    return () => { this.metadataListeners.delete(cb); };
+  }
+  pickedResidue(_serial?: number) { return this.pick; }
+  recordPick(pick?: PickedResidue) {
+    this.pick = pick;
+    for (const cb of this.siteListeners) cb();
+  }
+  resetSelection() {
+    this.restore = undefined;
+    this.requestedMode = undefined;
+    this.requestedChain = undefined;
+    this.invalidate();
+    this.notifyLinks();
+  }
+  restoreSelection(state: { mode?: LinkMode; chain?: string; hash?: string; pos?: number }) {
+    this.requestedMode = state.mode;
+    this.requestedChain = state.chain;
+    if (state.hash && state.pos && Number.isSafeInteger(state.pos) && state.pos > 0) {
+      this.restore = { hash: state.hash, pos: state.pos };
+      this.replayRestore();
+    }
+    this.notifyLinks();
+  }
+  selectionState() {
+    const links = this.linkState();
+    const pos = this.restore?.pos ?? Number(this.current?.event.keys[0]);
+    return { mode: this.requestedMode ?? links.mode, chain: this.requestedChain ?? links.activeChain,
+      hash: this.restore?.hash ?? this.current?.hash, pos: Number.isSafeInteger(pos) && pos > 0 ? pos : undefined };
+  }
+  private replayRestore() {
+    const saved = this.restore;
+    if (!saved || this.blocked()) return;
+    const first = [...this.listeners.entries()].find(([, member]) => member.hash === saved.hash);
+    if (!first) return;
+    this.restore = undefined;
+    const event: ReferenceEvent = { anchorSpace: "bio.seq.ref@1", intent: "select", keys: [saved.pos] };
+    this.current = { hash: saved.hash, event };
+    for (const member of this.listeners.values()) member.receive(event);
+    this.refresh();
+  }
   private linkListeners = new Set<() => void>();
   private requestedMode?: LinkMode;
   private requestedChain?: string;
@@ -123,13 +191,13 @@ export class CoordinateHub {
     const state = this.computedLinkState();
     const copies: SiteCopy[] = [];
     const seen = new Set<string>();
-    for (const provider of this.providers.values()) {
+    for (const [panelId, provider] of this.providers) {
       for (const copy of provider(ref)) {
         if (state.mode === "single" && state.activeChain && copy.chain !== state.activeChain) continue;
-        const key = copy.chain + ":" + copy.authSeq + copy.insCode;
+        const key = JSON.stringify([panelId, copy.chain, copy.authSeq, copy.insCode]);
         if (seen.has(key)) continue;
         seen.add(key);
-        copies.push(copy);
+        copies.push({ ...copy, panelId, sourceLabel: this.panelLabels[panelId] });
       }
     }
     return copies;
@@ -143,6 +211,8 @@ export class CoordinateHub {
   }
   invalidate(preserveLocal?: string) {
     if (this.clearing) return;
+    this.restore = undefined;
+    this.recordPick(undefined);
     const hadSelection = !!this.current;
     this.current = undefined;
     this.clearing = true;
@@ -157,6 +227,7 @@ export class CoordinateHub {
       this.clearing = false;
     }
     this.refresh();
+    this.selectionChanged();
   }
   private display(member: Subscriber) {
     return member.outcome === "mapped" && (!this.current || this.listeners.size < 2)
@@ -186,10 +257,12 @@ export class CoordinateHub {
     trace({ tool: "hub", kind: "bind", id, listeners: this.listeners.size, blocked: this.blocked(), hash: hash.slice(0, 6) });
     if (this.blocked() || (this.current && this.current.hash !== hash)) this.invalidate();
     else if (this.current) receive({ ...this.current.event, intent: "select" });
+    this.replayRestore();
     this.refresh();
     return () => {
       if (this.listeners.get(id) !== member) return;
       this.listeners.delete(id);
+      if (this.pick?.id === id) this.recordPick(undefined);
       trace({ tool: "hub", kind: "unbind", id, listeners: this.listeners.size });
       this.status(id, undefined);
       if (!this.listeners.size) this.current = undefined;
@@ -220,6 +293,8 @@ export class CoordinateHub {
       this.refresh();
       return;
     }
+    this.restore = undefined;
+    this.recordPick(undefined);
     if (event.intent === "clear") {
       this.current = undefined;
       this.clearing = true;
@@ -233,6 +308,7 @@ export class CoordinateHub {
         this.clearing = false;
       }
       this.refresh();
+      this.selectionChanged();
       return;
     }
     this.current = { hash: this.listeners.get(id)!.hash, event };
@@ -245,6 +321,8 @@ export class CoordinateHub {
       if (!this.current) break;
       if (target !== id) member.receive(event);
     }
+    for (const listener of this.siteListeners) listener();
+    this.selectionChanged();
     trace({
       tool: "hub",
       kind: "emit",

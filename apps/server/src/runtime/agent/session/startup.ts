@@ -24,6 +24,7 @@ import {
   thinking,
   failed,
 } from "./identity.js";
+import { finishPendingReload } from "./lifecycle.js";
 import { globalSkillPolicy } from "./resource-policy.js";
 
 import type { SessionContext } from "./context.js";
@@ -39,7 +40,9 @@ export type SessionStartupContext = Pick<
   | "hooks"
   | "live"
   | "manager"
+  | "notificationHandoffs"
   | "opening"
+  | "open"
   | "recover"
   | "recoveryAttempts"
   | "registry"
@@ -49,6 +52,7 @@ export type SessionStartupContext = Pick<
   | "stopping"
   | "turns"
   | "workerEnvironment"
+  | "withMutation"
 >;
 
 export async function create(
@@ -150,6 +154,16 @@ export async function attach(
     lastProgressAt: Date.now(),
   };
   context.live.set(identity(runtime.cwd, runtime.sessionId), item);
+  const finishReload = () => {
+    if (item.restartPending)
+      void finishPendingReload(context, item).catch((error) =>
+        context.events.publish(runtime.cwd, runtime.sessionId, {
+          type: "error",
+          message: `Settings reload failed: ${String(error)}`,
+        }),
+      );
+  };
+  runtime.on("tasksIdle", finishReload);
   runtime.on("event", (event) => {
     if (typeof event.runtime_sequence === "number") item.eventSequence = event.runtime_sequence;
     if (
@@ -203,13 +217,7 @@ export async function attach(
     onBusy: (busy) => {
       item.busy = busy;
       context.scheduleWatchdog(item);
-      if (!busy && item.restartPending)
-        void context.stopForReload(item).catch((error) =>
-          context.events.publish(runtime.cwd, runtime.sessionId, {
-            type: "error",
-            message: `Settings reload failed: ${String(error)}`,
-          }),
-        );
+      if (!busy) finishReload();
     },
     onExit: () => {
       if (item.watchdog) clearTimeout(item.watchdog);
@@ -255,6 +263,7 @@ export async function attach(
     const activated = await runtime.sendCommand("activate");
     if (!activated.success) throw new Error(String(activated.error));
     item.idlePhase = "ready";
+    context.notificationHandoffs.delete(identity(runtime.cwd, runtime.sessionId));
     context.scheduleWatchdog(item);
   } catch (error) {
     item.suppressRecovery = true;

@@ -67,6 +67,9 @@ async function handle(input: unknown): Promise<void> {
         approvals.acquire,
         executionStore,
         message.options.environmentOperations ? environments.request : undefined,
+        message.options.backgroundBash ? environments.requestBackgroundBash : undefined,
+        (running, notifications, ready) =>
+          send({ type: "execution_activity", running, notifications, ready }),
       );
       send({ type: "ready", sessionId: runtime.sessionId });
       send({

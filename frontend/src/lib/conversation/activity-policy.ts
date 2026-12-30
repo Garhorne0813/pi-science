@@ -3,7 +3,7 @@ import type { ToolCallBlock, ToolPresentationPolicy } from "../../types/thread";
 export type ToolEffect = "observe" | "mutate" | "execute" | "control" | "interaction" | "system";
 
 const PLAN_CONTROL_TOOLS = new Set(["todo", "plan_update", "task_state", "internal_checkpoint"]);
-const INTERACTION_TOOLS = new Set(["ask_user_question", "permission_request", "request_permission", "confirmation", "authenticate"]);
+const INTERACTION_TOOLS = new Set(["ask_user_question", "propose_plan", "permission_request", "request_permission", "confirmation", "authenticate"]);
 const SYSTEM_TOOLS = new Set(["context_compaction", "runtime_recovery", "reconnect"]);
 const OBSERVE_TOOLS = new Set([
   "read",

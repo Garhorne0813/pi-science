@@ -3,6 +3,18 @@ import { toolPresentationSchema } from "./presentation.js";
 import { sessionStateSchema, sessionStatsSchema, sessionApprovalSchema } from "./sessions.js";
 import { conversationEventTypes } from "./conversation-events.js";
 
+/** Notification operation IDs carry the origin across stream replay and durable history. */
+const backgroundNotificationPrefix = "background-execution-";
+const backgroundNotificationIdPattern = /^background-execution-[a-f0-9]{64}(?:-[a-f0-9]{24})?$/;
+
+export function backgroundNotificationOperationId(taskId: string): string {
+  return backgroundNotificationPrefix + taskId;
+}
+
+export function isBackgroundNotificationOperation(id: string | undefined): boolean {
+  return id !== undefined && backgroundNotificationIdPattern.test(id);
+}
+
 export const streamGapReasonSchema = z.enum([
   "cursor_missing",
   "sequence_hole",

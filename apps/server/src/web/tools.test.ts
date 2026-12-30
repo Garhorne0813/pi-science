@@ -49,11 +49,13 @@ async function run(body: string, settings: Record<string, unknown> = {}) {
       const url = new URL(String(input)); calls.push(url.href);
       if (url.hostname === "api.deepseek.com") {
         requests.push({ path: url.pathname, body: JSON.parse(init.body), authorization: init.headers.Authorization });
-        return Response.json(url.pathname.endsWith("/search") ? { results: [{ title: "DeepSeek research", url: "https://93.184.216.34/page", snippet: "Short", summary: "Detailed evidence" }] } : { title: "DeepSeek page", content: "# Markdown evidence" });
+        return Response.json({ results: [{ title: "DeepSeek research", url: "https://93.184.216.34/page", snippet: "Short", summary: "Detailed evidence" }] });
       }
       if (url.hostname === "api.exa.ai") return Response.json({ results: [{ title: "Research fixture", url: "https://93.184.216.34/page", text: "Scientific evidence fixture" }] });
       if (url.hostname !== "93.184.216.34") throw new Error("Unexpected outbound request: " + url);
       if (url.pathname === "/redirect") return new Response(null, { status: 302, headers: { location: "http://127.0.0.1/private" } });
+      if (url.pathname === "/reserved-redirect") return new Response(null, { status: 302, headers: { location: "http://192.0.2.1/page" } });
+      if (url.pathname === "/public-redirect") return new Response(null, { status: 302, headers: { location: "/page" } });
       if (url.pathname === "/oversized") return new Response("too large", { headers: { "content-length": "999999999", "content-type": "text/plain" } });
       if (url.pathname === "/slow") return new Promise((resolve, reject) => {
         if (init.signal?.aborted) reject(init.signal.reason);
@@ -83,20 +85,23 @@ it("replaces the Web Access MCP connector with two native tools and real search/
   const result = await run(`
     const search = await call("web_search", { query: "scientific evidence" });
     const page = await call("web_fetch", { url: "https://93.184.216.34/page", mode: "raw" });
+    const redirected = await call("web_fetch", { url: "https://93.184.216.34/public-redirect" });
     const searchId = search.details.searchId;
     const cached = await call("web_fetch", { responseId: searchId, offset: 0, limit: 80 });
     const generated = JSON.parse(await readFile(process.env.PI_SCIENCE_HOME + "/web/runtime/web-search.json", "utf8"));
-    console.log("__WEB_RESULT__" + JSON.stringify({ names: tools.map(t => t.name), search: text(search), page: text(page), cached: text(cached), generated, calls }));
+    console.log("__WEB_RESULT__" + JSON.stringify({ names: tools.map(t => t.name), search: text(search), page: text(page), redirected: text(redirected), cached: text(cached), generated, calls }));
   `);
   expect(result.names).toEqual(["web_search", "web_fetch"]);
   expect(result.search).toContain("Research fixture");
   expect(result.page).toContain("Scientific evidence fixture");
+  expect(result.redirected).toContain("Scientific evidence fixture");
   expect(result.cached).toContain("Results for:");
   expect(result.cached).toContain("web_fetch");
   expect(result.generated).toMatchObject({
     provider: "exa",
     ssrf: { allowRanges: [], trustEnvProxy: false },
     githubClone: { enabled: false },
+    fetchRouting: { providers: ["http"], allowRemoteHostedProviders: false },
   });
   expect(result.calls.some((url: string) => url.includes("brave"))).toBe(false);
 }, 35_000);
@@ -107,15 +112,17 @@ it("blocks private targets, private redirects and oversized responses, and cance
     let localRejected = false;
     try { await call("web_fetch", { url: "file:///etc/passwd" }); } catch { localRejected = true; }
     for (const url of ["http://127.0.0.1/private", "https://93.184.216.34/redirect", "https://93.184.216.34/oversized"]) results.push(await call("web_fetch", { url, mode: "raw" }));
+    results.push(await call("web_fetch", { url: "https://93.184.216.34/reserved-redirect" }));
     const controller = new AbortController();
     const pending = call("web_fetch", { url: "https://93.184.216.34/slow", mode: "raw" }, controller.signal).catch(error => ({ isError: true }));
     setTimeout(() => controller.abort(), 100);
     results.push(await pending);
     console.log("__WEB_RESULT__" + JSON.stringify({ errors: results.map(value => value.isError === true), localRejected, calls }));
   `);
-  expect(result.errors).toEqual([true, true, true, true]);
+  expect(result.errors).toEqual([true, true, true, true, true]);
   expect(result.localRejected).toBe(true);
   expect(result.calls.some((url: string) => url.includes("127.0.0.1"))).toBe(false);
+  expect(result.calls).not.toContain("http://192.0.2.1/page");
 }, 35_000);
 
 it("enforces settings changes on already registered tools and hides disabled tools on reopen", async () => {
@@ -134,31 +141,31 @@ it("enforces settings changes on already registered tools and hides disabled too
   expect(result.calls).toEqual([]);
 });
 
-it("routes both tools to DeepSeek and keeps cached pages accessible after switching providers", async () => {
+it("uses the public-only fetch transport with DeepSeek search and preserves cached results", async () => {
   const result = await run(
     `
     const search = await call("web_search", { query: "science", numResults: 2 });
     const page = await call("web_fetch", { url: "https://93.184.216.34/page" });
     await new SettingsStore().update(config => { config.web_access.provider = "exa"; });
     const cached = await call("web_fetch", { responseId: page.details.responseId, offset: 0, limit: 200 });
-    console.log("__WEB_RESULT__" + JSON.stringify({ search: text(search), page: text(page), cached: text(cached), requests, calls }));
+    const cachedSearch = await call("web_fetch", { responseId: search.details.responseId, offset: 0, limit: 200 });
+    console.log("__WEB_RESULT__" + JSON.stringify({ search: text(search), page: text(page), cached: text(cached), cachedSearch: text(cachedSearch), requests, calls }));
   `,
     { provider: "deepseek", credential_refs: { deepseek: "fixture-key" } },
   );
   expect(result.search).toContain("DeepSeek research");
-  expect(result.page).toContain("# Markdown evidence");
-  expect(result.cached).toContain("# Markdown evidence");
+  expect(result.page).toContain("Scientific evidence fixture");
+  expect(result.cached).toContain("Scientific evidence fixture");
+  expect(result.cachedSearch).toContain("DeepSeek research");
   expect(result.requests).toEqual([
     {
       path: "/v1/tools/search",
       body: { query: "science", count: 2, need_content: false },
       authorization: "Bearer fixture-key",
     },
-    {
-      path: "/v1/tools/fetch",
-      body: { url: "https://93.184.216.34/page" },
-      authorization: "Bearer fixture-key",
-    },
   ]);
-  expect(result.calls).toHaveLength(2);
+  expect(result.calls).toEqual([
+    "https://api.deepseek.com/v1/tools/search",
+    "https://93.184.216.34/page",
+  ]);
 });

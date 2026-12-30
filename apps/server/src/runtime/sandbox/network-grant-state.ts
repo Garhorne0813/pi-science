@@ -11,6 +11,8 @@ export const BUILTIN_DENIED_DOMAINS = [
   "hooks.slack.com",
   "metadata.google.internal",
 ];
+export const SHARED_HTTP_PORTS = [80, 443, 8080, 8443] as const;
+export const SHARED_TLS_PORTS = [443, 8443] as const;
 export const networkGrantProfile = z.enum(["analysis", "mcp"]);
 export type NetworkGrantProfile = z.infer<typeof networkGrantProfile>;
 /** Exact RFC1918 IPv4 endpoints. Missing ports retain the HTTPS default of 443. */
@@ -109,6 +111,10 @@ export const networkGrantsSchema = z
 export type NetworkGrants = z.infer<typeof networkGrantsSchema>;
 export const networkRuleInput = rule.pick({ profile: true, domain: true, decision: true });
 
+export function isPublicHostnameGrant(domain: string) {
+  return networkDomain.safeParse(domain).success && !privateNetworkTarget(domain);
+}
+
 export const emptyNetworkGrants = (): NetworkGrants => ({
   schemaVersion: 1,
   revision: 0,
@@ -136,27 +142,35 @@ export function grantedNetwork(
   state: NetworkGrants,
   profile: NetworkGrantProfile,
 ): SandboxPolicy["network"] {
-  const rules = state.rules.filter((rule) => rule.profile === profile);
+  const shared = base.mode === "allowlist" && base.preset === "shared-analysis";
+  const rules = state.rules.filter((rule) => {
+    if (rule.profile === profile || (shared && isPublicHostnameGrant(rule.domain))) return true;
+    const target = networkUrlTarget(rule.domain);
+    return shared && rule.decision === "deny" && target && isPublicHostnameGrant(target.host);
+  });
   const allowedDomains = base.mode === "allowlist" ? base.allowedDomains : [];
   const legacyRules = rules.filter((rule) => !rule.domain.includes("://"));
   const urlRules = rules.flatMap((rule) => {
     const target = networkUrlTarget(rule.domain);
     return target ? [{ ...target, decision: rule.decision }] : [];
   });
-  // Public hostname approvals permit ClientHello-inspected tunnels on port 443.
-  // Exact private endpoints also permit HTTP on their approved port.
+  // Exact private endpoints retain their role and permit HTTP on the approved port.
+  // The shared analysis preset shares public hostname decisions and uses its proxy port sets.
   const privateAllows = legacyRules
     .filter((rule) => rule.decision === "allow")
     .flatMap((rule) => {
       const target = privateNetworkTarget(rule.domain);
       return target ? [`${target.host}:${target.port}`] : [];
     });
+  const publicAllows = legacyRules.filter(
+    (rule) => rule.decision === "allow" && !privateNetworkTarget(rule.domain),
+  );
   const httpsOnlyDomains = [
     ...new Set([
       ...(base.mode === "allowlist" ? (base.httpsOnlyDomains ?? []) : []),
-      ...legacyRules
-        .filter((rule) => rule.decision === "allow" && !privateNetworkTarget(rule.domain))
-        .map((rule) => `${rule.domain}:443`),
+      ...publicAllows.flatMap(({ domain }) =>
+        (shared ? SHARED_TLS_PORTS : [443]).map((port) => `${domain}:${port}`),
+      ),
     ]),
   ];
   const deniedDomains = [
@@ -170,6 +184,19 @@ export function grantedNetwork(
     mode: "allowlist",
     allowedDomains: [...new Set([...allowedDomains, ...privateAllows])],
     httpsOnlyDomains,
+    ...(shared
+      ? {
+          preset: base.preset,
+          httpOnlyDomains: [
+            ...new Set([
+              ...(base.httpOnlyDomains ?? []),
+              ...publicAllows.flatMap(({ domain }) =>
+                SHARED_HTTP_PORTS.map((port) => `${domain}:${port}`),
+              ),
+            ]),
+          ],
+        }
+      : {}),
     deniedDomains,
     ...(urlRules.length ? { urlRules } : {}),
   };

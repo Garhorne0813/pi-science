@@ -1,3 +1,4 @@
+import { isBackgroundNotificationOperation } from "@pi-science/contracts";
 import type { ThreadBlock } from "../../../types/thread";
 import type { PiScienceEvent } from "../../client/pi-science-client";
 import { stampCurrentUser } from "./narration";
@@ -11,6 +12,7 @@ export function reduceRuntimeEvent(event: PiScienceEvent, { foldState, blocks, i
       foldState.activeTurnId = stringValue(event.turnId) ?? `turn-${foldState.turnOrdinal}`;
       foldState.activeRunId = stringValue(event.runId);
       foldState.activeItemKey = undefined;
+      foldState.backgroundWaitRunId = undefined;
       stampCurrentUser(blocks, foldState.activeTurnId, foldState.activeRunId);
       break;
     }
@@ -43,6 +45,12 @@ export function reduceRuntimeEvent(event: PiScienceEvent, { foldState, blocks, i
 
     case "plan.updated":
     case "status.updated": {
+      if (event.status === "background-wait") {
+        const runId = stringValue(event.runId);
+        if (runId && runId === foldState.activeRunId)
+          foldState.backgroundWaitRunId = event.waiting === true ? runId : undefined;
+        break;
+      }
       const blockId = `runtime-status-${String(event.status || "status")}`;
       const block: ThreadBlock = {
         kind: "status-line",
@@ -68,6 +76,7 @@ export function reduceRuntimeEvent(event: PiScienceEvent, { foldState, blocks, i
 
     case "operation.settled": {
       const completedRunId = runIdentity(event, foldState);
+      if (foldState.backgroundWaitRunId === completedRunId) foldState.backgroundWaitRunId = undefined;
       markTerminalRun(foldState, completedRunId, numberValue(event.seq));
       foldState.activeItemKey = undefined;
       foldState.activeRunId = undefined;
@@ -77,10 +86,16 @@ export function reduceRuntimeEvent(event: PiScienceEvent, { foldState, blocks, i
         const idleIso = new Date().toISOString();
         for (let i = 0; i < blocks.length; i += 1) {
           const block = blocks[i];
-          if ((block.kind === "agent" || block.kind === "thinking") && block.partial && block.runId === completedRunId) {
+          if (!("runId" in block) || block.runId !== completedRunId) continue;
+          if ((block.kind === "agent" || block.kind === "thinking") && block.partial) {
             blocks[i] = block.kind === "thinking"
               ? { ...block, partial: false, endedAt: block.endedAt ?? idleIso }
               : { ...block, partial: false };
+          }
+          if (isBackgroundNotificationOperation(completedRunId) &&
+              (block.kind === "agent" || block.kind === "thinking" || block.kind === "tool") &&
+              (event.status === "completed" || event.status === "failed" || event.status === "aborted" || event.status === "declined")) {
+            blocks[i] = { ...blocks[i], turnStatus: event.status, turnEndedAt: idleIso } as ThreadBlock;
           }
         }
       } else {

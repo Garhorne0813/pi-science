@@ -27,6 +27,7 @@ interface RunsFilters {
   session_id: string;
   search?: string;
   only_errors?: boolean;
+  background?: boolean;
   offset?: number;
   limit?: number;
 }
@@ -35,6 +36,7 @@ async function fetchRunsPage(cwd: string, filters: RunsFilters, signal: AbortSig
   const params = new URLSearchParams({ cwd, session_id: filters.session_id });
   if (filters.search) params.set("search", filters.search);
   if (filters.only_errors) params.set("only_errors", "true");
+  if (filters.background) params.set("background", "true");
   if (filters.offset !== undefined) params.set("offset", String(filters.offset));
   if (filters.limit !== undefined) params.set("limit", String(filters.limit));
   // Keep contract validation out of the initial conversation bundle.
@@ -86,6 +88,21 @@ export const sessionRunHistoryQuery = (cwd: string, filters: RunsFilters, liveCo
       ? false
       : (query) => pollingInterval(Boolean(query.state.data?.pages[0]?.activeCount)),
   });
+
+export async function cancelRunJob(cwd: string, jobId: string) {
+  await apiRequest(`/api/jobs/${encodeURIComponent(jobId)}/cancel?${new URLSearchParams({ cwd })}`, { method: "POST" });
+  await invalidateRuns(cwd);
+}
+
+export async function releaseForegroundWait(cwd: string, executionId: string) {
+  await apiRequest(`/api/executions/${encodeURIComponent(executionId)}/detach?${new URLSearchParams({ cwd })}`, { method: "POST" });
+  await invalidateRuns(cwd);
+}
+
+export function isWaitingInForeground(run: ExecutionRecord, now = Date.now()) {
+  return isActiveExecution(run) && typeof run.request.foreground_wait_until === "number" &&
+    run.request.foreground_wait_until > now;
+}
 
 export function isActiveExecution(run: ExecutionRecord) {
   return run.status === "pending" || run.status === "running";
@@ -196,4 +213,9 @@ export function askExecutionPrompt(run: ExecutionRecord, log?: ExecutionLog): st
   ].flatMap((key) => (typeof run.runtime[key] === "string" ? [`${key}: ${run.runtime[key]}`] : []));
   add("Environment", environment.join("\n"));
   return parts.join("\n\n");
+}
+
+export async function cancelBackgroundNotebook(cwd: string, executionId: string) {
+  await apiRequest(`/api/executions/${encodeURIComponent(executionId)}/cancel?${new URLSearchParams({ cwd })}`, { method: "POST" });
+  await invalidateRuns(cwd);
 }

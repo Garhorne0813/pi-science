@@ -316,6 +316,18 @@ describe("runtime session actions", () => {
   it("keeps a tail-only history page contiguous until older pagination runs", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.includes("before=tail-cursor")) {
+        return jsonResponse({
+          messages: [{
+            id: "agent-earlier",
+            role: "assistant",
+            content: [{ type: "text", text: "earlier answer" }],
+          }],
+          next_cursor: null,
+          has_more: false,
+          snapshot_version: "v1",
+        });
+      }
       if (url.includes("/messages")) {
         return jsonResponse({ messages: [{ id: "agent-old", role: "assistant", content: [{ type: "text", text: "tail answer" }] }], next_cursor: "tail-cursor", has_more: true, snapshot_version: "v1" });
       }
@@ -327,11 +339,23 @@ describe("runtime session actions", () => {
     await useRuntimeStore.getState().connect("/workspace", "session-a");
 
     expect(useRuntimeStore.getState().thread.blocks).toEqual([
-      { kind: "agent", id: "agent-old", parts: [{ id: "agent-old", text: "tail answer" }], timestamp: undefined },
+      {
+        kind: "agent",
+        id: "agent-old",
+        durableMessageId: "agent-old",
+        parts: [{ id: "agent-old", text: "tail answer" }],
+        timestamp: undefined,
+      },
     ]);
     expect(useRuntimeStore.getState().historyCursor).toBe("tail-cursor");
     expect(useRuntimeStore.getState().historyHasMore).toBe(true);
     expect(fetch).not.toHaveBeenCalledWith("/api/sessions/session-a/messages/index?cwd=%2Fworkspace", expect.anything());
+
+    await expect(useRuntimeStore.getState().loadOlderMessages()).resolves.toBe(1);
+    expect(useRuntimeStore.getState().thread.blocks).toMatchObject([
+      { kind: "agent", id: "agent-earlier", durableMessageId: "agent-earlier" },
+      { kind: "agent", id: "agent-old", durableMessageId: "agent-old" },
+    ]);
   });
 
   it("restores authoritative running, model, thinking and history state", async () => {

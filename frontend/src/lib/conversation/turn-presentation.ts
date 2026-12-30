@@ -1,3 +1,4 @@
+import { isBackgroundNotificationOperation } from "@pi-science/contracts";
 import type { AgentMessageBlock, ThinkingBlock, ThreadBlock, ToolCallBlock, TurnArtifactSummaryBlock, UserMessageBlock } from "../../types/thread";
 import { activityPolicy, isVisibleActivity, toolEffect } from "./activity-policy";
 import { finalAgentInCompletedTurn, intermediateAgentsInTurn, provisionalAgentInActiveTurn } from "./turn-analysis";
@@ -43,19 +44,22 @@ export function buildTurnPresentations(blocks: ThreadBlock[], opts: { lastTurnLi
   for (const block of blocks) {
     const identity = "turnId" in block ? block.turnId : undefined;
     const runId = "runId" in block ? block.runId : undefined;
-    // Runtime turn IDs can change during one response (for example after a
-    // resumed run). A new user message, rather than a new runtime ID, is the
-    // boundary of a conversation turn. Artifact summaries may arrive late,
-    // so route those back to the group that owns their runtime ID.
+    // Regular resumed runs follow their user message. The reserved
+    // notification operation ID identifies a system-triggered turn in live
+    // blocks and in history, including when no custom prompt is displayed.
+    const notification = isBackgroundNotificationOperation(runId) ? runId
+      : isBackgroundNotificationOperation(identity) ? identity : undefined;
     const key: string = block.kind === "user"
       ? `user:${block.id}`
-      : runId && ownerByRunId.has(runId)
-        ? ownerByRunId.get(runId)!
-      : block.kind === "artifact-summary" && identity
-        ? ownerByTurnId.get(identity) ?? currentKey ?? `turn:${identity}`
-        : currentKey && byKey.get(currentKey)?.blocks.some((entry) => entry.kind === "user")
-          ? currentKey
-          : identity ? `turn:${identity}` : currentKey ?? `orphan:${block.id}`;
+      : notification
+        ? `notification:${notification}`
+        : runId && ownerByRunId.has(runId)
+          ? ownerByRunId.get(runId)!
+          : block.kind === "artifact-summary" && identity
+            ? ownerByTurnId.get(identity) ?? currentKey ?? `turn:${identity}`
+            : currentKey && byKey.get(currentKey)?.blocks.some((entry) => entry.kind === "user")
+              ? currentKey
+              : identity ? `turn:${identity}` : currentKey ?? `orphan:${block.id}`;
     let turn = byKey.get(key);
     if (!turn) {
       turn = { key, blocks: [] };
@@ -79,7 +83,9 @@ export function buildTurnPresentations(blocks: ThreadBlock[], opts: { lastTurnLi
   // a user-message id rather than the stream turn id); without this, no group
   // matches and every one of them renders as settled — the live turn shows
   // "Completed" until the next stream event re-keys it.
-  const activeKey = identified && turns.some((turn) => turn.key === identified) ? identified : lastContentKey;
+  const activeKey = isBackgroundNotificationOperation(opts.lastTurnId)
+    ? `notification:${opts.lastTurnId}`
+    : identified && turns.some((turn) => turn.key === identified) ? identified : lastContentKey;
   return turns.map((turn) => {
     const terminal = turn.blocks.find((block) => block.kind === "user" && block.turnStatus) ?? turn.blocks.findLast((block) => "turnStatus" in block && block.turnStatus);
     const status = terminal && "turnStatus" in terminal ? terminal.turnStatus : undefined;

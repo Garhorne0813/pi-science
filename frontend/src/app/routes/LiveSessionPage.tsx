@@ -14,6 +14,7 @@ import { useRequiredWorkspaceCwd } from "../../lib/workspace";
 import { agentActionTextByTurns } from "../../lib/conversation";
 import { IconButton } from "../../components/ui/Icon";
 import { SessionExecutionButton } from "../../components/conversation/SessionExecutionButton";
+import { BackgroundExecutionDock, BackgroundExecutionsProvider } from "../../components/conversation/BackgroundExecutions";
 import { ConversationComposer } from "../../components/conversation/ConversationComposer";
 import { ConversationWelcome } from "../../components/conversation/ConversationWelcome";
 import { ConversationInteractionDock } from "../../components/conversation/ConversationInteractionDock";
@@ -270,7 +271,7 @@ export function LiveSessionPage() {
           <SessionRunsPage sessionId={sessionId} />
         </Suspense>
       ) : (
-      <>
+      <BackgroundExecutionsProvider cwd={workspaceCwd} sessionId={activeSessionId} working={working} onOpen={openExecution}>
       {/* In an empty conversation the regions above and below the composer
           grow equally. The greeting sits at the bottom of the upper region. */}
       <div className={cn("relative flex min-h-0 flex-1 flex-col", showWelcome && "welcome-aura")}>
@@ -359,6 +360,7 @@ export function LiveSessionPage() {
         )}
 
         <div className="shrink-0">
+          <BackgroundExecutionDock waiting={working && Boolean(thread.foldState?.backgroundWaitRunId)} />
           <ConversationInteractionDock
             key={JSON.stringify([workspaceCwd, activeSessionId, pendingInteraction?.requestId, pendingInteraction?.toolCallId])}
             interaction={pendingInteraction}
@@ -402,7 +404,7 @@ export function LiveSessionPage() {
 
         {showWelcome && <div className="hidden flex-1 md:block" aria-hidden />}
       </div>
-      </>
+      </BackgroundExecutionsProvider>
       )}
     </div>
   );

@@ -46,6 +46,7 @@ function createSubscription(cwd: string): WorkspaceSubscription {
 
 /** Runs and Notebook share one REST invalidation stream per workspace. */
 export function subscribeExecutionInvalidation(cwd: string, options: ExecutionEventConnectionOptions = {}): () => void {
+  if (typeof EventSource === "undefined") return () => {};
   let entry = subscriptions.get(cwd);
   if (!entry) {
     entry = createSubscription(cwd);

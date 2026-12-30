@@ -14,11 +14,14 @@ import {
   type ExecutionSurface,
 } from "@pi-science/contracts";
 import { configPath } from "../../storage/persistence.js";
+import { ownerProcessIdentity } from "../jobs/job-lease-manager.js";
 import { emitExecutionEvent } from "./execution-events.js";
 import { workspaceIdentity } from "../agent/workspace-session-identity.js";
 import { parseExecutionRecord } from "./execution-search.js";
 import { SqliteStateStore } from "../../storage/sqlite/state-store.js";
 import type { SqlStatement } from "../../storage/sqlite/protocol.js";
+
+export const WORKSPACE_FILE_MUTATION_PRODUCER = "workspace-file-mutation";
 
 const TERMINAL_STATUSES = new Set<ExecutionStatus>([
   "succeeded",
@@ -63,9 +66,19 @@ export interface ExecutionQuery {
   limit?: number;
   offset?: number;
   session_id?: string;
+  operation_id?: string;
+  /** Only executions that had finished before this timestamp. */
+  ended_before?: string;
   search?: string;
   only_errors?: boolean;
+  background?: boolean;
 }
+
+const backgroundExecutions = `(
+  (json_extract(record_json, '$.kind') = 'job' AND json_extract(record_json, '$.request.tool') = 'bash')
+  OR (json_extract(record_json, '$.kind') = 'tool' AND json_extract(record_json, '$.request.tool') = 'notebook_run'
+      AND json_extract(record_json, '$.request.background') = 1)
+)`;
 
 export class ExecutionRepository {
   constructor(private readonly store?: SqliteStateStore) {}
@@ -102,7 +115,7 @@ export class ExecutionRepository {
     limit: number,
     offset: number,
   ) {
-    const { session_id, only_errors } = options;
+    const { session_id, operation_id, ended_before, only_errors, background } = options;
     const needle = options.search?.trim().toLocaleLowerCase() || null;
     const filtered = Boolean(needle || only_errors);
     const errorStatuses = EXECUTION_ERROR_STATUSES.map((status) => `'${status}'`).join(", ");
@@ -117,19 +130,23 @@ export class ExecutionRepository {
         SELECT execution_id, created_at, record_json, json_extract(record_json, '$.status') AS status
         FROM execution_records
         WHERE workspace_path = ?1
+          ${background ? `AND ${backgroundExecutions}` : ""}
+          AND json_extract(record_json, '$.producer') IS NOT '${WORKSPACE_FILE_MUTATION_PRODUCER}'
           ${session_id ? "AND json_extract(record_json, '$.correlation.session_id') = ?5" : ""}
+          ${operation_id ? `AND json_extract(record_json, '$.correlation.operation_id') = ?${session_id ? 6 : 5}` : ""}
+          ${ended_before ? `AND julianday(json_extract(record_json, '$.ended_at')) < julianday(?${5 + Number(Boolean(session_id)) + Number(Boolean(operation_id))})` : ""}
       ), counts AS (
         SELECT status, count(*) AS total FROM scope GROUP BY status
       ), matched AS ${filtered ? "MATERIALIZED" : "NOT MATERIALIZED"} (
-        SELECT execution_id, created_at FROM scope
+        SELECT execution_id, created_at, status FROM scope
         WHERE ${only_errors ? `status IN (${errorStatuses})` : "1"}
           AND CASE WHEN ?4 IS NULL THEN 1 ELSE execution_matches_search(record_json, ?4) END
       ), page AS (
-        SELECT execution_id, created_at FROM matched
-        ORDER BY created_at DESC, execution_id ASC LIMIT ?2 OFFSET ?3
+        SELECT execution_id, created_at, status FROM matched
+        ORDER BY ${background ? "CASE WHEN status IN ('pending', 'running') THEN 0 ELSE 1 END," : ""} created_at DESC, execution_id ASC LIMIT ?2 OFFSET ?3
       )
       SELECT (
-          SELECT json_group_array(r.record_json ORDER BY p.created_at DESC, p.execution_id ASC)
+          SELECT json_group_array(r.record_json ORDER BY ${background ? "CASE WHEN p.status IN ('pending', 'running') THEN 0 ELSE 1 END," : ""} p.created_at DESC, p.execution_id ASC)
           FROM page p JOIN execution_records r USING (execution_id)
         ) AS page,
         ${filtered ? "(SELECT count(*) FROM matched)" : "coalesce(sum(total), 0)"} AS filtered_total,
@@ -142,6 +159,8 @@ export class ExecutionRepository {
         Math.min(offset, Number.MAX_SAFE_INTEGER),
         needle,
         ...(session_id ? [session_id] : []),
+        ...(operation_id ? [operation_id] : []),
+        ...(ended_before ? [ended_before] : []),
       ],
     );
     if (!row) throw new Error("Execution page query returned no summary");
@@ -155,8 +174,83 @@ export class ExecutionRepository {
     };
   }
 
+  async backgroundExecutionIds(cwd: string, sessionId: string): Promise<string[]> {
+    return this.withStore(async (store) => {
+      const row = await store.get<{ ids: string }>(
+        `SELECT json_group_array(execution_id ORDER BY
+          CASE WHEN json_extract(record_json, '$.status') IN ('pending', 'running') THEN 0 ELSE 1 END,
+          created_at DESC, execution_id ASC) AS ids
+         FROM execution_records
+         WHERE workspace_path = ? AND json_extract(record_json, '$.correlation.session_id') = ?
+           AND ${backgroundExecutions}`,
+        [workspaceIdentity(cwd), sessionId],
+      );
+      return JSON.parse(row?.ids ?? "[]") as string[];
+    });
+  }
+
+  async executionPageRows(cwd: string, sessionId: string, ids: string[]) {
+    return this.withStore(async (store) => {
+      const row = await store.get<{ results: string }>(
+        `SELECT json_group_array(record_json) AS results
+         FROM execution_records
+         WHERE workspace_path = ? AND json_extract(record_json, '$.correlation.session_id') = ?
+           AND execution_id IN (SELECT value FROM json_each(?))`,
+        [workspaceIdentity(cwd), sessionId, JSON.stringify(ids)],
+      );
+      const records = (JSON.parse(row?.results ?? "[]") as string[])
+        .map(parseExecutionRecord)
+        .filter(isRecord);
+      return new Map(records.map((record) => [record.execution_id, record]));
+    });
+  }
+
+  /** Workspace snapshots cannot distinguish writes from overlapping processes. */
+  async hasOverlappingFileExecution(
+    cwd: string,
+    executionId: string,
+    since: string,
+    operationId?: string,
+  ): Promise<boolean> {
+    // A crashed agent can leave a running Bash record behind. Its host
+    // tool deadline still bounds how long it could have written files.
+    const oldestUnfinishedBash = Date.parse(since) - 600_000;
+    return this.withStore(async (store) => {
+      const rows = await store.all<{ pid: number | null; identity: string | null }>(
+        `SELECT DISTINCT
+           CASE WHEN json_extract(record_json, '$.ended_at') IS NULL
+                  AND json_extract(record_json, '$.started_at') < ?3
+                  AND (json_extract(record_json, '$.kind') = 'kernel_cell' OR json_extract(record_json, '$.producer') = '${WORKSPACE_FILE_MUTATION_PRODUCER}')
+             THEN coalesce(json_extract(record_json, '$.runtime.file_owner.pid'), json_extract(record_json, '$.runtime.gateway_owner.pid')) ELSE NULL END AS pid,
+           CASE WHEN json_extract(record_json, '$.ended_at') IS NULL
+                  AND json_extract(record_json, '$.started_at') < ?3
+                  AND (json_extract(record_json, '$.kind') = 'kernel_cell' OR json_extract(record_json, '$.producer') = '${WORKSPACE_FILE_MUTATION_PRODUCER}')
+             THEN coalesce(json_extract(record_json, '$.runtime.file_owner.identity.value'), json_extract(record_json, '$.runtime.gateway_owner.identity.value')) ELSE NULL END AS identity
+         FROM execution_records
+         WHERE workspace_path = ?1 AND execution_id != ?2
+           AND json_extract(record_json, '$.started_at') IS NOT NULL
+           AND (?5 IS NULL OR coalesce(json_extract(record_json, '$.correlation.operation_id'), '') != ?5)
+           AND (json_extract(record_json, '$.producer') IN ('bash', '${WORKSPACE_FILE_MUTATION_PRODUCER}')
+             OR json_extract(record_json, '$.kind') IN ('kernel_cell', 'job'))
+           AND (json_extract(record_json, '$.ended_at') >= ?3
+             OR (json_extract(record_json, '$.ended_at') IS NULL AND (
+               (json_extract(record_json, '$.producer') = 'bash' AND created_at >= ?4)
+               OR json_extract(record_json, '$.kind') = 'job'
+               OR ((json_extract(record_json, '$.kind') = 'kernel_cell' OR json_extract(record_json, '$.producer') = '${WORKSPACE_FILE_MUTATION_PRODUCER}')
+                 AND coalesce(json_extract(record_json, '$.runtime.file_owner.pid'), json_extract(record_json, '$.runtime.gateway_owner.pid')) IS NOT NULL))))`,
+        [workspaceIdentity(cwd), executionId, since, oldestUnfinishedBash, operationId ?? null],
+      );
+      return rows.some(
+        ({ pid, identity }) => pid === null || fileExecutionOwnerAlive(pid, identity),
+      );
+    });
+  }
+
   async get(cwd: string, executionId: string): Promise<ExecutionRecord | null> {
-    return this.withStore((store) => this.readRecord(store, cwd, executionId));
+    return this.withStore(async (store) => {
+      const record = await this.readRecord(store, cwd, executionId);
+      return record?.producer === WORKSPACE_FILE_MUTATION_PRODUCER ? null : record;
+    });
   }
 
   private async readRow(store: SqliteStateStore, cwd: string, executionId: string) {
@@ -178,9 +272,109 @@ export class ExecutionRepository {
       const result = await store.run(...statementArgs(executionRecordInsert(record)));
       const saved = await this.readRecord(store, cwd, executionId);
       if (!saved) throw new Error(`Execution start was not persisted: ${executionId}`);
-      if (Number(result.changes) > 0)
+      if (Number(result.changes) > 0 && record.producer !== WORKSPACE_FILE_MUTATION_PRODUCER)
         emitExecutionEvent(cwd, eventFromRecord(record, "execution.started"));
       return saved;
+    });
+  }
+
+  async releaseForegroundWait(cwd: string, id: string): Promise<ExecutionRecord | null> {
+    return this.withStore((store) =>
+      store.serialized(`execution:${id}`, async () => {
+        const record = await this.readRecord(store, cwd, id);
+        if (
+          !record ||
+          !(
+            (record.kind === "job" && record.request.tool === "bash") ||
+            (record.kind === "tool" &&
+              record.request.tool === "notebook_run" &&
+              record.request.background === true)
+          )
+        )
+          return null;
+        if (record.status !== "pending" && record.status !== "running") return record;
+        await store.run(
+          "UPDATE execution_records SET record_json = json_set(record_json, '$.request.foreground_wait_until', 0), updated_at = ? WHERE execution_id = ? AND workspace_path = ?",
+          [Date.now(), id, record.workspace_id],
+        );
+        const updated = await this.readRecord(store, cwd, id);
+        if (updated) emitExecutionEvent(cwd, eventFromRecord(updated, "execution.reconciled"));
+        return updated;
+      }),
+    );
+  }
+
+  async isForegroundWaiting(cwd: string, id: string): Promise<boolean> {
+    const until = (await this.get(cwd, id))?.request.foreground_wait_until;
+    return typeof until === "number" && until > Date.now();
+  }
+
+  async publishBackgroundJobUpdate(
+    cwd: string,
+    id: string,
+    observedPaths?: string[],
+  ): Promise<void> {
+    await this.withStore((store) =>
+      store.serialized(`execution:${id}`, async () => {
+        const record = await this.readRecord(store, cwd, id);
+        if (!record || record.kind !== "job" || record.request.tool !== "bash") return;
+        if (observedPaths?.length) {
+          await store.run(
+            "UPDATE execution_records SET record_json = json_set(record_json, '$.result.workspace_changes_observed', json(?)) WHERE execution_id = ? AND workspace_path = ?",
+            [JSON.stringify(observedPaths), id, record.workspace_id],
+          );
+          record.result.workspace_changes_observed = observedPaths;
+        }
+        emitExecutionEvent(
+          cwd,
+          observedPaths
+            ? eventFromRecord(record, "execution.reconciled")
+            : eventFromRecord(record, "execution.started"),
+        );
+      }),
+    );
+  }
+
+  async updateNotebookRun(
+    cwd: string,
+    id: string,
+    result: Record<string, unknown>,
+    files: ExecutionRecord["files"],
+    artifacts: ExecutionArtifactRef[],
+  ): Promise<void> {
+    await this.withStore((store) =>
+      store.serialized(`execution:${id}`, async () => {
+        const updated = await store.run(
+          `UPDATE execution_records SET record_json = json_set(record_json,
+            '$.result', json(?), '$.files', json(?), '$.artifacts', json(?)), updated_at = ?
+          WHERE execution_id = ? AND workspace_path = ?
+            AND json_extract(record_json, '$.status') = 'running'
+            AND json_extract(record_json, '$.producer') = 'background-notebook'`,
+          [
+            JSON.stringify(result),
+            JSON.stringify(files),
+            JSON.stringify(artifacts),
+            Date.now(),
+            id,
+            workspaceIdentity(cwd),
+          ],
+        );
+        if (Number(updated.changes)) {
+          const record = await this.readRecord(store, cwd, id);
+          if (record) emitExecutionEvent(cwd, eventFromRecord(record, "execution.reconciled"));
+        }
+      }),
+    );
+  }
+
+  async runningNotebookRuns(): Promise<ExecutionRecord[]> {
+    return this.withStore(async (store) => {
+      const rows = await store.all<{ record_json: string }>(
+        `SELECT record_json FROM execution_records
+         WHERE json_extract(record_json, '$.producer') = 'background-notebook'
+           AND json_extract(record_json, '$.status') = 'running'`,
+      );
+      return rows.map((row) => parseExecutionRecord(row.record_json)).filter(isRecord);
     });
   }
 
@@ -212,12 +406,26 @@ export class ExecutionRepository {
             [JSON.stringify(next), Date.now(), executionId, current.workspace_id, row.record_json],
           );
           if (Number(result.changes) === 0) continue;
-          emitExecutionEvent(cwd, event);
+          if (current.producer !== WORKSPACE_FILE_MUTATION_PRODUCER) emitExecutionEvent(cwd, event);
           return next;
         }
       }),
     );
   }
+}
+
+/** Running kernel rows without an owner predate the gateway ownership record.
+ * A live owner protects admitted cells for their whole queue and run lifetime. */
+function fileExecutionOwnerAlive(pid: number, identity: string | null): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+  if (!identity) return true;
+  const current = ownerProcessIdentity(pid, process.platform);
+  return current === null || current.value === identity;
 }
 
 function isRecord(record: ExecutionRecord | null): record is ExecutionRecord {

@@ -23,6 +23,8 @@ import { pinnedFileInspector } from "../../lib/artifacts";
 import { revealWorkspaceFile } from "../../lib/files";
 import { toWorkspaceRelativePath } from "../../lib/files/workspace-path";
 import { useUiStore } from "../../lib/ui";
+import { isActiveExecution, isWaitingInForeground } from "../../lib/runs";
+import { useBackgroundExecution } from "./BackgroundExecutions";
 import styles from "./AgentActivity.module.css";
 
 export type ActivityBlock = AgentMessageBlock | ThinkingBlock | ToolCallBlock;
@@ -439,6 +441,14 @@ function ActivityIcon({ state, slot, config, label, activityState, compact = fal
 
 function TraceItem({ block, live, cwd }: { block: ToolCallBlock; live: boolean; cwd?: string }) {
   const { t } = useTranslation();
+  const background = useBackgroundExecution(block);
+  const run = background?.run;
+  const status = run?.status ?? background?.settledStatus;
+  const backgroundStatus = status && (
+    status === "pending" || status === "running"
+      ? run && t(isWaitingInForeground(run) ? "conversation.background.foreground" : "conversation.background.active")
+      : t(`runs.status.${status}`)
+  );
   const [expanded, setExpanded] = useState(false);
   const [errorCopied, setErrorCopied] = useState(false);
   const openInspector = useUiStore((state) => state.openInspector);
@@ -468,22 +478,26 @@ function TraceItem({ block, live, cwd }: { block: ToolCallBlock; live: boolean; 
   const liveTail = streamingTail ?? compact.detail ?? null;
   const secondary = showsProgress ? null : liveTail;
   return <div id={`thread-block-${block.id}`} className={cn(styles.entry, styles.tool, "relative scroll-mt-4")} data-running={running}>
-    <button type="button" disabled={!hasDetails} aria-expanded={hasDetails ? expanded : undefined} onClick={() => hasDetails && setExpanded((value) => !value)} className={cn(styles.toolButton, "flex min-h-primary max-w-full items-center gap-2 rounded-input py-2 text-left text-ui-label text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default sm:min-h-control")}>
-      {running ? <span aria-hidden className={cn(styles.liveBeacon, "bg-accent")} /> : block.status === "error" ? <span className="relative z-[1] flex h-3.5 w-3.5 shrink-0 items-center justify-center bg-bg"><CircleX size={14} aria-hidden className="shrink-0 text-error-text" /></span> : <span className="relative z-[1] flex h-3.5 w-3.5 shrink-0 items-center justify-center bg-bg"><ActivityCategoryIcon block={block} className="text-muted" /></span>}
-      <span className="min-w-0 flex-1"><span className={cn("block max-w-[52ch] truncate", running && styles.liveShimmerText)} title={compact.title}>{compact.title}</span></span>
-      {secondary && <span className={cn("min-w-0 truncate text-right text-muted", streamingTail ? "hidden flex-1 font-mono text-ui-micro sm:block" : "max-w-[40%] text-xs font-normal")}>{secondary}</span>}
-      {recovered && <span className="shrink-0 rounded-full bg-warn-fill px-1.5 py-0.5 text-[10px] font-medium text-white">{t("conversation.activity.recoveredAfterRetry")}</span>}
-      {compact.fileChange ? <span
-        aria-label={t("conversation.activity.lineChanges", { additions: compact.fileChange.additions, deletions: compact.fileChange.deletions })}
-        className={cn("inline-flex shrink-0 items-center gap-1.5 text-[11px] font-semibold leading-none tabular-nums", !liveTail && !recovered && "ml-auto")}
-      >
-        {compact.fileChange.additions > 0 && <span className="text-ok-text">+{compact.fileChange.additions}</span>}
-        {compact.fileChange.deletions > 0 && <span className="text-error-text">-{compact.fileChange.deletions}</span>}
-        {compact.fileChange.truncated && <span className="text-muted" title={t("conversation.activity.diffTruncated")}>…</span>}
-      </span> : null}
-      {duration && <span aria-hidden="true" className="shrink-0 font-mono text-ui-micro tabular-nums text-muted">{duration}</span>}
-      {hasDetails && <ChevronRight size={12} aria-hidden className={cn(styles.chevron, "shrink-0 transition-transform", expanded && "rotate-90")} />}
-    </button>
+    <div className="flex min-w-0 items-center gap-2">
+      <button type="button" disabled={!hasDetails} aria-expanded={hasDetails ? expanded : undefined} onClick={() => hasDetails && setExpanded((value) => !value)} className={cn(styles.toolButton, "flex min-h-primary max-w-full items-center gap-2 rounded-input py-2 text-left text-ui-label text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default sm:min-h-control")}>
+        {running ? <span aria-hidden className={cn(styles.liveBeacon, "bg-accent")} /> : block.status === "error" ? <span className="relative z-[1] flex h-3.5 w-3.5 shrink-0 items-center justify-center bg-bg"><CircleX size={14} aria-hidden className="shrink-0 text-error-text" /></span> : <span className="relative z-[1] flex h-3.5 w-3.5 shrink-0 items-center justify-center bg-bg"><ActivityCategoryIcon block={block} className="text-muted" /></span>}
+        <span className="min-w-0 flex-1"><span className={cn("block max-w-[52ch] truncate", running && styles.liveShimmerText)} title={compact.title}>{compact.title}</span></span>
+        {backgroundStatus && <span className={cn("shrink-0 rounded-input bg-surface-2 px-1.5 py-0.5 text-ui-micro", run && isActiveExecution(run) ? "text-accent" : "text-muted")}>{backgroundStatus}</span>}
+        {secondary && !backgroundStatus && <span className={cn("min-w-0 truncate text-right text-muted", streamingTail ? "hidden flex-1 font-mono text-ui-micro sm:block" : "max-w-[40%] text-xs font-normal")}>{secondary}</span>}
+        {recovered && <span className="shrink-0 rounded-full bg-warn-fill px-1.5 py-0.5 text-[10px] font-medium text-white">{t("conversation.activity.recoveredAfterRetry")}</span>}
+        {compact.fileChange ? <span
+          aria-label={t("conversation.activity.lineChanges", { additions: compact.fileChange.additions, deletions: compact.fileChange.deletions })}
+          className={cn("inline-flex shrink-0 items-center gap-1.5 text-[11px] font-semibold leading-none tabular-nums", !liveTail && !recovered && "ml-auto")}
+        >
+          {compact.fileChange.additions > 0 && <span className="text-ok-text">+{compact.fileChange.additions}</span>}
+          {compact.fileChange.deletions > 0 && <span className="text-error-text">-{compact.fileChange.deletions}</span>}
+          {compact.fileChange.truncated && <span className="text-muted" title={t("conversation.activity.diffTruncated")}>…</span>}
+        </span> : null}
+        {duration && <span aria-hidden="true" className="shrink-0 font-mono text-ui-micro tabular-nums text-muted">{duration}</span>}
+        {hasDetails && <ChevronRight size={12} aria-hidden className={cn(styles.chevron, "shrink-0 transition-transform", expanded && "rotate-90")} />}
+      </button>
+      {background && <button type="button" onClick={background.open} className="shrink-0 rounded-input px-1.5 py-1 text-ui-caption text-accent hover:underline">{t("conversation.background.viewExecution")}</button>}
+    </div>
     {showsProgress && <ToolProgressLayer display={progressDisplay} settled={!running} />}
     {expanded && hasDetails && details && <div className={cn(styles.details, "space-y-2 pb-2 pl-6 text-xs")}>
       {(filePath || errorSummary || recovered) && <div className="flex flex-wrap items-center gap-2">
