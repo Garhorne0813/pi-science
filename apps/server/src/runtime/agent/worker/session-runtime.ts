@@ -57,7 +57,6 @@ import {
 import { AgentCoreEventAdapter } from "../agent-event-adapter.js";
 import { promptOperationId, userPrompt } from "../agent-message.js";
 import { BackgroundExecutions } from "./background-executions.js";
-import { todoStateAddress } from "./todo-tool.js";
 import { REQUEST_RESEARCH_PLAN, researchPlanAddress } from "./research-plan-state.js";
 import { InteractionBridge } from "./interaction-bridge.js";
 import type { RequestEnvironment } from "./environment-bridge.js";
@@ -463,12 +462,7 @@ export class SessionRuntime {
             const plan = (await session.getValue(researchPlanAddress(runId), requestContext))
               ?.value;
             if (plan?.status === "approved") {
-              const state = (await session.getValue(todoStateAddress("main"), requestContext))
-                ?.value?.state;
-              const open = state?.tasks.filter(
-                (task) =>
-                  task.planId === plan.planId && ["pending", "in_progress"].includes(task.status),
-              );
+              const open = await registry.openResearchPlanTasks(plan.planId, requestContext);
               if (open?.length)
                 return {
                   messages: references,
@@ -1274,7 +1268,8 @@ export class SessionRuntime {
     const decoded = decodeNotification(type, params);
     if (!decoded.ok) return decoded.result;
     params = decoded.value.params;
-    if (type === "subagent_response") return this.capabilities.subagents.respond(params) ?? { success: false };
+    if (type === "subagent_response")
+      return this.capabilities.subagents.respond(params) ?? { success: false };
     return this.interactions.notify(type, params);
   }
 
@@ -1350,7 +1345,7 @@ export class SessionRuntime {
     }
   }
 
-  private async ensureMcp(): Promise<void> {
+  private async prepareCapabilities(): Promise<void> {
     await this.capabilities.prepare({
       harness: this.harness,
       lane: this.lane,
@@ -1360,7 +1355,7 @@ export class SessionRuntime {
 
   private async driveWhenReady(operationId: string, resume = false): Promise<void> {
     try {
-      await this.ensureMcp();
+      await this.prepareCapabilities();
       if (this.closed) return;
       const snapshot = await this.resnapshot();
       if (this.closed || snapshot.operation?.id !== operationId) return;

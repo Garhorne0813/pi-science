@@ -32,14 +32,8 @@ export type SessionLifecycleContext = Pick<
 
 type ReloadContext = Pick<
   SessionLifecycleContext,
-  | "live"
-  | "manager"
-  | "notificationHandoffs"
-  | "open"
-  | "stopping"
-  | "stopForReload"
-  | "withMutation"
->;
+  "live" | "notificationHandoffs" | "open" | "stopping" | "stopForReload" | "withMutation"
+> & { manager: Pick<SessionLifecycleContext["manager"], "hasActiveTasks"> };
 
 function rememberNotificationHandoff(
   context: Pick<SessionLifecycleContext, "notificationHandoffs">,
@@ -102,7 +96,7 @@ export async function finishPendingReload(context: ReloadContext, item: Live): P
 }
 
 export async function reloadConfiguration(
-  context: Pick<SessionLifecycleContext, "live" | "opening" | "stopForReload">,
+  context: ReloadContext & Pick<SessionLifecycleContext, "opening">,
   cwd?: string,
 ): Promise<void> {
   const prefix = cwd === undefined ? undefined : workspaceIdentity(cwd) + "\0";

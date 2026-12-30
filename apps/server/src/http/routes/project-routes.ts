@@ -44,7 +44,10 @@ export function registerProjectRoutes(
         if (req.method === "GET") {
           return {
             review: scienceReviewView(
-              await readScienceReview(scienceReview, params.cwd, params.session_id, { turnId, messageId }),
+              await readScienceReview(scienceReview, params.cwd, params.session_id, {
+                turnId,
+                messageId,
+              }),
             ),
           };
         }

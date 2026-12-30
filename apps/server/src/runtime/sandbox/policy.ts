@@ -5,7 +5,13 @@ import { canonicalDirectory, identifyPolicy, type SandboxPolicy } from "./policy
 import { scanSandboxPaths } from "./filesystem-scan.js";
 import { runtimeReadPolicy, runtimeReadPolicyId } from "./read-grants.js";
 
-export { canonicalDirectory, identifyPolicy, isSensitiveWorkspaceName, isWithin, type SandboxPolicy } from "./policy-primitives.js";
+export {
+  canonicalDirectory,
+  identifyPolicy,
+  isSensitiveWorkspaceName,
+  isWithin,
+  type SandboxPolicy,
+} from "./policy-primitives.js";
 import { applySandboxProfile, type SandboxProfile } from "./profiles.js";
 
 export async function workspacePolicy(

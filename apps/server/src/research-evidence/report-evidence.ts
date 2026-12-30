@@ -8,7 +8,10 @@ import type { ExecutionRepository } from "../runtime/executions/execution-reposi
 export async function readReportEvidence(
   cwd: string,
   {
-    sessionId, text, operationId, reportTimestamp,
+    sessionId,
+    text,
+    operationId,
+    reportTimestamp,
   }: { sessionId: string; text: string; operationId?: string; reportTimestamp?: string | null },
   executions: Pick<ExecutionRepository, "list">,
 ) {
@@ -17,14 +20,15 @@ export async function readReportEvidence(
     : undefined;
   return {
     citations,
-    executions: reportTimestamp === null ||
+    executions:
+      reportTimestamp === null ||
       (reportTimestamp !== undefined && !Number.isFinite(Date.parse(reportTimestamp)))
-      ? []
-      : await executions.list(cwd, {
-        session_id: sessionId,
-        ...(operationId ? { operation_id: operationId } : {}),
-        ...(reportTimestamp ? { ended_before: new Date(reportTimestamp).toISOString() } : {}),
-        limit: 20,
-      }),
+        ? []
+        : await executions.list(cwd, {
+            session_id: sessionId,
+            ...(operationId ? { operation_id: operationId } : {}),
+            ...(reportTimestamp ? { ended_before: new Date(reportTimestamp).toISOString() } : {}),
+            limit: 20,
+          }),
   };
 }

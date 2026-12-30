@@ -29,7 +29,6 @@ import {
   createAssistantMessageEventStream,
   getSystemMessageText,
   normalizeContext,
-  Type,
   type AssistantMessage,
 } from "@earendil-works/pi-ai";
 import type { AgentRuntimeStartOptions } from "./protocol.js";

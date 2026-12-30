@@ -185,7 +185,11 @@ interface ReviewSubmission {
   cwd: string;
   skip(): Promise<MemorySkip>;
   read(messageId: string): Promise<MemoryRun | null>;
-  enqueue(report: { id: string; role: string; text: string }, evidence: string, executionIds: string[]): Promise<MemoryRun>;
+  enqueue(
+    report: { id: string; role: string; text: string },
+    evidence: string,
+    executionIds: string[],
+  ): Promise<MemoryRun>;
 }
 
 export interface ScienceReviewDependencies {
@@ -238,9 +242,7 @@ export async function readScienceReview(
   target: ReviewTarget,
 ) {
   const { submission, message } = await findReport(review, cwd, sessionId, target);
-  return message
-    ? submission.read(message.id)
-    : null;
+  return message ? submission.read(message.id) : null;
 }
 
 export async function queueScienceReview(
@@ -254,8 +256,7 @@ export async function queueScienceReview(
     .map((part) => (typeof part.text === "string" ? part.text : ""))
     .join("\n")
     .trim();
-  if (!message || !text || (!target.manual && !isReportTurn(text)))
-    return submission.skip();
+  if (!message || !text || (!target.manual && !isReportTurn(text))) return submission.skip();
   const report = excerpt(text, REPORT_LIMIT);
   const evidence = await buildScienceEvidence(
     submission.cwd,

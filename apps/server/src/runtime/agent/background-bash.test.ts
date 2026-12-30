@@ -38,12 +38,9 @@ it.skipIf(process.platform === "win32").each(modes)(
     vi.stubEnv("PI_SCIENCE_EXECUTION_MODE", mode);
     const store = new SqliteStateStore({ path: join(root, "state.sqlite") });
     const executions = new ExecutionRepository(store);
-    const jobs = new JobCoordinator(
-      { environment: async () => ({ PATH: "/usr/bin:/bin" }) },
-      {},
-      executions,
-      new JobRepository(store),
-    );
+    const jobs = new JobCoordinator(new JobRepository(store), {
+      resolveExecutionEnvironment: async () => ({ variables: { PATH: "/usr/bin:/bin" } }),
+    });
     const events = new ConversationEventHub();
     const publish = vi.spyOn(events, "publish").mockResolvedValue();
     const env = new NodeExecutionEnv({ cwd });

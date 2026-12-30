@@ -2,7 +2,13 @@ import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import type { AgentSessionRegistry } from "../runtime/agent/agent-session-registry.js";
 import type { ConversationEventHub } from "../runtime/events/conversation-event-hub.js";
-import { viewers, inputKind, inputLimitMiB, isSnapshotReadableText, type ScienceKind } from "@pi-science/contracts/viewers";
+import {
+  viewers,
+  inputKind,
+  inputLimitMiB,
+  isSnapshotReadableText,
+  type ScienceKind,
+} from "@pi-science/contracts/viewers";
 import { command, compileWorkbench } from "./workbench-compiler.js";
 import {
   residueMapSchema,
@@ -210,14 +216,24 @@ export class WorkbenchService {
       const { workbench_id, revision, path, sha256, offset } = action.input;
       // Only text-based scientific inputs; do not expose binary or unbounded content.
       if (!isSnapshotReadableText(path))
-        throw new WorkbenchError("snapshot_text", undefined, undefined, "Snapshot is not a supported text input");
+        throw new WorkbenchError(
+          "snapshot_text",
+          undefined,
+          undefined,
+          "Snapshot is not a supported text input",
+        );
       const authorized = await this.db.get<{ path: string }>(
         "SELECT i.path FROM workbench_snapshot_inputs i JOIN scientific_workbenches b ON b.project_id=i.project_id AND b.id=i.board_id WHERE i.project_id=? AND i.board_id=? AND i.revision=? AND i.path=? AND i.sha256=?",
         [projectId, workbench_id, revision, path, sha256],
       );
       if (!authorized)
-        throw new WorkbenchError("snapshot_unauthorized", undefined, undefined, "Snapshot is not authorized for this revision");
-      const file = await resolveSnapshot(cwd, path, sha256);
+        throw new WorkbenchError(
+          "snapshot_unauthorized",
+          undefined,
+          undefined,
+          "Snapshot is not authorized for this revision",
+        );
+      const file = await resolveSnapshot(cwd, { path, sha256 });
       try {
         if (offset > file.size) throw new WorkbenchError("range");
         const buffer = Buffer.alloc(Math.min(32_768, file.size - offset));
@@ -237,7 +253,12 @@ export class WorkbenchService {
             buffer.subarray(0, end),
           );
         } catch {
-          throw new WorkbenchError("snapshot_text", undefined, undefined, "Snapshot is not valid UTF-8 text");
+          throw new WorkbenchError(
+            "snapshot_text",
+            undefined,
+            undefined,
+            "Snapshot is not valid UTF-8 text",
+          );
         }
         if (end === 0 && offset < file.size)
           throw new WorkbenchError("snapshot_text", undefined, undefined, "Invalid text offset");
@@ -295,7 +316,9 @@ export class WorkbenchService {
       }
       const previous = await this.get(projectId, id);
       if ((previous?.revision ?? 0) !== expected_revision)
-        throw new WorkbenchError("revision_conflict", undefined, { revision: previous?.revision ?? 0 });
+        throw new WorkbenchError("revision_conflict", undefined, {
+          revision: previous?.revision ?? 0,
+        });
       const parsed = workbenchSchema.safeParse(compile(previous));
       if (!parsed.success) throw new WorkbenchError("invalid");
       const spec = parsed.data;
@@ -337,8 +360,11 @@ export class WorkbenchService {
             {
               const file =
                 p.mapping.binding === "artifact"
-                  ? await resolveArtifactContent(cwd, { path: p.mapping.path, sha256: p.mapping.sha256 })
-                  : await resolveSnapshot(cwd, p.mapping.path, p.mapping.sha256);
+                  ? await resolveArtifactContent(cwd, {
+                      path: p.mapping.path,
+                      sha256: p.mapping.sha256,
+                    })
+                  : await resolveSnapshot(cwd, { path: p.mapping.path, sha256: p.mapping.sha256 });
               try {
                 if (file.size > inputLimitMiB.mapping * 1024 * 1024)
                   throw new Error("Mapping exceeds size limit");
@@ -355,8 +381,7 @@ export class WorkbenchService {
       } catch (error) {
         if (error instanceof InputTooLarge)
           throw new WorkbenchError("input_too_large", error.message);
-        if (error instanceof InputPending)
-          throw new WorkbenchError("input_pending", error.message);
+        if (error instanceof InputPending) throw new WorkbenchError("input_pending", error.message);
         if (error instanceof InputChanged) throw new WorkbenchError("input_changed");
         throw new WorkbenchError("input_unavailable", undefined, validating);
       }

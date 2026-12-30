@@ -258,7 +258,10 @@ function registerRoutes(app: FastifyInstance): void {
       try {
         // The path labels the manifest. Verify the immutable bytes with no
         // fallback to a file that happens to occupy the same workspace path.
-        const snapshot = await resolveSnapshot(cwd, item.path, item.sha256.toLowerCase());
+        const snapshot = await resolveSnapshot(cwd, {
+          path: item.path,
+          sha256: item.sha256.toLowerCase(),
+        });
         await snapshot.handle.close();
         verification = {
           status: "passed",

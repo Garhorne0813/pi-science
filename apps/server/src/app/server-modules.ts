@@ -238,7 +238,13 @@ export function createServerModules(
           }),
         read: (messageId) => memory.command(bound.context, "run.scienceReview", { messageId }),
         enqueue: (report, evidence, executionIds) =>
-          memoryBackground.enqueueScienceReview(bound.context, bound.cwd, report, evidence, executionIds),
+          memoryBackground.enqueueScienceReview(
+            bound.context,
+            bound.cwd,
+            report,
+            evidence,
+            executionIds,
+          ),
       };
     },
   };

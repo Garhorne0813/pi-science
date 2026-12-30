@@ -101,12 +101,11 @@ describe("Pi-Science notebook extension", () => {
 
     const ctx = { cwd: "/workspace", sessionId: "session-1" };
 
-    const read = await tool("notebook_read")
-      .execute(
-        { path: "analysis/demo.ipynb", include_outputs: false },
+    const read = await tool("notebook_read").execute(
+      { path: "analysis/demo.ipynb", include_outputs: false },
 
-        ctx,
-      );
+      ctx,
+    );
     expect(read.details).toMatchObject({ path: "analysis/demo.ipynb", sha256: "a".repeat(64) });
     expect(read.details.cells).toHaveLength(2);
 
@@ -122,12 +121,11 @@ describe("Pi-Science notebook extension", () => {
     expect(edit.content[0].text).toContain("New revision");
 
     const onUpdate = vi.fn();
-    const run = await tool("notebook_run")
-      .execute(
-        { path: "analysis/demo.ipynb", cell_ids: ["c1", "c2"] },
+    const run = await tool("notebook_run").execute(
+      { path: "analysis/demo.ipynb", cell_ids: ["c1", "c2"] },
 
-        { ...ctx, onUpdate },
-      );
+      { ...ctx, onUpdate },
+    );
     expect(run.content[0].text).toContain("Ran 2/2 cell(s)");
     expect(onUpdate.mock.calls.map(([update]) => update)).toEqual(
       [1, 2].map((current) => ({
@@ -246,12 +244,11 @@ describe("Pi-Science notebook extension", () => {
         }),
       );
       const onUpdate = vi.fn();
-      await tool("notebook_run")
-        .execute(
-          { path: "test.ipynb", cell_ids: ["c1", "c2"], continue_on_error: continueOnError },
+      await tool("notebook_run").execute(
+        { path: "test.ipynb", cell_ids: ["c1", "c2"], continue_on_error: continueOnError },
 
-          { cwd: "/workspace", onUpdate },
-        );
+        { cwd: "/workspace", onUpdate },
+      );
       expect(
         onUpdate.mock.calls.map(([update]) => [
           update.details.progress.current,
@@ -327,10 +324,12 @@ describe("Pi-Science notebook extension", () => {
       ),
     );
 
-    const result = await tool("notebook_read")
-      .execute({ path: "analysis/demo.ipynb" }, {
+    const result = await tool("notebook_read").execute(
+      { path: "analysis/demo.ipynb" },
+      {
         cwd: "/workspace",
-      });
+      },
+    );
 
     expect(result).toMatchObject({ isError: true });
     expect(result.content[0].text).toContain("control-plane authentication required");
@@ -399,10 +398,12 @@ describe("Pi-Science notebook extension", () => {
       }),
     );
 
-    await tool("notebook_run")
-      .execute({ path: "analysis/demo.ipynb", cell_ids: ["c1"] }, {
+    await tool("notebook_run").execute(
+      { path: "analysis/demo.ipynb", cell_ids: ["c1"] },
+      {
         cwd: "/workspace",
-      });
+      },
+    );
 
     const outputRequest = calls.find((call) => call.url.includes("/api/notebooks/output"));
     const body = JSON.parse(String(outputRequest?.init.body));
@@ -464,10 +465,12 @@ describe("Pi-Science notebook extension", () => {
       }),
     );
 
-    const result = await tool("notebook_run")
-      .execute({ path: "analysis/demo.ipynb", cell_ids: ["c1"] }, {
+    const result = await tool("notebook_run").execute(
+      { path: "analysis/demo.ipynb", cell_ids: ["c1"] },
+      {
         cwd: "/workspace",
-      });
+      },
+    );
 
     expect(result.content[0].text).toContain("Notebook output was not fully persisted");
     expect(result.details.results).toMatchObject([

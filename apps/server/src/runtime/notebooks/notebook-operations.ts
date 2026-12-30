@@ -184,8 +184,11 @@ function truncate(value: string, limit: number): string {
   return value.length <= limit ? value : `${value.slice(0, limit)}\n… [truncated]`;
 }
 
-function buildToolResult(message: string, details: Record<string, unknown>) {
-  return { content: [{ type: "text" as const, text: message }], details };
+function buildToolResult(
+  message: string,
+  details: Record<string, unknown>,
+): { content: [{ type: "text"; text: string }]; details: Record<string, unknown> } {
+  return { content: [{ type: "text", text: message }], details };
 }
 
 function errorToolResult(error: unknown) {

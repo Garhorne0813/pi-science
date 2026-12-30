@@ -12,10 +12,7 @@ import {
 import { ownerProcessIdentity } from "../jobs/job-lease-manager.js";
 import { authorizeKernelPolicy } from "../sandbox/kernel-authorization.js";
 import { isWithin } from "../sandbox/policy.js";
-import {
-  notebookApiRequest,
-  runWorkspaceNotebookCells,
-} from "../notebooks/notebook-operations.js";
+import { notebookApiRequest, runWorkspaceNotebookCells } from "../notebooks/notebook-operations.js";
 import { withWorkspaceAdmission } from "../workspace/workspace-lifecycle.js";
 import {
   artifactPublishErrorLimit,

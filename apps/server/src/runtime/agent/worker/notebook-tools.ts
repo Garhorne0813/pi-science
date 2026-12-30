@@ -1,6 +1,9 @@
 import type { AgentHarnessTool, NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
 import { withTaskDescription } from "./task-description.js";
-import { notebookOperations, runWorkspaceNotebookCells } from "../../notebooks/notebook-operations.js";
+import {
+  notebookOperations,
+  runWorkspaceNotebookCells,
+} from "../../notebooks/notebook-operations.js";
 import { realpath, lstat } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
 import { isWithin } from "../../sandbox/policy.js";
@@ -170,9 +173,16 @@ export function notebookHarnessTools(
           sharedSessionKernel: !background && !!onExecutionReady,
           onBatchReady: () => onExecutionReady?.(invocation.invocationId),
         };
-        const result = tool.name === "notebook_run"
-          ? await runWorkspaceNotebookCells(toolCallId, params, context.abortSignal, onUpdate, notebookContext)
-          : await tool.execute(params, { ...notebookContext, signal: context.abortSignal });
+        const result =
+          tool.name === "notebook_run"
+            ? await runWorkspaceNotebookCells(
+                toolCallId,
+                params,
+                context.abortSignal,
+                onUpdate,
+                notebookContext,
+              )
+            : await tool.execute(params, { ...notebookContext, signal: context.abortSignal });
         return { ...result, details: result.details };
       },
     };

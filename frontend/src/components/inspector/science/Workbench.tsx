@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffectEvent, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffectEvent, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -33,6 +33,7 @@ import { scienceKind } from "@pi-science/contracts/viewers";
 import {
   panelSchema,
   type Panel,
+  type Workbench,
 } from "@pi-science/contracts/workbench";
 import type { Inspector } from "@/types/thread";
 
@@ -149,7 +150,7 @@ export default function ScientificWorkbench({
   const updateObserved = useCallback(() => setObservationSerial((n) => n + 1), []);
   const [refreshKey, setRefreshKey] = useState(0);
   const {
-    board, copyFrom, list, error, setError, saving, busy, canSave, saveDraft,
+    board, copyFrom, pageHidden, list, error, setError, saving, busy, canSave, saveDraft,
     dirty, dirtyRef, operation, processed, markDirty, changed, setChanged,
     conflict, setConflict, latestRevision, onTableMismatch, edit, reset, open, remove, copy,
   } = useWorkbenchDraft({
@@ -249,7 +250,7 @@ export default function ScientificWorkbench({
     if (busy || operation.current || processed.current === data.token) return;
     processed.current = data.token;
     addFromPreview();
-  }, [data.token, busy]);
+  }, [data.token, busy, operation, processed]);
   const [maximized, setMaximized] = useState("");
   const [hiddenPanels, setHiddenPanels] = useState<Set<string>>(() => new Set());
   const [settingsOpen, setSettingsOpen] = useState(false);

@@ -45,7 +45,7 @@ import { questionnaireHarnessTool } from "./questionnaire-tool.js";
 import { sandboxBashTool } from "./sandbox-bash.js";
 import { SubagentBridge, subagentControlTool, subagentHarnessTool } from "./subagent-tool.js";
 import type { RuntimeEvent } from "../agent-runtime-types.js";
-import { todoHarnessTool } from "./todo-tool.js";
+import { todoHarnessTool, todoStateAddress } from "./todo-tool.js";
 import { workerToolAccess, type WorkerTool } from "./tool-access.js";
 import { workbenchTools } from "./workbench-tools.js";
 import { discoveryBackendAvailable } from "./workspace-discovery-contract.js";
@@ -138,10 +138,12 @@ export async function createCapabilityRegistry({
           mcpClock,
           delegatedAgent ? access.authorize : undefined,
           access.register,
-          sandboxHostAccess ? async () => {
-            const { workspaceKey, revision } = await readHostGrants(cwd);
-            return JSON.stringify([workspaceKey, revision]);
-          } : undefined,
+          sandboxHostAccess
+            ? async () => {
+                const { workspaceKey, revision } = await readHostGrants(cwd);
+                return JSON.stringify([workspaceKey, revision]);
+              }
+            : undefined,
         )
       : undefined;
   await mcp?.seedDiscovery(hasLaneConfiguration);
@@ -224,38 +226,66 @@ export async function createCapabilityRegistry({
       },
       {
         tools: [
-          localExecutionTool(sandboxBashTool(
-            identity,
-            environment,
-            currentSkillDirectories,
-            executions,
-            requestEnvironment
-              ? {
-                  request: requestEnvironment,
-                  confirm: interactions.confirmPermission.bind(interactions),
-                }
-              : undefined,
-            interactions,
-            backgroundBash,
-            backgroundExecutions?.ready,
-          )),
+          localExecutionTool(
+            sandboxBashTool(
+              identity,
+              environment,
+              currentSkillDirectories,
+              executions,
+              requestEnvironment
+                ? {
+                    request: requestEnvironment,
+                    confirm: interactions.confirmPermission.bind(interactions),
+                  }
+                : undefined,
+              interactions,
+              backgroundBash,
+              backgroundExecutions?.ready,
+            ),
+          ),
         ],
       },
       { tools: backgroundBash ? [executionControlTool(backgroundBash)] : [], restoreOrder: 3 },
       {
         tools: [
-          workspaceFileTool(createEditTool(), cwd, skillPaths, workspaceSessionId, undefined, { sessionId, getExecutions: executions }),
-          workspaceFileTool(createWriteTool(), cwd, skillPaths, workspaceSessionId, undefined, { sessionId, getExecutions: executions }),
+          workspaceFileTool(createEditTool(), cwd, skillPaths, workspaceSessionId, undefined, {
+            sessionId,
+            getExecutions: executions,
+          }),
+          workspaceFileTool(createWriteTool(), cwd, skillPaths, workspaceSessionId, undefined, {
+            sessionId,
+            getExecutions: executions,
+          }),
           todoHarnessTool(session),
         ],
       },
-      { tools: interactive && unrestricted ? [researchPlanTool(session, interactions)] : [], restoreOrder: 6 },
+      {
+        tools: interactive && unrestricted ? [researchPlanTool(session, interactions)] : [],
+        restoreOrder: 6,
+      },
       { tools: [subagentControlTool(subagents)] },
       { tools: [subagentHarnessTool(subagents)], budgeted: true },
       { tools: backgroundExecutions ? [backgroundExecutions.controlTool()] : [] },
-      { tools: notebookHarnessTools(cwd, sessionId, identity, interactions, backgroundBash, backgroundExecutions?.ready).map((tool) => tool.name === "notebook_run" ? localExecutionTool(tool) : budgets.wrap(tool)) },
+      {
+        tools: notebookHarnessTools(
+          cwd,
+          sessionId,
+          identity,
+          interactions,
+          backgroundBash,
+          backgroundExecutions?.ready,
+        ).map((tool) =>
+          tool.name === "notebook_run" ? localExecutionTool(tool) : budgets.wrap(tool),
+        ),
+      },
       { tools: [questionnaireHarnessTool(interactions)] },
-      { tools: interactive && sandboxHostAccess && unrestricted && !parentSessionId ? [...hostAccessTools(cwd, interactions), networkAccessTool(interactions)] : [], restoreOrder: 2 },
+      {
+        tools:
+          interactive && sandboxHostAccess && unrestricted && !parentSessionId
+            ? [...hostAccessTools(cwd, interactions), networkAccessTool(interactions)]
+            : [],
+        restoreOrder: 2,
+      },
       {
         tools: unrestricted
           ? [
@@ -296,6 +326,12 @@ export async function createCapabilityRegistry({
       status: () => mcp?.status() ?? { mcpDiagnostics: [], approvalBoundProcesses: 0 },
       executionScope: identity.executionScope ?? "workspace",
       memoryInstructions: (proactivePrompt?: string) => memory?.instructions(proactivePrompt),
+      async openResearchPlanTasks(planId: string, context: Context) {
+        const state = (await session.getValue(todoStateAddress("main"), context))?.value?.state;
+        return state?.tasks.filter(
+          (task) => task.planId === planId && ["pending", "in_progress"].includes(task.status),
+        );
+      },
       async transformContext(messages: AgentMessage[], context: Context) {
         let references = memory ? await memory.references(messages) : messages;
         const configuration = (await session.getValue(laneConfig("main"), context))?.value;
