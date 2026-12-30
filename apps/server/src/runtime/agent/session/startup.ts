@@ -45,6 +45,7 @@ export type SessionStartupContext = Pick<
   | "open"
   | "recover"
   | "recoveryAttempts"
+  | "recoveryTimers"
   | "registry"
   | "repository"
   | "scheduleWatchdog"
@@ -132,6 +133,45 @@ export async function createAdmitted(
   } catch (error) {
     return { error: String(error), code: "spawn_failed" };
   }
+}
+
+async function recoverAfterExit(
+  context: SessionStartupContext,
+  item: Live,
+  retryMs = 1_000,
+): Promise<void> {
+  const { runtime } = item;
+  const key = identity(runtime.cwd, runtime.sessionId);
+  await runtime.waitForExecutionAdmissions();
+  if (context.stopping || item.suppressRecovery || context.live.has(key)) return;
+  let pending: boolean;
+  try {
+    pending = Boolean(
+      item.expectedOperationId ||
+        runtime.hasActiveExecutions ||
+        runtime.hasReadyExecutionNotifications ||
+        runtime.hasRecoveringExecutionNotifications ||
+        (await context.executions.pendingBackgroundNotifications(runtime.cwd, runtime.sessionId))
+          .length,
+    );
+  } catch (error) {
+    if (
+      context.stopping ||
+      item.suppressRecovery ||
+      context.live.has(key) ||
+      context.recoveryTimers.has(key)
+    )
+      return;
+    console.warn("Could not check background work after worker exit", error);
+    const timer = setTimeout(() => {
+      context.recoveryTimers.delete(key);
+      void recoverAfterExit(context, item, Math.min(retryMs * 2, 15_000));
+    }, retryMs);
+    timer.unref();
+    context.recoveryTimers.set(key, timer);
+    return;
+  }
+  if (pending) await context.recover(item);
 }
 
 export async function attach(
@@ -232,24 +272,7 @@ export async function attach(
       )
         context.events.expectExit(runtime);
       queueMicrotask(() => {
-        void (async () => {
-          await runtime.waitForExecutionAdmissions();
-          if (item.suppressRecovery || context.stopping) return;
-          const pending =
-            item.expectedOperationId ||
-            runtime.hasActiveExecutions ||
-            runtime.hasReadyExecutionNotifications ||
-            runtime.hasRecoveringExecutionNotifications ||
-            (
-              await context.executions.pendingBackgroundNotifications(
-                runtime.cwd,
-                runtime.sessionId,
-              )
-            ).length;
-          if (pending) await context.recover(item);
-        })().catch((error) =>
-          console.warn("Could not check background work after worker exit", error),
-        );
+        void recoverAfterExit(context, item);
       });
     },
   });
@@ -287,7 +310,11 @@ export async function attach(
     const activated = await runtime.sendCommand("activate");
     if (!activated.success) throw new Error(String(activated.error));
     item.idlePhase = "ready";
-    context.notificationHandoffs.delete(identity(runtime.cwd, runtime.sessionId));
+    const sessionKey = identity(runtime.cwd, runtime.sessionId);
+    const recoveryTimer = context.recoveryTimers.get(sessionKey);
+    if (recoveryTimer) clearTimeout(recoveryTimer);
+    context.recoveryTimers.delete(sessionKey);
+    context.notificationHandoffs.delete(sessionKey);
     context.scheduleWatchdog(item);
   } catch (error) {
     item.suppressRecovery = true;

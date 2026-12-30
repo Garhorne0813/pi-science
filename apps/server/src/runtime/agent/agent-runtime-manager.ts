@@ -319,6 +319,7 @@ export class AgentRuntimeManager {
         dispatchDrain.isBusy() ||
         (!runtime.isClosed &&
           (runtime.hasActiveExecutions ||
+            runtime.hasRecoveringExecutionNotifications ||
             (includeNotifications && runtime.hasReadyExecutionNotifications))) ||
         (runtime.isClosed && this.dispatchDrains.has(runtime)),
     });
@@ -385,7 +386,6 @@ export class AgentRuntimeManager {
         (Array.isArray(data.queues) && data.queues.length > 0) ||
         data.pendingInteraction ||
         this.hasActiveTasks(runtime) ||
-        runtime.hasRecoveringExecutionNotifications ||
         beforeShutdown?.() === false
       )
         return;

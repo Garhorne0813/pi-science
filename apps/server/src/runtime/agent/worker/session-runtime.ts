@@ -1521,11 +1521,7 @@ export class SessionRuntime {
       // A foreground wait can expire while its run is being aborted, leaving
       // no successful detach response for the worker-side tracker.
       if (this.foregroundWaitRuns.delete(operationId))
-        await this.backgroundExecutions
-          ?.reconcileManagedNotifications(operationId)
-          .catch((error) =>
-            console.warn("Could not reconcile managed executions after the agent run", error),
-          );
+        this.backgroundExecutions?.scheduleManagedReconciliation();
     }
   }
 

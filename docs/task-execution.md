@@ -130,8 +130,9 @@ A detached Bash or Notebook execution can keep running after the current
 conversation turn finishes. The user can continue sending messages while it runs.
 For managed executions, an expired foreground wait is recovered from the
 execution record even if the worker exits before sending a detach request.
-Temporary observation failures switch to slower retries without keeping the
-session busy.
+Temporary observation and reconciliation failures are retried without keeping
+the session busy. A pending retry defers configuration reload and idle
+retirement until the worker can resume tracking or deliver the result.
 When the execution finishes, the Agent receives a completion message in the owning
 conversation. An active run picks up the message at its next follow-up boundary.
 An idle conversation starts a new assistant turn. The Agent can collect the result

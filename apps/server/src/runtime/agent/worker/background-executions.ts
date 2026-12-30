@@ -86,6 +86,9 @@ export class BackgroundExecutions {
     { controller: AbortController; finished: Promise<void> }
   >();
   private readonly retryingManaged = new Set<string>();
+  private readonly reconciliationAbort = new AbortController();
+  private reconciliation?: Promise<void>;
+  private reconciliationRequested = false;
   private readonly notifications = new Map<string, Task>();
   private readonly deferred = new Set<string>();
   private closed = false;
@@ -117,11 +120,12 @@ export class BackgroundExecutions {
   }
 
   private publishActivity(): void {
+    const recovering = this.retryingManaged.size > 0 || this.reconciliation !== undefined;
     this.activity(
       this.executing,
-      this.notifications.size > 0 || this.retryingManaged.size > 0,
+      this.notifications.size > 0 || recovering,
       this.notifications.size > this.deferred.size,
-      this.retryingManaged.size > 0,
+      recovering,
     );
   }
 
@@ -170,48 +174,83 @@ export class BackgroundExecutions {
       if (task?.status === "running" && task.execution_id)
         this.watchManaged(task, task.execution_id);
     }
-    await this.reconcileManagedNotifications();
+    this.scheduleManagedReconciliation();
     this.publishActivity();
   }
 
-  async reconcileManagedNotifications(sourceOperationId?: string): Promise<void> {
-    if (this.closed) return;
-    const due = await this.requestManaged?.({ action: "execution_notifications" });
-    if (due && !Array.isArray(due)) throw new Error("Invalid background notification list");
-    for (const execution of due ?? []) {
-      if (
-        execution.tool &&
-        (!sourceOperationId || execution.source_operation_id === sourceOperationId)
-      )
-        await this.trackManaged(execution.tool, execution, execution.source_operation_id);
-    }
+  scheduleManagedReconciliation(): void {
+    const request = this.requestManaged;
+    if (this.closed || !request) return;
+    this.reconciliationRequested = true;
+    if (this.reconciliation) return;
+
+    const { signal } = this.reconciliationAbort;
+    this.reconciliation = Promise.resolve()
+      .then(async () => {
+        let retryMs = 1_000;
+        while (this.reconciliationRequested && !signal.aborted) {
+          this.reconciliationRequested = false;
+          try {
+            const due = await request({ action: "execution_notifications" }, signal);
+            if (!Array.isArray(due)) throw new Error("Invalid background notification list");
+            for (const execution of due) {
+              signal.throwIfAborted();
+              if (execution.tool)
+                await this.trackManaged(
+                  execution.tool,
+                  execution,
+                  execution.source_operation_id,
+                  signal,
+                );
+            }
+            retryMs = 1_000;
+          } catch (error) {
+            if (signal.aborted) return;
+            this.reconciliationRequested = true;
+            console.warn("Could not reconcile managed executions", error);
+            await delay(retryMs, undefined, { signal, ref: false }).catch(() => undefined);
+            retryMs = Math.min(retryMs * 2, 15_000);
+          }
+        }
+      })
+      .finally(() => {
+        this.reconciliation = undefined;
+        this.publishActivity();
+        if (this.reconciliationRequested) this.scheduleManagedReconciliation();
+      });
+    this.publishActivity();
   }
 
   async trackManaged(
     tool: string,
     result: BackgroundExecutionResult,
     sourceOperationId?: string,
+    signal?: AbortSignal,
   ): Promise<void> {
-    const id = digest(result.execution_id);
-    const existing = await this.load(id);
-    if (existing) {
-      if (existing.status === "running") this.watchManaged(existing, result.execution_id);
-      else if (!existing.notification_pending) await this.acknowledgeManaged(result.execution_id);
-      return;
-    }
-    const task: Task = {
-      task_id: id,
-      tool,
-      execution_id: result.execution_id,
-      source_operation_id: sourceOperationId,
-      status: "running",
-    };
-    await this.save(task);
-    this.watchManaged(task, result.execution_id);
+    const acknowledged = await this.writeNotification(async () => {
+      if (this.closed) return false;
+      const id = digest(result.execution_id);
+      const existing = await this.load(id);
+      if (existing) {
+        if (existing.status === "running") this.watchManaged(existing, result.execution_id);
+        return existing.status !== "running" && !existing.notification_pending;
+      }
+      const task: Task = {
+        task_id: id,
+        tool,
+        execution_id: result.execution_id,
+        source_operation_id: sourceOperationId,
+        status: "running",
+      };
+      await this.save(task);
+      this.watchManaged(task, result.execution_id);
+      return false;
+    });
+    if (acknowledged) await this.acknowledgeManaged(result.execution_id, signal);
   }
 
-  private async acknowledgeManaged(executionId: string): Promise<void> {
-    await this.requestManaged?.({ action: "execution_acknowledge", executionId });
+  private async acknowledgeManaged(executionId: string, signal?: AbortSignal): Promise<void> {
+    await this.requestManaged?.({ action: "execution_acknowledge", executionId }, signal);
   }
 
   async notificationIsPending(id: string): Promise<boolean> {
@@ -551,9 +590,13 @@ export class BackgroundExecutions {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.reconciliationAbort.abort();
     this.cancelAll();
     const pending = [...this.managed.values()];
     for (const { controller } of pending) controller.abort();
-    await Promise.all([...this.active.values(), ...pending].map(({ finished }) => finished));
+    await Promise.all([
+      this.reconciliation,
+      ...[...this.active.values(), ...pending].map(({ finished }) => finished),
+    ]);
   }
 }

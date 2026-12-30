@@ -2105,7 +2105,7 @@ it("approves an exact pip request over Worker IPC and refreshes the next Bash in
 describe("background execution tools", () => {
   it
     .skipIf(process.platform !== "linux" && process.platform !== "darwin")
-    .each(["admission", "idle", "expired wait", "expired abort"] as const)(
+    .each(["admission", "idle", "expired wait", "expired abort", "retry reload"] as const)(
     "restores managed notifications after interruption during %s",
     async (phase) => {
       const positiveWait = phase === "expired wait" || phase === "expired abort";
@@ -2150,11 +2150,30 @@ describe("background execution tools", () => {
         releaseReply = resolve;
       });
       let submissions = 0;
+      let reconciliationFailures = 0;
+      let observerFailures = 0;
       const manager = new AgentRuntimeManager(
         undefined,
         undefined,
         undefined,
         async (workspace, sessionId, operation, signal) => {
+          if (
+            phase === "expired abort" &&
+            atCrashPoint &&
+            operation.action === "execution_notifications" &&
+            reconciliationFailures === 0
+          ) {
+            reconciliationFailures++;
+            throw new Error("Temporary execution reconciliation failure");
+          }
+          if (
+            phase === "retry reload" &&
+            operation.action === "execution_wait" &&
+            observerFailures < 5
+          ) {
+            observerFailures++;
+            throw new Error("Temporary execution observation failure");
+          }
           if (
             positiveWait &&
             (operation.action === "execution_status" || operation.action === "execution_detach")
@@ -2240,7 +2259,24 @@ describe("background execution tools", () => {
         expect(record?.request.completion_notification).toBeUndefined();
         expect(await executions.isForegroundWaiting(cwd, executionId)).toBe(false);
       }
-      if (phase === "idle") {
+      if (phase === "retry reload") {
+        await vi.waitFor(
+          async () => {
+            expect(observerFailures).toBe(5);
+            expect(original.hasRecoveringExecutionNotifications).toBe(true);
+            expect(original.hasActiveExecutions).toBe(false);
+            expect(manager.hasActiveTasks(original)).toBe(true);
+            expect(await original.sendCommand("get_state")).toMatchObject({
+              data: { busy: false },
+            });
+          },
+          { timeout: 22_000 },
+        );
+        // No change to the model revision. A reload should wait for delivery.
+        await service.reloadConfiguration();
+        expect(service.liveRuntime(cwd)).toBe(original);
+        expect(original.isClosed).toBe(false);
+      } else if (phase === "idle") {
         await vi.waitFor(
           async () => {
             expect(await original.sendCommand("get_state")).toMatchObject({
@@ -2253,26 +2289,29 @@ describe("background execution tools", () => {
       } else {
         expect(original.hasActiveExecutions).toBe(false);
       }
-      if (phase === "expired abort") {
-        expect(await original.sendCommand("abort")).toMatchObject({ success: true });
-      } else {
-        original.child.kill("SIGKILL");
-        await vi.waitFor(() => expect(original.isClosed).toBe(true));
+      if (phase !== "retry reload") {
+        if (phase === "expired abort") {
+          expect(await original.sendCommand("abort")).toMatchObject({ success: true });
+        } else {
+          original.child.kill("SIGKILL");
+          await vi.waitFor(() => expect(original.isClosed).toBe(true));
+        }
+        releaseReply();
+        await vi.waitFor(
+          async () => {
+            const replacement = service.liveRuntime(cwd);
+            expect(replacement).not.toBeNull();
+            if (phase === "expired abort") expect(replacement).toBe(original);
+            else expect(replacement).not.toBe(original);
+            expect(await replacement!.sendCommand("get_state")).toMatchObject({
+              data: { busy: false },
+            });
+            expect(replacement!.hasActiveExecutions).toBe(true);
+          },
+          { timeout: 40_000 },
+        );
       }
-      releaseReply();
-      await vi.waitFor(
-        async () => {
-          const replacement = service.liveRuntime(cwd);
-          expect(replacement).not.toBeNull();
-          if (phase === "expired abort") expect(replacement).toBe(original);
-          else expect(replacement).not.toBe(original);
-          expect(await replacement!.sendCommand("get_state")).toMatchObject({
-            data: { busy: false },
-          });
-          expect(replacement!.hasActiveExecutions).toBe(true);
-        },
-        { timeout: 40_000 },
-      );
+      if (phase === "expired abort") expect(reconciliationFailures).toBe(1);
 
       await executions.finish(cwd, executionId, { status: "succeeded", producer: "fixture" });
       await vi.waitFor(
@@ -2281,13 +2320,15 @@ describe("background execution tools", () => {
           expect(JSON.stringify(messages).match(/Recovered execution reported\./g)).toHaveLength(1);
           expect(await executions.pendingBackgroundNotifications(cwd, created.id)).toEqual([]);
         },
-        { timeout: 10_000 },
+        { timeout: phase === "retry reload" ? 25_000 : 10_000 },
       );
+      if (phase === "retry reload")
+        await vi.waitFor(() => expect(original.isClosed).toBe(true), { timeout: 10_000 });
       expect(await executions.list(cwd, { background: true, session_id: created.id })).toHaveLength(
         1,
       );
     },
-    85_000,
+    90_000,
   );
 
   it.each([
