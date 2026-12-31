@@ -1,7 +1,9 @@
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { withFileWriteLock } from "../../storage/persistence.js";
 import { beginWorkspaceExecution } from "../artifacts/workspace-execution-capture.js";
 import { ProcessSupervisor } from "./job-process-supervisor.js";
 
@@ -62,4 +64,40 @@ describe("process supervisor", () => {
       await rm(cwd, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "drains writer registration after cancelling the launcher",
+    async () => {
+      const cwd = await mkdtemp(join(tmpdir(), "workspace-job-cancel-"));
+      const activity = await beginWorkspaceExecution(cwd);
+      const supervisor = new ProcessSupervisor();
+      try {
+        const spawned = await withFileWriteLock(activity.handle.path, async () => {
+          const processHandle = supervisor.spawn(
+            "cancel-job",
+            [process.execPath, "-e", "console.log('started')"],
+            activity.handle,
+            cwd,
+            { ...process.env },
+            5_000,
+          );
+          let settled = false;
+          void processHandle.result.then(() => {
+            settled = true;
+          });
+          const closed = once(processHandle.child, "close");
+          supervisor.terminate("cancel-job");
+          await closed;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(settled).toBe(false);
+          return processHandle;
+        });
+        expect(await spawned.result).toMatchObject({ code: null, stdout: "", timed_out: false });
+      } finally {
+        supervisor.forget("cancel-job");
+        await activity.close();
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
 });
