@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveOpenModel } from "./startup.js";
+import { attach, resolveOpenModel } from "./startup.js";
 
 let home: string;
 beforeEach(async () => {
@@ -77,4 +77,49 @@ describe("resolveOpenModel", () => {
       resolveOpenModel(ref("lab", "retired-model"), null, catalog([])),
     ).resolves.toBeNull();
   });
+});
+
+it("retries a failed durable background-work lookup after worker exit", async () => {
+  const runtime = {
+    cwd: home,
+    sessionId: "recovery-test",
+    on: vi.fn(),
+    sendCommand: vi.fn(async () => ({ success: true, data: { busy: false } })),
+    waitForExecutionAdmissions: vi.fn(async () => {}),
+  } as unknown as Parameters<typeof attach>[2];
+  let onExit!: () => void;
+  const lookup = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("Temporary execution repository failure"))
+    .mockResolvedValue([{ execution_id: "pending" }]);
+  const recover = vi.fn(async () => {});
+  const recoveryTimers = new Map<string, NodeJS.Timeout>();
+  const context = {
+    live: new Map(),
+    notificationHandoffs: new Map(),
+    recoveryTimers,
+    events: {
+      bind: (_cwd: string, _runtime: unknown, options: { onExit: () => void }) => {
+        onExit = options.onExit;
+      },
+    },
+    executions: { pendingBackgroundNotifications: lookup },
+    scheduleWatchdog: vi.fn(),
+    recover,
+  } as unknown as Parameters<typeof attach>[0];
+
+  try {
+    const item = await attach(context, "test-worker", runtime, "provider/model", null, {
+      skills: [],
+      extensions: [],
+    });
+    onExit();
+    await vi.waitFor(() => expect(recover).toHaveBeenCalledExactlyOnceWith(item), {
+      timeout: 5_000,
+    });
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(recoveryTimers.size).toBe(0);
+  } finally {
+    for (const timer of recoveryTimers.values()) clearTimeout(timer);
+  }
 });

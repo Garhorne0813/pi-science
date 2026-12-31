@@ -34,7 +34,10 @@ import { McpExecutionClock } from "./mcp-execution-clock.js";
 import { AgentMemoryClient } from "./memory-tools.js";
 import { requestNetworkAccess } from "./network-approval.js";
 import type { BackgroundExecutions } from "./background-executions.js";
-import type { RequestBackgroundExecution } from "./background-bash-contract.js";
+import {
+  backgroundExecutionResultSchema,
+  type RequestBackgroundExecution,
+} from "./background-bash-contract.js";
 import { executionControlTool } from "./background-bash-tool.js";
 import { hostAccessTools } from "./host-access-tools.js";
 import { networkAccessTool } from "./network-access-tool.js";
@@ -122,9 +125,23 @@ export async function createCapabilityRegistry({
   else await migrateDiscoveryTools(session, discoveryEligible);
 
   const budgets = executionBudgetTools(cwd, options.budgetOperationId, options.budgetNodeId);
-  const localExecutionTool = (tool: WorkerTool) => {
+  const localExecutionTool = (tool: WorkerTool): WorkerTool => {
     const bounded = budgets.wrap(tool);
-    return backgroundExecutions && !backgroundBash ? backgroundExecutions.wrap(bounded) : bounded;
+    if (!backgroundExecutions) return bounded;
+    if (!backgroundBash) return backgroundExecutions.wrap(bounded);
+    return {
+      ...bounded,
+      async execute(...args) {
+        const result = await bounded.execute(...args);
+        if ((result.details as { background?: boolean } | undefined)?.background === true) {
+          const execution = backgroundExecutionResultSchema.parse(result.details);
+          if (execution.status === "pending" || execution.status === "running")
+            await backgroundExecutions.trackManaged(tool.name, execution, args[4].operationId);
+          else await backgroundExecutions.managedResultCollected(execution, args[4].operationId);
+        }
+        return result;
+      },
+    };
   };
   const sandboxHostAccess = operatorExecutionMode() === "required" && sandboxPlatformSupported();
   const access = workerToolAccess(identity, candidateScoped, allowedTools, subagents, budgets);
@@ -245,7 +262,17 @@ export async function createCapabilityRegistry({
           ),
         ],
       },
-      { tools: backgroundBash ? [executionControlTool(backgroundBash)] : [], restoreOrder: 3 },
+      {
+        tools: backgroundBash
+          ? [
+              executionControlTool(
+                backgroundBash,
+                backgroundExecutions?.managedResultCollected.bind(backgroundExecutions),
+              ),
+            ]
+          : [],
+        restoreOrder: 3,
+      },
       {
         tools: [
           workspaceFileTool(createEditTool(), cwd, skillPaths, workspaceSessionId, undefined, {

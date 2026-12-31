@@ -50,13 +50,10 @@ export const backgroundExecutionOperationSchema = z.discriminatedUnion("action",
         .optional(),
     })
     .strict(),
-  z
-    .object({
-      action: z.literal("execution_wait_for_run"),
-      operationId: z.string().min(1).max(256),
-      seen: z.array(executionId).max(100),
-    })
-    .strict(),
+  z.object({ action: z.literal("execution_notifications") }).strict(),
+  z.object({ action: z.literal("execution_acknowledge"), executionId }).strict(),
+  z.object({ action: z.literal("execution_detach"), executionId }).strict(),
+  z.object({ action: z.literal("execution_wait"), executionId }).strict(),
   z.object({ action: z.literal("execution_status"), executionId }).strict(),
   z
     .object({
@@ -89,6 +86,9 @@ export const backgroundExecutionResultSchema = z.object({
     "lost",
   ]),
   description: z.string().optional(),
+  unavailable: z.boolean().optional(),
+  source_operation_id: z.string().optional(),
+  tool: z.enum(["bash", "notebook_run"]).optional(),
   foreground_wait_until: z.number().optional(),
   progress: backgroundExecutionProgressSchema.optional(),
   artifact_count: z.number().int().nonnegative().optional(),

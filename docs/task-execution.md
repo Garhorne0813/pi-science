@@ -126,14 +126,25 @@ file edits, notebook edits, and notebook output saves. Conversation turns also s
 artifact cards when another operation may have written the files. The files
 remain in the workspace.
 
-Worker tasks can outlive a conversation turn. When a detached worker task
-completes, fails, or hits its execution limit, it queues a new Agent reply in the owning
-conversation. The reply starts once the current turn finishes. The model
-collects the task result, and its reply appears as a separate assistant turn. If
-the active turn already collects the result, the separate reply is skipped.
-Explicitly cancelled tasks do not queue replies.
+A detached Bash or Notebook execution can keep running after the current
+conversation turn finishes. The user can continue sending messages while it runs.
+For managed executions, an expired foreground wait is recovered from the
+execution record even if the worker exits before sending a detach request.
+Temporary observation and reconciliation failures are retried without keeping
+the session busy. A pending retry defers configuration reload and idle
+retirement until the worker can resume tracking or deliver the result.
+When the execution finishes, the Agent receives a completion message in the owning
+conversation. An active run picks up the message at its next follow-up boundary.
+An idle conversation starts a new assistant turn. The Agent can collect the result
+using the corresponding execution tool. Collecting the result directly clears a
+completion message that is still queued. A reply triggered by a completion message
+acknowledges delivery once its Agent run succeeds. A cancelled Research Plan keeps
+execution status updates and suppresses Agent completion replies for its tasks.
+A run awaiting plan approval receives completion messages after it becomes eligible.
 
-A session abort cancels its active tasks. While an execution or its completion
+Session abort stops the current run and cancels active worker-local tasks. Managed
+Bash and Notebook tasks that have already detached continue under their execution
+limits and can be stopped through their execution controls. While an execution or its completion
 notification is pending, idle retirement and workspace lifecycle changes are
 blocked. Results and queued notifications survive reopening a session. A task
 whose worker exited before recording its result is reported as interrupted and

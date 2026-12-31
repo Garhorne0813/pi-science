@@ -112,7 +112,13 @@ export type WorkerEvent =
       operation: EnvironmentOperation | BackgroundExecutionOperation;
     }
   | { type: "environment_cancel"; id: string }
-  | { type: "execution_activity"; running: boolean; notifications: boolean; ready: boolean }
+  | {
+      type: "execution_activity";
+      running: boolean;
+      notifications: boolean;
+      ready: boolean;
+      recovering: boolean;
+    }
   | { type: "approval_acquire"; id: string; key: string }
   | { type: "approval_release"; id: string }
   | { type: "ready"; sessionId: string }
@@ -212,6 +218,7 @@ export const workerEventSchema = z.discriminatedUnion("type", [
       running: z.boolean(),
       notifications: z.boolean(),
       ready: z.boolean(),
+      recovering: z.boolean(),
     })
     .strict(),
 

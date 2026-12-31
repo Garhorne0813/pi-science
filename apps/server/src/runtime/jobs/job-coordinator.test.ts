@@ -189,8 +189,12 @@ describe("job coordinator", () => {
           { owner: "job-tree", nodeId: "child" },
         ),
       ).rejects.toThrow("job budget exhausted");
-      // Start the short deadline after spawn so slow runners still exercise
-      // termination of a live process.
+      await waitFor(
+        () => coordinator.logs(cwd, job.job_id),
+        (logs) => logs?.stdout.includes("ready") === true,
+        15_000,
+      );
+      // Start the short deadline after the workload is running.
       if (mode === "deadline") await child.configure({ max_seconds: 1 });
       else await child.cancel();
       const record = await waitFor(() => coordinator.get(cwd, job.job_id), terminal);

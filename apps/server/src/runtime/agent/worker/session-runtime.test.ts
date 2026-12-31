@@ -19,6 +19,7 @@ import {
   type AgentHarness,
   type NodeExecutionEnv,
   type Session,
+  type JsonlSessionMetadata,
 } from "@earendil-works/pi-agent-core/node";
 import { loadTodoState, todoStateAddress } from "./todo-tool.js";
 import { researchPlanAddress } from "./research-plan-state.js";
@@ -33,6 +34,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { AgentRuntimeStartOptions } from "./protocol.js";
 import type { RequestBackgroundExecution } from "./background-bash-contract.js";
+import type { BackgroundExecutions } from "./background-executions.js";
 import type { agentModels } from "./agent-models.js";
 import * as discoveryBackend from "./workspace-discovery-contract.js";
 import * as discoveryRunner from "./workspace-discovery-runner.js";
@@ -42,6 +44,7 @@ import { AgentMcpTools } from "./mcp-tools.js";
 import { networkGrantsPath, readNetworkGrants } from "../../sandbox/network-grants.js";
 import { networkApprovalEndpoint } from "../../sandbox/network-approval-channel.js";
 import { InteractionBridge } from "./interaction-bridge.js";
+import { workspaceFile } from "../../../storage/persistence.js";
 
 const roots: string[] = [];
 const runtimes: SessionRuntime[] = [];
@@ -91,6 +94,7 @@ async function runtime(
       harness: AgentHarness;
       executionEnv: NodeExecutionEnv;
       models: ReturnType<typeof agentModels>;
+      backgroundExecutions?: BackgroundExecutions;
     },
   };
 }
@@ -99,14 +103,18 @@ async function approveBashOnce(
   instance: SessionRuntime,
   events: Array<Record<string, unknown>>,
   toolCallId: string,
+  timeout?: number,
 ) {
-  const event = await vi.waitFor(() => {
-    const request = events.find(
-      (event) => event.type === "interaction.requested" && event.toolCallId === toolCallId,
-    );
-    expect(request).toMatchObject({ kind: "permission", method: "select", title: "Run bash?" });
-    return request!;
-  });
+  const event = await vi.waitFor(
+    () => {
+      const request = events.find(
+        (event) => event.type === "interaction.requested" && event.toolCallId === toolCallId,
+      );
+      expect(request).toMatchObject({ kind: "permission", method: "select", title: "Run bash?" });
+      return request!;
+    },
+    { timeout },
+  );
   expect(instance.notify("extension_ui_response", { id: event.id, value: "once" })).toMatchObject({
     success: true,
   });
@@ -273,7 +281,7 @@ it("compacts superseded plan tasks when approving a revision near the snapshot l
 });
 
 it("does not wait for outstanding background work after cancelling a revision", async () => {
-  const background = vi.fn(async () => []) as unknown as RequestBackgroundExecution;
+  const background = vi.fn<RequestBackgroundExecution>(async () => []);
   const { instance, events, parts } = await runtime(
     undefined,
     { allowedTools: ["todo", "propose_plan"] },
@@ -3003,100 +3011,255 @@ it("queries from durable prompt, steer and follow-up messages in delivery order"
   );
 }, 15000);
 
-it.each(["succeeded", "running"] as const)(
-  "continues the same run and reports a %s background execution only once",
-  async (status) => {
+it.each([
+  "idle",
+  "active",
+  "awaiting-plan",
+  "cancelled-source",
+  "unavailable",
+  "observer-retry",
+] as const)(
+  "notifies an %s conversation after a detached execution finishes",
+  async (state) => {
     const executionId = "exec_0123456789abcdef01234567";
-    let publishResult!: () => void;
-    const available = new Promise<void>((resolve) => {
-      publishResult = resolve;
+    let complete!: () => void;
+    const completed = new Promise<void>((resolve) => {
+      complete = resolve;
     });
+    let transientErrors = 0;
     const request = vi.fn<RequestBackgroundExecution>(async (operation) => {
-      if (operation.action !== "execution_wait_for_run" || operation.seen.includes(executionId))
+      if (
+        operation.action === "execution_notifications" ||
+        operation.action === "execution_acknowledge"
+      )
         return [];
-      await available;
-      return [
-        {
-          execution_id: executionId,
-          status,
-          ...(status === "succeeded" ? { stdout: "finished-analysis" } : {}),
-        },
-      ];
+      if (operation.action === "bash_submit")
+        return { execution_id: executionId, status: "running" };
+      expect(operation).toEqual({ action: "execution_wait", executionId });
+      await completed;
+      if (state === "observer-retry" && transientErrors < 5) {
+        transientErrors++;
+        throw new Error("Temporary execution transport failure");
+      }
+      return state === "unavailable"
+        ? { execution_id: executionId, status: "lost", unavailable: true }
+        : { execution_id: executionId, status: "succeeded" };
     });
     const { instance, parts, events } = await runtime(
       undefined,
-      { allowedTools: ["read"] },
+      { allowedTools: ["bash", "propose_plan"] },
       request,
     );
-    const requests = captureRequests(parts);
-    const admitted = await instance.command("prompt", { message: "Analyze the data." });
-    expect(admitted.success).toBe(true);
-    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
-    expect(request.mock.calls[0]?.[0]).toMatchObject({
-      operationId: admitted.operationId,
-      seen: [],
-    });
-    expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: true } });
-    await vi.waitFor(() =>
-      expect(events).toContainEqual(
-        expect.objectContaining({
-          type: "background.wait",
-          runId: admitted.operationId,
-          waiting: true,
-        }),
-      ),
-    );
-    publishResult();
-    await vi.waitFor(async () => {
-      expect(requests).toHaveLength(2);
-      expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
-    });
-    expect(JSON.stringify(requests[1]?.messages)).toContain(
-      status === "succeeded" ? "finished-analysis" : executionId,
-    );
-    expect(request.mock.calls[1]?.[0]).toMatchObject({
-      operationId: admitted.operationId,
-      seen: [executionId],
-    });
-    const entries = await parts.lane.findEntries(undefined, context);
-    const notices = entries.filter(
-      (entry) =>
-        entry.type === "message" &&
-        entry.message.role === "custom" &&
-        entry.message.customType === "background_execution_results",
-    );
-    expect(notices).toHaveLength(1);
-    expect(events.filter((event) => event.type === "background.wait")).toEqual([
-      expect.objectContaining({ waiting: true }),
-      expect.objectContaining({ waiting: false }),
+    const requests = captureRequests(parts, [
+      [
+        {
+          type: "toolCall",
+          id: "background-bash",
+          name: "bash",
+          arguments: { command: "echo analysis", description: "Run analysis", wait_seconds: 0 },
+        },
+      ],
+      [{ type: "text", text: "Analysis is running." }],
+      ...(state === "awaiting-plan"
+        ? [
+            [
+              {
+                type: "toolCall" as const,
+                id: "review-plan",
+                name: "propose_plan",
+                arguments: {
+                  goal: "Check the report",
+                  steps: [{ subject: "Inspect" }],
+                  deliverables: ["Report"],
+                },
+              },
+            ],
+          ]
+        : []),
     ]);
-    expect(events.filter((event) => event.type === "operation.settled")).toHaveLength(1);
+    const admitted = await instance.command("prompt", { message: "Analyze the data." });
+    const { session } = instance as unknown as { session: Session };
+    try {
+      await approveBashOnce(instance, events, "background-bash", 8_000);
+      await vi.waitFor(
+        async () => {
+          expect(
+            request.mock.calls
+              .map(([operation]) => operation.action)
+              .filter((action) => action !== "execution_notifications"),
+            JSON.stringify(requests),
+          ).toEqual(["bash_submit", "execution_wait"]);
+          expect(events).toContainEqual(
+            expect.objectContaining({
+              type: "operation.settled",
+              runId: admitted.operationId,
+            }),
+          );
+          expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
+        },
+        { timeout: 8_000 },
+      );
+
+      if (state === "cancelled-source")
+        await session.setValue(
+          researchPlanAddress(String(admitted.operationId)),
+          { status: "cancelled", revision: 1, invocationId: "cancelled-plan" },
+          context,
+        );
+      if (state === "awaiting-plan") {
+        const next = await instance.command("prompt", {
+          message: "/plan\nCheck the report format.",
+        });
+        expect(next.success).toBe(true);
+        const review = await vi.waitFor(
+          () => {
+            const event = events.find(
+              (item) => item.type === "interaction.requested" && item.toolCallId === "review-plan",
+            );
+            expect(event).toBeDefined();
+            return event!;
+          },
+          { timeout: 8_000 },
+        );
+        complete();
+        await vi.waitFor(async () => {
+          expect(parts.backgroundExecutions?.pendingNotifications()).toHaveLength(1);
+          expect((await instance.command("get_state", {})).data).toMatchObject({ queues: [] });
+        });
+        let release!: () => void;
+        const resume = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const remove = parts.harness.hooks.on("before_request", async () => {
+          await resume;
+          return undefined;
+        });
+        try {
+          expect(
+            instance.notify("extension_ui_response", { id: review.id, confirmed: true }),
+          ).toMatchObject({ success: true });
+          await vi.waitFor(
+            async () => {
+              const status = (await instance.command("get_state", {})).data;
+              expect(status).toMatchObject({ busy: true, operation: { id: next.operationId } });
+              const entries = await parts.lane.findEntries(undefined, context);
+              expect(JSON.stringify([status, entries])).toContain("background-execution-completed");
+            },
+            { timeout: 8_000 },
+          );
+        } finally {
+          remove();
+          release();
+        }
+      }
+      if (state === "active") {
+        let release!: () => void;
+        const resume = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let signalEntered!: () => void;
+        const entered = new Promise<void>((resolve) => {
+          signalEntered = resolve;
+        });
+        const remove = parts.harness.hooks.on("before_request", async () => {
+          signalEntered();
+          await resume;
+          return undefined;
+        });
+        try {
+          const next = await instance.command("prompt", { message: "Check the report format." });
+          expect(next.success).toBe(true);
+          await entered;
+          complete();
+          await vi.waitFor(
+            async () => {
+              expect(parts.backgroundExecutions?.pendingNotifications()).toHaveLength(1);
+              expect((await instance.command("get_state", {})).data).toMatchObject({
+                queues: [expect.objectContaining({ kind: "followUp" })],
+              });
+            },
+            { timeout: 8_000 },
+          );
+        } finally {
+          remove();
+          release();
+        }
+      }
+    } finally {
+      complete();
+    }
+
+    if (state === "observer-retry") {
+      await vi.waitFor(
+        () => {
+          expect(transientErrors).toBe(5);
+          expect(parts.backgroundExecutions?.busy).toBe(false);
+        },
+        { timeout: 20_000 },
+      );
+    }
+    await vi.waitFor(
+      async () => {
+        const suppressed = state === "cancelled-source" || state === "unavailable";
+        expect(
+          request.mock.calls.some(([operation]) => operation.action === "execution_acknowledge"),
+        ).toBe(true);
+        if (state !== "awaiting-plan")
+          expect(requests).toHaveLength(suppressed ? 2 : state === "active" ? 4 : 3);
+        if (!suppressed) expect(JSON.stringify(requests.at(-1)?.messages)).toContain(executionId);
+        expect(events.filter((event) => event.type === "operation.settled")).toHaveLength(
+          suppressed ? 1 : 2,
+        );
+        expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
+        expect(parts.backgroundExecutions?.pendingNotifications()).toEqual([]);
+        expect(parts.backgroundExecutions?.busy).toBe(false);
+      },
+      { timeout: state === "observer-retry" ? 20_000 : 8_000 },
+    );
   },
+  55_000,
 );
 
-it("lets the user steer while a run is waiting on background work", async () => {
-  const request = vi
-    .fn<RequestBackgroundExecution>()
-    .mockImplementationOnce(
-      (_operation, signal) =>
-        new Promise((_, reject) => {
-          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-        }),
-    )
-    .mockResolvedValue([]);
-  const { instance, parts } = await runtime(undefined, { allowedTools: ["read"] }, request);
-  const requests = captureRequests(parts);
-  const admitted = await instance.command("prompt", { message: "Start analysis." });
-  expect(admitted.success).toBe(true);
-  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
-  const waitSignal = request.mock.calls[0]?.[1];
+it("drops an acknowledged notice left in the durable queue before resuming", async () => {
+  const { instance, parts } = await runtime(undefined, { allowedTools: ["bash"] });
+  const { session } = instance as unknown as { session: Session<JsonlSessionMetadata> };
+  const { id, cwd } = session.metadata;
+  const operationId = "recover-acknowledged-notice";
   expect(
-    await instance.command("steer", { message: "Change the requested output." }),
-  ).toMatchObject({ success: true });
-  await vi.waitFor(async () => {
-    expect(waitSignal?.aborted).toBe(true);
-    expect(requests).toHaveLength(2);
-    expect(await instance.command("get_state", {})).toMatchObject({ data: { busy: false } });
+    await parts.lane.accept({ kind: "prompt", operationId, prompt: "Resume" }, context),
+  ).toMatchObject({ ok: true });
+  const taskId = "a".repeat(64);
+  const dir = workspaceFile(
+    cwd,
+    `agent-executions/${createHash("sha256").update(id).digest("hex")}`,
+  );
+  await mkdir(dir, { recursive: true });
+  // This is the durable state immediately after acknowledgement and before queue deletion.
+  await writeFile(
+    join(dir, `${taskId}.json`),
+    JSON.stringify({ task_id: taskId, tool: "bash", status: "completed" }),
+  );
+  expect(
+    await parts.lane.followUp(
+      {
+        role: "custom",
+        customType: "background-execution-completed",
+        display: false,
+        timestamp: Date.now(),
+        details: { taskId, operationId },
+        content: "Stale completion notice",
+      },
+      undefined,
+      context,
+    ),
+  ).toMatchObject({ ok: true });
+  expect(await instance.command("get_state", {})).toMatchObject({
+    data: { queues: [expect.anything()] },
   });
-  expect(JSON.stringify(requests[1]?.messages)).toContain("Change the requested output.");
+  await (
+    instance as unknown as { reconcileBackgroundQueue(): Promise<void> }
+  ).reconcileBackgroundQueue();
+  expect(await instance.command("get_state", {})).toMatchObject({
+    data: { operation: { id: operationId }, queues: [] },
+  });
 });

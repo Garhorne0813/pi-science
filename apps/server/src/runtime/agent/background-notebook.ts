@@ -119,6 +119,7 @@ export class BackgroundNotebookRuns {
         request: {
           tool: "notebook_run",
           background: true,
+          ...(operation.waitSeconds ? {} : { completion_notification: "pending" }),
           foreground_wait_until: operation.waitSeconds
             ? Date.now() + operation.waitSeconds * 1000
             : 0,

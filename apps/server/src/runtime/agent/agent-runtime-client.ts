@@ -196,10 +196,12 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
   private closed = false;
   private executionActivity = false;
   private notificationsPending = false;
+  private notificationsRecovering = false;
   private notificationsReady = false;
   private modelRevision = 0;
   private currentSessionId = "";
   private stderrTail = "";
+  private readonly executionAdmissions = new Set<Promise<void>>();
   private readonly environmentRequests = new Map<string, AbortController>();
   private readonly approvalLeases = new Map<
     string,
@@ -329,12 +331,20 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     return this.closed;
   }
 
+  async waitForExecutionAdmissions(): Promise<void> {
+    await Promise.allSettled(this.executionAdmissions);
+  }
+
   get hasActiveExecutions(): boolean {
     return this.executionActivity;
   }
 
   get hasPendingExecutionNotifications(): boolean {
     return this.notificationsPending;
+  }
+
+  get hasRecoveringExecutionNotifications(): boolean {
+    return this.notificationsRecovering;
   }
 
   get hasReadyExecutionNotifications(): boolean {
@@ -471,6 +481,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
     if (value.type === "execution_activity") {
       this.executionActivity = value.running;
       this.notificationsPending = value.notifications;
+      this.notificationsRecovering = value.recovering;
       this.notificationsReady = value.ready;
       if (!value.running) this.emit("tasksIdle");
       return;
@@ -483,7 +494,7 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
       if (this.closed || this.environmentRequests.has(value.id)) return;
       const controller = new AbortController();
       this.environmentRequests.set(value.id, controller);
-      void (async () => {
+      const work = (async () => {
         try {
           const operation = value.operation;
           if (!this.currentSessionId) throw new Error("Session is unavailable");
@@ -514,6 +525,10 @@ export class AgentCoreRuntimeClient extends EventEmitter implements AgentRuntime
           this.environmentRequests.delete(value.id);
         }
       })();
+      if (["bash_submit", "notebook_submit", "execution_detach"].includes(value.operation.action)) {
+        this.executionAdmissions.add(work);
+        void work.then(() => this.executionAdmissions.delete(work));
+      }
       return;
     }
     if (value.type === "approval_acquire") {

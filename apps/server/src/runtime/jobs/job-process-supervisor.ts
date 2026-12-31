@@ -2,7 +2,7 @@ import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process"
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
-  workspaceWriterInvocation,
+  bindWorkspaceWriter,
   type WorkspaceActivityHandle,
 } from "../artifacts/workspace-execution-capture.js";
 import { windowsWorkspaceWriter } from "../artifacts/windows-workspace-writer.js";
@@ -55,16 +55,16 @@ export class ProcessSupervisor {
     const options: SpawnOptions = {
       cwd,
       env: environment,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [process.platform === "win32" ? "ignore" : "pipe", "pipe", "pipe"],
       detached: this.platform !== "win32",
     };
     // Only the checked-in launchers can run here. The workload reaches them as
     // positional arguments after the workspace writer fence has been registered.
-    const { node, loader, entry, path, id } = workspaceWriterInvocation(workspaceActivity);
+    const { path, id } = workspaceActivity;
     const child =
       process.platform === "win32"
         ? spawn(windowsWorkspaceWriter, ["--run", String(process.pid), id, ...command], options)
-        : spawn("/bin/sh", [posixJobLauncher, node, loader, entry, path, id, ...command], options);
+        : spawn("/bin/sh", [posixJobLauncher, ...command], options);
     const pid = child.pid;
     if (pid === undefined) {
       // spawn reports OS launch errors asynchronously even when it has no PID.
@@ -93,6 +93,23 @@ export class ProcessSupervisor {
       });
     });
 
+    // Register from the supervisor so killing the job cannot strand its file lock.
+    const gate = child.stdin;
+    gate?.on("error", () => {}); // Cancellation can close the launcher's end of the pipe.
+    const registration =
+      gate &&
+      bindWorkspaceWriter(path, id, pid, true).then(
+        () => {
+          if (!gate.destroyed) gate.end("start\n");
+        },
+        (error: unknown) => {
+          stderr = appendTail(stderr, Buffer.from(`${String(error)}\n`), () => {
+            stderrTruncated = true;
+          });
+          gate.end();
+        },
+      );
+
     this.outputs.set(jobId, () => ({
       stdout: stdout.toString("utf8"),
       stderr: stderr.toString("utf8"),
@@ -100,7 +117,7 @@ export class ProcessSupervisor {
       stderr_truncated: stderrTruncated,
     }));
     let timedOut = false;
-    const result = new Promise<JobProcessResult>((resolve) => {
+    const exit = new Promise<number | null>((resolve) => {
       let timeoutTimer: NodeJS.Timeout | undefined;
       let closeFailsafe: NodeJS.Timeout | undefined;
       let settled = false;
@@ -109,14 +126,7 @@ export class ProcessSupervisor {
         settled = true;
         if (timeoutTimer) clearTimeout(timeoutTimer);
         if (closeFailsafe) clearTimeout(closeFailsafe);
-        resolve({
-          code,
-          stdout: stdout.toString("utf8"),
-          stderr: stderr.toString("utf8"),
-          stdout_truncated: stdoutTruncated,
-          stderr_truncated: stderrTruncated,
-          timed_out: timedOut,
-        });
+        resolve(code);
       };
       child.once("close", (code) => finish(code));
       child.once("exit", (code) => {
@@ -137,6 +147,16 @@ export class ProcessSupervisor {
       );
       timeoutTimer.unref();
     });
+    const result = Promise.all([exit, registration]).then(
+      ([code]): JobProcessResult => ({
+        code,
+        stdout: stdout.toString("utf8"),
+        stderr: stderr.toString("utf8"),
+        stdout_truncated: stdoutTruncated,
+        stderr_truncated: stderrTruncated,
+        timed_out: timedOut,
+      }),
+    );
 
     const identity: JobChildIdentity = {
       pid,
@@ -187,6 +207,7 @@ export function windowsTaskkillArgs(pid: number): string[] {
 /** Asks the whole job process group to stop, then forces it after a short grace. */
 function terminate(child: ChildProcess): void {
   killGroup(child, "SIGTERM");
+  child.stdin?.destroy();
   const timer = setTimeout(() => {
     if (child.exitCode === null && child.signalCode === null) killGroup(child, "SIGKILL");
   }, KILL_GRACE_MS);

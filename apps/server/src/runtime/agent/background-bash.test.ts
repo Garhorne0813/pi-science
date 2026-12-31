@@ -142,9 +142,12 @@ it.skipIf(process.platform === "win32").each(modes)(
         next_cursor: null,
       });
 
-      expect(
-        await request({ action: "execution_wait_for_run", operationId: "other-run", seen: [] }),
-      ).toEqual([]);
+      await expect(
+        handler(cwd, "other-session", { action: "execution_wait", executionId }, signal),
+      ).resolves.toEqual({ execution_id: executionId, status: "lost", unavailable: true });
+      expect(await request({ action: "execution_notifications" })).toEqual([
+        expect.objectContaining({ execution_id: executionId, source_operation_id: operationId }),
+      ]);
       await new ExecutionBudgetLedger(cwd, "observer-operation").configure({});
       const observer = await request({
         ...submit,
@@ -191,29 +194,26 @@ it.skipIf(process.platform === "win32").each(modes)(
           ),
         fixtureWait,
       );
-      const continuation = request({ action: "execution_wait_for_run", operationId, seen: [] });
-      track(continuation);
+      const completion = request({ action: "execution_wait", executionId });
+      track(completion);
       await writeFile(join(cwd, "ready"), "");
-      expect(await continuation).toEqual([
-        expect.objectContaining({
-          execution_id: job.execution_id,
-          status: "succeeded",
-          stdout: "started\n",
-          workspace_changes_observed: expect.arrayContaining(["result.txt"]),
-          artifact_refs: [],
-        }),
-      ]);
-      expect(
-        await request({
-          action: "execution_wait_for_run",
-          operationId,
-          seen: [job.execution_id],
-        }),
-      ).toEqual([]);
+      expect(await completion).toEqual({ execution_id: executionId, status: "succeeded" });
+      await handler(cwd, "other-session", { action: "execution_acknowledge", executionId }, signal);
+      expect(await request({ action: "execution_notifications" })).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ execution_id: executionId, status: "succeeded" }),
+        ]),
+      );
+      await request({ action: "execution_acknowledge", executionId });
+      await request({ action: "execution_acknowledge", executionId });
+      expect(await request({ action: "execution_notifications" })).not.toContainEqual(
+        expect.objectContaining({ execution_id: executionId }),
+      );
       const completed = await awaitBackgroundExecution(request, job, 5, signal);
       expect(completed).toMatchObject({
         status: "succeeded",
         exit_code: 0,
+        stdout: "started\n",
         workspace_changes_observed: expect.arrayContaining(["result.txt"]),
         artifact_refs: [],
       });
